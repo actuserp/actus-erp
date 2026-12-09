@@ -1,0 +1,30 @@
+# Actus ERP CI: type check, production build, then the full test suite.
+#
+# NOTE (Dec 8, 2026): the actuserp GitHub account is suspended (appeal
+# 5104025 pending), so this workflow cannot run on GitHub yet. It is
+# written and kept here so CI lights up the moment the account is
+# restored; until then, run the same steps locally: `npx tsc --noEmit`,
+# `npm run build`, `npm test`.
+#
+# Package manager: the repo has no `packageManager` field and no
+# pnpm-lock.yaml; it is npm-based (package-lock.json), so CI uses `npm ci`.
+# Node 22: node:sqlite (used by the app and the seed) needs Node >= 22.5.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run build
+      - run: npm test
