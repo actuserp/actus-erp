@@ -1,0 +1,45 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.*
+
+# Build outputs
+.next/
+out/
+dist/
+build/
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+
+# Generated version file (scripts/write-version.mjs, run by "prebuild")
+src/lib/version.json
+
+# Local database (created on first run, never committed)
+data/
+
+# Tauri desktop shell (Rust build outputs, never committed)
+src-tauri/target/
+src-tauri/gen/
+
+# Uploaded files (runtime, per-record attachments)
+public/uploads/
+
+# TypeScript incremental build info
+tsconfig.tsbuildinfo
