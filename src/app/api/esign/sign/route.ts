@@ -1,0 +1,115 @@
+import { getDb } from "@/lib/db";
+import { jsonResponse, localToday } from "@/lib/crm-server";
+import { readUploadBytes, uploadToStorage } from "@/lib/uploads";
+import { contentHash } from "@/lib/esign";
+import { addAudit, getEnvelopeByToken, getEnvelopeFields, setEnvelopeStatus, syncSeedRowStatus } from "@/lib/esign-store";
+import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+// Sign an envelope: the signer types or draws a signature, Actus draws
+// it onto the PDF at each placed field (signature, initials, date, text),
+// saves the signed PDF to Supabase Storage (object `signed-<id>.pdf`,
+// stored as the envelope's signed_file_name), marks the envelope Signed,
+// and writes the audit trail with a SHA-256 hash of the signed file.
+// A signed envelope cannot be signed again.
+export async function POST(request: Request) {
+  const body = (await request.json().catch(() => null)) as {
+    token?: unknown;
+    signerName?: unknown;
+    signatureText?: unknown;
+    signatureImage?: unknown;
+    fieldValues?: unknown;
+  } | null;
+  if (!body || typeof body.token !== "string" || !body.token.trim()) {
+    return jsonResponse({ error: "A signing link token is required." }, 400);
+  }
+  const signerName = typeof body.signerName === "string" ? body.signerName.trim() : "";
+  if (!signerName) return jsonResponse({ error: "Type your name to sign." }, 400);
+  const signatureText = typeof body.signatureText === "string" ? body.signatureText.trim() : "";
+  const signatureImage = typeof body.signatureImage === "string" ? body.signatureImage.trim() : "";
+  if (!signatureText && !signatureImage) {
+    return jsonResponse({ error: "Type or draw your signature first." }, 400);
+  }
+  if (signatureImage && !/^data:image\/(png|jpeg);base64,/.test(signatureImage)) {
+    return jsonResponse({ error: "That drawn signature could not be read. Draw it again." }, 400);
+  }
+  const db = getDb();
+  const envelope = await getEnvelopeByToken(body.token.trim(), db);
+  if (!envelope) return jsonResponse({ error: "That signing link is not valid." }, 404);
+  if (envelope.status === "Signed") return jsonResponse({ error: "This document is already signed." }, 400);
+  if (!envelope.fileName) return jsonResponse({ error: "This envelope has no PDF to sign." }, 400);
+  const originalBytes = await readUploadBytes(envelope.fileName);
+  if (!originalBytes) return jsonResponse({ error: "The original PDF could not be found." }, 400);
+  const fieldValues = (body.fieldValues && typeof body.fieldValues === "object" ? body.fieldValues : {}) as Record<string, string>;
+  const fields = await getEnvelopeFields(envelope.id, db);
+  const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || null;
+  const today = localToday();
+  let signedBytes: Uint8Array;
+  try {
+    const pdf = await PDFDocument.load(originalBytes);
+    const helvetica = await pdf.embedFont(StandardFonts.Helvetica);
+    const script = await pdf.embedFont(StandardFonts.HelveticaOblique);
+    let image: Awaited<ReturnType<typeof pdf.embedPng>> | null = null;
+    if (signatureImage) {
+      const base64 = signatureImage.split(",")[1];
+      const bytes = Buffer.from(base64, "base64");
+      image = signatureImage.startsWith("data:image/jpeg")
+        ? await pdf.embedJpg(bytes)
+        : await pdf.embedPng(bytes);
+    }
+    const pages = pdf.getPages();
+    for (const field of fields) {
+      const page = pages[Math.min(field.page - 1, pages.length - 1)];
+      if (!page) continue;
+      const { width: pw, height: ph } = page.getSize();
+      const x = field.x * pw;
+      const boxW = field.width * pw;
+      const boxH = field.height * ph;
+      const y = ph - (field.y + field.height) * ph;
+      const value = fieldValues[field.id] ?? "";
+      if (field.type === "signature") {
+        if (image) {
+          page.drawImage(image, { x, y, width: boxW, height: boxH });
+        } else {
+          page.drawText(signatureText || signerName, { x: x + 2, y: y + boxH * 0.25, size: Math.min(20, boxH * 0.6), font: script, color: rgb(0.1, 0.1, 0.4) });
+        }
+      } else if (field.type === "initials") {
+        const initials = signerName.split(/\s+/).map((w) => w[0] || "").join("").toUpperCase();
+        page.drawText(initials, { x: x + 2, y: y + boxH * 0.25, size: Math.min(16, boxH * 0.6), font: script, color: rgb(0.1, 0.1, 0.4) });
+      } else if (field.type === "date") {
+        page.drawText(value || today, { x: x + 2, y: y + boxH * 0.25, size: Math.min(12, boxH * 0.5), font: helvetica });
+      } else {
+        page.drawText(value, { x: x + 2, y: y + boxH * 0.25, size: Math.min(12, boxH * 0.5), font: helvetica });
+      }
+    }
+    signedBytes = await pdf.save();
+  } catch (err) {
+    return jsonResponse({ error: "The PDF could not be signed: " + (err instanceof Error ? err.message : "unknown error") }, 500);
+  }
+  const signedFileName = "signed-" + envelope.id + ".pdf";
+  try {
+    await uploadToStorage(signedFileName, Buffer.from(signedBytes), "application/pdf");
+  } catch (err) {
+    return jsonResponse({ error: "The signed PDF could not be stored: " + (err instanceof Error ? err.message : "unknown error") }, 500);
+  }
+  const now = new Date().toISOString();
+  await setEnvelopeStatus(
+    envelope.id,
+    "Signed",
+    { signedAt: now, signerIp: ip, contentHash: contentHash(Buffer.from(signedBytes)), signedFileName },
+    db
+  );
+  await addAudit(db, envelope.id, "signed", signerName, "Signed by " + signerName + " on " + today + ".", ip);
+  if (envelope.seedRowId) await syncSeedRowStatus(envelope.seedRowId, "Signed", db);
+  return jsonResponse({
+    ok: true,
+    envelopeId: envelope.id,
+    status: "Signed",
+    signedAt: now,
+    signedFileName,
+    signedUrl: "/api/uploads/" + signedFileName,
+    contentHash: contentHash(Buffer.from(signedBytes)),
+  });
+}

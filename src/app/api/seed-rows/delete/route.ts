@@ -1,0 +1,71 @@
+import { getDb } from "@/lib/db";
+import { deleteMeta, jsonResponse, parseDbKey } from "@/lib/crm-server";
+import { AUDIT_DB_KEY, auditDbLabel, logAudit, seedRowEntity } from "@/lib/audit";
+
+export const dynamic = "force-dynamic";
+
+// Delete one seeded row, and drop any custom-column values stored for it.
+export async function POST(request: Request) {
+  const body = (await request.json()) as { dbKey?: string; rowId?: string };
+  if (typeof body.dbKey !== "string" || typeof body.rowId !== "string") {
+    return jsonResponse({ error: "dbKey and rowId required" }, 400);
+  }
+  const db = getDb();
+  const parsed = await parseDbKey(db, body.dbKey);
+  if (!parsed || parsed.kind !== "seed") return jsonResponse({ error: "unknown seeded database" }, 404);
+  // Audit trail (bug 8): capture the title before the delete removes it.
+  // A journal-entry header delete also drops its lines (below); the
+  // trail logs the header only, not every line.
+  const doomed = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?").get(parsed.key, body.rowId) as
+    | { cells: string }
+    | undefined;
+  let doomedCells: unknown[] = [];
+  try {
+    doomedCells = doomed ? (JSON.parse(doomed.cells) as unknown[]) : [];
+  } catch {
+    doomedCells = [];
+  }
+  await db.exec("BEGIN");
+  try {
+    await db.prepare("DELETE FROM seed_rows WHERE db_key = ? AND id = ?").run(parsed.key, body.rowId);
+    await db.prepare("DELETE FROM custom_values WHERE db_key = ? AND row_id = ?").run(parsed.key, body.rowId);
+    await deleteMeta(db, parsed.key, body.rowId);
+    // Deleting a journal entry header also deletes its lines: a header
+    // deleted on its own leaves orphan lines behind that keep the books
+    // out of balance. Lines reference their entry by raw id in cells[2].
+    if (parsed.key === "accounting:journal-entries") {
+      const lines = (await db
+        .prepare("SELECT id, cells FROM seed_rows WHERE db_key = 'accounting:journal-lines'")
+        .all()) as { id: string; cells: string }[];
+      const delLine = await db.prepare("DELETE FROM seed_rows WHERE db_key = 'accounting:journal-lines' AND id = ?");
+      const delLineVals = await db.prepare(
+        "DELETE FROM custom_values WHERE db_key = 'accounting:journal-lines' AND row_id = ?"
+      );
+      for (const line of lines) {
+        let cells: unknown[];
+        try {
+          cells = JSON.parse(line.cells) as unknown[];
+        } catch {
+          continue;
+        }
+        if (String(cells[2] ?? "") !== body.rowId) continue;
+        await delLine.run(line.id);
+        await delLineVals.run(line.id);
+        await deleteMeta(db, "accounting:journal-lines", line.id);
+      }
+    }
+    await db.exec("COMMIT");
+  } catch (err) {
+    await db.exec("ROLLBACK");
+    throw err;
+  }
+  const auditId = await logAudit(db, {
+    action: "deleted",
+    dbKey: body.dbKey,
+    dbLabel: auditDbLabel(body.dbKey),
+    rowId: body.rowId,
+    title: String(doomedCells[1] ?? ""),
+    entity: await seedRowEntity(db, body.dbKey, doomedCells),
+  });
+  return jsonResponse({ ok: true, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
+}

@@ -1,0 +1,1161 @@
+{
+ "crm": [
+  {
+   "db": "deals",
+   "desc": "Opportunities in the pipeline, with table, board, and calendar views.",
+   "module": "m1"
+  },
+  {
+   "db": "contacts",
+   "desc": "The people behind the companies.",
+   "module": "m1"
+  },
+  {
+   "db": "companies",
+   "desc": "Accounts and organizations, with their contacts and deals linked in.",
+   "module": "m1"
+  },
+  {
+   "label": "Support tickets",
+   "icon": "ticket",
+   "desc": "Customer issues tracked from first message to resolved, linked to the contact and company.",
+   "module": "m14"
+  },
+  {
+   "label": "Client portal",
+   "icon": "monitor",
+   "desc": "A login where clients see their projects, invoices, and files.",
+   "module": "m25"
+  },
+  {
+   "label": "Lead capture forms",
+   "icon": "clipboard",
+   "desc": "Forms for the website that drop new leads straight into the CRM.",
+   "module": "m40"
+  },
+  {
+   "label": "Referrals and reviews",
+   "icon": "star",
+   "desc": "Referral requests and review tracking for happy customers.",
+   "module": "m41"
+  },
+  {
+   "label": "Messages",
+   "icon": "mail",
+   "desc": "Email and message history with each contact, kept in one thread.",
+   "module": "m48"
+  },
+  {
+   "label": "Customer chat",
+   "icon": "chat",
+   "desc": "Live chat from the website, answered from inside Actus.",
+   "module": "m76"
+  },
+  {
+   "label": "Surveys and feedback",
+   "icon": "checksq",
+   "desc": "Short surveys after a job, with the answers stored on the customer record.",
+   "module": "m77"
+  },
+  {
+   "label": "Loyalty and rewards",
+   "icon": "gift",
+   "desc": "Points, perks, and repeat customer rewards.",
+   "module": "m79"
+  },
+  {
+   "label": "Warranty and returns",
+   "icon": "returns",
+   "desc": "Warranty claims and returns, tracked against the original order.",
+   "module": "m80"
+  },
+  {
+   "label": "Service contracts and SLAs",
+   "icon": "doc",
+   "desc": "Ongoing service agreements and the response times they promise.",
+   "module": "m81"
+  },
+  {
+   "label": "Pipeline analytics",
+   "icon": "funnel",
+   "desc": "Where deals stall, win rates by stage, and forecast by owner.",
+   "module": "m86"
+  }
+ ],
+ "sales": [
+  {
+   "label": "Quotes and proposals",
+   "icon": "doc",
+   "desc": "Quotes and proposals sent to customers, ready to become orders.",
+   "module": "m6"
+  },
+  {
+   "label": "Quote lines",
+   "icon": "list",
+   "desc": "Line items on every quote, with quantity and price.",
+   "module": "m6"
+  },
+  {
+   "label": "Sales orders",
+   "icon": "bag",
+   "desc": "Confirmed orders, from quote to delivery to invoice.",
+   "module": "m5"
+  },
+  {
+   "label": "Order lines",
+   "icon": "list",
+   "desc": "Line items on every order, copied from the quote.",
+   "module": "m5"
+  },
+  {
+   "label": "Renewals and retainers",
+   "icon": "refresh",
+   "desc": "Contracts and retainers coming up for renewal, with reminders.",
+   "module": "m42"
+  },
+  {
+   "label": "Billing runs",
+   "icon": "refresh",
+   "desc": "Every recurring billing run: which retainer was billed, the invoice it made, and whether it was charged."
+  },
+  {
+   "label": "E-commerce orders",
+   "icon": "store",
+   "desc": "Orders from the online store, synced into the same list.",
+   "module": "m34"
+  },
+  {
+   "label": "Point of sale",
+   "icon": "card",
+   "desc": "In person sales and payments at the counter.",
+   "module": "m35"
+  },
+  {
+   "label": "E-signatures and contracts",
+   "icon": "pen",
+   "desc": "Contracts sent, signed, and stored against the customer.",
+   "module": "m27"
+  },
+  {
+   "label": "Sales forecasting",
+   "icon": "deals",
+   "desc": "Expected revenue by month, based on the live pipeline.",
+   "module": "m85"
+  }
+ ],
+ "accounting": [
+  {
+   "label": "Chart of accounts",
+   "icon": "list",
+   "desc": "The account list the books are organized around.",
+   "module": "m8"
+  },
+  {
+   "label": "Combined P&L and balance sheet",
+   "key": "combined-reports",
+   "icon": "pie",
+   "desc": "One column per entity plus a total. Intercompany balances are not eliminated.",
+   "module": "m8"
+  },
+  {
+   "label": "Journal entries",
+   "icon": "book",
+   "desc": "Manual entries and adjustments, with a full history.",
+   "module": "m8"
+  },
+  {
+   "label": "Journal lines",
+   "icon": "list",
+   "desc": "One debit and credit line per journal entry, balanced by definition.",
+   "module": "m8"
+  },
+  {
+   "label": "General ledger",
+   "icon": "book",
+   "desc": "Every line touching one account, with a running balance.",
+   "module": "m8"
+  },
+  {
+   "label": "Trial balance",
+   "icon": "book",
+   "desc": "Every account's debits and credits, opening balances plus journal lines, tying to the trial-balance check.",
+   "module": "m8"
+  },
+  {
+   "label": "Profit and loss",
+   "icon": "pie",
+   "desc": "Income and expenses for the period, computed from the journal.",
+   "module": "m8"
+  },
+  {
+   "label": "Balance sheet",
+   "icon": "bank",
+   "desc": "Assets against liabilities and equity, computed from the journal.",
+   "module": "m8"
+  },
+  {
+   "label": "Bank accounts",
+   "icon": "bank",
+   "desc": "Business bank and card accounts and their balances.",
+   "module": "m8"
+  },
+  {
+   "label": "Invoices and payments",
+   "icon": "sales",
+   "desc": "Invoices sent, payments received, and what is still owed.",
+   "module": "m9"
+  },
+  {
+   "label": "Invoice lines",
+   "icon": "list",
+   "desc": "Line items on every invoice, copied from the order.",
+   "module": "m9"
+  },
+  {
+   "label": "Payments",
+   "icon": "wallet",
+   "desc": "Payments received against invoices, with method and date.",
+   "module": "m9"
+  },
+  {
+   "label": "Vendor bills",
+   "icon": "wallet",
+   "desc": "Bills from vendors, what is paid, and what is still owed.",
+   "module": "m9"
+  },
+  {
+   "label": "Vendor bill lines",
+   "icon": "list",
+   "desc": "Line items on every vendor bill, with quantity and price.",
+   "module": "m9"
+  },
+  {
+   "label": "Bill payments",
+   "icon": "wallet",
+   "desc": "Payments made against vendor bills, with method and date.",
+   "module": "m9"
+  },
+  {
+   "label": "AP aging",
+   "key": "ap-aging",
+   "icon": "pie",
+   "desc": "What is owed to vendors, aged by how long past due: current, 1-30, 31-60, 61-90, and 90+ days.",
+   "module": "m8"
+  },
+  {
+   "label": "Expenses and receipts",
+   "icon": "wallet",
+   "desc": "Expenses with receipts attached, ready for the books.",
+   "module": "m24"
+  },
+  {
+   "label": "Budgets and forecasting",
+   "icon": "pie",
+   "desc": "Budgets by account and a look ahead at the year.",
+   "module": "m64"
+  },
+  {
+   "label": "Cash flow",
+   "icon": "dollar",
+   "desc": "Money in and out, week by week, so shortfalls show up early.",
+   "module": "m65"
+  },
+  {
+   "label": "Bank reconciliation",
+   "icon": "checkc",
+   "desc": "Match bank transactions to the books until they agree.",
+   "module": "m66"
+  },
+  {
+   "label": "Bank feeds",
+   "key": "bank-feeds",
+   "icon": "bank",
+   "desc": "Imported bank statements, auto-categorized, matched to the books.",
+   "module": "m66"
+  },
+  {
+   "label": "Bank transactions",
+   "icon": "checkc",
+   "desc": "Bank statement lines to match against the ledger.",
+   "module": "m66"
+  },
+  {
+   "label": "Tax",
+   "icon": "percent",
+   "desc": "Sales tax collected, filings, and due dates.",
+   "module": "m67"
+  },
+  {
+   "label": "Multi-currency",
+   "icon": "marketing",
+   "desc": "Accounts and invoices in more than one currency.",
+   "module": "m62"
+  }
+ ],
+ "purchasing": [
+  {
+   "label": "Purchase orders",
+   "icon": "clipboard",
+   "desc": "Orders to suppliers, linked to the jobs that need the materials.",
+   "module": "m21"
+  },
+  {
+   "label": "Suppliers and vendors",
+   "icon": "truck",
+   "desc": "Supplier records, terms, and order history.",
+   "module": "m23"
+  },
+  {
+   "label": "Vendor portal",
+   "icon": "monitor",
+   "desc": "A login where vendors see orders and send invoices.",
+   "module": "m88"
+  },
+  {
+   "label": "Products and stock",
+   "icon": "inventory",
+   "desc": "Every product and part, with stock on hand.",
+   "module": "m22"
+  },
+  {
+   "label": "Warehouses",
+   "icon": "warehouse",
+   "desc": "Storage locations and what is held in each.",
+   "module": "m22"
+  },
+  {
+   "label": "Assets and equipment",
+   "icon": "wrench",
+   "desc": "Tools, machines, and equipment the business owns.",
+   "module": "m29"
+  },
+  {
+   "label": "Fleet",
+   "icon": "truck",
+   "desc": "Vehicles, assignments, and service due dates.",
+   "module": "m30"
+  },
+  {
+   "label": "Manufacturing and production",
+   "icon": "factory",
+   "desc": "Production runs that turn materials into finished products.",
+   "module": "m31"
+  },
+  {
+   "label": "Bill of materials",
+   "icon": "layers",
+   "desc": "The parts list behind each product you make.",
+   "module": "m32"
+  },
+  {
+   "label": "Quality control",
+   "icon": "checkc",
+   "desc": "Checks and inspections, with failures tracked.",
+   "module": "m33"
+  },
+  {
+   "label": "Locations",
+   "icon": "pin",
+   "desc": "Bins, shelves, and sites where stock lives.",
+   "module": "m61"
+  }
+ ],
+ "reporting": [
+  {
+   "label": "My Day",
+   "icon": "sun",
+   "desc": "Today for one person: tasks, process steps for their roles, and meetings.",
+   "module": "m10"
+  },
+  {
+   "label": "Dashboards",
+   "icon": "grid",
+   "desc": "The owner view: the numbers that matter, on one screen.",
+   "module": "m10"
+  },
+  {
+   "label": "Reports",
+   "icon": "doc",
+   "desc": "Saved reports across every module, built from live data.",
+   "module": "m10"
+  },
+  {
+   "label": "Job costing and profitability",
+   "icon": "accounting",
+   "desc": "What each job actually cost against what it was sold for.",
+   "module": "m83"
+  },
+  {
+   "label": "Capacity planning",
+   "icon": "gauge",
+   "desc": "Who has room for more work and who is overloaded.",
+   "module": "m84"
+  },
+  {
+   "label": "Client profitability",
+   "icon": "dollar",
+   "desc": "Revenue and cost by client, so the best customers stand out.",
+   "module": "m87"
+  },
+  {
+   "label": "AI assistant",
+   "icon": "sparkles",
+   "desc": "Ask questions about the business in plain words.",
+   "module": "m54"
+  },
+  {
+   "label": "AI insights",
+   "icon": "eye",
+   "desc": "Patterns Actus spots in the data and flags for the owner.",
+   "module": "m55"
+  },
+  {
+   "label": "Constraint finder",
+   "icon": "target",
+   "desc": "The one bottleneck holding the business back, named from live data. The capstone of the 100-day build.",
+   "module": "m10"
+  }
+ ],
+ "users": [
+  {
+   "label": "Users",
+   "icon": "contacts",
+   "desc": "Everyone with a login, and the role each person holds.",
+   "module": "m11"
+  },
+  {
+   "label": "Roles and permissions",
+   "icon": "key",
+   "desc": "What each role can see and change.",
+   "module": "m11"
+  },
+  {
+   "label": "Audit trail",
+   "icon": "list",
+   "desc": "Every change, who made it, and when.",
+   "module": "m11"
+  },
+  {
+   "label": "Security and sign-on",
+   "icon": "lock",
+   "desc": "Passwords, two factor, and sign in options.",
+   "module": "m71"
+  },
+  {
+   "label": "Compliance and certifications",
+   "icon": "award",
+   "desc": "Rules the business must follow, and proof it does.",
+   "module": "m59"
+  },
+  {
+   "label": "Insurance and licenses",
+   "icon": "doc",
+   "desc": "Policies and licenses, with renewal dates.",
+   "module": "m60"
+  },
+  {
+   "label": "Multi-company",
+   "icon": "companies",
+   "desc": "More than one business in the same Actus install.",
+   "module": "m63"
+  },
+  {
+   "label": "Entities",
+   "icon": "companies",
+   "desc": "Legal entities in this Actus install: name, tax ID, currency, fiscal year-end, invoice prefix.",
+   "module": "m63"
+  },
+  {
+   "label": "Entity access",
+   "icon": "key",
+   "desc": "Which entities each user may open, and which one they land in.",
+   "module": "m63"
+  },
+  {
+   "label": "Audit reports",
+   "icon": "clipboard",
+   "desc": "Formatted audit summaries for the owner or an accountant.",
+   "module": "m68"
+  },
+  {
+   "label": "Notifications",
+   "icon": "bell",
+   "desc": "What Actus flags, and who gets told.",
+   "module": "m49"
+  },
+  {
+   "label": "Language and accessibility",
+   "icon": "type",
+   "desc": "Language, text size, and display preferences.",
+   "module": "m93"
+  }
+ ],
+ "projects": [
+  {
+   "label": "Projects",
+   "icon": "projects",
+   "desc": "Bigger pieces of work, with their jobs and tasks inside.",
+   "module": "m2"
+  },
+  {
+   "label": "Jobs",
+   "icon": "clipboard",
+   "desc": "The unit of work for a service business, from booking to done.",
+   "module": "m2"
+  },
+  {
+   "label": "Tasks",
+   "icon": "checksq",
+   "desc": "Day to day work, assigned to a person and linked to the record it serves.",
+   "module": "m2"
+  },
+  {
+   "label": "Time tracking",
+   "icon": "clock",
+   "desc": "Hours logged against jobs, feeding payroll and billing.",
+   "module": "m4"
+  },
+  {
+   "label": "Scheduling and dispatch",
+   "icon": "calendar",
+   "desc": "Who goes where, when, on a shared calendar.",
+   "module": "m7"
+  },
+  {
+   "label": "Field service",
+   "icon": "pin",
+   "desc": "Work orders for jobs done at the customer site.",
+   "module": "m28"
+  },
+  {
+   "label": "Mobile field app",
+   "icon": "phone",
+   "desc": "The phone view for the crew on site.",
+   "module": "m51"
+  },
+  {
+   "label": "Maintenance scheduling",
+   "icon": "wrench",
+   "desc": "Recurring service visits, scheduled before they are due.",
+   "module": "m82"
+  },
+  {
+   "label": "Bugs",
+   "icon": "ticket",
+   "desc": "Bugs found in the mockup and the build, tracked to fixed.",
+   "module": "m2"
+  },
+  {
+   "label": "Research notes",
+   "icon": "book",
+   "desc": "Notes and research from the Actus build, saved as they happen.",
+   "module": "m2"
+  }
+ ],
+ "hr": [
+  {
+   "label": "Employees",
+   "icon": "contacts",
+   "desc": "The team directory: full employee profiles with contact info, pay rate, manager, documents, and the process steps each role owns.",
+   "module": "m18"
+  },
+  {
+   "label": "Hiring and applicants",
+   "icon": "userplus",
+   "desc": "Open roles and the people applying for them.",
+   "module": "m19"
+  },
+  {
+   "label": "Onboarding",
+   "icon": "clipboard",
+   "desc": "First week checklists a new hire inherits from their role.",
+   "module": "m20"
+  },
+  {
+   "label": "Performance reviews",
+   "icon": "gauge",
+   "desc": "Reviews and goals, kept with the employee record.",
+   "module": "m37"
+  },
+  {
+   "label": "Review criteria",
+   "icon": "list",
+   "desc": "The criteria on the review form: what each review rates.",
+   "module": "m37"
+  },
+  {
+   "label": "Review ratings",
+   "icon": "gauge",
+   "desc": "Per-criterion ratings and comments on each completed review.",
+   "module": "m37"
+  },
+  {
+   "label": "Time off and leave",
+   "icon": "sun",
+   "desc": "Requests, approvals, and balances for time off.",
+   "module": "m38"
+  },
+  {
+   "label": "Leave types",
+   "icon": "sun",
+   "desc": "Leave types and their annual allowances in days.",
+   "module": "m38"
+  },
+  {
+   "label": "Leave balances",
+   "icon": "list",
+   "desc": "Per-employee leave balances: allowance, used, and remaining by type.",
+   "module": "m38"
+  },
+  {
+   "label": "Shift scheduling",
+   "icon": "calendar",
+   "desc": "Shifts and rotas for the team.",
+   "module": "m39"
+  },
+  {
+   "label": "Training",
+   "icon": "grad",
+   "desc": "Courses, certifications, and who has completed what.",
+   "module": "m58"
+  },
+  {
+   "label": "Payroll",
+   "icon": "wallet",
+   "desc": "Pay runs built from time tracking and roles.",
+   "module": "m36"
+  },
+  {
+   "label": "Job postings",
+   "icon": "megaphone",
+   "desc": "Open roles, what they pay, and where they are posted.",
+   "module": "m19"
+  },
+  {
+   "label": "Onboarding templates",
+   "icon": "clipboard",
+   "desc": "Checklist templates per role: the tasks, owners, and due dates a new hire inherits.",
+   "module": "m20"
+  },
+  {
+   "label": "Onboarding template tasks",
+   "icon": "list",
+   "desc": "Every task on every onboarding template, with the owner role and due day.",
+   "module": "m20"
+  },
+  {
+   "label": "Onboarding tasks",
+   "icon": "checksq",
+   "desc": "Every checklist task for every new hire, with owner, due date, and completion.",
+   "module": "m20"
+  },
+  {
+   "label": "Expense reports",
+   "icon": "card",
+   "desc": "Employee expense reports: submit, approve, and post to the books.",
+   "module": "m24"
+  },
+  {
+   "label": "Expense lines",
+   "icon": "list",
+   "desc": "The lines on an expense report: category, amount, date, receipt, and mileage.",
+   "module": "m24"
+  },
+  {
+   "label": "Expense settings",
+   "icon": "dollar",
+   "desc": "Expense configuration, including the per-mile mileage rate.",
+   "module": "m24"
+  },
+  {
+   "label": "Pay stubs",
+   "icon": "doc",
+   "desc": "One stub per employee per pay run: gross, deductions, and net pay.",
+   "module": "m36"
+  }
+ ],
+ "workflows": [
+  {
+   "label": "Process trees",
+   "icon": "map",
+   "desc": "The mapped processes, the center of Actus. Every module's work shows up here as steps assigned to roles.",
+   "module": "m3"
+  },
+  {
+   "label": "Workflows",
+   "icon": "workflows",
+   "desc": "The step by step runs that carry work through the business.",
+   "module": "m3"
+  },
+  {
+   "label": "Automations",
+   "icon": "zap",
+   "desc": "Rules that move work along without someone having to remember.",
+   "module": "m73"
+  },
+  {
+   "label": "Approval workflows",
+   "icon": "checksq",
+   "desc": "Approvals for quotes, spending, and time off, with a named approver.",
+   "module": "m74"
+  },
+  {
+   "label": "SOP library and knowledge base",
+   "icon": "book",
+   "desc": "How things are done here, written down and searchable.",
+   "module": "m57"
+  },
+  {
+   "label": "AI document drafting",
+   "icon": "sparkles",
+   "desc": "First drafts of documents from the records Actus already holds.",
+   "module": "m96"
+  }
+ ],
+ "databases": [
+  {
+   "label": "All databases",
+   "icon": "databases",
+   "desc": "Every database in the workspace, in one index.",
+   "module": "m12"
+  },
+  {
+   "label": "Verticals",
+   "icon": "layers",
+   "desc": "The 100 business categories Actus ships a demo for, one vertical per week after Day 100. Agency and restaurant rows are demo-ready; the rest are list entries for now.",
+   "module": "m12"
+  },
+  {
+   "label": "Document management",
+   "icon": "folder",
+   "desc": "Documents stored against the records they belong to.",
+   "module": "m26"
+  },
+  {
+   "label": "File storage and media",
+   "icon": "image",
+   "desc": "Photos, videos, and files for the whole workspace.",
+   "module": "m75"
+  },
+  {
+   "label": "Document templates",
+   "icon": "template",
+   "desc": "Reusable layouts for quotes, invoices, and letters.",
+   "module": "m56"
+  },
+  {
+   "label": "Custom fields and forms",
+   "icon": "sliders",
+   "desc": "New fields and forms without a developer.",
+   "module": "m72"
+  },
+  {
+   "label": "Data import and export",
+   "icon": "download",
+   "desc": "Bring records in from spreadsheets, and take them back out.",
+   "module": "m69"
+  },
+  {
+   "label": "Backup and retention",
+   "icon": "archive",
+   "desc": "Local backups and how long records are kept.",
+   "module": "m70"
+  },
+  {
+   "label": "Global search",
+   "icon": "find",
+   "desc": "One search box across every database.",
+   "module": "m50"
+  },
+  {
+   "label": "Offline mode",
+   "icon": "cloudoff",
+   "desc": "Work without a connection; changes sync when it returns.",
+   "module": "m52"
+  },
+  {
+   "label": "Voice notes",
+   "icon": "mic",
+   "desc": "Spoken notes, transcribed and attached to a record.",
+   "module": "m12"
+  }
+ ],
+ "integrations": [
+  {
+   "label": "Connected apps",
+   "icon": "integrations",
+   "desc": "The tools Actus is linked to, and the state of each link.",
+   "module": "m13"
+  },
+  {
+   "label": "API and webhooks",
+   "icon": "code",
+   "desc": "Keys and hooks for other software to talk to Actus.",
+   "module": "m53"
+  },
+  {
+   "label": "App store and plugins",
+   "icon": "store",
+   "desc": "Add ons that extend Actus.",
+   "module": "m90"
+  },
+  {
+   "label": "Calendar sync",
+   "icon": "calendar",
+   "desc": "Two way sync with Google and Outlook calendars.",
+   "module": "m98"
+  },
+  {
+   "label": "Email sync",
+   "icon": "mail",
+   "desc": "Gmail and Outlook mail filed against customer records.",
+   "module": "m99"
+  },
+  {
+   "label": "Phone and SMS",
+   "icon": "phonecall",
+   "desc": "Calls and texts logged on the contact record.",
+   "module": "m100"
+  },
+  {
+   "label": "Stripe settings",
+   "icon": "card",
+   "desc": "Test or live mode and the Stripe keys for invoice payments."
+  }
+ ],
+ "marketing": [
+  {
+   "label": "Content calendar",
+   "icon": "calendar",
+   "desc": "Posts, videos, and pages planned by date.",
+   "module": "m15"
+  },
+  {
+   "label": "Email campaigns",
+   "icon": "mail",
+   "desc": "Newsletters and follow up sequences to the contact list.",
+   "module": "m16"
+  },
+  {
+   "label": "Social media",
+   "icon": "share",
+   "desc": "Posts scheduled and published to each platform.",
+   "module": "m17"
+  },
+  {
+   "label": "Ad management",
+   "icon": "megaphone",
+   "desc": "Ad campaigns and spend, next to the leads they bring in.",
+   "module": "m45"
+  },
+  {
+   "label": "Events",
+   "icon": "ticket",
+   "desc": "Workshops, open days, and other events with sign ups.",
+   "module": "m46"
+  },
+  {
+   "label": "Marketing analytics",
+   "icon": "reporting",
+   "desc": "Where leads come from and what they turn into.",
+   "module": "m43"
+  }
+ ],
+ "research": [
+  {
+   "label": "Competitors",
+   "icon": "search",
+   "desc": "ERP and point solution competitors, tagged by category and linked to the Actus modules they overlap with."
+  },
+  {
+   "label": "Features",
+   "icon": "checksq",
+   "desc": "Features worth borrowing, with status and the competitor they came from."
+  },
+  {
+   "label": "Modules",
+   "icon": "layers",
+   "desc": "The 100 Actus modules in build order, with target dates and status."
+  }
+ ],
+ "meetings": [
+  {
+   "label": "Meetings",
+   "icon": "mic",
+   "desc": "Meetings, recordings, and transcripts, saved to the meeting record.",
+   "module": "m97"
+  },
+  {
+   "label": "Transcription settings",
+   "icon": "sliders",
+   "desc": "How transcription works: local-first or Groq, which model, and your Groq API key.",
+   "module": "m97"
+  }
+ ],
+ "bpic": [
+  {
+   "label": "Companies",
+   "icon": "companies",
+   "desc": "Prospect companies from the Notion CRM, with signal, fit, and target contact."
+  },
+  {
+   "label": "Contacts",
+   "icon": "contacts",
+   "desc": "Target contacts at the prospect companies, from the Notion CRM."
+  },
+  {
+   "label": "Outreach tasks",
+   "icon": "clipboard",
+   "desc": "Connection requests, job applications, and website forms per prospect company."
+  },
+  {
+   "label": "Issue tracking",
+   "icon": "ticket",
+   "desc": "Bugs and feature requests for the BPIC site and builder, from Notion."
+  },
+  {
+   "label": "LinkedIn posts",
+   "icon": "share",
+   "desc": "LinkedIn posts from the Notion content calendar, also planned in the shared content calendar."
+  },
+  {
+   "label": "Monday Motivation",
+   "icon": "sun",
+   "desc": "Monday Motivation weeks 1 to 12, with post date and full post content."
+  },
+  {
+   "label": "YouTube videos",
+   "icon": "megaphone",
+   "desc": "YouTube video ideas from the Notion content calendar, by pillar and format."
+  },
+  {
+   "label": "90-Day launch plan",
+   "icon": "calendar",
+   "desc": "Weeks 1 to 13 of the BPI YouTube launch plan: one long video plus two shorts a week."
+  },
+  {
+   "label": "Offers",
+   "icon": "tag",
+   "desc": "Offer concepts from the market research, with status, category, and BPIC use."
+  },
+  {
+   "label": "Offer stack items",
+   "icon": "layers",
+   "desc": "The items in the BPI offer stack, with value and Hormozi role."
+  },
+  {
+   "label": "Site pages",
+   "icon": "template",
+   "desc": "Every page on businessprocessimprovementconsultant.com, from the Notion site map."
+  },
+  {
+   "label": "Content calendar",
+   "icon": "calendar",
+   "desc": "Posts, videos, and pages planned by date, shared with the Marketing module.",
+   "module": "m15",
+   "dbKey": "marketing:content-calendar"
+  },
+  {
+   "label": "Diagnostic pipeline",
+   "icon": "board",
+   "desc": "The $1,000 diagnostic journey, lead to done, with support-plan math per deal."
+  },
+  {
+   "label": "Invoicing",
+   "icon": "dollar",
+   "desc": "Diagnostic and support-plan invoices for Entity 2, collected through Stripe."
+  }
+ ],
+ "mbp": [
+  {
+   "label": "Plans",
+   "icon": "tag",
+   "desc": "The $100 DIY Murphy bed plans for sale, with price, status, and plan details."
+  },
+  {
+   "label": "Orders",
+   "icon": "dollar",
+   "desc": "Plan orders from murphybedplans.com, with buyer, plan, and amount."
+  },
+  {
+   "label": "Sales dashboard",
+   "icon": "board",
+   "desc": "Plans sold, revenue, and progress toward the 439-plans-a-month target."
+  },
+  {
+   "label": "Invoicing",
+   "icon": "dollar",
+   "desc": "$100 plan invoices for Entity 5, collected through Stripe."
+  },
+  {
+   "label": "Affiliate products",
+   "icon": "share",
+   "desc": "Affiliate products for the Murphy bed builds, with merchant, price, and link."
+  },
+  {
+   "label": "Content",
+   "icon": "calendar",
+   "desc": "Murphy bed plans content: posts, videos, and pages planned by date."
+  },
+  {
+   "label": "Inspiration rooms",
+   "icon": "template",
+   "desc": "Inspiration rooms built with the Murphy bed designs, with renders and layout."
+  },
+  {
+   "label": "Blog posts",
+   "icon": "template",
+   "desc": "Blog posts for murphybedplans.com, with author, publish date, and status."
+  }
+ ],
+ "website": [
+  {
+   "label": "Website editor",
+   "icon": "pen",
+   "desc": "Open a page in the visual editor, or start a new one.",
+   "module": "m15"
+  },
+  {
+   "label": "Website dashboard",
+   "key": "wb-dashboard",
+   "icon": "reporting",
+   "desc": "Published and draft pages and posts at a glance, with links out to the public site.",
+   "module": "m15"
+  },
+  {
+   "label": "Pages",
+   "key": "wb-pages",
+   "icon": "template",
+   "desc": "Static pages of the business website, built in the visual editor.",
+   "module": "m15",
+   "dbKey": "website:pages"
+  },
+  {
+   "label": "Posts",
+   "key": "wb-posts",
+   "icon": "doc",
+   "desc": "Blog posts with author, publish date, category, tags and status.",
+   "module": "m15",
+   "dbKey": "website:posts"
+  },
+  {
+   "label": "Media",
+   "key": "wb-media",
+   "icon": "image",
+   "desc": "Images and files for the site, with alt text and folders.",
+   "module": "m15",
+   "dbKey": "website:media"
+  },
+  {
+   "label": "Categories",
+   "key": "wb-categories",
+   "icon": "folder",
+   "desc": "Hierarchical grouping for posts; a post has one primary category.",
+   "module": "m15",
+   "dbKey": "website:categories"
+  },
+  {
+   "label": "Tags",
+   "key": "wb-tags",
+   "icon": "tag",
+   "desc": "Flat labels for posts; a post can have many.",
+   "module": "m15",
+   "dbKey": "website:tags"
+  },
+  {
+   "label": "Custom Post Types",
+   "key": "post-types",
+   "icon": "list",
+   "desc": "Any Actus database designated as a post type, with its public URL pattern.",
+   "module": "m15"
+  },
+  {
+   "label": "Fields",
+   "key": "field-groups",
+   "icon": "type",
+   "desc": "Field groups (ACF): labelled fields with help text attached to a post type.",
+   "module": "m15"
+  },
+  {
+   "label": "Templates",
+   "key": "templates",
+   "icon": "template",
+   "desc": "Single and archive templates: Puck pages that render every item of a post type.",
+   "module": "m15"
+  },
+  {
+   "label": "SEO",
+   "icon": "find",
+   "desc": "Sitemap, per-post SEO, schema and search preview for the website.",
+   "key": "wd-seo",
+   "module": "m15"
+  },
+  {
+   "label": "SEO records",
+   "icon": "find",
+   "desc": "Per-page SEO titles, descriptions, keyphrases, and schema.",
+   "key": "seo"
+  },
+  {
+   "label": "Menus",
+   "icon": "list",
+   "desc": "Navigation menus shown on the public site.",
+   "key": "wd-menus",
+   "module": "m15"
+  },
+  {
+   "label": "Redirects",
+   "icon": "refresh",
+   "desc": "Old URLs that redirect to new ones instead of 404ing.",
+   "key": "wd-redirects",
+   "module": "m15"
+  },
+  {
+   "label": "SEO tools",
+   "icon": "find",
+   "desc": "Keywords, page checks, and search rankings.",
+   "module": "m44",
+   "dbKey": "marketing:seo-tools"
+  },
+  {
+   "label": "Appointment booking",
+   "icon": "clock",
+   "desc": "A booking page that lands appointments on the calendar.",
+   "module": "m47",
+   "dbKey": "marketing:appointment-booking"
+  },
+  {
+   "label": "Community forum",
+   "icon": "chat",
+   "desc": "A space for customers to ask and answer.",
+   "module": "m89",
+   "dbKey": "marketing:community-forum"
+  },
+  {
+   "label": "White labeling",
+   "icon": "tag",
+   "desc": "Your branding on the portal, invoices, and emails.",
+   "module": "m92",
+   "dbKey": "marketing:white-labeling"
+  },
+  {
+   "label": "AI content generation",
+   "icon": "sparkles",
+   "desc": "Draft posts and pages from the business's own records.",
+   "module": "m95",
+   "dbKey": "marketing:ai-content-generation"
+  },
+  {
+   "label": "MCP tokens",
+   "icon": "key",
+   "desc": "Per-connection tokens that let outside AI tools edit the website over MCP or REST.",
+   "key": "mcp-tokens"
+  },
+  {
+   "label": "AI change log",
+   "icon": "clock",
+   "desc": "Every change an outside AI made to the website, with when and what.",
+   "key": "ai-change-log"
+  }
+ ]
+}

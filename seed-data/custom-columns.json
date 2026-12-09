@@ -1,0 +1,1049 @@
+{
+ "columns": {
+  "projects:tasks": [
+   {
+    "id": "assignee",
+    "label": "Assignee",
+    "type": "person",
+    "position": 0
+   },
+   {
+    "id": "deal",
+    "label": "Deal",
+    "type": "relation",
+    "target": "crm:deals",
+    "position": 1
+   },
+   {
+    "id": "company",
+    "label": "Company",
+    "type": "relation",
+    "target": "crm:companies",
+    "position": 2
+   },
+   {
+    "id": "job",
+    "label": "Job",
+    "type": "relation",
+    "target": "projects:jobs",
+    "position": 3
+   },
+   {
+    "id": "item",
+    "label": "Inventory item",
+    "type": "relation",
+    "target": "purchasing:products-and-stock",
+    "position": 4
+   },
+   {
+    "id": "module",
+    "label": "Module",
+    "type": "relation",
+    "target": "research:modules",
+    "position": 5
+   }
+  ],
+  "workflows:workflows": [
+   {
+    "id": "owner",
+    "label": "Owner",
+    "type": "person",
+    "position": 0
+   },
+   {
+    "id": "deal",
+    "label": "Deal",
+    "type": "relation",
+    "target": "crm:deals",
+    "position": 1
+   },
+   {
+    "id": "company",
+    "label": "Company",
+    "type": "relation",
+    "target": "crm:companies",
+    "position": 2
+   },
+   {
+    "id": "job",
+    "label": "Job",
+    "type": "relation",
+    "target": "projects:jobs",
+    "position": 3
+   },
+   {
+    "id": "map",
+    "label": "Process tree",
+    "type": "map",
+    "position": 4
+   }
+  ],
+  "sales:quotes-and-proposals": [
+   {
+    "id": "taxrate",
+    "label": "Tax rate %",
+    "type": "number",
+    "position": 0
+   }
+  ],
+  "sales:quote-lines": [
+   {
+    "id": "qty",
+    "label": "Quantity",
+    "type": "number",
+    "position": 0
+   },
+   {
+    "id": "unitprice",
+    "label": "Unit price",
+    "type": "money",
+    "position": 1
+   },
+   {
+    "id": "linetotal",
+    "label": "Line total",
+    "type": "money",
+    "position": 2
+   }
+  ],
+  "sales:sales-orders": [
+   {
+    "id": "taxrate",
+    "label": "Tax rate %",
+    "type": "number",
+    "position": 0
+   }
+  ],
+  "sales:order-lines": [
+   {
+    "id": "qty",
+    "label": "Quantity",
+    "type": "number",
+    "position": 0
+   },
+   {
+    "id": "unitprice",
+    "label": "Unit price",
+    "type": "money",
+    "position": 1
+   },
+   {
+    "id": "linetotal",
+    "label": "Line total",
+    "type": "money",
+    "position": 2
+   }
+  ],
+  "accounting:invoices-and-payments": [
+   {
+    "id": "taxrate",
+    "label": "Tax rate %",
+    "type": "number",
+    "position": 0
+   },
+   {
+    "id": "stripeSessionId",
+    "label": "Stripe session",
+    "type": "text",
+    "position": 1
+   },
+   {
+    "id": "stripePaymentIntentId",
+    "label": "Stripe payment intent",
+    "type": "text",
+    "position": 2
+   }
+  ],
+  "accounting:payments": [
+   {
+    "id": "stripePaymentId",
+    "label": "Stripe payment",
+    "type": "text",
+    "position": 0
+   }
+  ],
+  "accounting:invoice-lines": [
+   {
+    "id": "qty",
+    "label": "Quantity",
+    "type": "number",
+    "position": 0
+   },
+   {
+    "id": "unitprice",
+    "label": "Unit price",
+    "type": "money",
+    "position": 1
+   },
+   {
+    "id": "linetotal",
+    "label": "Line total",
+    "type": "money",
+    "position": 2
+   }
+  ],
+  "accounting:vendor-bill-lines": [
+   {
+    "id": "qty",
+    "label": "Quantity",
+    "type": "number",
+    "position": 0
+   },
+   {
+    "id": "unitprice",
+    "label": "Unit price",
+    "type": "money",
+    "position": 1
+   },
+   {
+    "id": "linetotal",
+    "label": "Line total",
+    "type": "money",
+    "position": 2
+   }
+  ],
+  "research:competitors": [
+   {
+    "id": "modules",
+    "label": "Actus modules",
+    "type": "relation",
+    "target": "research:modules",
+    "multi": true,
+    "position": 0
+   },
+   {
+    "id": "features",
+    "label": "Features list",
+    "type": "relation",
+    "target": "research:features",
+    "multi": true,
+    "position": 1
+   },
+   {
+    "id": "website",
+    "label": "Website",
+    "type": "url",
+    "position": 2
+   }
+  ],
+  "research:features": [
+   {
+    "id": "competitor",
+    "label": "Source competitor",
+    "type": "relation",
+    "target": "research:competitors",
+    "position": 0
+   },
+   {
+    "id": "module",
+    "label": "Actus module",
+    "type": "relation",
+    "target": "research:modules",
+    "position": 1
+   }
+  ],
+  "projects:bugs": [
+   {
+    "id": "c1",
+    "label": "Module",
+    "type": "relation",
+    "target": "research:modules",
+    "position": 0
+   }
+  ],
+  "marketing:content-calendar": [
+   {
+    "id": "c4",
+    "label": "Brand/Account",
+    "type": "tags",
+    "options": [
+     "Actus",
+     "BPIC",
+     "Brendan Steele (LinkedIn)"
+    ],
+    "position": 0
+   },
+   {
+    "id": "c6",
+    "label": "Reposted by",
+    "type": "select",
+    "options": [
+     "Actus",
+     "BPIC",
+     "Brendan Steele (LinkedIn)"
+    ],
+    "position": 1
+   }
+  ],
+  "hr:employees": [
+   {
+    "id": "userlogin",
+    "label": "User login",
+    "type": "relation",
+    "target": "users:users",
+    "position": 2
+   },
+   {
+    "id": "accessrole",
+    "label": "Access role",
+    "type": "relation",
+    "target": "users:roles-and-permissions",
+    "position": 3
+   },
+   {
+    "id": "manager",
+    "label": "Manager",
+    "type": "relation",
+    "target": "hr:employees",
+    "position": 4
+   },
+   {
+    "id": "iddoc",
+    "label": "ID document",
+    "type": "file",
+    "position": 5
+   },
+   {
+    "id": "contract",
+    "label": "Contract",
+    "type": "file",
+    "position": 6
+   },
+   {
+    "id": "certs",
+    "label": "Certifications",
+    "type": "file",
+    "position": 7
+   },
+   {
+    "id": "projects",
+    "label": "Projects",
+    "type": "relation",
+    "target": "projects:projects",
+    "multi": true,
+    "position": 8
+   }
+  ],
+  "hr:job-postings": [
+   {
+    "id": "salary",
+    "label": "Salary",
+    "type": "number",
+    "position": 0
+   },
+   {
+    "id": "employment_type",
+    "label": "Employment type",
+    "type": "select",
+    "options": [
+     "Full-time",
+     "Part-time",
+     "Contract"
+    ],
+    "position": 1
+   },
+   {
+    "id": "closing_date",
+    "label": "Closing date",
+    "type": "date",
+    "position": 2
+   },
+   {
+    "id": "benefits",
+    "label": "Benefits",
+    "type": "repeater",
+    "position": 3
+   },
+   {
+    "id": "hiring_manager",
+    "label": "Hiring manager",
+    "type": "relation",
+    "target": "hr:employees",
+    "position": 4
+   }
+  ],
+  "crm:referrals-and-reviews": [
+   {
+    "id": "rating",
+    "label": "Rating",
+    "type": "number",
+    "position": 0
+   },
+   {
+    "id": "quote",
+    "label": "Quote",
+    "type": "text",
+    "position": 1
+   },
+   {
+    "id": "photo",
+    "label": "Photo",
+    "type": "image",
+    "position": 2
+   },
+   {
+    "id": "featured",
+    "label": "Featured",
+    "type": "checkbox",
+    "position": 3
+   }
+  ],
+  "projects:projects": [
+   {
+    "id": "related-jobs",
+    "label": "Related jobs",
+    "type": "relation",
+    "target": "hr:job-postings",
+    "multi": true,
+    "position": 0
+   }
+  ]
+ },
+ "values": {
+  "projects:tasks": {
+   "assignee": {
+    "t1": "Veronica Corningstone",
+    "t2": "Ron Burgundy",
+    "t3": "Brian Fantana",
+    "t4": "Veronica Corningstone",
+    "t5": "Champ Kind",
+    "t6": "Ron Burgundy"
+   },
+   "deal": {
+    "t1": "@dl:d2",
+    "t2": "@dl:d10",
+    "t6": "@dl:d1",
+    "t8": "@dl:d21"
+   },
+   "company": {
+    "t1": "@co:co2",
+    "t2": "@co:co22",
+    "t3": "@co:co23",
+    "t5": "@co:co3",
+    "t6": "@co:co1",
+    "t8": "@co:co1"
+   },
+   "job": {
+    "t3": "@sb:projects:jobs:j5",
+    "t4": "@sb:projects:jobs:j6",
+    "t5": "@sb:projects:jobs:j3"
+   },
+   "item": {
+    "t4": "@sb:purchasing:products-and-stock:pd5"
+   },
+   "module": {
+    "t1": "@sb:research:modules:m42",
+    "t2": "@sb:research:modules:m6",
+    "t3": "@sb:research:modules:m7",
+    "t4": "@sb:research:modules:m21",
+    "t5": "@sb:research:modules:m2",
+    "t6": "@sb:research:modules:m9",
+    "t7": "@sb:research:modules:m10",
+    "t8": "@sb:research:modules:m26"
+   }
+  },
+  "workflows:workflows": {
+   "owner": {
+    "wf1": "Veronica Corningstone",
+    "wf2": "Ron Burgundy",
+    "wf3": "Brian Fantana",
+    "wf4": "Veronica Corningstone"
+   },
+   "deal": {
+    "wf1": "@dl:d2",
+    "wf2": "@dl:d4",
+    "wf4": "@dl:d11"
+   },
+   "company": {
+    "wf1": "@co:co2",
+    "wf2": "@co:co4",
+    "wf3": "@co:co2",
+    "wf4": "@co:co19"
+   },
+   "job": {
+    "wf3": "@sb:projects:jobs:j2"
+   },
+   "map": {
+    "wf1": "pm1",
+    "wf2": "pm3",
+    "wf3": "pm2",
+    "wf4": "pm4"
+   }
+  },
+  "sales:quotes-and-proposals": {
+   "taxrate": {
+    "q1": 7,
+    "q2": 7,
+    "q3": 7,
+    "q4": 7,
+    "q5": 7,
+    "q6": 7,
+    "q7": 7,
+    "q8": 7,
+    "q9": 0
+   }
+  },
+  "sales:sales-orders": {
+   "taxrate": {
+    "so1": 7,
+    "so2": 7,
+    "so3": 7,
+    "so4": 7,
+    "so5": 7,
+    "so6": 7
+   }
+  },
+  "accounting:invoices-and-payments": {
+   "taxrate": {
+    "in1": 7,
+    "in2": 7,
+    "in3": 7,
+    "in4": 7,
+    "in5": 7,
+    "in6": 7
+   }
+  },
+  "sales:quote-lines": {
+   "qty": {
+    "ql1": 4,
+    "ql2": 8,
+    "ql3": 24,
+    "ql4": 1,
+    "ql5": 1,
+    "ql6": 12,
+    "ql7": 1,
+    "ql8": 4,
+    "ql9": 8,
+    "ql10": 1,
+    "ql11": 6,
+    "ql12": 20,
+    "ql13": 24,
+    "ql14": 40,
+    "ql15": 1,
+    "ql16": 1,
+    "ql17": 40,
+    "ql18": 12,
+    "ql19": 16,
+    "ql20": 10,
+    "ql21": 8,
+    "ql22": 1
+   },
+   "unitprice": {
+    "ql1": 2400,
+    "ql2": 145,
+    "ql3": 85,
+    "ql4": 5200,
+    "ql5": 1400,
+    "ql6": 850,
+    "ql7": 1800,
+    "ql8": 1150,
+    "ql9": 38,
+    "ql10": 1200,
+    "ql11": 2400,
+    "ql12": 14,
+    "ql13": 24,
+    "ql14": 85,
+    "ql15": 12000,
+    "ql16": 2500,
+    "ql17": 18,
+    "ql18": 38,
+    "ql19": 85,
+    "ql20": 56,
+    "ql21": 85,
+    "ql22": 3600
+   },
+   "linetotal": {
+    "ql1": 9600,
+    "ql2": 1160,
+    "ql3": 2040,
+    "ql4": 5200,
+    "ql5": 1400,
+    "ql6": 10200,
+    "ql7": 1800,
+    "ql8": 4600,
+    "ql9": 304,
+    "ql10": 1200,
+    "ql11": 14400,
+    "ql12": 280,
+    "ql13": 576,
+    "ql14": 3400,
+    "ql15": 12000,
+    "ql16": 2500,
+    "ql17": 720,
+    "ql18": 456,
+    "ql19": 1360,
+    "ql20": 560,
+    "ql21": 680,
+    "ql22": 3600
+   }
+  },
+  "sales:order-lines": {
+   "qty": {
+    "ol1": 4,
+    "ol2": 8,
+    "ol3": 24,
+    "ol4": 1,
+    "ol5": 1,
+    "ol6": 12,
+    "ol7": 1,
+    "ol8": 4,
+    "ol9": 8,
+    "ol10": 1,
+    "ol11": 6,
+    "ol12": 20,
+    "ol13": 24,
+    "ol14": 40,
+    "ol15": 1,
+    "ol16": 1
+   },
+   "unitprice": {
+    "ol1": 2400,
+    "ol2": 145,
+    "ol3": 85,
+    "ol4": 5200,
+    "ol5": 1400,
+    "ol6": 850,
+    "ol7": 1800,
+    "ol8": 1150,
+    "ol9": 38,
+    "ol10": 1200,
+    "ol11": 2400,
+    "ol12": 14,
+    "ol13": 24,
+    "ol14": 85,
+    "ol15": 12000,
+    "ol16": 2500
+   },
+   "linetotal": {
+    "ol1": 9600,
+    "ol2": 1160,
+    "ol3": 2040,
+    "ol4": 5200,
+    "ol5": 1400,
+    "ol6": 10200,
+    "ol7": 1800,
+    "ol8": 4600,
+    "ol9": 304,
+    "ol10": 1200,
+    "ol11": 14400,
+    "ol12": 280,
+    "ol13": 576,
+    "ol14": 3400,
+    "ol15": 12000,
+    "ol16": 2500
+   }
+  },
+  "accounting:invoice-lines": {
+   "qty": {
+    "il1": 4,
+    "il2": 8,
+    "il3": 24,
+    "il4": 1,
+    "il5": 1,
+    "il6": 12,
+    "il7": 1,
+    "il8": 4,
+    "il9": 8,
+    "il10": 1,
+    "il11": 6,
+    "il12": 20,
+    "il13": 24,
+    "il14": 40,
+    "il15": 1,
+    "il16": 1
+   },
+   "unitprice": {
+    "il1": 2400,
+    "il2": 145,
+    "il3": 85,
+    "il4": 5200,
+    "il5": 1400,
+    "il6": 850,
+    "il7": 1800,
+    "il8": 1150,
+    "il9": 38,
+    "il10": 1200,
+    "il11": 2400,
+    "il12": 14,
+    "il13": 24,
+    "il14": 85,
+    "il15": 12000,
+    "il16": 2500
+   },
+   "linetotal": {
+    "il1": 9600,
+    "il2": 1160,
+    "il3": 2040,
+    "il4": 5200,
+    "il5": 1400,
+    "il6": 10200,
+    "il7": 1800,
+    "il8": 4600,
+    "il9": 304,
+    "il10": 1200,
+    "il11": 14400,
+    "il12": 280,
+    "il13": 576,
+    "il14": 3400,
+    "il15": 12000,
+    "il16": 2500
+   }
+  },
+  "accounting:vendor-bill-lines": {
+   "qty": {
+    "vbl1": 40,
+    "vbl2": 1,
+    "vbl3": 4,
+    "vbl4": 1,
+    "vbl5": 1,
+    "vbl6": 1
+   },
+   "unitprice": {
+    "vbl1": 60,
+    "vbl2": 1150,
+    "vbl3": 950,
+    "vbl4": 960,
+    "vbl5": 540,
+    "vbl6": 720
+   },
+   "linetotal": {
+    "vbl1": 2400,
+    "vbl2": 1150,
+    "vbl3": 3800,
+    "vbl4": 960,
+    "vbl5": 540,
+    "vbl6": 720
+   }
+  },
+  "research:competitors": {
+   "modules": {
+    "c1": "@sb:research:modules:m1, @sb:research:modules:m5, @sb:research:modules:m6, @sb:research:modules:m8, @sb:research:modules:m9, @sb:research:modules:m15, @sb:research:modules:m16, @sb:research:modules:m18, @sb:research:modules:m22, @sb:research:modules:m31",
+    "c2": "@sb:research:modules:m1, @sb:research:modules:m5, @sb:research:modules:m6, @sb:research:modules:m8, @sb:research:modules:m9, @sb:research:modules:m18, @sb:research:modules:m21, @sb:research:modules:m22, @sb:research:modules:m31, @sb:research:modules:m32",
+    "c3": "@sb:research:modules:m1, @sb:research:modules:m5, @sb:research:modules:m8, @sb:research:modules:m9, @sb:research:modules:m21, @sb:research:modules:m22, @sb:research:modules:m62, @sb:research:modules:m63",
+    "c4": "@sb:research:modules:m1, @sb:research:modules:m5, @sb:research:modules:m8, @sb:research:modules:m9, @sb:research:modules:m21, @sb:research:modules:m22, @sb:research:modules:m31, @sb:research:modules:m32",
+    "c5": "@sb:research:modules:m1, @sb:research:modules:m5, @sb:research:modules:m8, @sb:research:modules:m9, @sb:research:modules:m21, @sb:research:modules:m22, @sb:research:modules:m31",
+    "c6": "@sb:research:modules:m1, @sb:research:modules:m5, @sb:research:modules:m6, @sb:research:modules:m8, @sb:research:modules:m9, @sb:research:modules:m21, @sb:research:modules:m22, @sb:research:modules:m31",
+    "c7": "@sb:research:modules:m8, @sb:research:modules:m9, @sb:research:modules:m24, @sb:research:modules:m36, @sb:research:modules:m83",
+    "c8": "@sb:research:modules:m8, @sb:research:modules:m9, @sb:research:modules:m24, @sb:research:modules:m62, @sb:research:modules:m66, @sb:research:modules:m83",
+    "c9": "@sb:research:modules:m1, @sb:research:modules:m5, @sb:research:modules:m6, @sb:research:modules:m74, @sb:research:modules:m85, @sb:research:modules:m86",
+    "c10": "@sb:research:modules:m1, @sb:research:modules:m16, @sb:research:modules:m40, @sb:research:modules:m43, @sb:research:modules:m76, @sb:research:modules:m86",
+    "c11": "@sb:research:modules:m1, @sb:research:modules:m27, @sb:research:modules:m85, @sb:research:modules:m86, @sb:research:modules:m99",
+    "c12": "@sb:research:modules:m18, @sb:research:modules:m19, @sb:research:modules:m20, @sb:research:modules:m37, @sb:research:modules:m38",
+    "c13": "@sb:research:modules:m18, @sb:research:modules:m20, @sb:research:modules:m36, @sb:research:modules:m38",
+    "c14": "@sb:research:modules:m17, @sb:research:modules:m43, @sb:research:modules:m95",
+    "c15": "@sb:research:modules:m17, @sb:research:modules:m43, @sb:research:modules:m95",
+    "c16": "@sb:research:modules:m16, @sb:research:modules:m40, @sb:research:modules:m43",
+    "c17": "@sb:research:modules:m16, @sb:research:modules:m40, @sb:research:modules:m43",
+    "c18": "@sb:research:modules:m13, @sb:research:modules:m53, @sb:research:modules:m73",
+    "c19": "@sb:research:modules:m14, @sb:research:modules:m57, @sb:research:modules:m76, @sb:research:modules:m77",
+    "c20": "@sb:research:modules:m14, @sb:research:modules:m76",
+    "c21": "@sb:research:modules:m12, @sb:research:modules:m2, @sb:research:modules:m1, @sb:research:modules:m15",
+    "c22": "@sb:research:modules:m5, @sb:research:modules:m6",
+    "c23": "@sb:research:modules:m58, @sb:research:modules:m57"
+   },
+   "features": {
+    "c1": "@sb:research:features:f1, @sb:research:features:f2, @sb:research:features:f3, @sb:research:features:f4",
+    "c2": "@sb:research:features:f5, @sb:research:features:f6, @sb:research:features:f7, @sb:research:features:f8",
+    "c3": "@sb:research:features:f9, @sb:research:features:f10, @sb:research:features:f11",
+    "c4": "@sb:research:features:f12, @sb:research:features:f13, @sb:research:features:f14",
+    "c5": "@sb:research:features:f15, @sb:research:features:f16, @sb:research:features:f17",
+    "c6": "@sb:research:features:f18, @sb:research:features:f19, @sb:research:features:f20",
+    "c7": "@sb:research:features:f21, @sb:research:features:f22, @sb:research:features:f23",
+    "c8": "@sb:research:features:f24, @sb:research:features:f25, @sb:research:features:f26",
+    "c9": "@sb:research:features:f27, @sb:research:features:f28, @sb:research:features:f29",
+    "c10": "@sb:research:features:f30, @sb:research:features:f31, @sb:research:features:f32",
+    "c11": "@sb:research:features:f33, @sb:research:features:f34, @sb:research:features:f35",
+    "c12": "@sb:research:features:f36, @sb:research:features:f37, @sb:research:features:f38",
+    "c13": "@sb:research:features:f39, @sb:research:features:f40, @sb:research:features:f41",
+    "c14": "@sb:research:features:f42, @sb:research:features:f43, @sb:research:features:f44",
+    "c15": "@sb:research:features:f45, @sb:research:features:f46, @sb:research:features:f47",
+    "c16": "@sb:research:features:f48, @sb:research:features:f49, @sb:research:features:f50",
+    "c17": "@sb:research:features:f51, @sb:research:features:f52, @sb:research:features:f53",
+    "c18": "@sb:research:features:f54, @sb:research:features:f55, @sb:research:features:f56",
+    "c19": "@sb:research:features:f57, @sb:research:features:f58, @sb:research:features:f59",
+    "c20": "@sb:research:features:f60, @sb:research:features:f61, @sb:research:features:f62",
+    "c21": "@sb:research:features:f63, @sb:research:features:f64, @sb:research:features:f65, @sb:research:features:f66",
+    "c22": "@sb:research:features:f67",
+    "c23": "@sb:research:features:f68"
+   },
+   "website": {
+    "c1": "https://www.odoo.com",
+    "c2": "https://frappe.io/erpnext",
+    "c3": "https://www.netsuite.com",
+    "c4": "https://www.sap.com",
+    "c5": "https://www.microsoft.com/en-us/dynamics-365/products/business-central/pricing",
+    "c6": "https://www.dolibarr.org",
+    "c7": "https://quickbooks.intuit.com",
+    "c8": "https://www.xero.com",
+    "c9": "https://www.salesforce.com",
+    "c10": "https://www.hubspot.com",
+    "c11": "https://www.pipedrive.com",
+    "c12": "https://www.bamboohr.com",
+    "c13": "https://www.gusto.com",
+    "c14": "https://www.hootsuite.com",
+    "c15": "https://www.postiz.app",
+    "c16": "https://www.mailchimp.com",
+    "c17": "https://www.mautic.org",
+    "c18": "https://www.zapier.com",
+    "c19": "https://www.zendesk.com",
+    "c20": "https://www.chatwoot.com",
+    "c21": "https://www.notion.com",
+    "c22": "https://www.docusign.com",
+    "c23": "https://www.loom.com"
+   }
+  },
+  "research:features": {
+   "competitor": {
+    "f1": "@sb:research:competitors:c1",
+    "f2": "@sb:research:competitors:c1",
+    "f3": "@sb:research:competitors:c1",
+    "f4": "@sb:research:competitors:c1",
+    "f5": "@sb:research:competitors:c2",
+    "f6": "@sb:research:competitors:c2",
+    "f7": "@sb:research:competitors:c2",
+    "f8": "@sb:research:competitors:c2",
+    "f9": "@sb:research:competitors:c3",
+    "f10": "@sb:research:competitors:c3",
+    "f11": "@sb:research:competitors:c3",
+    "f12": "@sb:research:competitors:c4",
+    "f13": "@sb:research:competitors:c4",
+    "f14": "@sb:research:competitors:c4",
+    "f15": "@sb:research:competitors:c5",
+    "f16": "@sb:research:competitors:c5",
+    "f17": "@sb:research:competitors:c5",
+    "f18": "@sb:research:competitors:c6",
+    "f19": "@sb:research:competitors:c6",
+    "f20": "@sb:research:competitors:c6",
+    "f21": "@sb:research:competitors:c7",
+    "f22": "@sb:research:competitors:c7",
+    "f23": "@sb:research:competitors:c7",
+    "f24": "@sb:research:competitors:c8",
+    "f25": "@sb:research:competitors:c8",
+    "f26": "@sb:research:competitors:c8",
+    "f27": "@sb:research:competitors:c9",
+    "f28": "@sb:research:competitors:c9",
+    "f29": "@sb:research:competitors:c9",
+    "f30": "@sb:research:competitors:c10",
+    "f31": "@sb:research:competitors:c10",
+    "f32": "@sb:research:competitors:c10",
+    "f33": "@sb:research:competitors:c11",
+    "f34": "@sb:research:competitors:c11",
+    "f35": "@sb:research:competitors:c11",
+    "f36": "@sb:research:competitors:c12",
+    "f37": "@sb:research:competitors:c12",
+    "f38": "@sb:research:competitors:c12",
+    "f39": "@sb:research:competitors:c13",
+    "f40": "@sb:research:competitors:c13",
+    "f41": "@sb:research:competitors:c13",
+    "f42": "@sb:research:competitors:c14",
+    "f43": "@sb:research:competitors:c14",
+    "f44": "@sb:research:competitors:c14",
+    "f45": "@sb:research:competitors:c15",
+    "f46": "@sb:research:competitors:c15",
+    "f47": "@sb:research:competitors:c15",
+    "f48": "@sb:research:competitors:c16",
+    "f49": "@sb:research:competitors:c16",
+    "f50": "@sb:research:competitors:c16",
+    "f51": "@sb:research:competitors:c17",
+    "f52": "@sb:research:competitors:c17",
+    "f53": "@sb:research:competitors:c17",
+    "f54": "@sb:research:competitors:c18",
+    "f55": "@sb:research:competitors:c18",
+    "f56": "@sb:research:competitors:c18",
+    "f57": "@sb:research:competitors:c19",
+    "f58": "@sb:research:competitors:c19",
+    "f59": "@sb:research:competitors:c19",
+    "f60": "@sb:research:competitors:c20",
+    "f61": "@sb:research:competitors:c20",
+    "f62": "@sb:research:competitors:c20",
+    "f63": "@sb:research:competitors:c21",
+    "f64": "@sb:research:competitors:c21",
+    "f65": "@sb:research:competitors:c21",
+    "f66": "@sb:research:competitors:c21",
+    "f67": "@sb:research:competitors:c22",
+    "f68": "@sb:research:competitors:c23"
+   },
+   "module": {
+    "f1": "@sb:research:modules:m90",
+    "f2": "@sb:research:modules:m90",
+    "f3": "@sb:research:modules:m31",
+    "f4": "@sb:research:modules:m22",
+    "f5": "@sb:research:modules:m5",
+    "f6": "@sb:research:modules:m32",
+    "f7": "@sb:research:modules:m72",
+    "f8": "@sb:research:modules:m23",
+    "f9": "@sb:research:modules:m63",
+    "f10": "@sb:research:modules:m10",
+    "f11": "@sb:research:modules:m42",
+    "f12": "@sb:research:modules:m31",
+    "f13": "@sb:research:modules:m22",
+    "f14": "@sb:research:modules:m2",
+    "f15": "@sb:research:modules:m11",
+    "f16": "@sb:research:modules:m22",
+    "f17": "@sb:research:modules:m54",
+    "f18": "@sb:research:modules:m12",
+    "f19": "@sb:research:modules:m6",
+    "f20": "@sb:research:modules:m14",
+    "f21": "@sb:research:modules:m8",
+    "f22": "@sb:research:modules:m83",
+    "f23": "@sb:research:modules:m9",
+    "f24": "@sb:research:modules:m66",
+    "f25": "@sb:research:modules:m62",
+    "f26": "@sb:research:modules:m83",
+    "f27": "@sb:research:modules:m1",
+    "f28": "@sb:research:modules:m74",
+    "f29": "@sb:research:modules:m85",
+    "f30": "@sb:research:modules:m1",
+    "f31": "@sb:research:modules:m16",
+    "f32": "@sb:research:modules:m1",
+    "f33": "@sb:research:modules:m1",
+    "f34": "@sb:research:modules:m99",
+    "f35": "@sb:research:modules:m40",
+    "f36": "@sb:research:modules:m18",
+    "f37": "@sb:research:modules:m19",
+    "f38": "@sb:research:modules:m37",
+    "f39": "@sb:research:modules:m36",
+    "f40": "@sb:research:modules:m36",
+    "f41": "@sb:research:modules:m36",
+    "f42": "@sb:research:modules:m17",
+    "f43": "@sb:research:modules:m43",
+    "f44": "@sb:research:modules:m17",
+    "f45": "@sb:research:modules:m17",
+    "f46": "@sb:research:modules:m17",
+    "f47": "@sb:research:modules:m17",
+    "f48": "@sb:research:modules:m16",
+    "f49": "@sb:research:modules:m16",
+    "f50": "@sb:research:modules:m16",
+    "f51": "@sb:research:modules:m16",
+    "f52": "@sb:research:modules:m16",
+    "f53": "@sb:research:modules:m16",
+    "f54": "@sb:research:modules:m73",
+    "f55": "@sb:research:modules:m12",
+    "f56": "@sb:research:modules:m54",
+    "f57": "@sb:research:modules:m14",
+    "f58": "@sb:research:modules:m14",
+    "f59": "@sb:research:modules:m57",
+    "f60": "@sb:research:modules:m14",
+    "f61": "@sb:research:modules:m14",
+    "f62": "@sb:research:modules:m54",
+    "f63": "@sb:research:modules:m1",
+    "f64": "@sb:research:modules:m1",
+    "f65": "@sb:research:modules:m54",
+    "f66": "@sb:research:modules:m15",
+    "f67": "@sb:research:modules:m5",
+    "f68": "@sb:research:modules:m58"
+   }
+  },
+  "hr:employees": {
+   "userlogin": {
+    "e1": "@sb:users:users:u1",
+    "e2": "@sb:users:users:u2",
+    "e3": "@sb:users:users:u3",
+    "e4": "@sb:users:users:u4",
+    "e5": "@sb:users:users:u5"
+   },
+   "accessrole": {
+    "e1": "@sb:users:roles-and-permissions:ro1",
+    "e2": "@sb:users:roles-and-permissions:ro2",
+    "e3": "@sb:users:roles-and-permissions:ro3",
+    "e4": "@sb:users:roles-and-permissions:ro3",
+    "e5": "@sb:users:roles-and-permissions:ro3",
+    "e6": "@sb:users:roles-and-permissions:ro3",
+    "e7": "@sb:users:roles-and-permissions:ro3"
+   },
+   "manager": {
+    "e2": "@sb:hr:employees:e1",
+    "e3": "@sb:hr:employees:e2",
+    "e4": "@sb:hr:employees:e3",
+    "e5": "@sb:hr:employees:e2",
+    "e6": "@sb:hr:employees:e2",
+    "e7": "@sb:hr:employees:e3"
+   },
+   "projects": {
+    "e1": "@sb:projects:projects:pj1, @sb:projects:projects:pj2"
+   }
+  },
+  "hr:job-postings": {
+   "salary": {
+    "jp1": 85000,
+    "jp2": 62000,
+    "jp3": 54000
+   },
+   "employment_type": {
+    "jp1": "Full-time",
+    "jp2": "Full-time",
+    "jp3": "Part-time"
+   },
+   "closing_date": {
+    "jp1": "2027-01-15",
+    "jp2": "2027-01-31",
+    "jp3": "2026-12-20"
+   },
+   "benefits": {
+    "jp1": [
+     "Health insurance",
+     "Paid time off",
+     "Tool allowance"
+    ],
+    "jp2": [
+     "Health insurance",
+     "Paid time off"
+    ],
+    "jp3": []
+   },
+   "hiring_manager": {
+    "jp1": "@sb:hr:employees:e2",
+    "jp2": "@sb:hr:employees:e1",
+    "jp3": "@sb:hr:employees:e2"
+   }
+  },
+  "crm:referrals-and-reviews": {
+   "rating": {
+    "rr1": 5,
+    "rr2": 4,
+    "rr3": 5,
+    "rr4": 4,
+    "rr5": 5,
+    "rr6": 4,
+    "rr7": 5,
+    "rr8": 4
+   },
+   "quote": {
+    "rr1": "The bed folds away so smoothly the room feels twice as big.",
+    "rr2": "Measured twice, fitted once, and the finish matches the house.",
+    "rr3": "Our guests had no idea the wall hid a bed until we showed them.",
+    "rr4": "On time, tidy, and the mechanism still glides a year later.",
+    "rr5": "Worth every cent. The kids fight over who sleeps in it.",
+    "rr6": "Clear quote, no surprises, and the install took one afternoon.",
+    "rr7": "Sturdy enough for nightly use and quiet enough for a light sleeper.",
+    "rr8": "The workshop answered every question before we even asked."
+   },
+   "photo": {
+    "rr1": "https://example.com/photos/customer-1.jpg",
+    "rr2": "",
+    "rr3": "",
+    "rr4": "",
+    "rr5": "https://example.com/photos/customer-5.jpg",
+    "rr6": "",
+    "rr7": "",
+    "rr8": ""
+   },
+   "featured": {
+    "rr1": true,
+    "rr2": false,
+    "rr3": false,
+    "rr4": false,
+    "rr5": true,
+    "rr6": false,
+    "rr7": false,
+    "rr8": false
+   }
+  },
+  "projects:projects": {
+   "related-jobs": {
+    "pj1": "@sb:hr:job-postings:jp1, @sb:hr:job-postings:jp2",
+    "pj2": "@sb:hr:job-postings:jp3"
+   }
+  }
+ }
+}

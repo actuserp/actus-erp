@@ -1,0 +1,134 @@
+{
+  "New lead": {
+    "bg": "#eef0f2",
+    "fg": "#5a6068"
+  },
+  "Contacted": {
+    "bg": "#e3ecf5",
+    "fg": "#33597e"
+  },
+  "Qualified": {
+    "bg": "#e6e0f2",
+    "fg": "#54448a"
+  },
+  "Proposal": {
+    "bg": "#fdf0da",
+    "fg": "#8a6116"
+  },
+  "Negotiation": {
+    "bg": "#fbe3d3",
+    "fg": "#93501f"
+  },
+  "Won": {
+    "bg": "#e0f0e4",
+    "fg": "#2e6b4f"
+  },
+  "Lost": {
+    "bg": "#f7e3e1",
+    "fg": "#9c3830"
+  },
+  "Draft": {
+    "bg": "#eef0f2",
+    "fg": "#5a6068"
+  },
+  "Sent": {
+    "bg": "#e3ecf5",
+    "fg": "#33597e"
+  },
+  "Accepted": {
+    "bg": "#e0f0e4",
+    "fg": "#2e6b4f"
+  },
+  "Declined": {
+    "bg": "#f7e3e1",
+    "fg": "#9c3830"
+  },
+  "Expired": {
+    "bg": "#eef0f2",
+    "fg": "#5a6068"
+  },
+  "Confirmed": {
+    "bg": "#e3ecf5",
+    "fg": "#33597e"
+  },
+  "In production": {
+    "bg": "#fdf0da",
+    "fg": "#8a6116"
+  },
+  "Awaiting parts": {
+    "bg": "#fdf0da",
+    "fg": "#8a6116"
+  },
+  "Ready for delivery": {
+    "bg": "#e6e0f2",
+    "fg": "#54448a"
+  },
+  "Delivered": {
+    "bg": "#e0f0e4",
+    "fg": "#2e6b4f"
+  },
+  "Invoiced": {
+    "bg": "#e3ecf5",
+    "fg": "#33597e"
+  },
+  "Paid": {
+    "bg": "#e0f0e4",
+    "fg": "#2e6b4f"
+  },
+  "Partially paid": {
+    "bg": "#fdf0da",
+    "fg": "#8a6116"
+  },
+  "Overdue": {
+    "bg": "#f7e3e1",
+    "fg": "#9c3830"
+  },
+  "Cancelled": {
+    "bg": "#f7e3e1",
+    "fg": "#9c3830"
+  },
+  "Monthly": {
+    "bg": "#e3ecf5",
+    "fg": "#33597e"
+  },
+  "Quarterly": {
+    "bg": "#e6e0f2",
+    "fg": "#54448a"
+  },
+  "Yearly": {
+    "bg": "#e0f0e4",
+    "fg": "#2e6b4f"
+  },
+  "Active": {
+    "bg": "#e0f0e4",
+    "fg": "#2e6b4f"
+  },
+  "Paused": {
+    "bg": "#fdf0da",
+    "fg": "#8a6116"
+  },
+  "Ended": {
+    "bg": "#eef0f2",
+    "fg": "#5a6068"
+  },
+  "Yes": {
+    "bg": "#e0f0e4",
+    "fg": "#2e6b4f"
+  },
+  "No": {
+    "bg": "#eef0f2",
+    "fg": "#5a6068"
+  },
+  "Generated": {
+    "bg": "#e0f0e4",
+    "fg": "#2e6b4f"
+  },
+  "Skipped": {
+    "bg": "#fdf0da",
+    "fg": "#8a6116"
+  },
+  "Failed": {
+    "bg": "#f7e3e1",
+    "fg": "#9c3830"
+  }
+}

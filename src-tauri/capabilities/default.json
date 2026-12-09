@@ -1,0 +1,1 @@
+{"$schema":"../gen/schemas/capabilities.json","description":"Capability for the Actus ERP main window: core window behaviour, the first-run note dialog, and the tray start-on-login toggle.","identifier":"default","permissions":["core:default","dialog:default","autostart:default"],"windows":["main"]}

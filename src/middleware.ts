@@ -1,0 +1,162 @@
+// Route enforcement (Dec 9, 2026, Supabase Auth migration).
+//
+// Two jobs, in order:
+//   1. Auth gate. Every /api/* route except the exempt list below,
+//      and every /erp/* page, requires a valid Supabase session.
+//      Unauthenticated API calls get 401 JSON; unauthenticated /erp
+//      page visits redirect to /erp, which is the login screen.
+//      The session check is a Supabase Auth getUser() on the request
+//      cookies (via @supabase/ssr); the full profile check (matching
+//      users:users row, Active status) happens in getSessionUser on
+//      the API layer, because middleware runs on the Edge and cannot
+//      open the Postgres pool.
+//   2. Website redirects. Every public page request is checked
+//      against website:redirects through the redirects API; an Active
+//      row sends a 301 (or 302) instead of a 404. A failed lookup
+//      never blocks the page.
+//
+// Exempt from the gate (each has its own credential or is public by
+// design; see the notes on each entry in isPublicApi):
+//   /api/auth/*, /api/mcp, /api/website/redirects, /api/website/preview,
+//   /api/website/portal, /api/website/query (GET), /api/website/search
+//   (GET, public scope only), /api/website/forms/*/submit (POST),
+//   /api/website/newsletter (POST), /api/stripe/webhook (POST),
+//   /api/esign/view + /api/esign/sign (POST, signing-link token),
+//   /api/uploads/* (GET, public media), /api/docs (GET, allowlisted
+//   repo doc), /api/demo (GET), /api/social/auth/* (OAuth start and
+//   callback), /api/onboarding (first-run wizard).
+//
+// /erp itself is the login screen (the client-side gate renders the
+// login/setup screens there), so only /erp/<subpath> is gated, never
+// /erp. The public website (src/app/site/*) is never gated; only the
+// redirect lookup runs for it.
+
+import { NextResponse, type NextRequest } from "next/server";
+import { createServerClient } from "@supabase/ssr";
+
+export const config = {
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\..*).*)"],
+};
+
+function isSecureRequest(request: NextRequest): boolean {
+  if (process.env.NODE_ENV === "production") return true;
+  if (request.nextUrl.protocol === "https:") return true;
+  return request.headers.get("x-forwarded-proto") === "https";
+}
+
+/** True for API paths that are public by design or carry their own credential. */
+function isPublicApi(request: NextRequest): boolean {
+  const path = request.nextUrl.pathname;
+  const method = request.method;
+  if (path === "/api/auth" || path.startsWith("/api/auth/")) return true;
+  // Own token auth (per-connection Bearer token for writes; read-only
+  // tools are open by design).
+  if (path === "/api/mcp" || path.startsWith("/api/mcp/")) return true;
+  // The redirect lookup this middleware itself performs (GET), and
+  // its POST/DELETE writes carry their own admin gate.
+  if (path === "/api/website/redirects") return true;
+  // GET validates a preview token; POST mints one behind the internal
+  // website-admin gate (MCP token or same-origin admin UI).
+  if (path === "/api/website/preview") return true;
+  // Token-gated customer portal link.
+  if (path === "/api/website/portal") return true;
+  // Public site AJAX: taxonomy filtering on live content.
+  if (path === "/api/website/query" && method === "GET") return true;
+  // Public site search. scope=admin scans everything (including
+  // drafts) and stays gated; anything else is live-only by design.
+  if (path === "/api/website/search" && method === "GET") {
+    return request.nextUrl.searchParams.get("scope") !== "admin";
+  }
+  // Public website form submissions and newsletter signups.
+  if (/^\/api\/website\/forms\/[^/]+\/submit$/.test(path) && method === "POST") return true;
+  if (path === "/api/website/newsletter" && method === "POST") return true;
+  // Stripe verifies the webhook signature itself.
+  if (path === "/api/stripe/webhook" && method === "POST") return true;
+  // Public signing links: the envelope token is the credential.
+  if ((path === "/api/esign/view" || path === "/api/esign/sign") && method === "POST") return true;
+  // Public media files.
+  if (path.startsWith("/api/uploads/") && method === "GET") return true;
+  // Allowlisted repo doc (mcp.md) for the in-app doc viewer.
+  if (path === "/api/docs" && method === "GET") return true;
+  // Demo catalogue (GET). POST loads demo data and stays gated.
+  if (path === "/api/demo" && method === "GET") return true;
+  // Social OAuth: the start route only redirects to the provider, and
+  // the callback validates the state cookie and exchanges the code.
+  if (path.startsWith("/api/social/auth/")) return true;
+  // First-run company onboarding wizard. It runs before any login can
+  // exist on a fresh install, so gating it would brick first-run;
+  // apply-start is first-run-only by design and refuses once the
+  // profile is done.
+  if (path === "/api/onboarding" || path.startsWith("/api/onboarding/")) return true;
+  return false;
+}
+
+/** The Supabase user for this request, or null. Fails closed (null) when Supabase is not configured. */
+async function getMiddlewareUser(request: NextRequest, response: NextResponse) {
+  // Same fallback as src/lib/auth.ts supabaseEnv(), inlined here because
+  // middleware runs in the Edge runtime and auth.ts imports node:crypto.
+  const url = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const anonKey = process.env.SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!url || !anonKey) {
+    console.error("[middleware] Supabase Auth is not configured: set SUPABASE_URL and SUPABASE_ANON_KEY (or NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY).");
+    return null;
+  }
+  const secure = isSecureRequest(request);
+  const supabase = createServerClient(url, anonKey, {
+    cookies: {
+      getAll: () => request.cookies.getAll(),
+      setAll: (cookiesToSet) => {
+        for (const { name, value, options } of cookiesToSet) {
+          response.cookies.set(name, value, { ...options, secure });
+        }
+      },
+    },
+  });
+  const { data, error } = await supabase.auth.getUser();
+  if (error || !data.user) return null;
+  return data.user;
+}
+
+export async function middleware(request: NextRequest) {
+  const path = request.nextUrl.pathname;
+
+  // --- Auth gate: protected API routes and /erp pages. ---
+  if (path === "/api" || path.startsWith("/api/")) {
+    if (!isPublicApi(request)) {
+      const response = NextResponse.next();
+      const user = await getMiddlewareUser(request, response);
+      if (!user) {
+        return NextResponse.json({ error: "Not signed in" }, { status: 401 });
+      }
+      return response;
+    }
+    return NextResponse.next();
+  }
+  if (path.startsWith("/erp/")) {
+    const response = NextResponse.next();
+    const user = await getMiddlewareUser(request, response);
+    if (!user) {
+      return NextResponse.redirect(new URL("/erp", request.url));
+    }
+    return response;
+  }
+
+  // --- Public pages: website redirects before 404. ---
+  // App pages (/erp, /onboarding) are not public site pages; the
+  // redirect table has nothing for them.
+  if (path === "/" || path === "/erp" || path.startsWith("/erp/") || path.startsWith("/onboarding")) {
+    return NextResponse.next();
+  }
+  try {
+    const lookup = new URL("/api/website/redirects", request.url);
+    lookup.searchParams.set("from", path);
+    const res = await fetch(lookup, { headers: { accept: "application/json" } });
+    if (!res.ok) return NextResponse.next();
+    const data = (await res.json()) as { redirect?: { to: string; type: string } | null };
+    if (!data.redirect) return NextResponse.next();
+    const to = data.redirect.to.startsWith("/") ? new URL(data.redirect.to, request.url) : data.redirect.to;
+    return NextResponse.redirect(to, data.redirect.type === "302" ? 302 : 301);
+  } catch {
+    return NextResponse.next();
+  }
+}

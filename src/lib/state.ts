@@ -1,0 +1,415 @@
+// Loads the full boot payload for the CRM app from the local database:
+// the three CRM databases, all seeded sub-databases, user-added columns,
+// labels, hidden columns, custom values, views, and the active view per
+// database, plus the static module/page/icon config from seed-data.
+
+import type { ActusDb } from "./db";
+import fs from "node:fs";
+import path from "node:path";
+import { seedDataDir } from "./seed";
+import { computeCombinedReports } from "./entity-reports";
+import type { CoaRow, EntityInfo, JournalLine } from "./entity-reports";
+import { loadDashboards, loadSavedSearches } from "./saved-search";
+
+function readJson<T>(name: string): T {
+  return JSON.parse(fs.readFileSync(path.join(seedDataDir(), name), "utf8")) as T;
+}
+
+type CrmMeta = {
+  label: string;
+  icon: string;
+  kind: string;
+  title: string;
+  sub: string;
+  groupProp: string;
+  groupLabel: string;
+  groups: string[];
+  dateProp: string;
+  dateLabel: string;
+  records: Record<string, unknown>[];
+};
+
+export async function loadState(db: ActusDb): Promise<Record<string, unknown>> {
+  const modules = readJson("modules.json");
+  const subpages = readJson<Record<string, { label: string; icon: string; desc: string; db?: string; key?: string }[]>>(
+    "subpages.json"
+  );
+  // Databases the user created in the app (user_dbs) join the static page
+  // list, so they appear in the sidebar, the module overview, and the
+  // All databases registry. The `key` field pins the sub-page slug the
+  // client derives from the label.
+  try {
+    const userDbs = (await db.prepare("SELECT module, sub_key, label, icon, description FROM user_dbs").all()) as {
+      module: string;
+      sub_key: string;
+      label: string;
+      icon: string;
+      description: string;
+    }[];
+    for (const u of userDbs) {
+      (subpages[u.module] = subpages[u.module] || []).push({
+        label: u.label,
+        icon: u.icon,
+        desc: u.description,
+        key: u.sub_key,
+      });
+    }
+  } catch {
+    // Databases created before the user_dbs table existed: none.
+  }
+  // Databases deleted in the app whose sidebar entry is static (seeded
+  // databases): the delete route leaves a deleted-db:<key> marker in meta,
+  // and the page is hidden here, so the sidebar never links to a deleted
+  // database. User-created databases need no marker: their entry lives in
+  // user_dbs, which the delete already removed. The slug rule mirrors the
+  // client's slugify exactly.
+  try {
+    const deleted = (await db.prepare("SELECT key FROM meta WHERE key LIKE 'deleted-db:%'").all()) as { key: string }[];
+    if (deleted.length) {
+      const dead = new Set(deleted.map((d) => d.key.slice("deleted-db:".length)));
+      const slugify = (label: string) =>
+        label
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "");
+      for (const mod of Object.keys(subpages)) {
+        subpages[mod] = subpages[mod].filter((s) => {
+          // CRM database entries carry a `db` instead of a label (their
+          // label comes from the CRM metadata), and the core CRM databases
+          // cannot be deleted, so there is never a marker for them.
+          if (s.db) return true;
+          const key = s.key || (typeof s.label === "string" ? slugify(s.label) : "");
+          return !dead.has(mod + ":" + key);
+        });
+      }
+    }
+  } catch {
+    // Databases created before the meta table existed: none deleted.
+  }
+  const icons = readJson("icons.json");
+  const owners = readJson("owners.json");
+  const stages = readJson("stages.json");
+  const stageColors = readJson("stage-colors.json");
+  const crmRel = readJson("crm-rel.json");
+  const crmMeta = readJson<Record<string, CrmMeta>>("crm.json");
+
+  // CRM databases: metadata from the seed file, records from the database.
+  const dbs: Record<string, unknown> = {};
+  for (const dbName of ["deals", "contacts", "companies"]) {
+    const meta = crmMeta[dbName];
+    const rows = (await db
+      .prepare("SELECT data FROM crm_records WHERE db = ? ORDER BY position ASC")
+      .all(dbName)) as { data: string }[];
+    const { records: _seedRecords, ...rest } = meta;
+    dbs[dbName] = { ...rest, records: rows.map((r) => JSON.parse(r.data)) };
+  }
+
+  // Seeded sub-databases: columns and rows from the database.
+  const seed: Record<string, { cols: unknown; rows: unknown[] }> = {};
+  const seedDbRows = (await db.prepare("SELECT key, cols FROM seed_dbs ORDER BY key ASC").all()) as {
+    key: string;
+    cols: string;
+  }[];
+  for (const sdb of seedDbRows) {
+    const rows = (await db
+      .prepare("SELECT cells FROM seed_rows WHERE db_key = ? ORDER BY position ASC")
+      .all(sdb.key)) as { cells: string }[];
+    seed[sdb.key] = { cols: JSON.parse(sdb.cols), rows: rows.map((r) => JSON.parse(r.cells)) };
+  }
+
+  // User-added columns.
+  const customCols: Record<string, { id: string; label: string; type: string; options?: string[]; target?: string; multi?: boolean }[]> = {};
+  const customColRows = (await db
+    .prepare("SELECT db_key, col_id, label, type, options, target, multi FROM custom_cols ORDER BY db_key ASC, position ASC")
+    .all()) as { db_key: string; col_id: string; label: string; type: string; options: string | null; target: string | null; multi: number | null }[];
+  for (const c of customColRows) {
+    (customCols[c.db_key] = customCols[c.db_key] || []).push({
+      id: c.col_id,
+      label: c.label,
+      type: c.type,
+      options: c.options ? (JSON.parse(c.options) as string[]) : undefined,
+      target: c.target ?? undefined,
+      multi: c.multi ? true : undefined,
+    });
+  }
+
+  // Renamed column labels.
+  const labels: Record<string, Record<string, string>> = {};
+  const labelRows = (await db.prepare("SELECT db_key, col_id, label FROM col_labels").all()) as {
+    db_key: string;
+    col_id: string;
+    label: string;
+  }[];
+  for (const l of labelRows) {
+    (labels[l.db_key] = labels[l.db_key] || {})[l.col_id] = l.label;
+  }
+
+  // Hidden columns.
+  const hiddenCols: Record<string, string[]> = {};
+  const hiddenRows = (await db.prepare("SELECT db_key, col_id FROM hidden_cols").all()) as {
+    db_key: string;
+    col_id: string;
+  }[];
+  for (const h of hiddenRows) {
+    (hiddenCols[h.db_key] = hiddenCols[h.db_key] || []).push(h.col_id);
+  }
+
+  // Values for user-added columns on seeded rows.
+  const customValues: Record<string, Record<string, Record<string, unknown>>> = {};
+  const valueRows = (await db.prepare("SELECT db_key, col_id, row_id, value FROM custom_values").all()) as {
+    db_key: string;
+    col_id: string;
+    row_id: string;
+    value: string | null;
+  }[];
+  for (const v of valueRows) {
+    ((customValues[v.db_key] = customValues[v.db_key] || {})[v.col_id] =
+      customValues[v.db_key][v.col_id] || {})[v.row_id] = v.value == null ? "" : JSON.parse(v.value);
+  }
+
+  // Record metadata for the automatic Created/Last-edited columns.
+  const meta: Record<string, Record<string, { createdAt: string; createdBy: string; updatedAt: string; updatedBy: string }>> = {};
+  try {
+    const metaRows = (await db.prepare("SELECT db_key, row_id, created_at, created_by, updated_at, updated_by FROM record_meta").all()) as {
+      db_key: string;
+      row_id: string;
+      created_at: string;
+      created_by: string;
+      updated_at: string;
+      updated_by: string;
+    }[];
+    for (const m of metaRows) {
+      ((meta[m.db_key] = meta[m.db_key] || {})[m.row_id] = {
+        createdAt: m.created_at,
+        createdBy: m.created_by,
+        updatedAt: m.updated_at,
+        updatedBy: m.updated_by,
+      });
+    }
+  } catch {
+    // Databases created before record_meta existed: backfilled on boot.
+  }
+
+  // Views and the active view per database.
+  const views: Record<
+    string,
+    { id: string; name: string; type: string; groupBy?: string; dateBy?: string; endBy?: string; coverBy?: string; addressBy?: string; settings?: Record<string, unknown> }[]
+  > = {};
+  const viewRows = (await db
+    .prepare(
+      "SELECT db_key, view_id, name, type, group_by, date_by, end_by, cover_by, address_by, settings FROM views ORDER BY db_key ASC, position ASC"
+    )
+    .all()) as {
+    db_key: string;
+    view_id: string;
+    name: string;
+    type: string;
+    group_by: string | null;
+    date_by: string | null;
+    end_by: string | null;
+    cover_by: string | null;
+    address_by: string | null;
+    settings: string | null;
+  }[];
+  for (const v of viewRows) {
+    const view: { id: string; name: string; type: string; groupBy?: string; dateBy?: string; endBy?: string; coverBy?: string; addressBy?: string; settings?: Record<string, unknown> } = {
+      id: v.view_id,
+      name: v.name,
+      type: v.type,
+    };
+    if (v.group_by) view.groupBy = v.group_by;
+    if (v.date_by) view.dateBy = v.date_by;
+    if (v.end_by) view.endBy = v.end_by;
+    if (v.cover_by) view.coverBy = v.cover_by;
+    if (v.address_by) view.addressBy = v.address_by;
+    if (v.settings) {
+      try {
+        const parsed = JSON.parse(v.settings) as Record<string, unknown>;
+        if (parsed && typeof parsed === "object") view.settings = parsed;
+      } catch {
+        // A view saved with unparsable settings keeps its other fields.
+      }
+    }
+    (views[v.db_key] = views[v.db_key] || []).push(view);
+  }
+  const activeViews: Record<string, string> = {};
+  const activeRows = (await db.prepare("SELECT db_key, view_id FROM active_views").all()) as {
+    db_key: string;
+    view_id: string;
+  }[];
+  for (const a of activeRows) activeViews[a.db_key] = a.view_id;
+
+  // ---- MULTI-ENTITY (Part 3): combined P&L and balance sheet. ----
+  // Computed server-side from the chart of accounts + journal lines, so
+  // the report page and any API consumer read the same numbers. Column
+  // positions resolve from the labels, not hardcoded indexes. Missing
+  // accounting data (an older database) yields an empty report, never a
+  // failed boot payload.
+  let entityReports: ReturnType<typeof computeCombinedReports> | null = null;
+  try {
+    const coaDb = seed["accounting:chart-of-accounts"];
+    const linesDb = seed["accounting:journal-lines"];
+    const entDb = seed["users:entities"];
+    if (coaDb && linesDb && entDb) {
+      const coaIdx = (label: string) => (coaDb.cols as [string, string?][]).findIndex((c) => c[0] === label);
+      const lineIdx = (label: string) => (linesDb.cols as [string, string?][]).findIndex((c) => c[0] === label);
+      const entIdx = (label: string) => (entDb.cols as [string, string?][]).findIndex((c) => c[0] === label);
+      const coa: CoaRow[] = (coaDb.rows as unknown[][]).map((r) => ({
+        id: String(r[0]),
+        name: String(r[coaIdx("Account") + 1] ?? ""),
+        code: String(r[coaIdx("Code") + 1] ?? ""),
+        type: String(r[coaIdx("Type") + 1] ?? ""),
+        balance: typeof r[coaIdx("Balance") + 1] === "number" ? (r[coaIdx("Balance") + 1] as number) : 0,
+        entity: String(r[coaIdx("Entity") + 1] ?? ""),
+      }));
+      const lines: JournalLine[] = (linesDb.rows as unknown[][]).map((r) => ({
+        id: String(r[0]),
+        entry: String(r[lineIdx("Entry") + 1] ?? ""),
+        account: String(r[lineIdx("Account") + 1] ?? ""),
+        debit: typeof r[lineIdx("Debit") + 1] === "number" ? (r[lineIdx("Debit") + 1] as number) : 0,
+        credit: typeof r[lineIdx("Credit") + 1] === "number" ? (r[lineIdx("Credit") + 1] as number) : 0,
+      }));
+      const entities: EntityInfo[] = (entDb.rows as unknown[][]).map((r) => ({
+        tag: String(r[entIdx("Entity") + 1] ?? ""),
+        legalName: String(r[entIdx("Legal name") + 1] ?? ""),
+        currency: String(r[entIdx("Base currency") + 1] ?? ""),
+        fiscalYearEnd: String(r[entIdx("Fiscal year-end") + 1] ?? ""),
+        invoicePrefix: String(r[entIdx("Invoice prefix") + 1] ?? ""),
+      }));
+      entityReports = computeCombinedReports(coa, lines, entities);
+    }
+  } catch {
+    entityReports = null;
+  }
+
+  // Saved searches (dashboard charts + runnable reports) and dashboard
+  // layouts, seeded from seed-data/saved-searches.json. The client renders
+  // charts and runs reports from these definitions; the API routes persist
+  // edits the user makes in the chart builder.
+  const savedSearches = await loadSavedSearches(db);
+  const dashboards = await loadDashboards(db);
+
+  // Bank feed inbox (feature f21) and its categorization rules. Older
+  // databases predate these tables, so a missing table yields an empty
+  // inbox instead of a failed boot payload.
+  let bankFeed: { txns: unknown[]; rules: unknown[] } = { txns: [], rules: [] };
+  try {
+    const txnRows = (await db
+      .prepare(
+        "SELECT id, bank_account, date, payee, description, amount, status, suggested_account, suggested_confidence, suggested_rule_id, suggested_source, account_id, matched_entry, matched_kind, dismissed_match FROM bank_feed_txns ORDER BY date ASC, id ASC"
+      )
+      .all()) as Record<string, unknown>[];
+    const ruleRows = (await db
+      .prepare("SELECT id, keyword, account_id, position FROM bank_feed_rules ORDER BY position ASC")
+      .all()) as Record<string, unknown>[];
+    bankFeed = {
+      txns: txnRows.map((r) => ({
+        id: r.id,
+        bankAccount: r.bank_account,
+        date: r.date,
+        payee: r.payee,
+        description: r.description,
+        amount: r.amount,
+        status: r.status,
+        suggestedAccount: r.suggested_account ?? null,
+        suggestedConfidence: r.suggested_confidence ?? null,
+        suggestedRuleId: r.suggested_rule_id ?? null,
+        suggestedSource: r.suggested_source ?? null,
+        accountId: r.account_id ?? null,
+        matchedEntry: r.matched_entry ?? null,
+        matchedKind: r.matched_kind ?? null,
+        dismissedMatch: r.dismissed_match ?? null,
+      })),
+      rules: ruleRows.map((r) => ({ id: r.id, keyword: r.keyword, accountId: r.account_id, position: r.position })),
+    };
+  } catch {
+    bankFeed = { txns: [], rules: [] };
+  }
+
+  // SimpleFIN connection health (Phase 2b): whether a connection exists,
+  // when it last synced, and the last error. The Access URL is never
+  // included: it stays encrypted in the database.
+  let simplefin: { connected: boolean; lastSyncAt: string | null; lastError: string | null; lastPullCount: number } = {
+    connected: false,
+    lastSyncAt: null,
+    lastError: null,
+    lastPullCount: 0,
+  };
+  try {
+    const sf = (await db
+      .prepare("SELECT last_sync_at, last_error, last_pull_count FROM simplefin_connections ORDER BY created_at DESC LIMIT 1")
+      .get()) as { last_sync_at: string | null; last_error: string | null; last_pull_count: number } | undefined;
+    if (sf) {
+      simplefin = {
+        connected: true,
+        lastSyncAt: sf.last_sync_at,
+        lastError: sf.last_error,
+        lastPullCount: Number(sf.last_pull_count) || 0,
+      };
+    }
+  } catch {
+    simplefin = { connected: false, lastSyncAt: null, lastError: null, lastPullCount: 0 };
+  }
+
+  return {
+    owners,
+    stages,
+    stageColors,
+    modules,
+    subpages,
+    icons,
+    crmRel,
+    dbs,
+    seed,
+    entityReports,
+    meta,
+    customCols,
+    labels,
+    customValues,
+    hiddenCols,
+    views,
+    activeViews,
+    savedSearches,
+    dashboards,
+    bankFeed,
+    simplefin,
+  };
+}
+
+// Process maps, loaded from the separate maps database (see
+// getMapsDb): one record per saved map, keyed by id. The graph
+// JSON for each phase is parsed here so the client gets objects.
+export async function loadMaps(db: ActusDb): Promise<Record<string, unknown>> {
+  const rows = (await db
+    .prepare(
+      "SELECT id, title, seed_key, current_json, after_a_json, after_b_json, after_c_json, updated_at, entity FROM process_maps ORDER BY updated_at DESC"
+    )
+    .all()) as {
+    id: string;
+    title: string;
+    seed_key: string | null;
+    current_json: string;
+    after_a_json: string | null;
+    after_b_json: string | null;
+    after_c_json: string | null;
+    updated_at: string;
+    entity: string | null;
+  }[];
+  const out: Record<string, unknown> = {};
+  for (const r of rows) {
+    out[r.id] = {
+      id: r.id,
+      title: r.title,
+      seedKey: r.seed_key,
+      current: JSON.parse(r.current_json) as unknown,
+      afterA: r.after_a_json ? (JSON.parse(r.after_a_json) as unknown) : null,
+      afterB: r.after_b_json ? (JSON.parse(r.after_b_json) as unknown) : null,
+      afterC: r.after_c_json ? (JSON.parse(r.after_c_json) as unknown) : null,
+      updatedAt: r.updated_at,
+      // ENTITY SCOPING (Stream 3): a map saved before the entity
+      // column existed belongs to Entity 1 by default.
+      entity: r.entity || "Entity 1",
+    };
+  }
+  return out;
+}
