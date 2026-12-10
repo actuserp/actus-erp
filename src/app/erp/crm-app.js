@@ -3217,6 +3217,18 @@ export function initCrmApp(data, session) {
         }
         return PROFIT_DEFAULT_RATE;
       }
+      /* The role the time entry was done under, from users:users. A name
+         with no user row has no role; the rate still falls back to $60. */
+      function profitRoleFor(person) {
+        var users = seedDb("users", "users");
+        if (!users) return "";
+        for (var i = 0; i < users.rows.length; i++) {
+          if (String(users.rows[i][1] || "") === String(person || "")) {
+            return String(profitCell("users:users", users.rows[i], "Role") || "");
+          }
+        }
+        return "";
+      }
       function profitJobId(cell) {
         var rel = parseRel(cell);
         return rel && rel.sub && rel.module === "projects" && rel.key === "jobs" ? rel.id : null;
@@ -3242,7 +3254,11 @@ export function initCrmApp(data, session) {
           var hours = Number(profitCell("projects:time-tracking", t, "Hours")) || 0;
           var person = String(profitCell("projects:time-tracking", t, "Person") || "");
           var rate = profitRateFor(person);
-          (timeByJob[jobId] = timeByJob[jobId] || []).push({ id: t[0], person: person, hours: hours, rate: rate, cost: hours * rate });
+          /* Time and cost tracking (feature f26): the entry's date and
+             notes ride along with the person, role, hours, and rate, so
+             the job panel can show the breakdown line by line. Older
+             rows with no Date or Notes cell read as blank. */
+          (timeByJob[jobId] = timeByJob[jobId] || []).push({ id: t[0], person: person, role: profitRoleFor(person), date: String(profitCell("projects:time-tracking", t, "Date") || ""), notes: String(profitCell("projects:time-tracking", t, "Notes") || ""), hours: hours, rate: rate, cost: hours * rate });
         });
         var expByJob = {};
         (expDb ? expDb.rows : []).forEach(function (e) {
@@ -3402,7 +3418,7 @@ export function initCrmApp(data, session) {
         $("pageInner").innerHTML = viewBar(null) + head + summary + body + note;
         bindViewControls(dbKey);
         Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-profit-job]"), function (btn) {
-          btn.addEventListener("click", function () { openSeedRecord("projects:jobs", btn.getAttribute("data-profit-job")); });
+          btn.addEventListener("click", function () { openSeedRecord("projects", "jobs", btn.getAttribute("data-profit-job")); });
         });
       }
       /* The per-client reporting page: one row per client of the active
@@ -3453,14 +3469,42 @@ export function initCrmApp(data, session) {
         }
         if (!job) return "";
         var invRows = job.invoices.map(function (l) { return '<tr><td>' + esc(l.title) + '</td><td>' + esc(l.status) + '</td><td class="num">' + moneyFmt(l.amount) + '</td></tr>'; }).join("") || '<tr><td colspan="3" class="muted">No invoices linked to this job yet.</td></tr>';
-        var timeRows = job.time.map(function (l) { return '<tr><td>' + esc(l.person) + '</td><td class="num">' + l.hours + 'h × ' + moneyFmt(l.rate) + '/hr</td><td class="num">' + moneyFmt(l.cost) + '</td></tr>'; }).join("") || '<tr><td colspan="3" class="muted">No time logged on this job yet.</td></tr>';
+        /* Time and cost tracking (feature f26): every time entry on the
+           job, with its date, person, role, hours at that person's cost
+           rate, and notes. A person's name opens the entry, where it can
+           be edited or deleted like any other record. */
+        var timeRows = job.time.map(function (l) { return '<tr><td>' + esc(l.date || "No date") + '</td><td><button type="button" class="linklike" data-profit-time="' + esc(l.id) + '">' + esc(l.person) + '</button></td><td>' + esc(l.role || "No role") + '</td><td class="num">' + l.hours + 'h × ' + moneyFmt(l.rate) + '/hr</td><td class="num">' + moneyFmt(l.cost) + '</td><td>' + esc(l.notes || "") + '</td></tr>'; }).join("") || '<tr><td colspan="6" class="muted">No time logged on this job yet.</td></tr>';
         var expRows = job.expenses.map(function (l) { return '<tr><td>' + esc(l.title) + '</td><td></td><td class="num">' + moneyFmt(l.amount) + '</td></tr>'; }).join("") || '<tr><td colspan="3" class="muted">No expenses linked to this job yet.</td></tr>';
+        var logTimeBtn = canEditDb("projects:time-tracking") ? '<button type="button" class="btn btn-primary" data-profit-log-time="' + esc(job.id) + '" style="margin-top:10px">Log time</button> ' : "";
         return '<div class="panel-section"><h3>Profitability (live)</h3>' +
-          '<div class="result-note" style="margin-bottom:10px">Revenue ' + moneyFmt(job.revenue) + ' · Time cost ' + moneyFmt(job.timeCost) + ' · Expenses ' + moneyFmt(job.expenseCost) + ' · <strong>Profit ' + moneyFmt(job.profit) + '</strong>' + (job.margin == null ? "" : ' · Margin ' + profitMarginText(job.margin)) + '. Recomputed from the linked invoices, time, and expenses every time this record opens.</div>' +
+          '<div class="result-note" style="margin-bottom:10px">Revenue ' + moneyFmt(job.revenue) + ' · Time ' + job.timeHours + 'h (' + moneyFmt(job.timeCost) + ') · Expenses ' + moneyFmt(job.expenseCost) + ' · Total cost ' + moneyFmt(job.totalCost) + ' · <strong>Profit ' + moneyFmt(job.profit) + '</strong>' + (job.margin == null ? "" : ' · Margin ' + profitMarginText(job.margin)) + '. Recomputed from the linked invoices, time, and expenses every time this record opens.</div>' +
           '<h4 class="panel-sub">Invoices</h4><table class="db report-table"><thead><tr><th>Invoice</th><th>Status</th><th>Amount</th></tr></thead><tbody>' + invRows + '</tbody></table>' +
-          '<h4 class="panel-sub">Time</h4><table class="db report-table"><thead><tr><th>Person</th><th>Hours</th><th>Cost</th></tr></thead><tbody>' + timeRows + '</tbody></table>' +
+          '<h4 class="panel-sub">Time</h4><table class="db report-table"><thead><tr><th>Date</th><th>Person</th><th>Role</th><th>Hours</th><th>Cost</th><th>Notes</th></tr></thead><tbody>' + timeRows + '</tbody></table>' +
           '<h4 class="panel-sub">Expenses</h4><table class="db report-table"><thead><tr><th>Expense</th><th></th><th>Amount</th></tr></thead><tbody>' + expRows + '</tbody></table>' +
-          '<button type="button" class="btn" data-profit-goto="reporting:job-costing-and-profitability" style="margin-top:10px">View in Job costing</button></div>';
+          logTimeBtn + '<button type="button" class="btn" data-profit-goto="reporting:job-costing-and-profitability" style="margin-top:10px">View in Job costing</button></div>';
+      }
+      /* Time and cost tracking (feature f26): log time on a job straight
+         from the job record. Creates a time-tracking row with this job
+         and today's date already filled in, then opens it so the person,
+         hours, and notes can be entered. The new row needs one cell per
+         column plus the id, so the cells are built from the live column
+         labels rather than fixed positions. */
+      function logTimeForJob(jobId) {
+        if (!canEditDb("projects:time-tracking")) { toast("Your role cannot add time entries."); return; }
+        var sd = seedDb("projects", "time-tracking");
+        if (!sd) { toast("Could not open Time tracking."); return; }
+        var id = q2cNextRowId("projects:time-tracking", "tt");
+        var cells = [id];
+        sd.cols.forEach(function (c) {
+          if (c[0] === "Job") cells.push(markerFor("projects:jobs", jobId));
+          else if (c[0] === "Date") cells.push(TODAY);
+          else cells.push("");
+        });
+        q2cCreateRow("projects:time-tracking", id, cells).then(function (ok) {
+          if (!ok) { toast("Could not add a time entry."); return; }
+          openSeedRecord("projects", "time-tracking", id);
+          toast("Time entry added for this job. Fill in the person and hours.");
+        });
       }
       /* The profitability section of a company record panel: the client
          rollup plus a per-job breakdown. */
@@ -3481,7 +3525,9 @@ export function initCrmApp(data, session) {
           '<button type="button" class="btn" data-profit-goto="reporting:client-profitability" style="margin-top:10px">View in Client profitability</button></div>';
       }
       /* Wire the buttons inside a profitability panel section: "View in
-         ..." jumps to the reporting page, a job name opens that job. */
+         ..." jumps to the reporting page, a job name opens that job, a
+         time entry name opens that entry, and "Log time" starts a new
+         time entry for the job. */
       function bindProfitPanelButtons(root) {
         Array.prototype.forEach.call(root.querySelectorAll("[data-profit-goto]"), function (btn) {
           btn.addEventListener("click", function () {
@@ -3492,7 +3538,13 @@ export function initCrmApp(data, session) {
           });
         });
         Array.prototype.forEach.call(root.querySelectorAll("[data-profit-job]"), function (btn) {
-          btn.addEventListener("click", function () { openSeedRecord("projects:jobs", btn.getAttribute("data-profit-job")); });
+          btn.addEventListener("click", function () { openSeedRecord("projects", "jobs", btn.getAttribute("data-profit-job")); });
+        });
+        Array.prototype.forEach.call(root.querySelectorAll("[data-profit-time]"), function (btn) {
+          btn.addEventListener("click", function () { openSeedRecord("projects", "time-tracking", btn.getAttribute("data-profit-time")); });
+        });
+        Array.prototype.forEach.call(root.querySelectorAll("[data-profit-log-time]"), function (btn) {
+          btn.addEventListener("click", function () { logTimeForJob(btn.getAttribute("data-profit-log-time")); });
         });
       }
       /* HR basics (feature f74): the employee record panel shows the
@@ -10670,9 +10722,10 @@ export function initCrmApp(data, session) {
          status column, so there is nothing to filter on. The run
          therefore shows every employee's hours for the period with a
          review/adjust step before finalizing, and the reviewer is the
-         approval. Time entries are dated only in their Entry label
-         ("Dec 4, install work"); entries whose label has no date are
-         listed and left out of the run.
+         approval. Time entries are dated by their Date column (feature
+         f26); rows with no Date cell fall back to a date parsed out of
+         the Entry label ("Dec 4, install work"). Entries with no date
+         at all are listed and left out of the run.
          The direct-deposit file is a NACHA PPD file built server-side
          at /api/payroll?run=<id>&format=nacha from the bank details on
          the employee record. An employee with no bank details is flagged
@@ -10725,7 +10778,10 @@ export function initCrmApp(data, session) {
       /* Date of a time entry, from its label ("Dec 4, install work").
          The year is whichever of the period's start/end years puts the
          date inside the period; null when the label carries no date or
-         the date falls outside the period. */
+         the date falls outside the period. Only a fallback now: entries
+         dated through the Date column (feature f26) are read from that
+         column in payrollComputeLines, and the label is parsed only for
+         rows with no Date cell. */
       function payrollLabelHasDate(label) {
         return /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\b/.test(String(label || ""));
       }
@@ -10768,15 +10824,21 @@ export function initCrmApp(data, session) {
         var personIdx = q2cColIdx(PAYROLL_TIME_DB, "Person");
         var hoursIdx = q2cColIdx(PAYROLL_TIME_DB, "Hours");
         var entryIdx = q2cColIdx(PAYROLL_TIME_DB, "Entry");
+        var dateIdx = q2cColIdx(PAYROLL_TIME_DB, "Date");
         var hoursByName = {};
         var undated = [];
         if (tt) tt.rows.forEach(function (r) {
           var label = entryIdx >= 0 ? String(r[entryIdx + 1] || "") : "";
-          var d = payrollEntryDate(label, start, end);
+          /* Time and cost tracking (feature f26): the Date column is the
+             entry's date. A dated cell inside the period counts; a dated
+             cell outside it is normal and skipped. Only rows with no
+             Date cell fall back to the date parsed out of the label. */
+          var dateCell = dateIdx >= 0 ? payrollParseIso(String(r[dateIdx + 1] || "")) : null;
+          var d = dateCell && dateCell >= start && dateCell <= end ? dateCell : (dateCell ? null : payrollEntryDate(label, start, end));
           if (!d) {
-            // Dated but outside the period is normal; only a label with
+            // Dated but outside the period is normal; only an entry with
             // no date at all is called out.
-            if (!payrollLabelHasDate(label)) undated.push(label || String(r[1] || ""));
+            if (!dateCell && !payrollLabelHasDate(label)) undated.push(label || String(r[1] || ""));
             return;
           }
           var person = personIdx >= 0 ? String(r[personIdx + 1] || "") : "";

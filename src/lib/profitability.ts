@@ -7,6 +7,9 @@
 //   Revenue per job = sum of linked invoice Amounts.
 //   Time cost = sum over the job's time entries of hours x the person's
 //     Cost rate (users:users). A person with no rate uses the default.
+//     Each time line also carries the entry's date, notes, and the
+//     person's role from users:users, so the job panel can show the
+//     breakdown line by line.
 //   Expense cost = sum of linked expense Amounts.
 //   Total cost = time cost + expense cost. Profit = revenue - total cost.
 //   Margin = profit / revenue, or null when revenue is $0.
@@ -29,6 +32,9 @@ export type ProfitInvoiceLine = {
 export type ProfitTimeLine = {
   id: string;
   person: string;
+  role: string;
+  date: string;
+  notes: string;
   hours: number;
   rate: number;
   cost: number;
@@ -92,10 +98,10 @@ export function companyIdFromMarker(marker: unknown): string | null {
  *
  * Row shapes (row[0] is the record id; column order matches seed.json):
  *   jobs:     [id, title, company, status, scheduled, ends, site, location, department]
- *   time:     [id, entry, job, person, hours]
+ *   time:     [id, entry, job, person, hours, date, notes]
  *   expenses: [id, title, category, amount, date, entity, location, department, project, journalEntry, status, job]
  *   invoices: [id, invoice, company, salesOrder, amount, amountPaid, amountOwed, dueDate, status, location, department, project, journalEntry, job]
- *   users:    [id, name, role, lastActive, status, costRate]
+ *   users:    [id, name, role, lastActive, status, costRate, email]
  *
  * `visible` decides whether an expense row counts in this entity (the
  * client passes seedRowVisible; the CSV route passes its own entity
@@ -115,10 +121,17 @@ export function computeJobProfit(args: {
   activeEntity: string;
   visible: (row: unknown[], entityIndex: number) => boolean;
 }): ProfitJob[] {
-  const rates = new Map<string, number>();
+  const people = new Map<string, { rate: number; role: string }>();
   for (const u of args.users) {
+    if (!u[1]) continue;
     const rate = Number(u[5]);
-    if (u[1] && Number.isFinite(rate)) rates.set(String(u[1]), rate);
+    people.set(String(u[1]), {
+      // A missing, blank, or zero cost rate means no rate was set, so the
+      // default applies; the client (profitRateFor) uses the same rule,
+      // so the CSV export and the live numbers agree.
+      rate: Number.isFinite(rate) && rate > 0 ? rate : PROFIT_DEFAULT_RATE,
+      role: String(u[2] || ""),
+    });
   }
 
   const timeByJob = new Map<string, ProfitTimeLine[]>();
@@ -127,13 +140,16 @@ export function computeJobProfit(args: {
     if (!jobId) continue;
     const person = String(t[3] || "");
     const hours = Number(t[4]) || 0;
-    const rate = rates.get(person) ?? PROFIT_DEFAULT_RATE;
+    const who = people.get(person) ?? { rate: PROFIT_DEFAULT_RATE, role: "" };
     const line: ProfitTimeLine = {
       id: String(t[0]),
       person,
+      role: who.role,
+      date: String(t[5] || ""),
+      notes: String(t[6] || ""),
       hours,
-      rate,
-      cost: hours * rate,
+      rate: who.rate,
+      cost: hours * who.rate,
     };
     const list = timeByJob.get(jobId) || [];
     list.push(line);

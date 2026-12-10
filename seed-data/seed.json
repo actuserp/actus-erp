@@ -5083,6 +5083,13 @@
       ],
       [
         "Hours"
+      ],
+      [
+        "Date",
+        "date"
+      ],
+      [
+        "Notes"
       ]
     ],
     "rows": [
@@ -5091,56 +5098,72 @@
         "Dec 4, install work",
         "@sb:projects:jobs:j1",
         "Brian Fantana",
-        "6.5"
+        "6.5",
+        "2026-12-04",
+        "Installed the wall cabinets and checked them level."
       ],
       [
         "tt2",
         "Dec 4, site measure",
         "@sb:projects:jobs:j2",
         "Brick Tamland",
-        "2.0"
+        "2.0",
+        "2026-12-04",
+        "Measured the refit area and noted the power points."
       ],
       [
         "tt3",
         "Dec 3, cabinet build",
         "@sb:projects:jobs:j3",
         "Ron Burgundy",
-        "7.25"
+        "7.25",
+        "2026-12-03",
+        "Built the cabinet carcasses for the soap company fit out."
       ],
       [
         "tt4",
         "Dec 3, counter fitting",
         "@sb:projects:jobs:j4",
         "Brian Fantana",
-        "5.5"
+        "5.5",
+        "2026-12-03",
+        "Fitted and sealed the new counters."
       ],
       [
         "tt5",
         "Dec 5, install work",
         "@sb:projects:jobs:j1",
         "Brian Fantana",
-        "7"
+        "7",
+        "2026-12-05",
+        "Finished the install and tidied the site."
       ],
       [
         "tt6",
         "Dec 5, site measure",
         "@sb:projects:jobs:j2",
         "Brick Tamland",
-        "2"
+        "2",
+        "2026-12-05",
+        "Second measure after the client changed the layout."
       ],
       [
         "tt7",
         "Dec 4, cabinet build",
         "@sb:projects:jobs:j3",
         "Ron Burgundy",
-        "9"
+        "9",
+        "2026-12-04",
+        "Built the remaining cabinets and sanded the doors."
       ],
       [
         "tt8",
         "Dec 4, delivery run",
         "@sb:projects:jobs:j4",
         "Brian Fantana",
-        "4"
+        "4",
+        "2026-12-04",
+        "Delivered the counters and took away the packaging."
       ]
     ]
   },
@@ -13402,7 +13425,7 @@
       [
         "f26",
         "Project time and cost tracking per job",
-        "To add",
+        "Shipped",
         "High",
         "Xero Established records time against projects and breaks down job costs."
       ],
