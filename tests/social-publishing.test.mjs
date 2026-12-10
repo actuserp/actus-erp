@@ -770,6 +770,12 @@ test("setup guide covers both reviews, the exact redirect URIs, the Jan 1, 2027 
   assert.match(guide, /ACTUS_SOCIAL_KEY/, "guide must cover the persistent key preflight");
   assert.match(guide, /\/api\/social\/key-status/, "guide must name the key-status endpoint");
 
+  // NOTE: an earlier version of this test also read the workspace delivery
+  // copy (actus-social-publishing-setup-2026-12-08.md, outside the repo)
+  // and required it to match the guide. That file is not in the repo, so
+  // the check failed on every clean checkout and in CI. The repo guide
+  // above is the source of truth; the workspace copy is a dated snapshot.
+
   // Style rules: no em dashes, no en dashes, no standalone " - "
   // separators, and no "it is not X, it is Y" contrast construction.
   assert.doesNotMatch(guide, /—/, "guide must not use em dashes");
@@ -780,10 +786,4 @@ test("setup guide covers both reviews, the exact redirect URIs, the Jan 1, 2027 
     assert.doesNotMatch(body, / - /, `standalone " - " separator in line: ${line}`);
   }
 
-  const copyPath = path.join(root, "..", "actus-social-publishing-setup-2026-12-08.md");
-  assert.equal(
-    fs.readFileSync(copyPath, "utf8"),
-    guide,
-    "workspace copy must match the repo guide"
-  );
 });
