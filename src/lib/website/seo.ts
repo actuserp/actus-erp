@@ -8,9 +8,12 @@
 //     - sitemap-<type> = On/Off per post type, category and tag
 //     - schema-<type>  = JSON-LD @type applied to that post type
 //   website:post-seo      rows wd-seo-*  cols [Target, Focus keyphrase,
-//     SEO title, Meta description, Canonical URL, Robots, Cornerstone]
+//     SEO title, Meta description, Canonical URL, Robots, Cornerstone,
+//     Breadcrumbs]
 //     Target is the page/post/job id the row describes (e.g. wp1, jp1).
 //     The row id is NOT the target id; one target has at most one row.
+//     Breadcrumbs is Yes/No (default Yes): whether the page shows in
+//     the breadcrumb trail and BreadcrumbList JSON-LD.
 //
 // Interfaces for builder B's public renderer:
 //   getMetaFor(targetId) -> SeoMeta | null   (head tags for one page/post)
@@ -87,6 +90,8 @@ export type PostSeoRow = {
   canonicalUrl: string;
   robots: string;
   cornerstone: boolean;
+  /** Show this page in the breadcrumb trail. Defaults to true. */
+  breadcrumbs: boolean;
 };
 
 export type SeoMeta = {
@@ -162,7 +167,9 @@ export function siteUrl(settings: Record<string, string>, fallbackOrigin: string
   return v.replace(/\/$/, "");
 }
 
-/** The per-post SEO row for one target id, or null when none is saved. */
+/** The per-post SEO row for one target id, or null when none is saved.
+ *  Breadcrumbs defaults to shown: rows saved before the flag existed
+ *  (blank 9th cell) behave as "Yes". */
 export async function readPostSeo(db: ActusDb, targetId: string): Promise<PostSeoRow | null> {
   for (const row of await readSeedRows(db, POST_SEO_DB)) {
     if (String(row[1] ?? "") !== targetId) continue;
@@ -175,14 +182,16 @@ export async function readPostSeo(db: ActusDb, targetId: string): Promise<PostSe
       canonicalUrl: String(row[5] ?? ""),
       robots: String(row[6] ?? "index, follow"),
       cornerstone: String(row[7] ?? "").toLowerCase() === "yes",
+      breadcrumbs: String(row[8] ?? "").toLowerCase() !== "no",
     };
   }
   return null;
 }
 
 async function findTargetRow(db: ActusDb, targetId: string): Promise<{ dbKey: string; row: unknown[] } | null> {
-  // Pages first, then jobs, then any other seeded row with this id.
-  const ordered = ["marketing:website-pages", "hr:job-postings", "projects:projects", "hr:employees", "purchasing:products-and-stock"];
+  // Marketing pages first, then the website builder's own pages and
+  // posts (the public /site routes serve these), then jobs and the rest.
+  const ordered = ["marketing:website-pages", "website:pages", "website:posts", "hr:job-postings", "projects:projects", "hr:employees", "purchasing:products-and-stock"];
   for (const dbKey of ordered) {
     const rows = await readSeedRows(db, dbKey);
     const row = rows.find((r) => String(r[0]) === targetId);
@@ -197,22 +206,26 @@ async function findTargetRow(db: ActusDb, targetId: string): Promise<{ dbKey: st
  * exist and has no SEO row. The public renderer calls this per page and
  * writes the result into <head> (title, meta description, canonical,
  * robots, Open Graph, Twitter card) plus getSchemaFor JSON-LD.
+ * `publicPath` is the path the page is actually served at (e.g.
+ * "/site/jobs/service-technician"); when given it wins over the stored
+ * URL pattern for the canonical URL and the breadcrumb trail, so the
+ * canonical never points at a path the site does not serve.
  */
-export async function getMetaFor(targetId: string, db?: ActusDb): Promise<SeoMeta | null> {
+export async function getMetaFor(targetId: string, db?: ActusDb, publicPath?: string): Promise<SeoMeta | null> {
   const conn = db ?? getDb();
   const settings = await readSeoSettings(conn);
   const seo = await readPostSeo(conn, targetId);
   const found = await findTargetRow(conn, targetId);
   if (!seo && !found) return null;
   const title = String(found?.row[1] ?? seo?.seoTitle ?? targetId);
-  const url = found ? publicUrlFor(found.dbKey, found.row) ?? `/${slugify(targetId)}` : `/${slugify(targetId)}`;
+  const url = publicPath ?? (found ? publicUrlFor(found.dbKey, found.row) ?? `/${slugify(targetId)}` : `/${slugify(targetId)}`);
   const seoTitle = seo?.seoTitle || title;
   const name = siteName(settings);
   // Yoast-style: the site name is appended unless the saved SEO title
   // already carries it.
   const displayTitle = seoTitle.includes(name) ? seoTitle : `${seoTitle} | ${name}`;
-  const breadcrumbs = ["Home"];
-  if (url !== "/") breadcrumbs.push(title);
+  const showBreadcrumbs = seo?.breadcrumbs ?? true;
+  const breadcrumbs = !showBreadcrumbs ? [] : url === "/" ? ["Home"] : ["Home", title];
   return {
     targetId,
     title: displayTitle,
@@ -227,6 +240,34 @@ export async function getMetaFor(targetId: string, db?: ActusDb): Promise<SeoMet
     ogDescription: seo?.metaDescription || "",
     twitterCard: "summary_large_image",
   };
+}
+
+/** Absolute canonical URL: an already absolute saved canonical is used
+ *  as-is; a relative one is resolved against the site origin. */
+export function absoluteCanonical(canonicalUrl: string, base: string): string {
+  const c = canonicalUrl.trim();
+  if (/^https?:\/\//i.test(c)) return c;
+  return base.replace(/\/$/, "") + (c.startsWith("/") ? c : "/" + c);
+}
+
+/** BreadcrumbList JSON-LD for one page, from its SeoMeta. The trail is
+ *  Home plus the page itself; the page links to its canonical URL.
+ *  Returns null when breadcrumbs are turned off for the page. */
+export function breadcrumbJsonLd(meta: SeoMeta, base: string): Record<string, unknown> | null {
+  if (meta.breadcrumbs.length === 0) return null;
+  const origin = base.replace(/\/$/, "");
+  const items = meta.breadcrumbs.map((label, i) => {
+    const isLast = i === meta.breadcrumbs.length - 1;
+    return {
+      "@type": "ListItem",
+      position: i + 1,
+      name: label,
+      ...(isLast
+        ? { item: absoluteCanonical(meta.canonicalUrl, origin) }
+        : { item: origin + "/" }),
+    };
+  });
+  return { "@context": "https://schema.org", "@type": "BreadcrumbList", itemListElement: items };
 }
 
 /**
@@ -365,19 +406,27 @@ export async function listSitemapUrls(baseUrl: string, type?: SitemapType, db?: 
  * JSON-LD schema for one target id (page/post/job/...), using the schema
  * type set for its post type in website:seo-settings. The homepage gets
  * the "homepage" type (LocalBusiness by default). Returns null when the
- * target does not exist.
+ * target does not exist. `publicPath` is the path the page is actually
+ * served at; when given it is the schema URL instead of the stored
+ * URL pattern.
  */
-export async function getSchemaForTarget(targetId: string, db?: ActusDb): Promise<Record<string, unknown> | null> {
+export async function getSchemaForTarget(targetId: string, db?: ActusDb, publicPath?: string): Promise<Record<string, unknown> | null> {
   const conn = db ?? getDb();
   const settings = await readSeoSettings(conn);
   const seo = await readPostSeo(conn, targetId);
   const found = await findTargetRow(conn, targetId);
   if (!found) return null;
-  const url = publicUrlFor(found.dbKey, found.row) ?? `/${slugify(targetId)}`;
+  const url = publicPath ?? publicUrlFor(found.dbKey, found.row) ?? `/${slugify(targetId)}`;
   const title = String(found.row[1] ?? "");
   const description = seo?.metaDescription ?? "";
   const base = { title, description, url };
   switch (found.dbKey) {
+    case "website:pages":
+      // Puck pages: row[4] is the page body, not a date, so no
+      // datePublished. The homepage gets the "homepage" type.
+      return await getSchemaFor(url === "/" ? "homepage" : "pages", base, settings);
+    case "website:posts":
+      return await getSchemaFor("posts", { ...base, datePublished: String(found.row[4] ?? "") }, settings);
     case "hr:job-postings":
       return await getSchemaFor("jobs", { ...base, datePosted: String(found.row[5] ?? ""), location: String(found.row[3] ?? ""), department: String(found.row[2] ?? "") }, settings);
     case "projects:projects":

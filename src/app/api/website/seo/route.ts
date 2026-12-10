@@ -6,7 +6,7 @@
 //   GET  ?targetId=wp1            -> { ok, meta, row, settings }
 //   GET  (no targetId)            -> { ok, settings, postSeo: [...] }
 //   POST { targetId, keyphrase, seoTitle, metaDescription, canonicalUrl,
-//          robots, cornerstone } -> upsert the row, { ok, row }
+//          robots, cornerstone, breadcrumbs } -> upsert the row, { ok, row }
 //   POST { targetId, analyze: { bodyText, headings, images } }
 //                                     -> { ok, meta, analysis }
 
@@ -48,6 +48,7 @@ async function allPostSeo(db: ReturnType<typeof getDb>) {
       canonicalUrl: String(c[5] ?? ""),
       robots: String(c[6] ?? "index, follow"),
       cornerstone: String(c[7] ?? "").toLowerCase() === "yes",
+      breadcrumbs: String(c[8] ?? "").toLowerCase() !== "no",
     };
   });
 }
@@ -88,6 +89,7 @@ export async function POST(request: Request) {
     canonicalUrl?: string;
     robots?: string;
     cornerstone?: boolean | string;
+    breadcrumbs?: boolean | string;
     analyze?: { bodyText?: string; headings?: string[]; images?: { src: string; alt: string }[] };
   };
   if (typeof body.targetId !== "string" || !body.targetId) {
@@ -106,6 +108,7 @@ export async function POST(request: Request) {
   }
   const cornerstone = body.cornerstone === true || body.cornerstone === "Yes" || body.cornerstone === "yes";
   const existing = await readPostSeo(db, body.targetId);
+  const breadcrumbs = body.breadcrumbs === false || body.breadcrumbs === "No" || body.breadcrumbs === "no" ? false : (body.breadcrumbs ?? existing?.breadcrumbs ?? true);
   const cells: unknown[] = [
     existing ? existing.id : "wd-seo-" + body.targetId,
     body.targetId,
@@ -115,6 +118,7 @@ export async function POST(request: Request) {
     body.canonicalUrl ?? existing?.canonicalUrl ?? "",
     body.robots ?? existing?.robots ?? "index, follow",
     cornerstone ? "Yes" : "No",
+    breadcrumbs ? "Yes" : "No",
   ];
   await db.exec("BEGIN");
   try {

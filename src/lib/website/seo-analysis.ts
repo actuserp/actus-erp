@@ -36,6 +36,26 @@ export type SeoAnalysis = {
   checks: SeoCheck[];
 };
 
+/** Display strings for the live snippet preview, with the same
+ *  fallbacks the preview renders: an untitled page, and the note that
+ *  Google picks the snippet when no meta description is set. Pure, so
+ *  the preview component and its tests share exactly this logic. */
+export function snippetPreviewModel(input: {
+  title: string;
+  url: string;
+  description: string;
+  siteName: string;
+}): { title: string; url: string; description: string; siteName: string } {
+  return {
+    title: input.title.trim() || "Untitled page",
+    url: input.url.trim(),
+    description:
+      input.description.trim() ||
+      "No meta description set yet. Google will pick text from the page instead.",
+    siteName: input.siteName.trim(),
+  };
+}
+
 function firstParagraph(bodyText: string): string {
   const para = bodyText.split(/\n\s*\n/)[0] ?? bodyText;
   return para.trim();

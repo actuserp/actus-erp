@@ -58,9 +58,7 @@ export default async function WebsitePreviewPage() {
               <br />
               Canonical: {meta.canonicalUrl}
               <br />
-              Robots: {meta.robots} · Cornerstone: {meta.cornerstone ? "Yes" : "No"}
-              <br />
-              Breadcrumbs: {meta.breadcrumbs.join(" › ")}
+              Robots: {meta.robots} · Cornerstone: {meta.cornerstone ? "Yes" : "No"} · Breadcrumbs: {meta.breadcrumbs.length ? meta.breadcrumbs.join(" › ") : "Hidden"}
             </p>
             <SeoSnippetPreview title={meta.title} url={base.replace(/^https?:\/\//, "") + "/"} description={meta.metaDescription} siteName={settings["site-name"] ?? ""} />
             <h3>Schema (JSON-LD, pages type)</h3>

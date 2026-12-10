@@ -7559,9 +7559,19 @@ export function initCrmApp(data, session) {
         var rows = wdPostSeoRows().map(function (r) {
           var target = String(r[1] || "");
           return "<tr><td>" + esc(wdTargetLabel(target)) + "</td><td>" + esc(String(r[2] || "")) + "</td><td>" + esc(String(r[3] || "")) + "</td>" +
-            "<td>" + esc(String(r[6] || "")) + "</td><td>" + esc(String(r[7] || "")) + "</td>" +
+            "<td>" + esc(String(r[6] || "")) + "</td><td>" + esc(String(r[7] || "")) + "</td><td>" + esc(String(r[8] || "Yes")) + "</td>" +
             '<td><button type="button" class="btn" data-wd-edit="' + esc(target) + '">Edit SEO</button></td></tr>';
         }).join("");
+        // Pages missing the SEO basics: no keyphrase, no SEO title, or
+        // no meta description. The summary sits above the table so the
+        // gaps are visible without scanning every row.
+        var missing = wdPostSeoRows().map(function (r) {
+          var gaps = [];
+          if (!String(r[2] || "").trim()) gaps.push("focus keyphrase");
+          if (!String(r[3] || "").trim()) gaps.push("SEO title");
+          if (!String(r[4] || "").trim()) gaps.push("meta description");
+          return { target: String(r[1] || ""), gaps: gaps };
+        }).filter(function (m) { return m.gaps.length > 0; });
         $("pageInner").innerHTML =
           '<h2 class="page-title">SEO</h2>' +
           '<p class="result-note">Sitemap, per-post SEO and schema for the public site. The same data feeds the live snippet preview on the post editor (PostSeoPanel) and the sitemap at /sitemap.xml.</p>' +
@@ -7575,8 +7585,15 @@ export function initCrmApp(data, session) {
           '<input id="wdSiteUrl" value="' + esc(wdSeoSetting("wd-seo-site-url")) + '" placeholder="https://example.com" aria-label="Site URL" style="min-width:220px"></div>' +
           toggles + schemaRows +
           "</div>" +
+          '<h3 style="margin-top:20px">Needs SEO attention</h3>' +
+          (missing.length
+            ? "<ul>" + missing.map(function (m) {
+                return "<li>" + esc(wdTargetLabel(m.target)) + " — missing " + esc(m.gaps.join(", ")) +
+                  ' <button type="button" class="btn" data-wd-edit="' + esc(m.target) + '">Edit SEO</button></li>';
+              }).join("") + "</ul>"
+            : '<p class="result-note">Every page with an SEO row has a focus keyphrase, an SEO title, and a meta description.</p>') +
           '<h3 style="margin-top:20px">Per-post SEO</h3>' +
-          '<table class="report-table"><thead><tr><th>Page / post</th><th>Focus keyphrase</th><th>SEO title</th><th>Robots</th><th>Cornerstone</th><th></th></tr></thead><tbody>' + rows + "</tbody></table>" +
+          '<table class="report-table"><thead><tr><th>Page / post</th><th>Focus keyphrase</th><th>SEO title</th><th>Robots</th><th>Cornerstone</th><th>Breadcrumbs</th><th></th></tr></thead><tbody>' + rows + "</tbody></table>" +
           '<div id="wdSeoEditor" style="margin-top:16px"></div>';
         $("wdCopySitemap").addEventListener("click", function () {
           var done = function () { toast("Sitemap URL copied."); };
@@ -7615,6 +7632,8 @@ export function initCrmApp(data, session) {
           '<div class="setting-row"><div class="setting-label"><div class="setting-name">Robots</div></div><select id="wdEdRobots">' +
           ["index, follow", "noindex, follow", "noindex, nofollow"].map(function (o) { return '<option value="' + esc(o) + '"' + (String(row[6] || "") === o ? " selected" : "") + ">" + esc(o) + "</option>"; }).join("") + "</select></div>" +
           '<div class="setting-row"><div class="setting-label"><div class="setting-name">Cornerstone content</div><div class="setting-applies">Checked more strictly.</div></div><input type="checkbox" id="wdEdCorner"' + (String(row[7] || "") === "Yes" ? " checked" : "") + "></div>" +
+          '<div class="setting-row"><div class="setting-label"><div class="setting-name">Breadcrumbs</div><div class="setting-applies">Show this page in the breadcrumb trail.</div></div><select id="wdEdCrumbs">' +
+          ["Yes", "No"].map(function (o) { return '<option value="' + esc(o) + '"' + (String(row[8] || "Yes") === o ? " selected" : "") + ">" + esc(o) + "</option>"; }).join("") + "</select></div>" +
           '<div class="setting-row"><div class="setting-label"><div class="setting-name">Page text</div><div class="setting-applies">Pasted here for the readability check.</div></div><textarea id="wdEdBody" rows="4" style="min-width:280px" placeholder="Paste the page text here, first paragraph first."></textarea></div>' +
           "</div>" +
           '<p style="margin-top:10px"><button type="button" class="btn btn-primary" id="wdEdSave">Save SEO</button> ' +
@@ -7629,12 +7648,14 @@ export function initCrmApp(data, session) {
         $("wdEdSave").addEventListener("click", function () {
           row[2] = $("wdEdKp").value.trim(); row[3] = $("wdEdTitle").value.trim(); row[4] = $("wdEdDesc").value.trim();
           row[5] = $("wdEdCanon").value.trim(); row[6] = $("wdEdRobots").value; row[7] = $("wdEdCorner").checked ? "Yes" : "No";
+          row[8] = $("wdEdCrumbs").value;
           api.saveSeedCell(WD_POST_SEO_DB, row[0], 1, row[2]);
           api.saveSeedCell(WD_POST_SEO_DB, row[0], 2, row[3]);
           api.saveSeedCell(WD_POST_SEO_DB, row[0], 3, row[4]);
           api.saveSeedCell(WD_POST_SEO_DB, row[0], 4, row[5]);
           api.saveSeedCell(WD_POST_SEO_DB, row[0], 5, row[6]);
           api.saveSeedCell(WD_POST_SEO_DB, row[0], 6, row[7]);
+          api.saveSeedCell(WD_POST_SEO_DB, row[0], 7, row[8]);
           toast("SEO saved.");
           renderPage();
         });

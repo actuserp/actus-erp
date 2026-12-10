@@ -22,7 +22,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Puck, usePuck, type Data, type PuckAction } from "@measured/puck";
 import "@measured/puck/puck.css";
 import { puckConfig, WebsiteJobsProvider, WEBSITE_VIEWPORTS, type WebsiteJob } from "./puck-config";
-import { createEmptyPage, parsePuckBody, stringifyPuckBody, validatePuckData, type PuckData } from "@/lib/website/puck-data";
+import PostSeoPanel from "./PostSeoPanel";
+import { createEmptyPage, extractPuckSeoText, parsePuckBody, stringifyPuckBody, validatePuckData, type PuckData, type PuckSeoText } from "@/lib/website/puck-data";
 
 export type WebsiteVersion = {
   id: string;
@@ -100,6 +101,8 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
   const [aiNote, setAiNote] = useState("");
   const [saveNote, setSaveNote] = useState("");
   const [showVersions, setShowVersions] = useState(false);
+  const [showSeo, setShowSeo] = useState(false);
+  const [seoText, setSeoText] = useState<PuckSeoText>({ bodyText: "", headings: [], images: [] });
   const dataRef = useRef<PuckData>(initialData);
   const dispatchRef = useRef<((a: PuckAction) => void) | null>(null);
 
@@ -207,6 +210,18 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
         <span className="website-editor-status">{status}</span>
         <span className="website-editor-slug">/{props.pageSlug}</span>
         <span style={{ flex: 1 }} />
+        <button
+          type="button"
+          className="btn"
+          onClick={() => {
+            // Fresh snapshot of the live page text each time the panel
+            // opens, so the SEO check scores what is on the canvas now.
+            if (!showSeo) setSeoText(extractPuckSeoText(dataRef.current));
+            setShowSeo((s) => !s);
+          }}
+        >
+          SEO
+        </button>
         <button type="button" className="btn" onClick={() => setShowVersions((s) => !s)}>
           Versions ({versions.length})
         </button>
@@ -243,6 +258,12 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
         </button>
         <span className="website-editor-note">{aiNote || saveNote}</span>
       </div>
+
+      {showSeo ? (
+        <div className="website-editor-versions" data-testid="website-editor-seo">
+          <PostSeoPanel targetId={props.pageId} bodyText={seoText.bodyText} headings={seoText.headings} images={seoText.images} />
+        </div>
+      ) : null}
 
       {showVersions ? (
         <div className="website-editor-versions">

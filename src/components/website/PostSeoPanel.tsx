@@ -31,6 +31,7 @@ type SavedRow = {
   canonicalUrl: string;
   robots: string;
   cornerstone: boolean;
+  breadcrumbs: boolean;
 };
 
 const inputStyle: React.CSSProperties = { display: "block", width: "100%", padding: 6, marginTop: 4, border: "1px solid #c9ced4", borderRadius: 4 };
@@ -50,7 +51,7 @@ export default function PostSeoPanel({ targetId, bodyText = "", headings = [], i
       .then((j) => {
         if (cancelled || !j.ok) return;
         setRow(
-          j.row ?? { targetId, keyphrase: "", seoTitle: "", metaDescription: "", canonicalUrl: "", robots: "index, follow", cornerstone: false }
+          j.row ?? { targetId, keyphrase: "", seoTitle: "", metaDescription: "", canonicalUrl: "", robots: "index, follow", cornerstone: false, breadcrumbs: true }
         );
         setSiteName(j.settings?.siteName ?? "");
         setMeta(j.meta ?? null);
@@ -122,6 +123,13 @@ export default function PostSeoPanel({ targetId, bodyText = "", headings = [], i
           <option value="index, follow">index, follow (show in search)</option>
           <option value="noindex, follow">noindex, follow (hide from search)</option>
           <option value="noindex, nofollow">noindex, nofollow (hide completely)</option>
+        </select>
+      </label>
+      <label style={{ display: "block", marginTop: 8 }}>
+        Breadcrumbs
+        <select style={inputStyle} value={row.breadcrumbs ? "yes" : "no"} onChange={(e) => set("breadcrumbs", e.target.value === "yes")}>
+          <option value="yes">Show (Home › this page)</option>
+          <option value="no">Hide (no breadcrumb trail)</option>
         </select>
       </label>
       <label style={{ display: "block", marginTop: 8 }}>

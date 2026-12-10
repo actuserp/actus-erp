@@ -39,6 +39,13 @@ export function publicUrlFor(dbKey: string, row: unknown[]): string | null {
     const path = typeof row[2] === "string" && row[2] ? row[2] : "/";
     return path.startsWith("/") ? path : "/" + path;
   }
+  if (dbKey === "website:pages" || dbKey === "website:posts") {
+    // The builder's own pages and posts serve at /site/<slug>, where the
+    // slug is the stored Slug cell (row[2]), falling back to the title.
+    const stored = typeof row[2] === "string" && row[2] ? row[2] : "";
+    const slug = stored || slugify(typeof row[1] === "string" ? row[1] : String(row[0]));
+    return slug ? `/site/${slug}` : null;
+  }
   const prefix = PUBLIC_URL_PATTERNS[dbKey];
   if (prefix === undefined || prefix === null) return null;
   const title = typeof row[1] === "string" ? row[1] : String(row[0]);

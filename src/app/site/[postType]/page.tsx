@@ -19,7 +19,9 @@ import {
   postCategory,
   postTagLabels,
 } from "@/lib/website/data";
-import { DraftBanner, PuckBlocks } from "@/lib/website/render-components";
+import { BreadcrumbNav, DraftBanner, PuckBlocks } from "@/lib/website/render-components";
+import { breadcrumbJsonLd, getMetaFor, getSchemaForTarget } from "@/lib/website/seo";
+import { absolutizeSchemaUrl, seoMetadataFor, siteOrigin } from "../seo-helpers";
 
 export const dynamic = "force-dynamic";
 
@@ -34,8 +36,12 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const pt = await getPostTypeByPathSegment(db, postType);
   if (pt) return { title: pt.label };
   const found = await findPublishedBySlug(postType);
-  if (found?.kind === "page") return { title: found.page.title };
-  if (found?.kind === "post") return { title: found.post.title };
+  if (found?.kind === "page") {
+    return seoMetadataFor(found.page.id, `/site/${postType}`, { title: found.page.title });
+  }
+  if (found?.kind === "post") {
+    return seoMetadataFor(found.post.id, `/site/${postType}`, { title: found.post.title });
+  }
   return { title: "Page not found" };
 }
 
@@ -75,6 +81,25 @@ export default async function SiteSegmentPage({ params, searchParams }: Props) {
   }
   if (!found) notFound();
 
+  // SEO head data for the single page or post (f96): settings-driven
+  // schema, breadcrumb trail, and the per-post SEO row.
+  const targetId = found.kind === "post" ? found.post.id : found.page.id;
+  const meta = await getMetaFor(targetId, db, `/site/${postType}`);
+  const base = await siteOrigin();
+  const schema = absolutizeSchemaUrl(await getSchemaForTarget(targetId, db, `/site/${postType}`), base);
+  const breadcrumbs = meta ? breadcrumbJsonLd(meta, base) : null;
+  const seoHead = (
+    <>
+      {schema ? (
+        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(schema) }} />
+      ) : null}
+      {breadcrumbs ? (
+        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbs) }} />
+      ) : null}
+      {meta ? <BreadcrumbNav trail={meta.breadcrumbs} homeHref="/site" /> : null}
+    </>
+  );
+
   if (found.kind === "post") {
     const post = found.post;
     const data = parsePuckBody(post.body);
@@ -82,6 +107,7 @@ export default async function SiteSegmentPage({ params, searchParams }: Props) {
     const tags = postTagLabels(post);
     return (
       <article>
+        {seoHead}
         {isDraft ? <DraftBanner /> : null}
         <header className="wb-post-header">
           <h1>{post.title}</h1>
@@ -122,6 +148,7 @@ export default async function SiteSegmentPage({ params, searchParams }: Props) {
   const hasHero = data?.content.some((b) => b.type === "Hero");
   return (
     <article>
+      {seoHead}
       {isDraft ? <DraftBanner /> : null}
       {!hasHero ? <h1>{page.title}</h1> : null}
       {data ? <PuckBlocks data={data} /> : <p className="wb-empty">This page has no content yet.</p>}

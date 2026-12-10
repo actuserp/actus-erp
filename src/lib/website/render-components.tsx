@@ -341,3 +341,25 @@ export function DraftBanner() {
     </div>
   );
 }
+
+/** Visible breadcrumb trail (V3, f96): Home plus the current page, from
+ *  the SeoMeta breadcrumbs. The trail is empty (and nothing renders)
+ *  when breadcrumbs are turned off for the page, and a single "Home"
+ *  on the homepage. `homeHref` is the site root ("/site" for the public
+ *  site); the current page is plain text, not a link. */
+export function BreadcrumbNav({ trail, homeHref }: { trail: string[]; homeHref: string }) {
+  if (trail.length < 2) return null;
+  return (
+    <nav aria-label="Breadcrumb" className="wb-breadcrumbs">
+      <ol>
+        <li>
+          <a href={homeHref}>{trail[0]}</a>
+        </li>
+        {trail.slice(1, -1).map((label) => (
+          <li key={label}>{label}</li>
+        ))}
+        <li aria-current="page">{trail[trail.length - 1]}</li>
+      </ol>
+    </nav>
+  );
+}

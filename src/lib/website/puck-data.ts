@@ -115,3 +115,56 @@ export function parsePuckBody(body: string): PuckData | null {
 export function stringifyPuckBody(data: PuckData): string {
   return JSON.stringify(data);
 }
+
+// ---- SEO text extraction (V3, f96) --------------------------------------
+// Client-safe: the per-post SEO panel in the editor runs the readability
+// + SEO analysis against the live page text, so the editor extracts it
+// from the current Puck data. Mirrors the server-side puckText in
+// lib/website/seo.ts, which the bulk audit uses.
+
+export type PuckSeoText = {
+  bodyText: string;
+  headings: string[];
+  images: { src: string; alt: string }[];
+};
+
+export function extractPuckSeoText(data: PuckData | null): PuckSeoText {
+  const out: PuckSeoText = { bodyText: "", headings: [], images: [] };
+  if (!data) return out;
+  const walk = (node: PuckComponentData): void => {
+    const props = node.props ?? {};
+    for (const key of ["heading", "subheading", "text", "content", "label", "title"]) {
+      const value = props[key];
+      if (typeof value === "string" && value) {
+        out.bodyText += " " + value;
+        if (key === "heading" || key === "title") out.headings.push(value);
+      }
+    }
+    if (typeof props.image === "string" && props.image) {
+      out.images.push({ src: props.image, alt: typeof props.alt === "string" ? props.alt : "" });
+    }
+    if (Array.isArray(props.images)) {
+      // Gallery blocks carry their images as an array of { src, alt }.
+      for (const img of props.images as Record<string, unknown>[]) {
+        if (typeof img.src === "string" && img.src) {
+          out.images.push({ src: img.src, alt: typeof img.alt === "string" ? img.alt : "" });
+        }
+      }
+    }
+    if (Array.isArray(props.items)) {
+      for (const item of props.items as Record<string, unknown>[]) {
+        for (const key of ["title", "text", "quote"]) {
+          const value = item[key];
+          if (typeof value === "string" && value) out.bodyText += " " + value;
+        }
+        if (typeof item.src === "string" && item.src) {
+          out.images.push({ src: item.src, alt: typeof item.alt === "string" ? item.alt : "" });
+        }
+      }
+    }
+  };
+  data.content.forEach(walk);
+  if (data.zones) Object.values(data.zones).forEach((arr) => arr.forEach(walk));
+  out.bodyText = out.bodyText.trim();
+  return out;
+}

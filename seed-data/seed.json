@@ -13565,9 +13565,9 @@
       [
         "f46",
         "MCP server so AI assistants can schedule posts",
-        "To add",
+        "Shipped",
         "High",
-        "Postiz ships an MCP server and CLI, so assistants like Claude and ChatGPT can draft and schedule posts as tool calls."
+        "Dec 10, 2026: shipped in Actus. MCP tools draft_social_post and schedule_social_post plus list_social_connections and list_social_posts, reusing the existing MCP token check with a new social scope; drafts and scheduled posts are the rows the existing social scheduler already publishes. No website write tools, no token management UI, no approval workflows, no analytics."
       ],
       [
         "f47",
@@ -13908,7 +13908,7 @@
       [
         "f96",
         "Yoast-style SEO screen and per-post SEO panel",
-        "To add",
+        "Shipped",
         "High",
         "V3 website builder: sitemap index at /sitemap.xml with per-post-type toggles, per-post focus keyphrase, SEO title, meta description, live snippet preview, readability and SEO analysis with a score, schema per post type, canonical URL, robots, breadcrumbs and cornerstone content."
       ],
@@ -18062,6 +18062,9 @@
       ],
       [
         "Cornerstone"
+      ],
+      [
+        "Breadcrumbs"
       ]
     ],
     "rows": [
@@ -18073,6 +18076,7 @@
         "Plans, pricing and a gallery for the workshop that builds them.",
         "",
         "index, follow",
+        "Yes",
         "Yes"
       ],
       [
@@ -18083,7 +18087,8 @@
         "Cabinet plans with cut lists and step-by-step build videos.",
         "",
         "index, follow",
-        "No"
+        "No",
+        "Yes"
       ],
       [
         "wd-seo-pricing",
@@ -18093,7 +18098,8 @@
         "Simple pricing for every plan, with no hidden extras.",
         "",
         "index, follow",
-        "No"
+        "No",
+        "Yes"
       ],
       [
         "wd-seo-jp1",
@@ -18103,7 +18109,8 @@
         "Install Murphy beds on site in Fort Mill, SC.",
         "",
         "index, follow",
-        "No"
+        "No",
+        "Yes"
       ]
     ]
   },
