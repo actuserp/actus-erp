@@ -49,7 +49,8 @@ function HealthInner() {
       <p>
         One row per check: pass or fail, plus one line of detail. This page only reports; it never
         migrates, seeds, or repairs anything. <a href="/erp">Back to the app</a> ·{" "}
-        <a href="/backup">Backups</a> · <a href="/audit">Audit log</a> · <a href="/usage">Usage</a>
+        <a href="/backup">Backups</a> · <a href="/audit">Audit log</a> · <a href="/usage">Usage</a> ·{" "}
+        <a href="/ai">AI</a>
       </p>
       <p>
         <button onClick={recheck} disabled={checking}>

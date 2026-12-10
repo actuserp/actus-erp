@@ -155,7 +155,7 @@ type ColSpec = { name: string; json?: boolean; num?: boolean; nullable?: boolean
 
 type TableSpec = { cols: ColSpec[]; orderBy: string };
 
-/** The 23 backed-up tables, in export order. */
+/** The 26 backed-up tables, in export order. */
 export const BACKUP_TABLES: Record<string, TableSpec> = {
   seed_dbs: {
     cols: [{ name: "key" }, { name: "module" }, { name: "sub_key" }, { name: "cols", json: true }],
@@ -390,6 +390,49 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
     ],
     orderBy: "created_at, id",
   },
+  // AI section (Dec 10, 2026, migration 0006). Skills, settings, and
+  // task links are backed up like any other company data. ai_api_keys
+  // is deliberately NOT here, the same as the social and SimpleFIN
+  // credential tables: a restore never carries keys, and the owner
+  // re-enters them after a restore.
+  ai_skills: {
+    cols: [
+      { name: "id" },
+      { name: "entity_id" },
+      { name: "name" },
+      { name: "instructions" },
+      { name: "examples" },
+      { name: "context_notes" },
+      { name: "memory_notes" },
+      { name: "tools" },
+      { name: "created_by" },
+      { name: "created_at" },
+      { name: "updated_at" },
+    ],
+    orderBy: "entity_id, name",
+  },
+  ai_settings: {
+    cols: [
+      { name: "entity_id" },
+      { name: "approval_mode" },
+      { name: "default_api_key_id" },
+      { name: "chatbot_api_key_id" },
+      { name: "mcp_enabled", num: true },
+      { name: "updated_at" },
+    ],
+    orderBy: "entity_id",
+  },
+  ai_task_links: {
+    cols: [
+      { name: "id" },
+      { name: "entity_id" },
+      { name: "task_id" },
+      { name: "skill_id" },
+      { name: "api_key_id" },
+      { name: "updated_at" },
+    ],
+    orderBy: "entity_id, task_id",
+  },
 };
 
 function parseJsonColumn(value: unknown): unknown {
@@ -416,14 +459,16 @@ function isMissingTableError(err: unknown): boolean {
 }
 
 /**
- * Read one backed-up table, tolerating a missing import_history table.
- * A database that predates migration 0004 has no such table; export
- * and counts must still work there (the table reads as empty) instead
- * of crashing, because a pre-0004 install backs up first, migrates,
- * then restores. Only import_history is tolerated: any other missing
- * table means the database is genuinely broken and still fails loudly.
- * Restore itself does NOT tolerate it (it deletes from the table), so
- * a restore onto a pre-0004 database fails safely and rolls back.
+ * Read one backed-up table, tolerating a missing import_history table
+ * or missing ai_* tables. A database that predates migration 0004 has
+ * no import_history table, and one that predates migration 0006 has no
+ * AI tables; export and counts must still work there (the table reads
+ * as empty) instead of crashing, because an older install backs up
+ * first, migrates, then restores. Only those tables are tolerated:
+ * any other missing table means the database is genuinely broken and
+ * still fails loudly. Restore itself does NOT tolerate it (it deletes
+ * from the table), so a restore onto an older database fails safely
+ * and rolls back.
  */
 async function selectTableRows(
   db: ActusDb,
@@ -437,7 +482,7 @@ async function selectTableRows(
   try {
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
-    if (table === "import_history" && isMissingTableError(err)) return [];
+    if ((table === "import_history" || table.startsWith("ai_")) && isMissingTableError(err)) return [];
     throw err;
   }
   return rows.map((row) => {

@@ -32,6 +32,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { getDb } from "@/lib/db";
+import { isMcpEnabled } from "@/lib/ai";
 import { getRecord, listDatabases, listRecords, runSavedSearchById, searchRecords } from "@/lib/mcp-tools";
 import {
   buildAuthInfo,
@@ -360,6 +361,19 @@ async function createSession(): Promise<{ transport: WebStandardStreamableHTTPSe
 // session to resume, so GET (SSE stream) and DELETE (end session) have
 // nothing to do and answer 405.
 export async function POST(request: Request) {
+  // MCP enable switch (Dec 10, 2026, AI section): the AI tab's MCP
+  // sub-tab lets an admin turn the server off for a company. No
+  // settings row means enabled, so installs that predate the AI
+  // section keep today's behavior. The entity comes from ?entity=
+  // (default Entity 1), the same convention as the other
+  // entity-scoped routes; a self-deploy is one company per deploy.
+  const entity = new URL(request.url).searchParams.get("entity") || "Entity 1";
+  if (!(await isMcpEnabled(getDb(), entity))) {
+    return Response.json(
+      { error: "The MCP server is turned off for this company. An admin can turn it back on in the AI tab, MCP." },
+      { status: 403 }
+    );
+  }
   const authInfo = await buildAuthInfo(getDb(), request);
   const session = await createSession();
   return session.transport.handleRequest(request, { authInfo });

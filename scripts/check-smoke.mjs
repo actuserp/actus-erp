@@ -5,7 +5,7 @@
 // Exits 0 when every check passes, 1 otherwise.
 //
 // What it proves, without a browser and without signing in:
-//   - the admin pages (/health, /audit, /backup, /usage) render;
+//   - the admin pages (/health, /audit, /backup, /usage, /ai) render;
 //   - the admin APIs answer 401 without a session (the middleware
 //     gate and the route-level admin check both fire);
 //   - the login route is reachable and rejects an unknown email;
@@ -52,17 +52,20 @@ function jsonOf(text) {
 }
 
 // --- Admin pages render (they gate on the client via the API) ------------
-for (const page of ["/health", "/audit", "/backup", "/usage"]) {
+for (const page of ["/health", "/audit", "/backup", "/usage", "/ai"]) {
   const { status, text } = await get(page);
   check(`page ${page} renders`, status === 200 && text.includes("<html"), `HTTP ${status}`);
 }
 
 // --- Admin APIs answer 401 without a session ------------------------------
-for (const api of ["/api/health", "/api/backup", "/api/audit", "/api/csv/history", "/api/csv?dbKey=projects:tasks", "/api/website/tokens"]) {
+for (const api of ["/api/health", "/api/backup", "/api/audit", "/api/ai/skills", "/api/ai/keys", "/api/ai/settings", "/api/ai/tasks", "/api/csv/history", "/api/csv?dbKey=projects:tasks", "/api/website/tokens"]) {
   const { status, text } = await get(api);
   const body = jsonOf(text);
   check(`GET ${api} is gated (401)`, status === 401 && body?.error === "Not signed in", `HTTP ${status}`);
 }
+
+const chat = await postJson("/api/ai/chat", { message: "Hello" });
+check("POST /api/ai/chat is gated (401)", chat.status === 401, `HTTP ${chat.status}`);
 
 const preview = await postJson("/api/csv/preview", { dbKey: "projects:tasks", csv: "Task\nX", mapping: { Task: "c0" } });
 check("POST /api/csv/preview is gated (401)", preview.status === 401, `HTTP ${preview.status}`);

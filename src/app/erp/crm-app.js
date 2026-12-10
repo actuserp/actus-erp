@@ -5095,6 +5095,8 @@ export function initCrmApp(data, session) {
         /* Usage is a standalone page (/usage), not an in-app utility
            page, so it navigates away instead of opening in the app. */
         popHandlers.acctUsage = function () { window.location.href = "/usage"; };
+        /* AI is a standalone page (/ai) too, for the same reason. */
+        popHandlers.acctAi = function () { window.location.href = "/ai"; };
         popHandlers.acctSignOut = function () { signOut(); };
         openPopover(anchorEl,
           '<div class="pop-title">' + esc(user) + '</div>' +
@@ -5103,6 +5105,7 @@ export function initCrmApp(data, session) {
           '<button type="button" class="pop-item" data-pop="acctGo" data-page="help">Help</button>' +
           '<button type="button" class="pop-item" data-pop="acctGo" data-page="whats-new">What\u2019s new</button>' +
           '<button type="button" class="pop-item" data-pop="acctUsage">Usage</button>' +
+          '<button type="button" class="pop-item" data-pop="acctAi">AI</button>' +
           '<button type="button" class="pop-item" data-pop="acctSignOut">Sign out</button>');
       }
 
