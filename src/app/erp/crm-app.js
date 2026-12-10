@@ -28,6 +28,25 @@ export function initCrmApp(data, session) {
          yet): the old localStorage/first-Admin fallback below still
          applies, so the app stays usable in that case. */
       var AUTH_SESSION = session || null;
+      /* CONSTRAINTS VISIBILITY (Dec 10, 2026): whether the signed-in
+         user may see the Constraints tab. Fetched once from
+         GET /api/visibility?item=constraints; true until the answer
+         arrives, because the default is visible to all and the page
+         itself enforces the setting server-side. When the answer says
+         hidden, the sidebar re-renders without the tab. A failed
+         fetch keeps the default: the tab stays, and the page decides. */
+      var CONSTRAINTS_VISIBLE = true;
+      try {
+        fetch("/api/visibility?item=constraints")
+          .then(function (res) { return res.json().catch(function () { return {}; }); })
+          .then(function (json) {
+            if (json && json.visible === false && CONSTRAINTS_VISIBLE) {
+              CONSTRAINTS_VISIBLE = false;
+              renderPage();
+            }
+          })
+          .catch(function () { /* keep the default: visible */ });
+      } catch (e) { /* keep the default: visible */ }
       /* Data now comes from the local SQLite database (loaded by the server
          and passed in), instead of living in this file. The shapes below
          match the mockup exactly: DBS is {deals,contacts,companies} with
@@ -5006,7 +5025,15 @@ export function initCrmApp(data, session) {
           var count = (seedDb(moduleId, key) && !COMPUTED_COUNT_DBKEYS[dbKey]) ? seedVisibleCount(moduleId, key) : null;
           if (moduleId === "databases" && key === "all-databases") count = visibleDatabaseCount();
           return { key: key, label: s.label, icon: s.icon, desc: s.desc, db: null, count: count, module: s.module || null };
-        }).filter(function (s) { return subpageVisible(s, moduleId) && sidebarTabVisible(moduleId + ":" + s.key); });
+        }).filter(function (s) {
+          if (!subpageVisible(s, moduleId) || !sidebarTabVisible(moduleId + ":" + s.key)) return false;
+          /* CONSTRAINT FINDER (Dec 10, 2026): the owner can hide this
+             tab per role or per user in the visibility settings. The
+             fetched CONSTRAINTS_VISIBLE is the server-side answer; the
+             page itself enforces it too. */
+          if (moduleId === "reporting" && s.key === "constraint-finder" && !CONSTRAINTS_VISIBLE) return false;
+          return true;
+        });
       }
       function findSub(moduleId, key) {
         var list = subList(moduleId);
@@ -5097,6 +5124,10 @@ export function initCrmApp(data, session) {
         popHandlers.acctUsage = function () { window.location.href = "/usage"; };
         /* AI is a standalone page (/ai) too, for the same reason. */
         popHandlers.acctAi = function () { window.location.href = "/ai"; };
+        /* Constraints is a standalone page (/constraints) too, for the
+           same reason: the Constraint finder tab in the dashboards
+           section opens it instead of a database table. */
+        popHandlers.acctConstraints = function () { window.location.href = "/constraints"; };
         popHandlers.acctSignOut = function () { signOut(); };
         openPopover(anchorEl,
           '<div class="pop-title">' + esc(user) + '</div>' +
@@ -5106,6 +5137,7 @@ export function initCrmApp(data, session) {
           '<button type="button" class="pop-item" data-pop="acctGo" data-page="whats-new">What\u2019s new</button>' +
           '<button type="button" class="pop-item" data-pop="acctUsage">Usage</button>' +
           '<button type="button" class="pop-item" data-pop="acctAi">AI</button>' +
+          '<button type="button" class="pop-item" data-pop="acctConstraints">Constraints</button>' +
           '<button type="button" class="pop-item" data-pop="acctSignOut">Sign out</button>');
       }
 
@@ -11745,6 +11777,13 @@ export function initCrmApp(data, session) {
         if (dbKey === "accounting:combined-reports") { renderCombinedReports(); return; }
         if (dbKey === "reporting:my-day") { renderMyDay(); return; }
         if (dbKey === "reporting:dashboards") { renderDashboardsPage(); return; }
+        /* CONSTRAINT FINDER (Dec 10, 2026): the tab in the dashboards
+           section is a real page (/constraints), not the seeded
+           reporting:constraint-finder table, so opening it navigates
+           away instead of rendering that table. The page itself
+           enforces the visibility setting, so a hidden tab that is
+           opened by a deep link shows the not-visible message there. */
+        if (dbKey === "reporting:constraint-finder") { window.location.href = "/constraints"; return; }
         if (dbKey === "reporting:reports") { renderReportsPage(); return; }
         /* Computed profitability pages (feature f22): the seed tables are
            empty; the rows are computed live from jobs, time, expenses
