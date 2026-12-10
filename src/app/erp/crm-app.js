@@ -90,6 +90,7 @@ export function initCrmApp(data, session) {
       var VERSION = data.version || null; /* {version, buildDate, commit} from src/lib/version.json; shown on Settings and What's new */
       var BANK_FEED = data.bankFeed || { txns: [], rules: [] }; /* Bank feed inbox (f21) and categorization rules, from /api/state */
       var SIMPLEFIN = data.simplefin || { connected: false, lastSyncAt: null, lastError: null, lastPullCount: 0 }; /* SimpleFIN live feed (Phase 2b): connection health only, never a credential */
+      var PLAID = data.plaid || { configured: false, connected: false, institution: null, lastSyncAt: null, lastError: null, lastPullCount: 0, accounts: [], needsReconnect: false }; /* Plaid bank feed (Dec 10, 2026): connection health and balances only, never a key or token */
 
       /* ---- Persistence: every mutation below writes through to the local
          SQLite database through these calls. The in-memory state stays the
@@ -135,6 +136,17 @@ export function initCrmApp(data, session) {
         simplefinSync: function (force) { return apiCall("/api/simplefin/sync", { force: !!force }); },
         simplefinDisconnect: function () { return apiCall("/api/simplefin/disconnect", {}); },
         simplefinStatus: function () { return fetch("/api/simplefin/status").then(function (r) { return r.json(); }); },
+        /* PLAID BANK FEED (Dec 10, 2026): keys and tokens stay encrypted
+           on the server and are never returned; these calls only carry
+           status, balances, and the short-lived link_token. */
+        plaidKeyStatus: function () { return fetch("/api/plaid/key-status").then(function (r) { return r.json(); }); },
+        plaidSettingsSave: function (clientId, secret) { return apiCall("/api/plaid/settings", { clientId: clientId, secret: secret }); },
+        plaidSettingsRemove: function () { return fetch("/api/plaid/settings", { method: "DELETE" }).then(function (r) { return r.json(); }); },
+        plaidLinkToken: function (update) { return apiCall("/api/plaid/link-token", { update: !!update }); },
+        plaidExchange: function (publicToken, institutionId, institutionName) { return apiCall("/api/plaid/exchange", { public_token: publicToken, institution_id: institutionId, institution_name: institutionName }); },
+        plaidSync: function () { return apiCall("/api/plaid/sync", {}); },
+        plaidStatus: function () { return fetch("/api/plaid/status").then(function (r) { return r.json(); }); },
+        plaidDisconnect: function () { return apiCall("/api/plaid/disconnect", {}); },
         bankFeedRuleDelete: function (id) { return apiCall("/api/bank-feed/rules", { action: "delete", id: id }); },
         updateColumn: function (dbKey, colId, patch) { return apiCall("/api/columns/update", Object.assign({ dbKey: dbKey, colId: colId }, patch)); },
         saveSearch: function (search) { return apiCall("/api/saved-searches", { action: "save-search", search: search }); },
@@ -6935,6 +6947,83 @@ export function initCrmApp(data, session) {
           })
           .catch(function () { GEO_CACHE[addr] = null; return null; });
       }
+      /* PLAID LINK (Dec 10, 2026): load Plaid's Link script once, on
+         demand, the same lazy pattern as loadLeaflet. The script is
+         fetched from Plaid's CDN each time the page needs it; the app
+         never bundles Plaid Link itself. */
+      function loadPlaidLink() {
+        if (window.Plaid) return Promise.resolve();
+        if (loadPlaidLink._p) return loadPlaidLink._p;
+        loadPlaidLink._p = new Promise(function (resolve, reject) {
+          var script = document.createElement("script");
+          script.src = "https://cdn.plaid.com/link/v2/stable/link-initialize.js";
+          script.onload = function () { resolve(); };
+          script.onerror = function () { reject(new Error("Plaid Link failed to load")); };
+          document.head.appendChild(script);
+        });
+        return loadPlaidLink._p;
+      }
+      /* Refresh the Plaid connection health from the server (accounts,
+         balances, last sync) after a connect, sync, or reconnect, so
+         the panel shows fresh data without reloading the whole app. */
+      function refreshPlaidStatus() {
+        return api.plaidStatus().then(function (res) {
+          if (res && res.ok) {
+            PLAID = {
+              configured: !!res.configured,
+              connected: !!res.connected,
+              institution: res.institution || null,
+              lastSyncAt: res.lastSyncAt || null,
+              lastError: res.lastError || null,
+              lastPullCount: res.lastPullCount || 0,
+              accounts: res.accounts || [],
+              needsReconnect: !!res.needsReconnect,
+            };
+          }
+          return res;
+        }).catch(function () { return null; });
+      }
+      /* Open Plaid Link with a fresh link_token from the server. On
+         success the public_token is exchanged server-side for an
+         access token; the browser never sees a key or a token. */
+      function openPlaidLink(update) {
+        var note = $("plNote");
+        if (note) note.textContent = "Opening Plaid Link…";
+        api.plaidLinkToken(update).then(function (res) {
+          if (!res || !res.link_token) {
+            toast((res && res.error) || "Could not start Plaid Link.");
+            if (note) note.textContent = (res && res.error) || "Could not start Plaid Link.";
+            return;
+          }
+          loadPlaidLink().then(function () {
+            var handler = window.Plaid.create({
+              token: res.link_token,
+              onSuccess: function (public_token, metadata) {
+                var inst = (metadata && metadata.institution) || null;
+                api.plaidExchange(public_token, inst ? inst.institution_id : null, inst ? inst.name : null).then(function (ex) {
+                  if (!ex || !ex.ok) {
+                    toast((ex && ex.error) || "Could not finish connecting the bank.");
+                    if (note) note.textContent = (ex && ex.error) || "Could not finish connecting the bank.";
+                    return;
+                  }
+                  refreshPlaidStatus().then(function () {
+                    renderPage();
+                    toast("Bank connected" + (ex.institution ? ": " + ex.institution : "") + ". Use Sync now to pull transactions.");
+                  });
+                });
+              },
+              onExit: function (err) {
+                if (err && err.error_code) toast("Plaid Link closed: " + (err.error_message || err.error_code));
+                renderPage();
+              },
+            });
+            handler.open();
+          }).catch(function () {
+            toast("Plaid Link failed to load. Check the connection and try again.");
+            if (note) note.textContent = "Plaid Link failed to load. Check the connection and try again.";
+          });
+        });
+      }
       function loadLeaflet() {
         if (window.L) return Promise.resolve();
         if (loadLeaflet._p) return loadLeaflet._p;
@@ -8761,7 +8850,23 @@ export function initCrmApp(data, session) {
             ? '<p><button type="button" class="btn btn-primary" id="sfSync">Sync now</button> <button type="button" class="btn" id="sfDisconnect">Disconnect</button></p><p class="result-note" id="sfNote">Sync pulls the last 30 days into the inbox below, with the same suggestions as a CSV import. Rows already imported are skipped.</p>'
             : '<p><label class="acct-label">SimpleFIN token <input type="text" id="sfToken" placeholder="Paste the token from bridge.simplefin.org" aria-label="SimpleFIN token" style="width:320px"></label> <button type="button" class="btn btn-primary" id="sfConnect">Connect SimpleFIN</button></p><p class="result-note">Create the token at <a href="https://bridge.simplefin.org/simplefin/create" target="_blank" rel="noreferrer">bridge.simplefin.org/simplefin/create</a>, then paste it here. Actus claims an Access URL from it and stores that URL encrypted on this computer.</p>') +
           '</div>';
-        return sfPanel +
+        var plStatus = PLAID.connected
+          ? (PLAID.lastError ? "Connected, but the last sync failed: " + PLAID.lastError : "Connected" + (PLAID.lastSyncAt ? " · last synced " + fmtDate(String(PLAID.lastSyncAt).slice(0, 10)) : " · never synced yet"))
+          : PLAID.configured ? "Keys saved, no bank connected yet" : "Not set up";
+        var plAccounts = (PLAID.accounts || []).map(function (a) {
+          var bal = a.balanceCurrent === null || a.balanceCurrent === undefined ? "balance unknown" : acctMoney(a.balanceCurrent) + (a.currency ? " " + a.currency : "");
+          return esc(a.name) + (a.mask ? " ····" + esc(a.mask) : "") + " · " + esc(bal);
+        }).join("<br>");
+        var plPanel = '<div class="rel-section"><h3>Plaid bank feed</h3><p>Status: <strong>' + esc(plStatus) + '</strong>' + (PLAID.institution ? " · " + esc(PLAID.institution) : "") + '</p>' +
+          '<p class="result-note">Plaid connects your bank account directly: Actus pulls balances and transactions into the inbox below, with the same suggestions as a CSV import. You bring your own Plaid account and keys; the Sandbox is free for testing. Actus never sees your bank login, and your keys and bank token are stored encrypted. Sandbox only for now; Production comes after the Plaid production application.</p>' +
+          (PLAID.connected
+            ? (plAccounts ? '<p>' + plAccounts + '</p>' : "") +
+              '<p><button type="button" class="btn btn-primary" id="plSync">Sync now</button> ' + (PLAID.needsReconnect ? '<button type="button" class="btn" id="plReconnect">Reconnect bank</button> ' : "") + '<button type="button" class="btn" id="plDisconnect">Disconnect</button></p><p class="result-note" id="plNote">Sync pulls new transactions into the inbox below. Rows already imported are skipped. Pending transactions show with (pending) on the description.</p>'
+            : PLAID.configured
+              ? '<p><button type="button" class="btn btn-primary" id="plConnect">Connect with Plaid</button> <button type="button" class="btn" id="plRemoveKeys">Remove keys</button></p><p class="result-note" id="plNote">Opens Plaid Link to pick your bank and sign in. In Sandbox, pick a test bank such as First Platypus Bank and use the test login Plaid shows you.</p>'
+              : '<p><label class="acct-label">Plaid client_id <input type="text" id="plClientId" placeholder="Paste the client_id from the Plaid Keys page" aria-label="Plaid client_id" style="width:320px"></label></p><p><label class="acct-label">Sandbox secret <input type="password" id="plSecret" placeholder="Paste the Sandbox secret" aria-label="Plaid Sandbox secret" style="width:320px"></label> <button type="button" class="btn btn-primary" id="plSaveKeys">Save Plaid keys</button></p><p class="result-note" id="plNote">Get the keys at <a href="https://dashboard.plaid.com/developers/keys" target="_blank" rel="noreferrer">dashboard.plaid.com/developers/keys</a>. They are stored encrypted and never shown again. See docs/plaid.md for the full setup walkthrough.</p>') +
+          '</div>';
+        return plPanel + sfPanel +
           '<p class="result-note">Or import a statement CSV instead; each row is suggested a category from your rules, or from how you categorized the same payee before. Imported rows stay unposted, so the books never move until you match them.</p>' +
           '<div class="toolbar"><label class="acct-label">Bank account <select id="feedBank" aria-label="Bank account">' + bankOpts + '</select></label>' +
           '<label class="acct-label">Import statement (CSV) <input type="file" id="feedCsv" accept=".csv,text/csv" aria-label="Import statement CSV"></label></div>' +
@@ -8780,6 +8885,72 @@ export function initCrmApp(data, session) {
           (filedRows || '<tr><td colspan="6">Nothing filed yet.</td></tr>') + "</tbody></table></div>";
       }
       function bindAcctFeed() {
+        /* PLAID BANK FEED (Dec 10, 2026): keys form, Connect with
+           Plaid, Sync now, Reconnect, Disconnect. Keys and tokens stay
+           on the server; the browser only ever sees status and the
+           short-lived link_token. */
+        var plSaveKeys = $("plSaveKeys");
+        if (plSaveKeys) plSaveKeys.addEventListener("click", function () {
+          var clientId = $("plClientId") ? $("plClientId").value.trim() : "";
+          var secret = $("plSecret") ? $("plSecret").value.trim() : "";
+          if (!clientId || !secret) { toast("Paste the Plaid client_id and the Sandbox secret first."); return; }
+          api.plaidSettingsSave(clientId, secret).then(function (res) {
+            if (!res || !res.configured) { toast((res && res.error) || "Could not save the Plaid keys."); return; }
+            PLAID.configured = true;
+            renderPage();
+            toast("Plaid keys saved. Connect a bank to start the feed.");
+          });
+        });
+        var plRemoveKeys = $("plRemoveKeys");
+        if (plRemoveKeys) plRemoveKeys.addEventListener("click", function () {
+          api.plaidSettingsRemove().then(function (res) {
+            if (!res || !res.ok) { toast("Could not remove the Plaid keys."); return; }
+            PLAID = { configured: false, connected: false, institution: null, lastSyncAt: null, lastError: null, lastPullCount: 0, accounts: [], needsReconnect: false };
+            renderPage();
+            toast("Plaid keys removed.");
+          });
+        });
+        var plConnect = $("plConnect");
+        if (plConnect) plConnect.addEventListener("click", function () { openPlaidLink(false); });
+        var plReconnect = $("plReconnect");
+        if (plReconnect) plReconnect.addEventListener("click", function () { openPlaidLink(true); });
+        var plSync = $("plSync");
+        if (plSync) plSync.addEventListener("click", function () {
+          var note = $("plNote");
+          if (note) note.textContent = "Syncing with Plaid…";
+          api.plaidSync().then(function (res) {
+            if (!res || !res.ok) {
+              if (note) note.textContent = (res && res.error) || "Sync failed.";
+              toast((res && res.error) || "Plaid sync failed.");
+              return;
+            }
+            (res.txns || []).forEach(function (t) { BANK_FEED.txns.push(t); });
+            PLAID.lastSyncAt = new Date().toISOString();
+            PLAID.lastError = null;
+            renderPage();
+            toast("Plaid sync: " + res.imported + " new transaction" + (res.imported === 1 ? "" : "s") + (res.skipped ? " (" + res.skipped + " already imported)." : "."));
+          });
+        });
+        var plDisconnect = $("plDisconnect");
+        if (plDisconnect) plDisconnect.addEventListener("click", function () {
+          api.plaidDisconnect().then(function (res) {
+            if (!res || !res.ok) { toast("Could not disconnect the bank."); return; }
+            PLAID = { configured: PLAID.configured, connected: false, institution: null, lastSyncAt: null, lastError: null, lastPullCount: 0, accounts: [], needsReconnect: false };
+            renderPage();
+            toast("Bank disconnected. The Plaid keys stay saved.");
+          });
+        });
+        /* When the keys form is showing, check whether the server has
+           its own encryption key (ACTUS_PLAID_KEY). Without it, saving
+           keys fails, so say so up front instead of after the paste. */
+        if ($("plSaveKeys")) {
+          api.plaidKeyStatus().then(function (res) {
+            var note = $("plNote");
+            if (res && !res.configured && note) {
+              note.textContent = "The server encryption key (ACTUS_PLAID_KEY) is not set, so Plaid keys cannot be saved yet. Add it to the server env (base64 of 32 random bytes) and restart, then come back here.";
+            }
+          }).catch(function () {});
+        }
         var sfConnect = $("sfConnect");
         if (sfConnect) sfConnect.addEventListener("click", function () {
           var token = $("sfToken") ? $("sfToken").value.trim() : "";

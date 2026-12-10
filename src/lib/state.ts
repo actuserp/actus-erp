@@ -353,6 +353,49 @@ export async function loadState(db: ActusDb): Promise<Record<string, unknown>> {
     simplefin = { connected: false, lastSyncAt: null, lastError: null, lastPullCount: 0 };
   }
 
+  // Plaid connection health (Dec 10, 2026): whether keys are saved,
+  // whether a bank is connected, the bank name, and the last sync.
+  // No credential is ever included: keys and access tokens stay
+  // encrypted in the database.
+  let plaid: { configured: boolean; connected: boolean; institution: string | null; lastSyncAt: string | null; lastError: string | null; lastPullCount: number; accounts: { id: string; name: string; mask: string | null; balanceCurrent: number | null; balanceAvailable: number | null; currency: string | null }[] } = {
+    configured: false,
+    connected: false,
+    institution: null,
+    lastSyncAt: null,
+    lastError: null,
+    lastPullCount: 0,
+    accounts: [],
+  };
+  try {
+    const plSettings = (await db
+      .prepare("SELECT id FROM plaid_settings ORDER BY updated_at DESC LIMIT 1")
+      .get()) as { id: string } | undefined;
+    if (plSettings) plaid.configured = true;
+    const plConn = (await db
+      .prepare("SELECT entity, institution_name, last_sync_at, last_error, last_pull_count FROM plaid_connections ORDER BY created_at DESC LIMIT 1")
+      .get()) as { entity: string; institution_name: string | null; last_sync_at: string | null; last_error: string | null; last_pull_count: number } | undefined;
+    if (plConn) {
+      plaid.connected = true;
+      plaid.institution = plConn.institution_name;
+      plaid.lastSyncAt = plConn.last_sync_at;
+      plaid.lastError = plConn.last_error;
+      plaid.lastPullCount = Number(plConn.last_pull_count) || 0;
+      const plAccts = (await db
+        .prepare("SELECT plaid_account_id, name, mask, balance_current, balance_available, currency FROM plaid_accounts WHERE entity = ? ORDER BY name ASC")
+        .all(plConn.entity)) as Record<string, unknown>[];
+      plaid.accounts = plAccts.map((a) => ({
+        id: String(a.plaid_account_id),
+        name: String(a.name),
+        mask: a.mask ? String(a.mask) : null,
+        balanceCurrent: typeof a.balance_current === "number" ? a.balance_current : null,
+        balanceAvailable: typeof a.balance_available === "number" ? a.balance_available : null,
+        currency: a.currency ? String(a.currency) : null,
+      }));
+    }
+  } catch {
+    plaid = { configured: false, connected: false, institution: null, lastSyncAt: null, lastError: null, lastPullCount: 0, accounts: [] };
+  }
+
   return {
     owners,
     stages,
@@ -375,6 +418,7 @@ export async function loadState(db: ActusDb): Promise<Record<string, unknown>> {
     dashboards,
     bankFeed,
     simplefin,
+    plaid,
   };
 }
 

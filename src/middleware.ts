@@ -107,6 +107,11 @@ function isPublicApi(request: NextRequest): boolean {
   if (path === "/api/website/newsletter" && method === "POST") return true;
   // Stripe verifies the webhook signature itself.
   if (path === "/api/stripe/webhook" && method === "POST") return true;
+  // Plaid verifies the webhook signature itself (ES256 JWT in the
+  // Plaid-Verification header). Same shape as the Stripe webhook:
+  // the signature is the credential, and an unverified call runs
+  // nothing.
+  if (path === "/api/plaid/webhook" && method === "POST") return true;
   // Cron routes: each validates CRON_SECRET itself (x-cron-secret
   // header or Authorization: Bearer), so the session gate would block
   // the scheduler outright. Vercel Cron sends no session cookies and
