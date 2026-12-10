@@ -15,7 +15,7 @@ import { getDb, getMapsDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import { loadVerticalDemo, preflightVerticalDemo } from "@/lib/demo-loader";
 import {
-  ONBOARDING_USER,
+  getOnboardingUser,
   STARTER_TEMPLATES,
   WORKING_ENTITY,
   addTeamMember,
@@ -75,8 +75,11 @@ async function saveState(patch: {
 export async function GET() {
   const db = getDb();
   const mapsDb = getMapsDb();
+  // The admin is resolved from users:users (Brendan Steele on a private
+  // install, Demo Admin publicly); the constant is only the fallback.
+  const user = await getOnboardingUser(db);
   let status = await currentState();
-  let modulesOff = await modulesOffForEntity(db, ONBOARDING_USER, WORKING_ENTITY);
+  let modulesOff = await modulesOffForEntity(db, user, WORKING_ENTITY);
   // Heal for installs that chose a vertical in step 1 and skipped step 2
   // before the preset was applied on choosing: if this user/entity has no
   // module rows at all yet, apply the chosen vertical's preset now. The
@@ -85,7 +88,7 @@ export async function GET() {
   if (status.draft.verticalId && !status.draft.presetApplied && modulesOff.length === 0) {
     const preset = await verticalPresetModules(db, status.draft.verticalId);
     if (preset.length) {
-      await setModulesOff(db, ONBOARDING_USER, WORKING_ENTITY, preset);
+      await setModulesOff(db, user, WORKING_ENTITY, preset);
       modulesOff = preset;
       const healed = await saveState({ draft: { presetApplied: true, modulesOff: preset } });
       status = { ...healed, firstRun: status.firstRun };
@@ -103,7 +106,7 @@ export async function GET() {
     integrations: await getIntegrationsStatus(db),
     maps: await listFirstProcessOptions(db, mapsDb),
     templates: STARTER_TEMPLATES.map((t) => ({ id: t.id, title: t.title, steps: t.steps.map((s) => s.title) })),
-    user: ONBOARDING_USER,
+    user,
     workingEntity: WORKING_ENTITY,
   });
 }
@@ -113,6 +116,7 @@ export async function POST(request: Request) {
   const action = typeof body.action === "string" ? body.action : "";
   const db = getDb();
   const mapsDb = getMapsDb();
+  const user = await getOnboardingUser(db);
   try {
     switch (action) {
       case "save-draft": {
@@ -138,7 +142,7 @@ export async function POST(request: Request) {
         // applied here too: step 2 is skippable, and skipping it used to
         // lose the preset entirely (Purchasing / HR basics stayed on).
         const modulesOff = vertical ? await verticalPresetModules(db, verticalId) : [];
-        if (vertical) await setModulesOff(db, ONBOARDING_USER, WORKING_ENTITY, modulesOff);
+        if (vertical) await setModulesOff(db, user, WORKING_ENTITY, modulesOff);
         const next = await saveState({
           step: 2,
           draft: {
@@ -163,7 +167,7 @@ export async function POST(request: Request) {
         // A vertical with a demo file carries modulesOff; a list-only
         // vertical has no preset, so nothing is switched off.
         const modulesOff = await verticalPresetModules(db, verticalId);
-        await setModulesOff(db, ONBOARDING_USER, WORKING_ENTITY, modulesOff);
+        await setModulesOff(db, user, WORKING_ENTITY, modulesOff);
         const next = await saveState({
           step: 3,
           draft: {
@@ -201,7 +205,7 @@ export async function POST(request: Request) {
         const cleared = await clearEntitySample(db, mapsDb, WORKING_ENTITY);
         let demo: { entityTag: string; entityId: string; legalName: string } | null = null;
         if (choice === "demo" && slug) {
-          const result = await loadVerticalDemo(db, mapsDb, slug);
+          const result = await loadVerticalDemo(db, mapsDb, slug, { user });
           demo = { entityTag: result.entityTag, entityId: result.entityId, legalName: result.legalName };
           // Bug 1a: make the demo entity the user's default entity, so the
           // app points at the demo data instead of the empty Entity 1.
@@ -209,7 +213,7 @@ export async function POST(request: Request) {
           // Entity 1; the wizard also writes the "actus-active-entity"
           // localStorage key for a future crm-app.js read, and the step 9
           // recap offers the switch explicitly.)
-          await setDefaultEntity(db, ONBOARDING_USER, result.entityTag);
+          await setDefaultEntity(db, user, result.entityTag);
         }
         const next = await saveState({
           step: 4,
@@ -243,7 +247,7 @@ export async function POST(request: Request) {
         // recap "Switch to the demo entity" button.
         const tag = typeof body.entityTag === "string" ? body.entityTag : "";
         if (!tag) return jsonResponse({ error: "Pick an entity to switch to." }, 400);
-        const set = await setDefaultEntity(db, ONBOARDING_USER, tag);
+        const set = await setDefaultEntity(db, user, tag);
         return jsonResponse({ ok: true, entityTag: set.tag, legalName: set.legalName });
       }
       case "add-team": {
@@ -269,7 +273,7 @@ export async function POST(request: Request) {
           : [];
         const known = new Set(listOnboardingModules().map((m) => m.id));
         if (modulesOff.some((m) => !known.has(m))) return jsonResponse({ error: "Unknown module in the off list." }, 400);
-        await setModulesOff(db, ONBOARDING_USER, WORKING_ENTITY, modulesOff);
+        await setModulesOff(db, user, WORKING_ENTITY, modulesOff);
         const next = await saveState({ step: 6, draft: { modulesOff } });
         return jsonResponse({ ok: true, status: next, modulesOff });
       }

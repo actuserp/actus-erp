@@ -144,13 +144,19 @@ reports them as already applied instead of running them twice. `npm run
 seed` loads the sample data. You should see a seed line with these counts:
 
 ```text
-153 CRM records, 2729 seeded records, 196 databases
+151 CRM records, 1839 seeded records, 179 databases
 ```
 
 If the numbers differ, stop and check the seed output for errors
 before going on. If `npm run seed` says the database is already
 seeded, that means a previous seed is still in place. Add `-- --force`
 to reseed from scratch: `npm run seed -- --force`.
+
+> Private install: if `seed-data-private/` is present at the repo
+> root (the user's own businesses, a local bundle that never ships),
+> the same seed loads it on top and the counts are 153 CRM records,
+> 2695 seeded records, 196 databases. The health page (`/health`)
+> expects the private numbers when the bundle is present.
 
 ## 8. Start the app
 

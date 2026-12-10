@@ -34,8 +34,8 @@ function addDays(dateStr: string, days: number): string {
 
 // The rotation pool: Active users from users:users, mapped to their owner
 // index in owners.json (deals store the owner as that index). The admin
-// (Brendan Steele, users:users u1) maps to owner index 0, so he is in the
-// rotation pool with the rest of the Active team.
+// (the seeded admin, users:users u1) maps to owner index 0, so they are in
+// the rotation pool with the rest of the Active team.
 async function rotationPool(db: ActusDb): Promise<number[]> {
   const owners = readOwners();
   const table = await readSeedTable(db, "users:users");

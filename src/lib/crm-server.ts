@@ -2,14 +2,13 @@
 // view housekeeping that mirrors the mockup's client-side behavior.
 
 import type { ActusDb } from "./db";
-import fs from "node:fs";
-import path from "node:path";
-import { CRM_COLS, defaultViews, seedDataDir } from "./seed";
+import { CRM_COLS, defaultViews, readSeedJson } from "./seed";
 import type { ColDef } from "./seed";
 
 export function readOwners(): { name: string }[] {
   try {
-    return JSON.parse(fs.readFileSync(path.join(seedDataDir(), "owners.json"), "utf8")) as { name: string }[];
+    // Overlay read: a private install's owners name the private admin first.
+    return readSeedJson<{ name: string }[]>("owners.json");
   } catch {
     return [{ name: "Ron Burgundy" }];
   }

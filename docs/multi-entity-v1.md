@@ -8,13 +8,19 @@ and project are tags inside one entity's books.
 
 ## Entity mapping (decided)
 
-- **Entity 1 — My Business LLC** (fictional sample business). Owns
-  all pre-existing seeded data: the 26 non-BPIC CRM companies, all deals
-  and contacts except the one BPIC contact, and every non-`bpic:*` database.
-- **Entity 2 — Business Process Improvement Consultant (BPIC)**. The
-  `crm:companies` record `co27` (type "Own business") plus all 11 `bpic:*`
-  databases (395 rows). This fits because BPIC joined CRM as "Own business"
-  and its Notion data already lives in its own `bpic:*` databases.
+- **Entity 1 — Demo Company** (fictional sample business). Owns
+  all pre-existing seeded data: the 26 CRM companies, all deals
+  and contacts, and every seeded database. This is the only entity
+  in the public download (Demo-only seed, Dec 9, 2026).
+- **Entities 2, 5, 6, 7 — the user's own businesses** (Business
+  Process Improvement Consultant, Murphy Bed Plans, Actus ERP,
+  Brendan Steele Paddle Company). These live in the private seed
+  (`seed-data-private/`, a local bundle that never ships) and are
+  not in the public download. On a private install they join as
+  Entity 2 (BPIC: the `crm:companies` record `co27`, type "Own
+  business", plus all 11 `bpic:*` databases, 399 rows), Entity 5
+  (Murphy Bed Plans: 6 `mbp:*` databases, 278 rows), Entity 6
+  (Actus ERP) and Entity 7 (Brendan Steele Paddle Company).
 
 No rows were deleted or orphaned. All existing seeded data still works;
 databases without an Entity column default to Entity 1.
@@ -27,11 +33,13 @@ databases without an Entity column default to Entity 1.
   Invoice prefix, Bank accounts, Status. The old `users:multi-company`
   placeholder list is untouched (legacy sample, not the store).
 - User access: new database `users:entity-access` (User, Allowed entities,
-  Default entity). Ron Burgundy and Veronica Corningstone: both entities,
-  default Entity 1. Brian Fantana, Brick Tamland: Entity 1 only. Champ Kind:
-  Entity 2 only (the no-access demo case).
+  Default entity). Demo Admin and Veronica Corningstone: Entity 1,
+  default Entity 1. Brian Fantana, Brick Tamland: Entity 1 only.
+  (Private install: Brendan Steele replaces Demo Admin as the admin
+  with access to all entities; Champ Kind: Entity 2 only, the
+  no-access demo case.)
 - Chart of accounts: `accounting:chart-of-accounts`, final columns
-  Account, Code, Type, Balance, Entity. 35 rows for Entity 1: the 33-row
+  Account, Code, Type, Balance, Entity. 36 rows for Entity 1: the 34-row
   canonical template plus 1400 Due from related entities (Asset) and 2100
   Due to related entities (Liability), design-only, no automation. One
   correction to the contract list's source data: the old seed had
@@ -47,8 +55,8 @@ databases without an Entity column default to Entity 1.
   moved to lines). Journal lines: new `accounting:journal-lines`
   (Line, Entry, Account, Debit, Credit, Memo), 8 lines for je1–je4,
   mappings derived from each entry's memo (see seed data; provisional).
-- Bank accounts: Entity column added; existing 4 are Entity 1, plus
-  `ba5` BPIC operating (Entity 2, balance 0).
+- Bank accounts: Entity column added; existing 8 are Entity 1.
+  (`ba5`, the BPIC operating account, lives in the private seed.)
 - Tags: Location (Fort Mill, Remote) + Department (Sales,
   Delivery/Operations, Admin) + Project added to CRM deals/contacts/
   companies (also Entity), `sales:sales-orders`, `sales:quotes-and-proposals`,
@@ -59,8 +67,8 @@ databases without an Entity column default to Entity 1.
 - NOT tagged: `accounting:journal-entries` carries Entity only — its header
   shape is owned by the shared contract with the native-accounting build,
   so Location/Department/Project on journal entries is deferred. `bpic:*`
-  databases carry no per-row Entity column: entity is derived from the
-  `bpic:` prefix (Entity 2), which avoids touching 395 rows.
+  databases (private seed only) carry no per-row Entity column: entity is
+  derived from the `bpic:` prefix (Entity 2), which avoids touching 399 rows.
 
 ## How it works in the app
 
@@ -89,7 +97,7 @@ databases without an Entity column default to Entity 1.
   balance sheet is opening balances + lines, with year-to-date net income
   carried into retained earnings, and it balances against the native
   accounting balance sheet (Entity 1: assets $133,489 = liabilities
-  $11,120 + equity $122,369, YTD net $213,619). A difference is still
+  $11,120 + equity $122,369, YTD net $122,869). A difference is still
   shown honestly if opening balances are ever genuinely incomplete.
 - Fiscal year-end and tax settings are stored per entity in
   `users:entities`; consolidation assumes the same calendar in v1.

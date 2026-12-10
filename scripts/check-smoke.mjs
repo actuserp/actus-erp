@@ -1,0 +1,84 @@
+// Actus end-to-end smoke run over HTTP (Dec 10, 2026, pre-public
+// four, item 1). Runs against a live server (the scratch server
+// scripts/run-tests.mjs starts, or any running install):
+//   ACTUS_URL=http://localhost:3101 node scripts/check-smoke.mjs
+// Exits 0 when every check passes, 1 otherwise.
+//
+// What it proves, without a browser and without signing in:
+//   - the admin pages (/health, /audit, /backup) render;
+//   - the admin APIs answer 401 without a session (the middleware
+//     gate and the route-level admin check both fire);
+//   - the login route is reachable and rejects an unknown email;
+//   - the CSV export and the import preview/history endpoints are
+//     gated (401) without a session.
+// A successful sign-in and the signed-in flows (backup download,
+// restore, audit listing, import) need a real Supabase session, so
+// they are covered by tests/smoke.test.mjs at the handler level and
+// by live checks on the installer's machine, not here.
+const BASE = process.env.ACTUS_URL ?? "http://localhost:3000";
+
+let failures = 0;
+function check(name, ok, detail = "") {
+  console.log((ok ? "PASS " : "FAIL ") + name + (detail ? " — " + detail : ""));
+  if (!ok) failures++;
+}
+
+async function get(path) {
+  const res = await fetch(BASE + path, { signal: AbortSignal.timeout(10000) });
+  return { status: res.status, text: await res.text() };
+}
+
+async function postJson(path, body) {
+  const res = await fetch(BASE + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(10000),
+  });
+  return { status: res.status, text: await res.text() };
+}
+
+function jsonOf(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+// --- Admin pages render (they gate on the client via the API) ------------
+for (const page of ["/health", "/audit", "/backup"]) {
+  const { status, text } = await get(page);
+  check(`page ${page} renders`, status === 200 && text.includes("<html"), `HTTP ${status}`);
+}
+
+// --- Admin APIs answer 401 without a session ------------------------------
+for (const api of ["/api/health", "/api/backup", "/api/audit", "/api/csv/history", "/api/csv?dbKey=projects:tasks"]) {
+  const { status, text } = await get(api);
+  const body = jsonOf(text);
+  check(`GET ${api} is gated (401)`, status === 401 && body?.error === "Not signed in", `HTTP ${status}`);
+}
+
+const preview = await postJson("/api/csv/preview", { dbKey: "projects:tasks", csv: "Task\nX", mapping: { Task: "c0" } });
+check("POST /api/csv/preview is gated (401)", preview.status === 401, `HTTP ${preview.status}`);
+
+const restore = await postJson("/api/backup/restore", { backup: {}, preview: true });
+check("POST /api/backup/restore is gated (401)", restore.status === 401, `HTTP ${restore.status}`);
+
+const rollback = await postJson("/api/csv/rollback", { historyId: "imp-none" });
+check("POST /api/csv/rollback is gated (401)", rollback.status === 401, `HTTP ${rollback.status}`);
+
+// --- Login route is reachable and rejects an unknown email ----------------
+const login = await postJson("/api/auth/login", { email: "nobody@example.com", password: "wrong-password" });
+const loginBody = jsonOf(login.text);
+check(
+  "POST /api/auth/login rejects an unknown email (401)",
+  login.status === 401 && loginBody?.error === "Invalid email or password",
+  `HTTP ${login.status}`
+);
+
+if (failures > 0) {
+  console.error(`\ncheck-smoke: ${failures} check(s) failed.`);
+  process.exit(1);
+}
+console.log("\ncheck-smoke: all passed.");

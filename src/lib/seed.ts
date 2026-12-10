@@ -2,11 +2,14 @@
 // Dec 2026). The schema itself lives in supabase/migrations/
 // 0001_initial_schema.sql and is applied by scripts/db-migrate.mjs;
 // this file only inserts the seed rows.
-// Seed data lives in seed-data/*.json, extracted verbatim from the Actus CRM
-// mockup: fictional movie names only, never real names from the user's life.
-// Exception: the bpic:* databases, and the BPIC company and contact in
-// crm.json, are real Business Process Improvement Consultant data migrated
-// from the user's Notion workspace in Dec 2026 at his direction.
+// Seed data lives in seed-data/*.json: the public Demo-only seed. One
+// entity (Entity 1, "Demo Company") and fictional names only, never real
+// names from the user's life, so the repo can go public in Jan 2027.
+// The user's own businesses (BPIC, Murphy Bed Plans, Actus ERP, Brendan
+// Steele Paddle Company) live in seed-data-private/ instead, a local
+// bundle that never ships: see privateSeedDir() and readSeedJson() below.
+// On a fresh install with that bundle present, the seeder loads it on
+// top of the public seed; without it, the install is Demo-only.
 
 import type { ActusDb } from "./db";
 import { ensureSocialSchema } from "./social-schema";
@@ -20,6 +23,92 @@ export function seedDataDir(): string {
 
 function readJson<T>(name: string): T {
   return JSON.parse(fs.readFileSync(path.join(seedDataDir(), name), "utf8")) as T;
+}
+
+// Private seed (Dec 9, 2026, Demo-only restructure): the user's own
+// businesses live in seed-data-private/ at the repo root, a local bundle
+// that is gitignored and never ships in the public download. It holds
+// the same file shapes as seed-data/ (seed.json, crm.json, owners.json,
+// subpages.json, custom-columns.json). Returns the directory when it
+// exists, else null: every caller must treat "no private seed" as the
+// normal public-install case, never an error.
+export function privateSeedDir(): string | null {
+  const dir = path.join(process.cwd(), "seed-data-private");
+  return fs.existsSync(dir) ? dir : null;
+}
+
+function readPrivateJson<T>(name: string): T | null {
+  const dir = privateSeedDir();
+  if (!dir) return null;
+  const file = path.join(dir, name);
+  if (!fs.existsSync(file)) return null;
+  return JSON.parse(fs.readFileSync(file, "utf8")) as T;
+}
+
+// Overlay read: the public seed file first, with the private seed merged
+// over it when present. Merge rules, per file:
+//   owners.json         - private replaces public whole (the admin is
+//                         Brendan Steele privately, Demo Admin publicly).
+//   subpages.json       - private sections replace/extend public ones
+//                         (the bpic/mbp rail sections live privately).
+//   crm.json            - records union: private records append to the
+//                         public ones per database.
+//   seed.json           - database union: a private database is added
+//                         whole; for a shared database, a private row
+//                         replaces the public row with the same id
+//                         (the admin row, role-tab permissions and
+//                         entity-access rows are updates, not new rows),
+//                         and every other private row appends.
+//   custom-columns.json - private columns replace public ones with the
+//                         same (database, column id).
+// Files the private bundle does not carry (modules.json, stages.json,
+// ...) read straight from the public seed.
+export function readSeedJson<T>(name: string): T {
+  const pub = readJson<T>(name);
+  const priv = readPrivateJson<T>(name);
+  if (!priv) return pub;
+  if (name === "owners.json") return priv;
+  if (name === "subpages.json") {
+    return { ...(pub as Record<string, unknown>), ...(priv as Record<string, unknown>) } as T;
+  }
+  if (name === "crm.json") {
+    const out = { ...(pub as Record<string, { records: unknown[] }>) };
+    for (const [dbName, entry] of Object.entries(priv as Record<string, { records: unknown[] }>)) {
+      const base = out[dbName];
+      out[dbName] = base
+        ? { ...base, records: [...base.records, ...entry.records] }
+        : { ...entry, records: [...entry.records] };
+    }
+    return out as T;
+  }
+  if (name === "seed.json") {
+    const out = { ...(pub as SeedJson) };
+    for (const [key, entry] of Object.entries(priv as SeedJson)) {
+      const base = out[key];
+      if (!base) {
+        out[key] = { cols: entry.cols, rows: entry.rows.map((r) => [...(r as unknown[])]) };
+      } else {
+        const byId = new Map(base.rows.map((r) => [String((r as unknown[])[0]), r]));
+        for (const row of entry.rows) byId.set(String((row as unknown[])[0]), row);
+        out[key] = { cols: base.cols, rows: [...byId.values()] };
+      }
+    }
+    return out as T;
+  }
+  if (name === "custom-columns.json") {
+    const out = JSON.parse(JSON.stringify(pub)) as CustomColumnsJson;
+    const p = priv as unknown as CustomColumnsJson;
+    for (const [dbKey, cols] of Object.entries(p.columns ?? {})) {
+      const base = (out.columns[dbKey] = out.columns[dbKey] ?? []);
+      for (const col of cols) {
+        const i = base.findIndex((c) => c.id === col.id);
+        if (i >= 0) base[i] = col;
+        else base.push(col);
+      }
+    }
+    return out as T;
+  }
+  return pub;
 }
 
 // Compatibility shim: the schema used to be created here (SQLite
@@ -185,6 +274,163 @@ export async function copyChartOfAccounts(db: ActusDb, seed: SeedJson): Promise<
   }
 }
 
+// Load the private seed into an EXISTING database that was already seeded
+// from the public Demo-only seed: the path for a public install that
+// later gets the private bundle (extract seed-data-private/ at the repo
+// root, then run `npm run seed:private`). Fresh installs do not need
+// this: seedDatabase() already merges the private seed at read time
+// through readSeedJson(). Every private row is upserted by id: a new
+// database is created with its rows, views and meta; for a shared
+// database, new row ids INSERT and existing row ids UPDATE their cells
+// (the admin row, role-tab permissions and entity-access rows are
+// updates, not new rows). Record meta is written for inserted rows and
+// updated for updated rows, naming the private admin. Each added entity
+// gets its chart-of-accounts copy (template is still Entity 1), and the
+// private custom-column options replace the public ones. No-ops when
+// the private bundle is absent. Never truncates, and it refuses on an
+// unseeded database (no meta row), so a half-seeded database cannot be
+// silently completed.
+export async function seedPrivateData(db: ActusDb): Promise<{ databases: number; rows: number; crm: number }> {
+  const dir = privateSeedDir();
+  if (!dir) return { databases: 0, rows: 0, crm: 0 };
+  const seeded = (await db.prepare("SELECT value FROM meta WHERE key = 'seeded'").get()) as
+    | { value: string }
+    | undefined;
+  if (!seeded) {
+    throw new Error("Database is not seeded; seed the public seed first (npm run seed), then load the private seed.");
+  }
+  const privSeed = readPrivateJson<SeedJson>("seed.json") ?? {};
+  const privCrm = readPrivateJson<CrmJson>("crm.json");
+  const privOwners = readPrivateJson<{ name: string }[]>("owners.json") ?? [{ name: "Brendan Steele" }];
+  const ownerName = privOwners[0]?.name ?? "Brendan Steele";
+  const privEntities = privSeed["users:entities"];
+  // Refuse a second load: the chart-of-accounts copies INSERT new rows,
+  // so loading twice would collide on their ids. The upsert above is
+  // safe to repeat, the CoA copy is not.
+  if (privEntities) {
+    const existing = (await db
+      .prepare("SELECT id FROM seed_rows WHERE db_key = 'users:entities'")
+      .all()) as { id: string }[];
+    const have = new Set(existing.map((r) => r.id));
+    const clash = privEntities.rows.map((r) => String((r as unknown[])[0])).find((id) => have.has(id));
+    if (clash) {
+      throw new Error(`Private seed already loaded (entity ${clash} exists). Refusing to load it twice.`);
+    }
+  }
+  const insertRow = db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?)");
+  const updateRow = db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = ? AND id = ?");
+  const insertMeta = db.prepare(
+    "INSERT INTO record_meta (db_key, row_id, created_at, created_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)"
+  );
+  const updateMeta = db.prepare(
+    "UPDATE record_meta SET updated_at = ?, updated_by = ? WHERE db_key = ? AND row_id = ?"
+  );
+  const dateProps: Record<string, string> = { deals: "next", contacts: "follow", companies: "review" };
+  let databases = 0;
+  let rows = 0;
+  let crmCount = 0;
+  await db.exec("BEGIN");
+  try {
+    for (const [key, entry] of Object.entries(privSeed)) {
+      const existing = (await db.prepare("SELECT key FROM seed_dbs WHERE key = ?").get(key)) as
+        | { key: string }
+        | undefined;
+      if (!existing) {
+        const colon = key.indexOf(":");
+        await db
+          .prepare("INSERT INTO seed_dbs (key, module, sub_key, cols) VALUES (?, ?, ?, ?)")
+          .run(key, key.slice(0, colon), key.slice(colon + 1), JSON.stringify(entry.cols));
+        const schema: ColDef[] = entry.cols.map((c, i) => ({
+          id: "c" + i,
+          type: i === 0 ? "title" : seedTypeOf(c[1]),
+        }));
+        const views = defaultViews(schema);
+        for (let i = 0; i < views.length; i++) {
+          const v = views[i];
+          await db
+            .prepare(
+              "INSERT INTO views (db_key, view_id, name, type, group_by, date_by, position) VALUES (?, ?, ?, ?, ?, ?, ?)"
+            )
+            .run(key, v.id, v.name, v.type, v.groupBy ?? null, v.dateBy ?? null, i);
+        }
+        await db.prepare("INSERT INTO active_views (db_key, view_id) VALUES (?, ?)").run(key, "v-table");
+        databases += 1;
+      }
+      const maxPos = (await db
+        .prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = ?")
+        .get(key)) as { m: number };
+      let pos = maxPos.m;
+      for (const row of entry.rows) {
+        const id = String((row as unknown[])[0]);
+        const hit = (await db
+          .prepare("SELECT id FROM seed_rows WHERE db_key = ? AND id = ?")
+          .get(key, id)) as { id: string } | undefined;
+        if (hit) {
+          await updateRow.run(JSON.stringify(row), key, id);
+          await updateMeta.run("2026-12-05", ownerName, key, id);
+        } else {
+          pos += 1;
+          await insertRow.run(key, id, JSON.stringify(row), pos);
+          let d = "2026-12-05";
+          for (const cell of row as unknown[]) {
+            if (typeof cell === "string" && /^\d{4}-\d{2}-\d{2}$/.test(cell)) {
+              d = cell;
+              break;
+            }
+          }
+          await insertMeta.run(key, id, d, ownerName, d, ownerName);
+        }
+        rows += 1;
+      }
+    }
+    // CRM records: the private bundle only carries Entity 2 records.
+    if (privCrm) {
+      const insertCrm = db.prepare("INSERT INTO crm_records (db, id, data, position) VALUES (?, ?, ?, ?)");
+      for (const dbName of ["deals", "contacts", "companies"]) {
+        const recs = privCrm[dbName]?.records ?? [];
+        const maxPos = (await db
+          .prepare("SELECT COALESCE(MAX(position), -1) AS m FROM crm_records WHERE db = ?")
+          .get(dbName)) as { m: number };
+        let pos = maxPos.m;
+        for (const rec of recs) {
+          pos += 1;
+          await insertCrm.run(dbName, String((rec as { id: string }).id), JSON.stringify(rec), pos);
+          const d =
+            typeof (rec as Record<string, unknown>)[dateProps[dbName]] === "string" &&
+            (rec as Record<string, unknown>)[dateProps[dbName]]
+              ? String((rec as Record<string, unknown>)[dateProps[dbName]])
+              : "2026-12-05";
+          await insertMeta.run("crm:" + dbName, String((rec as { id: string }).id), d, ownerName, d, ownerName);
+          crmCount += 1;
+        }
+      }
+    }
+    // Chart of accounts for each added entity (template is still Entity 1).
+    if (privEntities) {
+      for (const row of privEntities.rows) {
+        await copyChartOfAccountsForEntity(db, String((row as unknown[])[0]), String((row as unknown[])[1]));
+      }
+    }
+    // Custom-column options: the private bundle's columns replace the
+    // public ones (the Brand/Account and Reposted by brand lists).
+    const privCustom = readPrivateJson<CustomColumnsJson>("custom-columns.json");
+    if (privCustom) {
+      for (const [dbKey, cols] of Object.entries(privCustom.columns ?? {})) {
+        for (const c of cols) {
+          await db
+            .prepare("UPDATE custom_cols SET options = ? WHERE db_key = ? AND col_id = ?")
+            .run(c.options ? JSON.stringify(c.options) : null, dbKey, c.id);
+        }
+      }
+    }
+    await db.exec("COMMIT");
+    return { databases, rows, crm: crmCount };
+  } catch (err) {
+    await db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
 // ---- DEMO ACCOUNTS (Stream 2) ----
 // One vertical's demo dataset, as stored in seed-data/verticals/<slug>.json:
 // the entity it ships as, the modules it turns off, CRM records, seeded
@@ -263,7 +509,8 @@ export async function insertVerticalDemo(
   opts: { entityTag: string; entityId: string; idSuffix: string; presetUsers: string[] }
 ): Promise<{ crm: number; seedRows: number; customValues: number }> {
   const { entityTag, idSuffix } = opts;
-  const owners = readJson<{ name: string }[]>("owners.json");
+  // Overlay read: a private install's vertical meta names the private admin.
+  const owners = readSeedJson<{ name: string }[]>("owners.json");
   const ownerName = (i: number) => owners[i]?.name ?? owners[0]?.name ?? "Ron Burgundy";
 
   // Every id in the file, longest first, so remapping never matches a
@@ -372,8 +619,12 @@ export async function insertVerticalDemo(
 }
 
 export async function seedDatabase(db: ActusDb): Promise<void> {
-  const crm = readJson<CrmJson>("crm.json");
-  const seed = readJson<SeedJson>("seed.json");
+  // Overlay reads: on a private install (seed-data-private/ present)
+  // the private seed merges over the public Demo-only seed, so a fresh
+  // private install gets all five entities; a public install gets Demo
+  // only. See readSeedJson() for the per-file merge rules.
+  const crm = readSeedJson<CrmJson>("crm.json");
+  const seed = readSeedJson<SeedJson>("seed.json");
 
   // Native accounting (module 8): refuse to seed an unbalanced book.
   // A bad journal entry fails loudly here instead of shipping bad books.
@@ -436,7 +687,9 @@ export async function seedDatabase(db: ActusDb): Promise<void> {
       await seedViews("crm:" + dbName, schema);
     }
 
-    // Seeded sub-databases: 196 databases, 2458 seeded rows.
+    // Seeded sub-databases: 179 databases, 1748 seeded rows (Demo-only
+    // public seed, Dec 9, 2026; a private install adds the private seed
+    // on top via readSeedJson, 196 databases and 2695 rows total).
     for (const [key, entry] of Object.entries(seed)) {
       const colon = key.indexOf(":");
       const moduleId = key.slice(0, colon);
@@ -465,7 +718,7 @@ export async function seedDatabase(db: ActusDb): Promise<void> {
 
     // ---- DEMO ACCOUNTS (Stream 2): the proof verticals ship pre-loaded
     // in their fixed entity (agency and restaurants both in the Demo
-    // entity, Entity 3), from seed-data/verticals/<slug>.json, so a fresh
+    // entity, Entity 1), from seed-data/verticals/<slug>.json, so a fresh
     // reseed has working demos with nothing to click. The same files feed the runtime loader
     // (loadVerticalDemo), which remaps ids into a fresh entity. Process-map
     // graphs live in the process_maps table in the same database and are
@@ -489,7 +742,9 @@ export async function seedDatabase(db: ActusDb): Promise<void> {
     // Seeded custom columns and their values (Tasks assignees and links,
     // Workflows owners, links and map wiring). Values are relation markers
     // like @dl:d2 or @sb:projects:jobs:j5, so both sides can find them.
-    const custom = readJson<CustomColumnsJson>("custom-columns.json");
+    // Overlay read: a private install's brand options replace the public
+    // ones (see readSeedJson).
+    const custom = readSeedJson<CustomColumnsJson>("custom-columns.json");
     const insertCustomCol = db.prepare(
       "INSERT INTO custom_cols (db_key, col_id, label, type, options, target, multi, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
     );
@@ -510,7 +765,8 @@ export async function seedDatabase(db: ActusDb): Promise<void> {
     }
 
     // Record metadata for the automatic Created/Last-edited columns.
-    const owners = readJson<{ name: string }[]>("owners.json");
+    // Overlay read: a private install's owners name the private admin.
+    const owners = readSeedJson<{ name: string }[]>("owners.json");
     const ownerName = (i: number) => owners[i]?.name ?? owners[0]?.name ?? "Ron Burgundy";
     const insertMeta = db.prepare(
       "INSERT INTO record_meta (db_key, row_id, created_at, created_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)"
@@ -576,8 +832,8 @@ export async function seedDatabase(db: ActusDb): Promise<void> {
     // has no API keys and no cloud connection. The rows stay Inbox
     // (unposted) on purpose, so the shipped accounting anchors never move:
     // no journal entry is written for a feed transaction in v1. One
-    // Accepted row (bf0, Lowe's to Materials) is the learning source: a
-    // later Lowe's transaction (bf8) is suggested from it, not from a rule.
+    // Accepted row (bf0, BuildMart to Materials) is the learning source: a
+    // later BuildMart transaction (bf8) is suggested from it, not from a rule.
     // Suggestions below are the precomputed values the rule engine
     // (src/lib/bank-feed.ts) produces for these rows; the engine cannot be
     // imported here because the seed script runs this file through Node's
@@ -589,7 +845,7 @@ export async function seedDatabase(db: ActusDb): Promise<void> {
       ["bfr1", "office depot", "ac26", 0],
       ["bfr2", "staples", "ac26", 1],
       ["bfr3", "duke energy", "ac22", 2],
-      ["bfr4", "tiger lily", "ac21", 3],
+      ["bfr4", "office suites", "ac21", 3],
       ["bfr5", "bank fee", "ac31", 4],
     ];
     for (const r of feedRules) await insertRule.run(r[0], r[1], r[2], r[3]);
@@ -598,15 +854,15 @@ export async function seedDatabase(db: ActusDb): Promise<void> {
     );
     const feedTxns: [string, string, string, string, string, number, string, string | null, number | null, string | null, string | null, string | null][] = [
       // id, bank account, date, payee, description, amount, status, suggested account, confidence, rule id, source, accepted account
-      ["bf0", "Business checking", "2026-11-15", "Lowe's", "Lowe's, pine boards", -210, "Accepted", null, null, null, null, "ac5"],
+      ["bf0", "Business checking", "2026-11-15", "BuildMart", "BuildMart, pine boards", -210, "Accepted", null, null, null, null, "ac5"],
       ["bf1", "Business checking", "2026-12-08", "Office Depot", "Office Depot, printer paper", -86.4, "Inbox", "ac26", 0.9, "bfr1", "rule", null],
       ["bf2", "Business checking", "2026-12-09", "Duke Energy", "Duke Energy, December electric", -320, "Inbox", "ac22", 0.9, "bfr3", "rule", null],
       ["bf3", "Business checking", "2026-12-01", "Initech", "Payment from Initech, INV-2214", 2500, "Inbox", null, null, null, null, null],
       ["bf4", "Business checking", "2026-11-30", "Gringotts Bank", "Gringotts Bank fee, monthly service", -2100, "Inbox", "ac31", 0.9, "bfr5", "rule", null],
       ["bf5", "Business checking", "2026-12-03", "Staples", "Staples, job folders", -142, "Inbox", "ac26", 0.9, "bfr2", "rule", null],
-      ["bf6", "Business checking", "2026-12-05", "Tiger Lily Properties", "December rent, Tiger Lily Drive", -1250, "Inbox", "ac21", 0.9, "bfr4", "rule", null],
+      ["bf6", "Business checking", "2026-12-05", "Downtown Office Suites", "December rent, office suite", -1250, "Inbox", "ac21", 0.9, "bfr4", "rule", null],
       ["bf7", "Business checking", "2026-12-10", "Gringotts Bank", "Interest credited, savings sweep", 45.2, "Inbox", null, null, null, null, null],
-      ["bf8", "Business checking", "2026-12-11", "Lowe's", "Lowe's, plywood sheets", -185, "Inbox", "ac5", 0.8, null, "learned", null],
+      ["bf8", "Business checking", "2026-12-11", "BuildMart", "BuildMart, plywood sheets", -185, "Inbox", "ac5", 0.8, null, "learned", null],
     ];
     for (const t of feedTxns)
       await insertFeedTxn.run(t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10], t[11], null, null, null, t[2]);

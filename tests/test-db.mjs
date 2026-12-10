@@ -64,7 +64,29 @@ export function scratchDbUrl(adminUrl, dbName) {
   return u.toString();
 }
 
-// Apply supabase/migrations/*.sql to a scratch database, in order,
+// Create a scratch database, apply supabase/migrations/*.sql, and
+// record every migration file in schema_migrations the way
+// scripts/db-migrate.mjs does. Returns { dbName, url }. The caller
+// seeds it (seedDatabase) and points process.env.DATABASE_URL at it.
+export async function setupMigratedScratchDb(admin, adminUrl, prefix, log) {
+  const dbName = await createScratchDb(admin, prefix);
+  const url = scratchDbUrl(adminUrl, dbName);
+  await applyMigrations(url, log);
+  const client = new Client({ connectionString: url });
+  await client.connect();
+  try {
+    await client.query(
+      "CREATE TABLE IF NOT EXISTS schema_migrations (filename TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())"
+    );
+    const dir = path.join(root, "supabase", "migrations");
+    for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".sql")).sort()) {
+      await client.query("INSERT INTO schema_migrations (filename) VALUES ($1) ON CONFLICT DO NOTHING", [f]);
+    }
+  } finally {
+    await client.end();
+  }
+  return { dbName, url };
+}
 // each inside its own transaction. Migration 0003 is skipped with a
 // note when the storage schema is absent (plain Postgres).
 export async function applyMigrations(connectionString, log) {

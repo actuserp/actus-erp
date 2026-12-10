@@ -6,7 +6,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { seedDataDir } from "./seed";
+import { readSeedJson, seedDataDir } from "./seed";
 import { displayValue, getDbRows, loadSavedSearches, runSavedSearch, type DbCol } from "./saved-search";
 import type { ActusDb } from "./db";
 
@@ -53,7 +53,13 @@ export async function listDatabases(db: ActusDb): Promise<McpDbInfo[]> {
       rowCount: count.c,
     });
   }
-  const subpages = readJsonFile<Record<string, Subpage[]>>("subpages.json", {});
+  // Overlay read: a private install's subpages add the bpic/mbp rail sections.
+  let subpages: Record<string, Subpage[]> = {};
+  try {
+    subpages = readSeedJson<Record<string, Subpage[]>>("subpages.json");
+  } catch {
+    subpages = {};
+  }
   const userLabels = new Map<string, string>();
   try {
     const rows = await db.prepare("SELECT module, sub_key, label FROM user_dbs").all() as {

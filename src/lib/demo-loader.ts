@@ -116,7 +116,7 @@ async function nextEntity(db: ActusDb): Promise<{ id: string; tag: string }> {
 // Append the new entity tag to the Allowed entities of every user who can
 // already see both Entity 1 and Entity 2 (the multi-entity users). Other
 // users' access is untouched.
-async function extendMultiEntityAccess(db: ActusDb, tag: string): Promise<void> {
+async function extendMultiEntityAccess(db: ActusDb, tag: string, user: string): Promise<void> {
   const rows = await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = 'users:entity-access'").all() as {
     id: string;
     cells: string;
@@ -128,6 +128,18 @@ async function extendMultiEntityAccess(db: ActusDb, tag: string): Promise<void> 
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
+    // The requesting user always gets the new entity: a public install's
+    // admin only has Entity 1, so the old Entity 1 + Entity 2 rule below
+    // would never match them and the demo they just loaded would be
+    // invisible to them.
+    if (String(cells[1] || "") === user) {
+      if (!allowed.includes(tag)) {
+        allowed.push(tag);
+        cells[2] = allowed.join(", ");
+        await update.run(JSON.stringify(cells), r.id);
+      }
+      continue;
+    }
     if (!allowed.includes("Entity 1") || !allowed.includes("Entity 2")) continue;
     if (allowed.includes(tag)) continue;
     allowed.push(tag);
@@ -207,7 +219,7 @@ export async function loadVerticalDemo(
   opts: { entityTag?: string; user?: string } = {}
 ): Promise<DemoLoadResult> {
   const vertical = readVerticalDemo(slug);
-  const user = opts.user || "Brendan Steele";
+  const user = opts.user || "Demo Admin";
 
   // ---- Preflight: refuse before writing anything. ----
   const { entityTag, entityId, legalName, createEntity, idSuffix } = await preflightVerticalDemo(db, mapsDb, slug, opts);
@@ -244,7 +256,7 @@ export async function loadVerticalDemo(
         );
       }
     }
-    await extendMultiEntityAccess(db, entityTag);
+    await extendMultiEntityAccess(db, entityTag, user);
     await copyChartOfAccountsForEntity(db, entityId, entityTag);
     const counts = await insertVerticalDemo(db, vertical, {
       entityTag,

@@ -28,8 +28,10 @@
     "dev": "next dev",
     "start": "next start",
     "seed": "node scripts/seed.mjs",
+    "seed:private": "node scripts/seed-private.mjs",
     "db:migrate": "node scripts/db-migrate.mjs",
     "test": "node scripts/run-tests.mjs",
+    "test:e2e": "node --test tests/smoke.test.mjs",
     "tauri:dev": "cargo tauri dev --manifest-path src-tauri/Cargo.toml",
     "tauri:build": "cargo tauri build --manifest-path src-tauri/Cargo.toml"
   },

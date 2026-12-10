@@ -38,6 +38,11 @@ export type AuditEntry = {
   detail?: string;
   /** Entity tag, e.g. "Entity 1". */
   entity?: string;
+  /** Before/after values for a single-column edit; the viewer shows
+   * them side by side. Stored as a trailing suffix on the Change text
+   * ("(was "Open", now "Done")") because the trail's columns are fixed. */
+  before?: string;
+  after?: string;
 };
 
 let auditCounter = 0;
@@ -93,6 +98,9 @@ export async function logAudit(db: ActusDb, entry: AuditEntry): Promise<string |
     if (entry.action === "created") change = "Created " + title + " in " + entry.dbLabel + entity;
     else if (entry.action === "deleted") change = "Deleted " + title + " from " + entry.dbLabel + entity;
     else change = "Edited " + (entry.detail ? entry.detail + " on " : "") + title + " in " + entry.dbLabel + entity;
+    if (entry.before !== undefined && entry.after !== undefined && entry.before !== entry.after) {
+      change += ' (was "' + entry.before + '", now "' + entry.after + '")';
+    }
     const id = "au-" + Date.now().toString(36) + "-" + (auditCounter++).toString(36);
     const today = localToday();
     const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = ?").get(AUDIT_DB_KEY)) as {

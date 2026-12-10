@@ -1458,20 +1458,6 @@
         "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
-      },
-      {
-        "id": "c77",
-        "name": "Brendan Steele",
-        "company": "Business Process Improvement Consultant",
-        "companyId": "co27",
-        "role": "Owner",
-        "status": "Active",
-        "email": "",
-        "follow": "2026-12-07",
-        "owner": 0,
-        "entity": "Entity 2",
-        "location": "Fort Mill",
-        "department": "Admin"
       }
     ]
   },
@@ -1828,18 +1814,6 @@
         "owner": 3,
         "address": "999 Peachtree St NE, Atlanta, GA 30309",
         "entity": "Entity 1",
-        "location": "Fort Mill",
-        "department": "Admin"
-      },
-      {
-        "id": "co27",
-        "name": "Business Process Improvement Consultant",
-        "industry": "Business process consulting",
-        "type": "Own business",
-        "review": "2026-12-07",
-        "owner": 0,
-        "address": "",
-        "entity": "Entity 2",
         "location": "Fort Mill",
         "department": "Admin"
       }

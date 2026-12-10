@@ -23,7 +23,9 @@
 // with no jobs exports a header-only file.
 
 import { getDb } from "@/lib/db";
-import { insertMeta, jsonResponse, localToday, parseDbKey } from "@/lib/crm-server";
+import { jsonResponse, parseDbKey } from "@/lib/crm-server";
+import { getSessionUser } from "@/lib/auth";
+import { applyImportPreview, buildImportPreview, loadImportContext } from "@/lib/csv-import";
 import { displayValue, getDbRows, parseCsv, toCsv } from "@/lib/saved-search";
 import { DEFAULT_ENTITY, balanceSheet, coaForEntity, entityOfEntry, profitAndLoss } from "@/lib/accounting";
 import type { CoaRow, EntryRow, LineRow } from "@/lib/accounting";
@@ -262,98 +264,51 @@ export async function POST(request: Request) {
   if (parsed.kind === "crm") {
     return jsonResponse({ error: "CRM databases are export-only; import into a seeded database" }, 400);
   }
-  const data = await getDbRows(db, body.dbKey);
-  if (!data) return jsonResponse({ error: "unknown database" }, 404);
   const grid = parseCsv(body.csv);
   if (grid.length < 2) return jsonResponse({ error: "CSV needs a header row and at least one data row" }, 400);
-  const header = grid[0];
-  // Column mapping per CSV column: mapping[header] -> column id. Base
-  // columns land in the row cells; custom columns land in custom_values.
-  // An unmapped header is skipped, but a mapping that names a column id
-  // the database does not have is rejected outright instead of silently
-  // dropping the values, so a stale or mistyped mapping cannot lose data.
-  const byId = new Map(data.cols.map((c) => [c.id, c]));
-  for (const h of header) {
-    const colId = body.mapping![h];
+  // A mapping that names a column id the database does not have is
+  // rejected outright instead of silently dropping the values, so a
+  // stale or mistyped mapping cannot lose data.
+  const ctx = await loadImportContext(db, body.dbKey);
+  if (!ctx) return jsonResponse({ error: "unknown database" }, 404);
+  const byId = new Set(ctx.columns.map((c) => c.id));
+  for (const h of grid[0]) {
+    const colId = body.mapping[h];
     if (colId === undefined || colId === null || colId === "") continue;
     if (!byId.has(colId)) {
       return jsonResponse({ error: `CSV column "${h}" is mapped to unknown column "${colId}"` }, 400);
     }
   }
-  const baseCols = data.cols.filter((c) => !c.custom);
-  const baseIdx = new Map(baseCols.map((c, i) => [c.id, i]));
-  type ColTarget = { kind: "custom"; colId: string } | { kind: "base"; idx: number } | null;
-  const colIdx: ColTarget[] = header.map((h) => {
-    const colId = body.mapping![h];
-    if (colId === undefined || colId === null || colId === "") return null;
-    const col = byId.get(colId)!;
-    return col.custom ? { kind: "custom", colId: col.id } : { kind: "base", idx: baseIdx.get(col.id)! };
-  });
-  if (!colIdx.some((c) => c !== null)) return jsonResponse({ error: "map at least one CSV column to a database column" }, 400);
-  const existing = (await db.prepare("SELECT id FROM seed_rows WHERE db_key = ?").all(parsed.key)) as { id: string }[];
-  const prefix = existing.length ? existing[0].id.replace(/\d+$/, "") : "r";
-  let maxNum = 0;
-  for (const e of existing) {
-    const m = /(\d+)$/.exec(e.id);
-    if (m) maxNum = Math.max(maxNum, Number(m[1]));
+  if (!grid[0].some((h) => body.mapping![h])) {
+    return jsonResponse({ error: "map at least one CSV column to a database column" }, 400);
   }
-  const today = localToday();
-  const insert = await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?)");
-  const insertCustom = await db.prepare(
-    "INSERT INTO custom_values (db_key, col_id, row_id, value) VALUES (?, ?, ?, ?) " +
-      "ON CONFLICT(db_key, col_id, row_id) DO UPDATE SET value = excluded.value"
-  );
-  const maxPos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = ?").get(parsed.key)) as {
-    m: number;
-  };
-  let imported = 0;
-  await db.exec("BEGIN");
-  try {
-    for (const [i, line] of grid.slice(1).entries()) {
-      if (!line.some((c) => c !== "")) continue;
-      // Cells hold base columns only (id plus one cell per base column);
-      // custom-column values go to custom_values instead.
-      const cells: unknown[] = new Array(baseCols.length + 1).fill("");
-      const rowId = prefix + String(maxNum + i + 1);
-      cells[0] = rowId;
-      const customs: { colId: string; value: string }[] = [];
-      line.forEach((v, j) => {
-        const m = colIdx[j];
-        if (!m) return;
-        if (m.kind === "custom") customs.push({ colId: m.colId, value: v });
-        else cells[m.idx + 1] = v;
-      });
-      await insert.run(parsed.key, rowId, JSON.stringify(cells), maxPos.m + 1 + imported);
-      for (const cv of customs) await insertCustom.run(parsed.key, cv.colId, rowId, JSON.stringify(cv.value));
-      await insertMeta(db, parsed.key, rowId, today, "Ron Burgundy");
-      imported++;
-    }
-    // Log the import as a job row in databases:data-import-and-export.
-    // The job number continues from the highest IMP number already logged.
-    const jobCells = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = 'databases:data-import-and-export'").all()) as {
-      cells: string;
-    }[];
-    let impMax = 208;
-    for (const j of jobCells) {
-      const m = /IMP-(\d+)/.exec(j.cells);
-      if (m) impMax = Math.max(impMax, Number(m[1]));
-    }
-    const jobPos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = 'databases:data-import-and-export'").get()) as {
-      m: number;
-    };
-    const label = data.cols[0] ? data.cols[0].label : parsed.key;
-    const jobNum = impMax + 1;
-    const jobId = "die" + String(jobCells.length + 1);
-    await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?)").run(
-      "databases:data-import-and-export",
-      jobId,
-      JSON.stringify([jobId, "IMP-" + jobNum + " " + label.toLowerCase() + " from CSV", "Import", String(imported), today]),
-      jobPos.m + 1
+  // Preview first: only the create rows are applied. Duplicates and
+  // invalid rows are skipped and reported, never written. The database
+  // is snapshotted before the write (inside applyImportPreview) and
+  // the import is recorded in the import history, so it can be rolled
+  // back exactly.
+  const preview = buildImportPreview(body.csv, body.dbKey, ctx.columns, ctx.existingFirstCells, body.mapping);
+  if (!preview.valid) {
+    return jsonResponse(
+      {
+        error: "Nothing new to import",
+        createCount: preview.createCount,
+        duplicateCount: preview.duplicateCount,
+        invalidCount: preview.invalidCount,
+        errors: preview.rows.flatMap((r) => r.errors).slice(0, 20),
+      },
+      400
     );
-    await db.exec("COMMIT");
-  } catch (err) {
-    await db.exec("ROLLBACK");
-    throw err;
   }
-  return jsonResponse({ ok: true, imported });
+  const session = await getSessionUser(request);
+  const actor = session?.name ?? "Ron Burgundy";
+  const { imported, historyId } = await applyImportPreview(db, body.dbKey, preview, actor);
+  return jsonResponse({
+    ok: true,
+    imported,
+    duplicates: preview.duplicateCount,
+    invalid: preview.invalidCount,
+    skipped: preview.skippedBlank,
+    historyId,
+  });
 }

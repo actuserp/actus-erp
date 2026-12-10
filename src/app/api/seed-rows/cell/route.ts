@@ -2,6 +2,7 @@ import type { ActusDb } from "@/lib/db";
 import { getDb } from "@/lib/db";
 import { baseSchema, insertMeta, jsonResponse, localToday, parseDbKey, touchMeta } from "@/lib/crm-server";
 import { AUDIT_DB_KEY, auditDbLabel, logAudit, seedRowEntity } from "@/lib/audit";
+import { cellValueError } from "@/lib/csv-import";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 import { handleOnboardingSave } from "@/lib/onboarding";
 
@@ -60,6 +61,8 @@ export async function POST(request: Request) {
   );
   await touchMeta(db, parsed.key, body.rowId, "Ron Burgundy");
   // Audit trail (bug 8): a no-op write (same value) logs nothing.
+  // The before/after values ride on the entry so the audit viewer can
+  // show what changed, not just that it changed.
   const auditId =
     beforeValue !== body.value
       ? await logAudit(db, {
@@ -70,6 +73,8 @@ export async function POST(request: Request) {
           title: String(cells[1] ?? ""),
           detail: columnName,
           entity: await seedRowEntity(db, body.dbKey, cells),
+          before: String(beforeValue ?? ""),
+          after: String(body.value ?? ""),
         })
       : null;
   // Website builder (module 15, builder B): changing the slug of a
@@ -158,55 +163,5 @@ async function writeWebsiteRedirect(db: ActusDb, from: string, to: string): Prom
     await insertMeta(db, "website:redirects", id, localToday(), "Ron Burgundy");
   } catch (err) {
     console.error("[website] redirect write failed:", err instanceof Error ? err.message : String(err));
-  }
-}
-
-// Check a cell value against its column type, returning an error message
-// or null when the value fits. Clearing a cell (empty, null, undefined)
-// is always allowed. Option membership is only enforced when options are
-// stored for the column; a status column with no stored options accepts
-// any string, so board drags and flows that write a new stage keep
-// working.
-function cellValueError(type: string, value: unknown, options?: unknown[]): string | null {
-  if (value === "" || value === null || value === undefined) return null;
-  switch (type) {
-    case "number":
-    case "money": {
-      if (typeof value === "number") return Number.isFinite(value) ? null : "value must be a number";
-      if (typeof value === "string") {
-        const n = Number(value.replace(/[$,\s]/g, ""));
-        return value.trim() !== "" && Number.isFinite(n) ? null : "value must be a number";
-      }
-      return "value must be a number";
-    }
-    case "date": {
-      if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-        return "value must be a YYYY-MM-DD date";
-      }
-      const [y, m, d] = value.split("-").map(Number);
-      const dt = new Date(Date.UTC(y, m - 1, d));
-      return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d
-        ? null
-        : "value must be a valid YYYY-MM-DD date";
-    }
-    case "checkbox": {
-      if (typeof value === "boolean" || value === "true" || value === "false") return null;
-      return "value must be true or false";
-    }
-    case "status":
-    case "select":
-    case "tags": {
-      if (!options || !options.length) return null;
-      const labels = options.map((o) => (typeof o === "string" ? o : (o as { label?: string }).label ?? ""));
-      const values = Array.isArray(value)
-        ? value.map((v) => String(v))
-        : type === "tags" && typeof value === "string"
-          ? value.split(",").map((t) => t.trim()).filter((t) => t !== "")
-          : [String(value)];
-      const bad = values.filter((v) => !labels.includes(v));
-      return bad.length ? "value must be one of: " + labels.join(", ") : null;
-    }
-    default:
-      return null;
   }
 }

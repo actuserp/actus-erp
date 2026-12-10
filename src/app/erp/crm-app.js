@@ -2740,7 +2740,7 @@ export function initCrmApp(data, session) {
       var ENTITY_REPORTS = data.entityReports || null;
       function entityList() {
         var sd = SEED["users:entities"];
-        if (!sd) return [{ id: "ent1", tag: "Entity 1", legalName: "My Business LLC", currency: "USD", fiscalYearEnd: "December 31", invoicePrefix: "BUS-" }];
+        if (!sd) return [{ id: "ent1", tag: "Entity 1", legalName: "Demo Company", currency: "USD", fiscalYearEnd: "December 31", invoicePrefix: "DEMO-" }];
         return sd.rows.map(function (r) {
           return { id: r[0], tag: r[1], legalName: r[2], taxId: r[3], currency: r[4], fiscalYearEnd: r[5], invoicePrefix: r[6], bankAccounts: r[7], status: r[8] };
         });
@@ -9594,11 +9594,12 @@ export function initCrmApp(data, session) {
           '<div class="exp-cols"><div><h3>Export a database</h3><p class="result-note">Downloads the whole database as a CSV file, with linked records shown by name.</p>' +
           '<div class="builder-row"><label>Database <select id="expDb">' + opts + '</select></label>' +
           '<button type="button" class="btn btn-primary" id="expDownload">Download CSV</button></div></div>' +
-          '<div><h3>Import a CSV file</h3><p class="result-note">Pick a database, choose a CSV file, map its columns, then import. Rows are appended with fresh ids, and the import is logged below.</p>' +
+          '<div><h3>Import a CSV file</h3><p class="result-note">Pick a database, choose a CSV file, map its columns, preview what will happen, then import. Rows are appended with fresh ids, duplicates and invalid rows are skipped, and the import is logged below.</p>' +
           '<div class="builder-row"><label>Into database <select id="impDb">' + impOpts + '</select></label>' +
           '<label>CSV file <input id="impFile" type="file" accept=".csv,text/csv"></label></div>' +
           '<div id="impMapping"></div>' +
-          '<button type="button" class="btn btn-primary" id="impImport" disabled>Import rows</button></div></div></section>';
+          '<div id="impPreview"></div>' +
+          '<button type="button" class="btn btn-primary" id="impImport" disabled>Preview import</button></div></div></section>';
       }
       function bindExportImport() {
         var dl = $("expDownload");
@@ -9630,22 +9631,64 @@ export function initCrmApp(data, session) {
           reader.readAsText(file);
         });
         var impDb = $("impDb");
-        if (impDb) impDb.addEventListener("change", function () { $("impMapping").innerHTML = ""; $("impImport").disabled = true; if (fileInput) fileInput.value = ""; });
+        if (impDb) impDb.addEventListener("change", function () { $("impMapping").innerHTML = ""; var pv = $("impPreview"); if (pv) pv.innerHTML = ""; $("impImport").disabled = true; if (fileInput) fileInput.value = ""; });
         var impBtn = $("impImport");
         if (impBtn) impBtn.addEventListener("click", function () {
           var mapping = {};
           Array.prototype.forEach.call(document.querySelectorAll("[data-imp-map]"), function (sel) {
             if (sel.value) mapping[sel.getAttribute("data-imp-map")] = sel.value;
           });
-          fetch("/api/csv", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dbKey: $("impDb").value, csv: impState.text, mapping: mapping }) })
-            .then(function (res) { return res.json(); })
-            .then(function (json) {
-              if (json && json.ok) {
-                toast("Imported " + json.imported + " record" + (json.imported === 1 ? "" : "s") + ". Reloading to show them.");
-                setTimeout(function () { window.location.reload(); }, 900);
-              } else toast("Import failed: " + ((json && json.error) || "unknown error"));
+          var pv = $("impPreview");
+          if (pv) pv.innerHTML = "<p class=\"result-note\">Checking the file…</p>";
+          fetch("/api/csv/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dbKey: $("impDb").value, csv: impState.text, mapping: mapping }) })
+            .then(function (res) { return res.json().then(function (json) { return { res: res, json: json }; }); })
+            .then(function (got) {
+              var json = got.json;
+              if (!got.res.ok || !json || typeof json.createCount !== "number") {
+                if (pv) pv.innerHTML = "";
+                toast("Preview failed: " + ((json && json.error) || "unknown error"));
+                return;
+              }
+              var errs = [];
+              (json.rows || []).forEach(function (r) {
+                (r.errors || []).forEach(function (e) {
+                  if (errs.length < 10) errs.push("Line " + e.line + ", " + e.field + ": " + e.value + " " + e.message);
+                });
+              });
+              var html = "<h3>Preview</h3><p class=\"result-note\">" +
+                json.createCount + " row" + (json.createCount === 1 ? "" : "s") + " will be created" +
+                (json.duplicateCount ? ", " + json.duplicateCount + " duplicate" + (json.duplicateCount === 1 ? "" : "s") + " skipped (matched on " + esc(json.keyColumn || "first column") + ")" : "") +
+                (json.invalidCount ? ", " + json.invalidCount + " invalid row" + (json.invalidCount === 1 ? "" : "s") + " skipped" : "") +
+                (json.skippedBlank ? ", " + json.skippedBlank + " blank line" + (json.skippedBlank === 1 ? "" : "s") + " skipped" : "") +
+                ".</p>";
+              if (errs.length) {
+                html += "<p class=\"result-note\">Fix these rows in the file to import them:</p><ul>" +
+                  errs.map(function (e) { return "<li>" + esc(e) + "</li>"; }).join("") + "</ul>";
+              }
+              if (json.valid) {
+                html += "<button type=\"button\" class=\"btn btn-primary\" id=\"impConfirm\">Confirm import (" + json.createCount + " row" + (json.createCount === 1 ? "" : "s") + ")</button>";
+              } else {
+                html += "<p class=\"result-note\">Nothing new to import. Fix the file or pick different rows.</p>";
+              }
+              if (pv) pv.innerHTML = html;
+              var confirmBtn = $("impConfirm");
+              if (confirmBtn) confirmBtn.addEventListener("click", function () {
+                confirmBtn.disabled = true;
+                fetch("/api/csv", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dbKey: $("impDb").value, csv: impState.text, mapping: mapping }) })
+                  .then(function (res) { return res.json(); })
+                  .then(function (done) {
+                    if (done && done.ok) {
+                      var note = "Imported " + done.imported + " record" + (done.imported === 1 ? "" : "s");
+                      if (done.duplicates) note += ", " + done.duplicates + " duplicate" + (done.duplicates === 1 ? "" : "s") + " skipped";
+                      if (done.invalid) note += ", " + done.invalid + " invalid row" + (done.invalid === 1 ? "" : "s") + " skipped";
+                      toast(note + ". Reloading to show them.");
+                      setTimeout(function () { window.location.reload(); }, 900);
+                    } else toast("Import failed: " + ((done && done.error) || "unknown error"));
+                  })
+                  .catch(function () { toast("Import failed. Check the file and try again."); });
+              });
             })
-            .catch(function () { toast("Import failed. Check the file and try again."); });
+            .catch(function () { if (pv) pv.innerHTML = ""; toast("Preview failed. Check the file and try again."); });
         });
       }
       /* ================= Utility pages (Account, Settings, Help, What's new) =================

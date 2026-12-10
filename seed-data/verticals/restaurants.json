@@ -6,8 +6,8 @@
   ],
   "shipWeek": "Week 2",
   "entity": {
-    "id": "ent3",
-    "tag": "Entity 3",
+    "id": "ent1",
+    "tag": "Entity 1",
     "legalName": "Demo Company",
     "taxId": "",
     "currency": "USD",
@@ -20,7 +20,7 @@
     "integrations"
   ],
   "presetUsers": [
-    "Brendan Steele",
+    "Demo Admin",
     "Veronica Corningstone"
   ],
   "crm": {
@@ -34,7 +34,7 @@
         "review": "2026-12-08",
         "owner": 0,
         "address": "9 Dockside Ln, Fort Mill, SC 29708",
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       },
@@ -47,7 +47,7 @@
         "review": "2026-12-10",
         "owner": 0,
         "address": "400 Farm Rd, Fort Mill, SC 29708",
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       },
@@ -60,7 +60,7 @@
         "review": "2026-12-11",
         "owner": 0,
         "address": "22 Pier St, Charlotte, NC 28202",
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       },
@@ -73,7 +73,7 @@
         "review": "2026-12-09",
         "owner": 0,
         "address": "88 Dairy Ln, Fort Mill, SC 29708",
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       },
@@ -86,7 +86,7 @@
         "review": "2026-12-15",
         "owner": 0,
         "address": "15 Willow Way, Fort Mill, SC 29708",
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       }
@@ -102,7 +102,7 @@
         "email": "rosa@harborandthyme.example",
         "follow": "2026-12-10",
         "owner": 0,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       },
@@ -116,7 +116,7 @@
         "email": "marcus@piedmontproduce.example",
         "follow": "2026-12-10",
         "owner": 0,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       },
@@ -130,7 +130,7 @@
         "email": "aisha@harborseafood.example",
         "follow": "2026-12-11",
         "owner": 0,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       },
@@ -144,7 +144,7 @@
         "email": "grace@willowcreekevents.example",
         "follow": "2026-12-15",
         "owner": 0,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       },
@@ -158,7 +158,7 @@
         "email": "liam@harborandthyme.example",
         "follow": "2026-12-12",
         "owner": 0,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       }
@@ -175,7 +175,7 @@
         "value": 4200,
         "next": "2026-12-15",
         "owner": 0,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales",
         "project": "Willow Creek holiday party"
@@ -191,7 +191,7 @@
         "value": 6500,
         "next": "2026-12-12",
         "owner": 0,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales",
         "project": "New Year brunch buyout"
@@ -207,7 +207,7 @@
         "value": 1800,
         "next": "2026-12-18",
         "owner": 0,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales",
         "project": "Spring wedding tasting"
@@ -660,16 +660,16 @@
     ],
     "users:sidebar-customization": [
       [
-        "sc-rt-ron-integrations",
-        "Brendan Steele",
-        "Entity 3",
+        "sc-rt-admin-integrations",
+        "Demo Admin",
+        "Entity 1",
         "module:integrations",
         "Off"
       ],
       [
         "sc-rt-veronica-integrations",
         "Veronica Corningstone",
-        "Entity 3",
+        "Entity 1",
         "module:integrations",
         "Off"
       ]

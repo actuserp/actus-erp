@@ -67,7 +67,30 @@ import { ensureUsersEmailColumn } from "./auth";
 import { listVerticalDemos, loadVerticalDemo } from "./demo-loader";
 import { seedDataDir } from "./seed";
 
-export const ONBOARDING_USER = "Brendan Steele"; // Seeded admin, same default as the demo loader.
+export const ONBOARDING_USER = "Demo Admin"; // Seeded admin, same default as the demo loader.
+
+// The admin who owns onboarding side effects (module presets, default
+// entity, record meta). The constant above is only the fallback: a
+// private install's admin is Brendan Steele, so resolve the real admin
+// from users:users instead of assuming the constant. First row with
+// Role Admin, else the first user row, else the constant. setDefaultEntity
+// throws when no entity-access row matches the user, so the constant
+// alone would break onboarding on a private install.
+export async function getOnboardingUser(db: ActusDb): Promise<string> {
+  try {
+    const rows = (await db
+      .prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:users' ORDER BY position ASC")
+      .all()) as { cells: string }[];
+    const users = rows.map((r) => JSON.parse(r.cells) as unknown[]);
+    // users:users row: [id, name, Role, Last active, Status, Cost rate, Email].
+    const admin = users.find((u) => String(u[2] ?? "") === "Admin");
+    if (admin) return String(admin[1]);
+    if (users.length > 0) return String(users[0][1]);
+  } catch {
+    // users:users unreadable (older database): fall through to the constant.
+  }
+  return ONBOARDING_USER;
+}
 export const WORKING_ENTITY = "Entity 1";
 
 export type OnboardingDraft = {
@@ -830,6 +853,7 @@ export async function addTeamMember(
   member: { name: string; email: string; role: string; title: string; department: string }
 ): Promise<{ employeeId: string; userId: string }> {
   const today = localToday();
+  const user = await getOnboardingUser(db);
   const employeeId = await nextWizId(db, "hr:employees", "e-wiz-");
   const userId = await nextWizId(db, "users:users", "u-wiz-");
   const accessId = await nextWizId(db, "users:entity-access", "ea-wiz-");
@@ -852,21 +876,21 @@ export async function addTeamMember(
       ]),
       await pos("hr:employees")
     );
-    await insertMeta(db, "hr:employees", employeeId, today, ONBOARDING_USER);
+    await insertMeta(db, "hr:employees", employeeId, today, user);
     await insert.run(
       "users:users",
       userId,
       JSON.stringify([userId, member.name, member.role, "", "Active", 0, member.email || ""]),
       await pos("users:users")
     );
-    await insertMeta(db, "users:users", userId, today, ONBOARDING_USER);
+    await insertMeta(db, "users:users", userId, today, user);
     await insert.run(
       "users:entity-access",
       accessId,
       JSON.stringify([accessId, member.name, WORKING_ENTITY, WORKING_ENTITY]),
       await pos("users:entity-access")
     );
-    await insertMeta(db, "users:entity-access", accessId, today, ONBOARDING_USER);
+    await insertMeta(db, "users:entity-access", accessId, today, user);
     await db.exec("COMMIT");
   } catch (err) {
     try {
@@ -991,6 +1015,7 @@ export async function createFirstMap(
   opts: { templateId?: string; copyMapId?: string; title?: string }
 ): Promise<{ mapId: string; title: string }> {
   const today = localToday();
+  const user = await getOnboardingUser(db);
   const mapId = await nextMapId(db, mapsDb);
   let title = opts.title || "";
   let graph: Graph;
@@ -1020,10 +1045,10 @@ export async function createFirstMap(
     await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?)").run(
       "workflows:process-maps",
       mapId,
-      JSON.stringify([mapId, title, stepsCount, ONBOARDING_USER, today, WORKING_ENTITY]),
+      JSON.stringify([mapId, title, stepsCount, user, today, WORKING_ENTITY]),
       pos
     );
-    await insertMeta(db, "workflows:process-maps", mapId, today, ONBOARDING_USER);
+    await insertMeta(db, "workflows:process-maps", mapId, today, user);
     await db.exec("COMMIT");
   } catch (err) {
     try {

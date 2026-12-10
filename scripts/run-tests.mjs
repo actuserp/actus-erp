@@ -9,6 +9,7 @@
 //   3. node scripts/check-accounting.mjs — verifies the seeded books in
 //      seed-data/seed.json. Pure file check, no server needed.
 //   4. The MCP smoke tests (scripts/check-mcp.mjs, scripts/check-mcp-write.mjs)
+//      and the HTTP end-to-end smoke run (scripts/check-smoke.mjs)
 //      against a scratch server on a non-default port (3101), pointed at a
 //      scratch Postgres database, so the repo's real database is never touched.
 //
@@ -202,8 +203,8 @@ await runOrFail("check-accounting", () =>
   runNode(path.join(root, "scripts", "check-accounting.mjs"))
 );
 
-// ---- 4. MCP checks against a scratch server -------------------------------
-step(`4/4  MCP checks against a scratch server on port ${PORT}`);
+// ---- 4. MCP + HTTP smoke checks against a scratch server ---------------
+step(`4/4  MCP and HTTP smoke checks against a scratch server on port ${PORT}`);
 let server = null;
 let scratchDb = null;
 let scratchAdmin = null;
@@ -269,6 +270,9 @@ try {
     );
     await runOrFail("check-mcp-write", () =>
       runNode(path.join(root, "scripts", "check-mcp-write.mjs"), { ACTUS_URL: BASE })
+    );
+    await runOrFail("check-smoke", () =>
+      runNode(path.join(root, "scripts", "check-smoke.mjs"), { ACTUS_URL: BASE })
     );
   }
 } catch (err) {

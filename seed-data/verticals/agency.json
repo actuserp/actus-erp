@@ -9,8 +9,8 @@
   ],
   "shipWeek": "Week 1",
   "entity": {
-    "id": "ent3",
-    "tag": "Entity 3",
+    "id": "ent1",
+    "tag": "Entity 1",
     "legalName": "Demo Company",
     "taxId": "",
     "currency": "USD",
@@ -24,7 +24,7 @@
     "hr"
   ],
   "presetUsers": [
-    "Brendan Steele",
+    "Demo Admin",
     "Veronica Corningstone"
   ],
   "crm": {
@@ -38,7 +38,7 @@
         "review": "2026-12-08",
         "owner": 0,
         "address": "214 Meridian Ave, Charlotte, NC 28203",
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       },
@@ -51,7 +51,7 @@
         "review": "2026-12-15",
         "owner": 0,
         "address": "48 Harbor St, Fort Mill, SC 29708",
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       },
@@ -64,7 +64,7 @@
         "review": "2026-12-12",
         "owner": 1,
         "address": "12 Oak St, Fort Mill, SC 29708",
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       },
@@ -77,7 +77,7 @@
         "review": "2026-12-18",
         "owner": 0,
         "address": "7 Roast Way, Charlotte, NC 28202",
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       }
@@ -93,7 +93,7 @@
         "email": "maya@bluebellfitness.example",
         "follow": "2026-12-15",
         "owner": 0,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       },
@@ -107,7 +107,7 @@
         "email": "sam@bluebellfitness.example",
         "follow": "2026-12-16",
         "owner": 0,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       },
@@ -121,7 +121,7 @@
         "email": "elena@mapleandmain.example",
         "follow": "2026-12-12",
         "owner": 1,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       },
@@ -135,7 +135,7 @@
         "email": "tom@mapleandmain.example",
         "follow": "2026-12-14",
         "owner": 1,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       },
@@ -149,7 +149,7 @@
         "email": "nina@copperlinecoffee.example",
         "follow": "2026-12-18",
         "owner": 0,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       },
@@ -163,7 +163,7 @@
         "email": "priya@northwindcreative.example",
         "follow": "2026-12-10",
         "owner": 0,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales"
       }
@@ -180,7 +180,7 @@
         "value": 5400,
         "next": "2026-12-15",
         "owner": 0,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales",
         "project": "Bluebell Fitness Q1 campaign"
@@ -196,7 +196,7 @@
         "value": 3800,
         "next": "2026-12-14",
         "owner": 1,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales",
         "project": "Maple & Main spring listings"
@@ -212,7 +212,7 @@
         "value": 7200,
         "next": "2026-12-18",
         "owner": 0,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales",
         "project": "Copperline launch"
@@ -228,7 +228,7 @@
         "value": 2900,
         "next": "2026-12-09",
         "owner": 0,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales",
         "project": "Bluebell holiday push"
@@ -244,7 +244,7 @@
         "value": 2400,
         "next": "2026-12-16",
         "owner": 1,
-        "entity": "Entity 3",
+        "entity": "Entity 1",
         "location": "Fort Mill",
         "department": "Sales",
         "project": "Maple & Main SEO"
@@ -665,30 +665,30 @@
     ],
     "users:sidebar-customization": [
       [
-        "sc-ag-ron-purchasing",
-        "Brendan Steele",
-        "Entity 3",
+        "sc-ag-admin-purchasing",
+        "Demo Admin",
+        "Entity 1",
         "module:purchasing",
         "Off"
       ],
       [
-        "sc-ag-ron-hr",
-        "Brendan Steele",
-        "Entity 3",
+        "sc-ag-admin-hr",
+        "Demo Admin",
+        "Entity 1",
         "module:hr",
         "Off"
       ],
       [
         "sc-ag-veronica-purchasing",
         "Veronica Corningstone",
-        "Entity 3",
+        "Entity 1",
         "module:purchasing",
         "Off"
       ],
       [
         "sc-ag-veronica-hr",
         "Veronica Corningstone",
-        "Entity 3",
+        "Entity 1",
         "module:hr",
         "Off"
       ]

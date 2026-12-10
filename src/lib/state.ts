@@ -6,7 +6,7 @@
 import type { ActusDb } from "./db";
 import fs from "node:fs";
 import path from "node:path";
-import { seedDataDir } from "./seed";
+import { readSeedJson, seedDataDir } from "./seed";
 import { computeCombinedReports } from "./entity-reports";
 import type { CoaRow, EntityInfo, JournalLine } from "./entity-reports";
 import { loadDashboards, loadSavedSearches } from "./saved-search";
@@ -31,7 +31,8 @@ type CrmMeta = {
 
 export async function loadState(db: ActusDb): Promise<Record<string, unknown>> {
   const modules = readJson("modules.json");
-  const subpages = readJson<Record<string, { label: string; icon: string; desc: string; db?: string; key?: string }[]>>(
+  // Overlay read: a private install's subpages add the bpic/mbp rail sections.
+  const subpages = readSeedJson<Record<string, { label: string; icon: string; desc: string; db?: string; key?: string }[]>>(
     "subpages.json"
   );
   // Databases the user created in the app (user_dbs) join the static page
@@ -87,7 +88,8 @@ export async function loadState(db: ActusDb): Promise<Record<string, unknown>> {
     // Databases created before the meta table existed: none deleted.
   }
   const icons = readJson("icons.json");
-  const owners = readJson("owners.json");
+  // Overlay read: a private install's owners name the private admin first.
+  const owners = readSeedJson("owners.json");
   const stages = readJson("stages.json");
   const stageColors = readJson("stage-colors.json");
   const crmRel = readJson("crm-rel.json");

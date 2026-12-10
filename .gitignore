@@ -43,3 +43,9 @@ public/uploads/
 
 # TypeScript incremental build info
 tsconfig.tsbuildinfo
+
+# Private seed (Dec 9, 2026, Demo-only restructure): the user's own
+# businesses (BPIC, Murphy Bed Plans, Actus ERP, Brendan Steele Paddle
+# Company). A local bundle that never ships in the public download.
+# See seed-data-private/README.md in the bundle zip.
+seed-data-private/

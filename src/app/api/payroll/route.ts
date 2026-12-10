@@ -165,7 +165,7 @@ export async function GET(req: Request) {
   // hardcoded strings: legal name and tax id.
   const entities = await table(db, "users:entities");
   const ent = entities.rows.find((r) => cell(r, 0) === "Entity 1") || entities.rows[0];
-  const companyName = ent ? cell(ent, colIdx(entities.cols, "Legal name")) || "My Business LLC" : "My Business LLC";
+  const companyName = ent ? cell(ent, colIdx(entities.cols, "Legal name")) || "Demo Company" : "Demo Company";
   const taxDigits = (ent ? cell(ent, colIdx(entities.cols, "Tax ID")) : "").replace(/\D/g, "");
   const companyId = (" " + taxDigits).slice(-10).padStart(10, " ");
   // The payroll account's bank is the originating bank (name only; its
