@@ -84,6 +84,8 @@ const MCP_READ_TOOLS = [
   ["list_templates", "List the starter templates for a new page."],
   ["list_media", "List the website media library."],
   ["get_seo", "Get the SEO fields for a page or post."],
+  ["list_social_connections", "List the connected LinkedIn and Facebook accounts."],
+  ["list_social_posts", "List the drafted and scheduled social posts."],
 ];
 
 const MCP_WRITE_TOOLS = [
@@ -94,6 +96,8 @@ const MCP_WRITE_TOOLS = [
   ["update_post", "Update a website post."],
   ["upload_media", "Upload a file to the website media library."],
   ["update_seo", "Set the SEO fields for a page or post."],
+  ["draft_social_post", "Draft a social post for LinkedIn, Facebook, or both."],
+  ["schedule_social_post", "Schedule a social post for a date, or set the date on an existing draft."],
 ];
 
 const emptySkillForm = {
@@ -620,9 +624,10 @@ export default function AiPage() {
         <section>
           <h2>MCP</h2>
           <p>
-            MCP is the connection that lets an AI subscription read the data in this ERP. Connect it in the AI app
-            you use, and that AI can read Actus data and answer questions about the business from it. The server is
-            read-only: an AI connected this way can read, but it cannot change anything.
+            MCP is the connection that lets an AI subscription read the data in this ERP and, with a per-connection
+            token, draft and schedule social posts and edit the website. Connect it in the AI app you use, and that
+            AI can read Actus data and answer questions about the business from it. Without a token, an AI connected
+            this way can only read.
           </p>
           <h3>Connection</h3>
           <p>
@@ -658,9 +663,10 @@ export default function AiPage() {
           </ul>
           <h3>What an AI can change, with a token</h3>
           <p>
-            The website tools below need a per-connection token with the right scope. Mint one in Settings, MCP
-            tokens. Drafts only: a new page or post is always a draft, and only a token with publish permission can
-            publish it.
+            The tools below need a per-connection token with the right scope. Mint one in Settings, MCP tokens.
+            Website drafts only: a new page or post is always a draft, and only a token with publish permission can
+            publish it. Social posts are drafts until they are scheduled, and the scheduler publishes a scheduled
+            post when its date arrives.
           </p>
           <ul>
             {MCP_WRITE_TOOLS.map(([name, detail]) => (

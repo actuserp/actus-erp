@@ -58,7 +58,7 @@ export const WEBSITE_LOG_DB = "website:ai-change-log";
 // below is a no-op. Columns the hook writes: [Target, Kind, Body, Actor, When].
 export const WEBSITE_VERSION_DB = "website:page-versions";
 
-export const WEBSITE_SCOPES = ["pages", "posts", "media", "seo"] as const;
+export const WEBSITE_SCOPES = ["pages", "posts", "media", "seo", "social"] as const;
 export type WebsiteScope = (typeof WEBSITE_SCOPES)[number];
 
 export type WebsiteStatus = "Draft" | "Published";
@@ -683,7 +683,7 @@ export async function updateSeo(
 // hash is stored (last column of website:mcp-tokens); the raw token is
 // returned once at creation and never again. Validation compares hashes
 // in constant time. A token carries scopes (which sections it may write:
-// pages, posts, media, seo) and a publish flag (draft-only or publish).
+// pages, posts, media, seo, social) and a publish flag (draft-only or publish).
 // There is no expiry: revoke by deleting the row.
 
 export function hashToken(raw: string): string {
@@ -724,7 +724,7 @@ export async function createMcpToken(
   const scopes = (Array.isArray(input.scopes) ? input.scopes : []).filter((s): s is WebsiteScope =>
     (WEBSITE_SCOPES as readonly string[]).includes(s)
   );
-  if (scopes.length === 0) throw new WebsiteHttpError(400, "pick at least one scope: pages, posts, media, seo.");
+  if (scopes.length === 0) throw new WebsiteHttpError(400, "pick at least one scope: pages, posts, media, seo, social.");
   const raw = generateRawToken();
   const token: McpTokenDisplay & { token: string } = {
     id: newId("we-tok-"),

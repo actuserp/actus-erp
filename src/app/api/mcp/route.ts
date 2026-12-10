@@ -34,6 +34,7 @@ import { z } from "zod";
 import { getDb } from "@/lib/db";
 import { isMcpEnabled } from "@/lib/ai";
 import { getRecord, listDatabases, listRecords, runSavedSearchById, searchRecords } from "@/lib/mcp-tools";
+import { draftSocialPost, listSocialConnections, listSocialPosts, scheduleSocialPost } from "@/lib/mcp-social";
 import {
   buildAuthInfo,
   createPage,
@@ -69,7 +70,7 @@ function textResult(value: unknown) {
 const puckBody = z.record(z.string(), z.unknown()).optional();
 const seoSchema = z.union([z.record(z.string(), z.unknown()), z.string()]).optional();
 
-async function createSession(): Promise<{ transport: WebStandardStreamableHTTPServerTransport }> {
+async function createSession(entity: string): Promise<{ transport: WebStandardStreamableHTTPServerTransport }> {
   const server = new McpServer({ name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION });
   const readOnly = { readOnlyHint: true } as const;
   const write = { readOnlyHint: false } as const;
@@ -341,6 +342,97 @@ async function createSession(): Promise<{ transport: WebStandardStreamableHTTPSe
     }
   );
 
+  // ---- Social tools: draft and schedule posts for LinkedIn and
+  // Facebook. The list tools need no token, like the other reads.
+  // Drafting and scheduling write rows the existing scheduler
+  // publishes, so they need a token with the "social" scope, the same
+  // check the website write tools use. There is no publish step here:
+  // a scheduled post goes out on its date at the next scheduler tick.
+
+  server.registerTool(
+    "list_social_connections",
+    {
+      description:
+        "List the connected social accounts (network, label, and for Facebook the Page id). Drafting a post needs a connected account for its network. No token needed.",
+      inputSchema: {},
+      annotations: readOnly,
+    },
+    async () => textResult({ connections: await listSocialConnections(getDb()) })
+  );
+
+  server.registerTool(
+    "list_social_posts",
+    {
+      description:
+        "List the social posts in the Social media database: drafts, scheduled posts, published posts, and failures. Filter by status (Draft, Scheduled, Publishing, Published, Failed). No token needed.",
+      inputSchema: {
+        status: z.string().optional().describe("Only posts with this status, e.g. Scheduled."),
+        limit: z.number().int().min(1).max(200).optional().default(50).describe("Rows per page, 1-200, default 50."),
+        offset: z.number().int().min(0).optional().default(0).describe("Rows to skip, default 0."),
+      },
+      annotations: readOnly,
+    },
+    async ({ status, limit, offset }) => textResult(await listSocialPosts(getDb(), { status, limit, offset }))
+  );
+
+  server.registerTool(
+    "draft_social_post",
+    {
+      description:
+        "Draft a social post. Creates a Draft row in the Social media database; a draft never publishes until it is scheduled. Needs a token with the social scope. The post text is used for each network unless linkedinText or facebookText overrides it. The platform must have a connected account: a LinkedIn account for LinkedIn, a Facebook Page for Facebook.",
+      inputSchema: {
+        text: z.string().min(1).describe("The post text, used for each network without its own text."),
+        platform: z.string().describe("linkedin, facebook, or both (e.g. \"LinkedIn + Facebook\")."),
+        title: z.string().optional().describe("Short title for the Post column. Defaults to the start of the text."),
+        linkedinText: z.string().optional().describe("LinkedIn text. Defaults to text. 3,000 characters max."),
+        facebookText: z.string().optional().describe("Facebook text. Defaults to text."),
+        image: z.string().optional().describe("Image for the post: a public URL or an uploaded file path."),
+        entity: z.string().optional().describe("Company the post belongs to. Defaults to the ?entity= on the MCP URL."),
+      },
+      annotations: write,
+    },
+    async (args, extra) => {
+      const auth = requireMcpAuth(extra, "social");
+      return textResult({
+        post: await draftSocialPost(
+          getDb(),
+          { ...args, entity: args.entity ?? entity },
+          { createdBy: auth.name }
+        ),
+      });
+    }
+  );
+
+  server.registerTool(
+    "schedule_social_post",
+    {
+      description:
+        "Schedule a social post. With an id it sets the date on an existing Draft (or Failed) post; without one it creates a new post already scheduled for that date. The Scheduled column is a date: the scheduler publishes the post on that date at its next tick. Needs a token with the social scope.",
+      inputSchema: {
+        id: z.string().optional().describe("Id of an existing draft to schedule. Omit to create a new scheduled post."),
+        text: z.string().optional().describe("The post text. Required when creating a new post."),
+        platform: z.string().optional().describe("linkedin, facebook, or both. Required when creating a new post."),
+        title: z.string().optional().describe("Short title for the Post column. Defaults to the start of the text."),
+        linkedinText: z.string().optional().describe("LinkedIn text. Defaults to text. 3,000 characters max."),
+        facebookText: z.string().optional().describe("Facebook text. Defaults to text."),
+        image: z.string().optional().describe("Image for the post: a public URL or an uploaded file path."),
+        scheduledAt: z.string().min(1).describe("Date to publish, YYYY-MM-DD or an ISO date and time. Today or later."),
+        entity: z.string().optional().describe("Company the post belongs to. Defaults to the ?entity= on the MCP URL."),
+      },
+      annotations: write,
+    },
+    async (args, extra) => {
+      const auth = requireMcpAuth(extra, "social");
+      return textResult({
+        post: await scheduleSocialPost(
+          getDb(),
+          { ...args, entity: args.entity ?? entity },
+          { createdBy: auth.name }
+        ),
+      });
+    }
+  );
+
   // Stateless transport: no sessionIdGenerator, so the SDK issues no
   // session id and keeps no session state. A fresh transport is built per
   // request (see POST below); reusing one across requests is an SDK error.
@@ -375,7 +467,7 @@ export async function POST(request: Request) {
     );
   }
   const authInfo = await buildAuthInfo(getDb(), request);
-  const session = await createSession();
+  const session = await createSession(entity);
   return session.transport.handleRequest(request, { authInfo });
 }
 

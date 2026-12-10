@@ -1,6 +1,6 @@
 // Actus MCP smoke test: talks to the MCP server like a real MCP client
 // (initialize, list tools, call each read tool) and confirms the website
-// write tools exist but refuse unauthenticated calls.
+// and social write tools exist but refuse unauthenticated calls.
 //
 // Usage: start the app first (start.bat, or npm run dev), then:
 //   node scripts/check-mcp.mjs
@@ -32,7 +32,8 @@ const CONNECT_ATTEMPTS = 3;
 const CONNECT_RETRY_MS = 1000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// 5 business-data read tools + 6 website read tools + 7 website write tools.
+// 5 business-data read tools + 6 website read tools + 2 social read
+// tools + 7 website write tools + 2 social write tools.
 const EXPECTED_READ_TOOLS = [
   "list_databases",
   "get_record",
@@ -45,6 +46,8 @@ const EXPECTED_READ_TOOLS = [
   "list_templates",
   "list_media",
   "get_seo",
+  "list_social_connections",
+  "list_social_posts",
 ];
 const EXPECTED_WRITE_TOOLS = [
   "create_page",
@@ -54,6 +57,8 @@ const EXPECTED_WRITE_TOOLS = [
   "update_post",
   "upload_media",
   "update_seo",
+  "draft_social_post",
+  "schedule_social_post",
 ];
 const EXPECTED_TOOLS = [...EXPECTED_READ_TOOLS, ...EXPECTED_WRITE_TOOLS];
 
@@ -110,7 +115,7 @@ try {
 const { tools } = await client.listTools();
 const names = tools.map((t) => t.name).sort();
 check(
-  "tools/list has the 5 read + 6 website-read + 7 website-write tools",
+  "tools/list has the 13 read + 9 write tools",
   JSON.stringify(names) === JSON.stringify([...EXPECTED_TOOLS].sort()),
   "got: " + names.join(", ")
 );
@@ -220,6 +225,12 @@ if (home) {
 const templates = textOf(await client.callTool({ name: "list_templates", arguments: {} }));
 check("list_templates returns templates", (templates.templates ?? []).length >= 1, (templates.templates ?? []).length + " templates");
 
+// Social read tools work without a token.
+const socialPosts = textOf(await client.callTool({ name: "list_social_posts", arguments: {} }));
+check("list_social_posts works without a token", (socialPosts.posts ?? []).length >= 8, (socialPosts.posts ?? []).length + " posts");
+const socialConns = textOf(await client.callTool({ name: "list_social_connections", arguments: {} }));
+check("list_social_connections works without a token", Array.isArray(socialConns.connections), (socialConns.connections ?? []).length + " connections");
+
 let writeResult = null;
 let writeThrew = null;
 try {
@@ -262,6 +273,34 @@ check(
   "refused create_page created nothing",
   (pagesAfter.pages ?? []).length === pagesBefore,
   "before=" + pagesBefore + " after=" + (pagesAfter.pages ?? []).length
+);
+
+// A social draft with NO token is refused, and creates nothing.
+const socialBefore = (socialPosts.posts ?? []).length;
+let noSocialTokenResult = null;
+let noSocialTokenThrew = null;
+try {
+  noSocialTokenResult = await client.callTool({
+    name: "draft_social_post",
+    arguments: { text: "Should not exist", platform: "linkedin" },
+  });
+} catch (err) {
+  noSocialTokenThrew = err;
+}
+const noSocialTokenRefused = !!noSocialTokenThrew || noSocialTokenResult?.isError === true;
+const noSocialTokenText = noSocialTokenThrew
+  ? noSocialTokenThrew.message
+  : JSON.stringify(noSocialTokenResult?.content ?? []);
+check(
+  "draft_social_post with no token is refused",
+  noSocialTokenRefused && /token/i.test(noSocialTokenText),
+  noSocialTokenText.slice(0, 120)
+);
+const socialAfter = textOf(await client.callTool({ name: "list_social_posts", arguments: {} }));
+check(
+  "refused draft_social_post created nothing",
+  (socialAfter.posts ?? []).length === socialBefore,
+  "before=" + socialBefore + " after=" + (socialAfter.posts ?? []).length
 );
 
 await client.close();

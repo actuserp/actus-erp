@@ -1,15 +1,18 @@
 // Actus MCP write smoke test: exercises the website write tools over MCP
 // and their REST equivalents, with real per-connection tokens.
 //
-// Flow: mint a draft-only token, a publish token, and a seo-only token;
-// with the draft token, create a draft page over MCP and confirm it
-// exists as a draft; the same call with no token and with a wrong token
-// is refused; publish_page with the draft-only token is refused and with
-// the publish token succeeds; a pages write with the seo-only token is
-// refused for scope; then the same checks over the REST API, plus an SEO
-// update and a media upload. Every write must appear in the AI change
-// log. Cleans up after itself (revokes the tokens, deletes the test rows
-// and the uploaded file).
+// Flow: mint a draft-only token, a publish token, a seo-only token,
+// and a social token; with the draft token, create a draft page over
+// MCP and confirm it exists as a draft; the same call with no token
+// and with a wrong token is refused; publish_page with the draft-only
+// token is refused and with the publish token succeeds; a pages write
+// with the seo-only token is refused for scope; with the social token,
+// draft a social post over MCP, confirm it is a Draft, then schedule
+// it and confirm it is Scheduled; the same draft with no token and
+// with the seo-only token is refused; then the same checks over the
+// REST API, plus an SEO update and a media upload. Every website write
+// must appear in the AI change log. Cleans up after itself (revokes
+// the tokens, deletes the test rows and the uploaded file).
 //
 // Auth notes (Dec 10, 2026, item 2): the Dec 9 Supabase Auth migration
 // put every /api/* route behind a session, and the token-management,
@@ -167,7 +170,16 @@ check("create seo-only token", typeof seoTok.token === "string" && seoTok.token.
 const seoToken = seoTok.token;
 const seoTokenId = seoTok.id;
 
-if (!draftToken || !pubToken || !seoToken) {
+const socialTok = await createMcpToken(db, {
+  name: "check-mcp-write social " + RUN,
+  scopes: ["social"],
+  canPublish: false,
+});
+check("create social token", typeof socialTok.token === "string" && socialTok.token.startsWith("actus_mcp_"));
+const socialToken = socialTok.token;
+const socialTokenId = socialTok.id;
+
+if (!draftToken || !pubToken || !seoToken || !socialToken) {
   console.log("MCP write check: could not create tokens, aborting.");
   process.exit(1);
 }
@@ -175,11 +187,33 @@ if (!draftToken || !pubToken || !seoToken) {
 // Tokens are listed without hashes, and the raw token is never returned.
 const listed = await listMcpTokens(db);
 check(
-  "token list shows the 3 test tokens without a hash",
-  listed.filter((t) => (t.name ?? "").startsWith("check-mcp-write")).length === 3 &&
+  "token list shows the 4 test tokens without a hash",
+  listed.filter((t) => (t.name ?? "").startsWith("check-mcp-write")).length === 4 &&
     JSON.stringify(listed).includes("hash") === false,
   listed.length + " tokens"
 );
+
+// A connected LinkedIn account, so the social draft validation has an
+// account to check against. Inserted directly (same pattern as the
+// tokens above): the token is a placeholder that is never used, because
+// this script never runs the scheduler tick.
+const SOCIAL_CONN_ID = "sc-mcp-smoke-li-" + RUN;
+await db
+  .prepare(
+    "INSERT INTO social_connections (id, network, label, author_type, author_urn, page_id, encrypted_token, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  )
+  .run(
+    SOCIAL_CONN_ID,
+    "linkedin",
+    "MCP smoke LinkedIn",
+    "person",
+    "urn:li:person:mcp-smoke",
+    null,
+    "smoke-test-not-a-real-token",
+    null,
+    new Date().toISOString()
+  );
+const SOCIAL_DATE = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
 
 // ---- MCP: draft page with the draft token ----
 const draftClient = await mcpClient(draftToken);
@@ -255,6 +289,98 @@ if (pageId) {
   }
   await pubClient.close();
 }
+
+// ---- MCP: social draft and schedule with the social token ----
+const socialClient = await mcpClient(socialToken);
+let socialPostId = null;
+let socialScheduledId = null;
+try {
+  const drafted = textOf(
+    await socialClient.callTool({
+      name: "draft_social_post",
+      arguments: { text: "MCP smoke social post " + RUN, platform: "linkedin" },
+    })
+  );
+  socialPostId = drafted.post?.id;
+  check(
+    "draft_social_post with a social token creates a DRAFT",
+    !!socialPostId && drafted.post?.status === "Draft" && drafted.post?.platform === "LinkedIn",
+    "id=" + socialPostId + " status=" + drafted.post?.status
+  );
+} catch (err) {
+  check("draft_social_post with a social token creates a DRAFT", false, err.message.slice(0, 120));
+}
+
+const noSocialToken = await callToolRefused(noTokenClient, "draft_social_post", {
+  text: "No token social post",
+  platform: "linkedin",
+});
+check(
+  "draft_social_post with no token is refused",
+  noSocialToken.refused && /token/i.test(noSocialToken.text),
+  noSocialToken.text.slice(0, 120)
+);
+
+const seoSocial = await callToolRefused(seoClient, "draft_social_post", {
+  text: "Wrong scope social post",
+  platform: "linkedin",
+});
+check(
+  "draft_social_post with a seo-only token is refused for scope",
+  seoSocial.refused && /scope/i.test(seoSocial.text),
+  seoSocial.text.slice(0, 120)
+);
+
+if (socialPostId) {
+  try {
+    const scheduled = textOf(
+      await socialClient.callTool({
+        name: "schedule_social_post",
+        arguments: { id: socialPostId, scheduledAt: SOCIAL_DATE },
+      })
+    );
+    check(
+      "schedule_social_post sets the date on the draft",
+      scheduled.post?.status === "Scheduled" && scheduled.post?.scheduled === SOCIAL_DATE,
+      "status=" + scheduled.post?.status + " scheduled=" + scheduled.post?.scheduled
+    );
+  } catch (err) {
+    check("schedule_social_post sets the date on the draft", false, err.message.slice(0, 120));
+  }
+  try {
+    const created = textOf(
+      await socialClient.callTool({
+        name: "schedule_social_post",
+        arguments: { text: "MCP smoke scheduled post " + RUN, platform: "linkedin", scheduledAt: SOCIAL_DATE },
+      })
+    );
+    socialScheduledId = created.post?.id;
+    check(
+      "schedule_social_post creates a new scheduled post",
+      !!socialScheduledId && created.post?.status === "Scheduled" && created.post?.scheduled === SOCIAL_DATE,
+      "id=" + socialScheduledId + " status=" + created.post?.status
+    );
+  } catch (err) {
+    check("schedule_social_post creates a new scheduled post", false, err.message.slice(0, 120));
+  }
+  const past = await callToolRefused(socialClient, "schedule_social_post", {
+    text: "Past social post",
+    platform: "linkedin",
+    scheduledAt: "2020-01-01",
+  });
+  check(
+    "schedule_social_post in the past is refused",
+    past.refused && /past/i.test(past.text),
+    past.text.slice(0, 120)
+  );
+  const queued = textOf(await socialClient.callTool({ name: "list_social_posts", arguments: { status: "Scheduled" } }));
+  check(
+    "list_social_posts shows the scheduled posts",
+    (queued.posts ?? []).some((p) => p.id === socialPostId) && (queued.posts ?? []).some((p) => p.id === socialScheduledId),
+    (queued.posts ?? []).length + " scheduled"
+  );
+}
+await socialClient.close();
 await draftClient.close();
 await noTokenClient.close();
 await wrongClient.close();
@@ -362,13 +488,20 @@ if (restPageId) {
   await deleteRow("website:seo", "seo-" + restPageId);
 }
 if (mediaId) await deleteRow("website:media", mediaId);
+if (socialPostId) await deleteRow("marketing:social-media", socialPostId);
+if (socialScheduledId) await deleteRow("marketing:social-media", socialScheduledId);
+try {
+  await db.prepare("DELETE FROM social_connections WHERE id = ?").run(SOCIAL_CONN_ID);
+} catch {
+  // A leftover smoke connection row is harmless; the token is revoked below.
+}
 const uploadedPath = path.join(process.cwd(), "data", "uploads", mediaName);
 try {
   if (fs.existsSync(uploadedPath)) fs.unlinkSync(uploadedPath);
 } catch {
   // A leftover test pixel in data/uploads is harmless.
 }
-for (const id of [draftTokenId, pubTokenId, seoTokenId]) {
+for (const id of [draftTokenId, pubTokenId, seoTokenId, socialTokenId]) {
   if (!id) continue;
   try {
     await revokeMcpToken(db, id);

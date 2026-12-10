@@ -1,8 +1,9 @@
 # Actus MCP server
 
 Actus exposes an MCP server so AI assistants can read the business
-data and edit the website. The business-data tools are read-only; the
-website tools can write, but only with a per-connection token (below).
+data, draft and schedule social posts, and edit the website. The
+business-data tools are read-only; the social and website tools can
+write, but only with a per-connection token (below).
 A call to any other tool name is refused.
 
 ## Endpoint
@@ -40,8 +41,16 @@ with module 11.
 | `list_templates` | Starter templates a new page can be created from. |
 | `list_media` | The website media library. |
 | `get_seo` | SEO title, meta description, keyphrase, and schema for a page or post. Defaults from the title when nothing was set yet (`exists: false`). |
+| `list_social_connections` | The connected LinkedIn and Facebook accounts (network, label, and for Facebook the Page id). No tokens are returned. |
+| `list_social_posts` | The social posts in the Social media database, with an optional status filter (Draft, Scheduled, Publishing, Published, Failed). |
 
 ## Write tools (token required)
+
+Social posts are scheduled by date: the scheduler publishes a
+Scheduled post on its date at the next tick, not at a time of day.
+Drafting needs a connected account for the post's network (a LinkedIn
+account, a Facebook Page); a draft for a network with no account is
+refused. A scheduled date must be today or later.
 
 All website write tools speak the same Puck JSON the visual editor
 uses: `{ content: [...blocks], root: { props: {...} } }`. The AI never
@@ -57,6 +66,8 @@ in the editor. A body that is not valid Puck JSON is refused.
 | `update_post` | Change a post's title, slug, category, or Puck body. A status change to Published needs publish permission. | `posts` scope |
 | `upload_media` | Upload a file (base64) to the media library; 10 MB max. Returns the `/api/uploads` URL. | `media` scope |
 | `update_seo` | Set SEO title, meta description, keyphrase, and schema for a page or post. | `seo` scope |
+| `draft_social_post` | Draft a social post for LinkedIn, Facebook, or both. Always a **draft**: it never publishes until it is scheduled. | `social` scope |
+| `schedule_social_post` | Schedule a social post for a date, or set the date on an existing Draft (or Failed) post. Without an id it creates a new post already scheduled. | `social` scope |
 
 Draft-first: creates and updates always produce drafts, so AI
 experiments never touch the live site. A human reviews and publishes,
@@ -83,6 +94,7 @@ Scopes (which sections a token may write):
 - `posts`: create and update posts.
 - `media`: upload media.
 - `seo`: update SEO fields.
+- `social`: draft and schedule social posts.
 - Publish permission (separate yes/no): `publish_page`, and
   publishing a post through `update_post`. A token without it is
   draft-only.

@@ -7949,7 +7949,8 @@ export function initCrmApp(data, session) {
           ["pages", "Pages", "Create and update pages"],
           ["posts", "Posts", "Create and update posts"],
           ["media", "Media", "Upload files to the media library"],
-          ["seo", "SEO", "Update SEO titles, descriptions, keyphrases, and schema"]
+          ["seo", "SEO", "Update SEO titles, descriptions, keyphrases, and schema"],
+          ["social", "Social", "Draft and schedule social posts"]
         ];
         function scopeRows() {
           return scopes.map(function (s) {
@@ -7959,7 +7960,7 @@ export function initCrmApp(data, session) {
         }
         $("pageInner").innerHTML =
           '<h2 class="page-title">MCP tokens</h2>' +
-          '<p class="result-note">Per-connection tokens that let an outside AI tool edit the website over MCP or the REST API. A token is shown once, when it is created: copy it into the AI tool and keep it safe, because Actus stores only its hash and cannot show it again. Draft-first: creates and updates always make drafts; only a token with publish permission can publish.</p>' +
+          '<p class="result-note">Per-connection tokens that let an outside AI tool edit the website and schedule social posts over MCP or the REST API. A token is shown once, when it is created: copy it into the AI tool and keep it safe, because Actus stores only its hash and cannot show it again. Draft-first: creates and updates always make drafts; only a token with publish permission can publish.</p>' +
           '<div class="settings-list">' +
           '<section><h2 class="section-title">Create a token</h2>' +
           '<div class="setting-row"><div class="setting-label"><div class="setting-name">Name</div><div class="setting-applies">The AI tool this token is for, e.g. Claude Desktop</div></div>' +
