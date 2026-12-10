@@ -224,7 +224,7 @@ function BackupInner() {
         table, including a private install's extra entities and workspaces. It does not hold
         encrypted credentials (social and bank connections), short-lived tokens, or the seeded
         marker. <a href="/erp">Back to the app</a> · <a href="/audit">Audit log</a> ·{" "}
-        <a href="/health">System health</a>
+        <a href="/health">System health</a> · <a href="/usage">Usage</a>
       </p>
 
       <h2>Download a backup</h2>

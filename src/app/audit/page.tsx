@@ -175,7 +175,7 @@ function AuditInner() {
       <p>
         Every record change, newest first. Filter by actor, entity, action, or date, or export the
         filtered list as CSV. <a href="/erp">Back to the app</a> · <a href="/backup">Backups</a> ·{" "}
-        <a href="/health">System health</a>
+        <a href="/health">System health</a> · <a href="/usage">Usage</a>
       </p>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center", marginBottom: "1rem" }}>
         <input

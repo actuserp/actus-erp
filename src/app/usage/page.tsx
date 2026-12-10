@@ -1,0 +1,147 @@
+// Usage tab (Dec 10, 2026). A plain page, like /health, /backup and
+// /audit: no data of its own, just the deployment mode and the hosted
+// plan reference. Two states:
+//   - Hosted: a "Coming soon" panel for the transparent usage view.
+//     It lists the meters that will appear and the four tiers as
+//     reference. Nothing on this panel is live yet, and no usage
+//     numbers on it are real: there is no Vercel or Supabase usage
+//     integration in this build, so no meter is shown as if it were
+//     measuring anything.
+//   - Self-hosted (the default): no hosted usage to show, so the page
+//     links out to the BPIC website for support.
+// The mode comes from the ACTUS_HOSTED server environment variable
+// (see src/lib/deployment.ts). The page is force-dynamic so the
+// variable is read per request, not baked in at build time.
+import { isHostedDeployment } from "@/lib/deployment";
+
+export const dynamic = "force-dynamic";
+
+const BPIC_URL = "https://www.businessprocessimprovementconsultant.com";
+
+const METERS: { name: string; detail: string }[] = [
+  {
+    name: "Website transfer",
+    detail: "How much data your public website served this month, against your plan's included transfer.",
+  },
+  {
+    name: "Edge requests",
+    detail: "How many requests your public website served this month, against your plan's included requests.",
+  },
+  {
+    name: "Database size",
+    detail: "How large your Actus database is, against your plan's included size.",
+  },
+  {
+    name: "File storage",
+    detail: "How much file storage your uploads use, against your plan's included storage.",
+  },
+  {
+    name: "API calls",
+    detail: "How many API calls Actus made for you this month, against your plan's included calls.",
+  },
+  {
+    name: "Bank connections",
+    detail: "How many bank connections you have linked, against your plan's included connections.",
+  },
+];
+
+const TIERS: { name: string; price: string; included: string }[] = [
+  {
+    name: "Founders",
+    price: "$0 a month",
+    included: "Self-hosted. You deploy Actus yourself and pay Vercel, Supabase, and Plaid directly, so there is no hosted usage to show.",
+  },
+  {
+    name: "Hosted Small Business",
+    price: "$500 a month",
+    included: "Up to 100 GB website transfer, 2 million edge requests, 8 GB database, 10 GB file storage, 1 million API calls, and 2 bank connections.",
+  },
+  {
+    name: "Medium",
+    price: "$1,499 a month",
+    included: "Included limits scale with the tier.",
+  },
+  {
+    name: "Enterprise",
+    price: "Custom, from $5,999 a month",
+    included: "Included limits scale with the tier.",
+  },
+];
+
+function NavLinks() {
+  return (
+    <p>
+      <a href="/erp">Back to the app</a> · <a href="/backup">Backups</a> ·{" "}
+      <a href="/audit">Audit log</a> · <a href="/health">System health</a>
+    </p>
+  );
+}
+
+export default function UsagePage() {
+  const hosted = isHostedDeployment();
+  return (
+    <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
+      <h1>Usage</h1>
+      <NavLinks />
+      {hosted ? (
+        <>
+          <h2>Transparent usage is coming soon</h2>
+          <p>
+            This page will show your usage against your plan, live, so a move to the next tier
+            never feels arbitrary. You will be able to see the meter moving and see why. Nothing
+            here is live yet.
+          </p>
+          <p>When it arrives, each meter will show four things:</p>
+          <ul>
+            <li>Your plan&apos;s included limit for that meter.</li>
+            <li>Where you are this month.</li>
+            <li>What would trigger the next tier up.</li>
+            <li>What that next tier costs.</li>
+          </ul>
+          <h2>Meters</h2>
+          <ul>
+            {METERS.map((m) => (
+              <li key={m.name}>
+                <strong>{m.name}.</strong> {m.detail}
+              </li>
+            ))}
+          </ul>
+          <h2>Plans</h2>
+          <p>Prices are monthly only.</p>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <thead>
+              <tr>
+                <th style={{ textAlign: "left", borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>Plan</th>
+                <th style={{ textAlign: "left", borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>Price</th>
+                <th style={{ textAlign: "left", borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>Included usage</th>
+              </tr>
+            </thead>
+            <tbody>
+              {TIERS.map((t) => (
+                <tr key={t.name}>
+                  <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem", fontWeight: 600 }}>{t.name}</td>
+                  <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem", whiteSpace: "nowrap" }}>{t.price}</td>
+                  <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>{t.included}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      ) : (
+        <>
+          <p>
+            You run Actus yourself, so there is no hosted usage to show here. Your costs are the
+            ones you pay directly to Vercel, Supabase, and Plaid.
+          </p>
+          <p>
+            If you need support, contact Brendan{" "}
+            <a href={BPIC_URL} target="_blank" rel="noreferrer">
+              here
+            </a>
+            .
+          </p>
+        </>
+      )}
+    </main>
+  );
+}

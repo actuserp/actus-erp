@@ -414,6 +414,7 @@ const REQUIRED_ENV: { label: string; names: string[] }[] = [
 const OPTIONAL_ENV = [
   "DATABASE_URL",
   "ACTUS_BOOTSTRAP_SECRET",
+  "ACTUS_HOSTED",
   "CRON_SECRET",
   "ACTUS_SOCIAL_KEY",
   "SOCIAL_BASE_URL",

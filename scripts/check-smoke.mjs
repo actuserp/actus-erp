@@ -5,7 +5,7 @@
 // Exits 0 when every check passes, 1 otherwise.
 //
 // What it proves, without a browser and without signing in:
-//   - the admin pages (/health, /audit, /backup) render;
+//   - the admin pages (/health, /audit, /backup, /usage) render;
 //   - the admin APIs answer 401 without a session (the middleware
 //     gate and the route-level admin check both fire);
 //   - the login route is reachable and rejects an unknown email;
@@ -52,7 +52,7 @@ function jsonOf(text) {
 }
 
 // --- Admin pages render (they gate on the client via the API) ------------
-for (const page of ["/health", "/audit", "/backup"]) {
+for (const page of ["/health", "/audit", "/backup", "/usage"]) {
   const { status, text } = await get(page);
   check(`page ${page} renders`, status === 200 && text.includes("<html"), `HTTP ${status}`);
 }
