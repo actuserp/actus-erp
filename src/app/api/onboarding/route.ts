@@ -9,10 +9,12 @@
 //           already applied, so re-running the wizard can never wipe data.
 //           Secrets are accepted here and stored in the settings rows;
 //           they are never returned. The finish action marks the profile
-//           done in data/onboarding.json and returns the /erp link to the
-//           customer's process map.
+//           done in data/onboarding.json, removes any demo entities still
+//           there (so only the customer's own data stays), and returns
+//           the /erp link to the customer's process map.
 import { getDb, getMapsDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
+import { getSessionUser } from "@/lib/auth";
 import { loadVerticalDemo, preflightVerticalDemo } from "@/lib/demo-loader";
 import {
   getOnboardingUser,
@@ -21,6 +23,7 @@ import {
   addTeamMember,
   applyBranding,
   clearEntitySample,
+  createEntity,
   createFirstMap,
   defaultDraft,
   getBranding,
@@ -200,7 +203,7 @@ export async function POST(request: Request) {
         }
         // C2: remove the pre-loaded demo companies BEFORE loading the new
         // demo, so the removal can never sweep up the entity just created.
-        let removed: { entities: string[]; names: string[]; crm: number; seedRows: number; maps: number } | null = null;
+        let removed: { entities: string[]; names: string[]; crm: number; seedRows: number; maps: number; books: number; orphans: string[]; orphanRows: number } | null = null;
         if (removeDemos) removed = await removeDemoEntities(db, mapsDb);
         const cleared = await clearEntitySample(db, mapsDb, WORKING_ENTITY);
         let demo: { entityTag: string; entityId: string; legalName: string } | null = null;
@@ -239,6 +242,21 @@ export async function POST(request: Request) {
           await saveState({ draft: { demoEntityTag: "", demoEntityId: "" } });
         }
         return jsonResponse({ ok: true, removed });
+      }
+      case "create-entity": {
+        // Settings "Add entity": add one business (or a fresh Demo
+        // account) without reseeding. Admin only: a new entity carries a
+        // chart of accounts and appears in the switcher. The onboarding
+        // route is otherwise first-run only, so this standalone action
+        // takes the same admin gate the other admin routes use.
+        const session = await getSessionUser(request);
+        if (!session) return jsonResponse({ error: "Not signed in" }, 401);
+        if (session.role !== "Admin") return jsonResponse({ error: "Only an admin can add an entity." }, 403);
+        const legalName = typeof body.legalName === "string" ? body.legalName.trim() : "";
+        const status = body.status === "Demo" ? "Demo" : "Active";
+        if (!legalName) return jsonResponse({ error: "An entity name is required." }, 400);
+        const entity = await createEntity(db, user, legalName, status);
+        return jsonResponse({ ok: true, entity });
       }
       case "set-default-entity": {
         // Make an entity the onboarding user's default entity (and add it
@@ -326,17 +344,30 @@ export async function POST(request: Request) {
           mapId = created.mapId;
           mapTitle = created.title;
         }
+        // Finishing setup removes the demo data: the demo entity loaded
+        // in step 3 (if any) and any other demo entities still there, so
+        // only the customer's own data stays. The working entity is never
+        // touched. The draft stops naming a removed demo entity.
+        const removed = await removeDemoEntities(db, mapsDb);
+        const demoGone = removed.entities.includes(state.draft.demoEntityTag);
         const next = await saveState({
           completed: true,
           deferred: false,
           completedAt: new Date().toISOString().slice(0, 10),
           step: 9,
-          draft: { businessApplied: true, mapId, mapTitle },
+          draft: {
+            businessApplied: true,
+            mapId,
+            mapTitle,
+            demoEntityTag: demoGone ? "" : state.draft.demoEntityTag,
+            demoEntityId: demoGone ? "" : state.draft.demoEntityId,
+          },
         });
         return jsonResponse({
           ok: true,
           status: next,
           redirect: `/erp#/workflows/process-maps/${mapId}`,
+          removed,
         });
       }
       default:

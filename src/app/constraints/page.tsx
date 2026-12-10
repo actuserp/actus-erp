@@ -60,7 +60,10 @@ function analysisSummary(a: Analysis): string {
 export default function ConstraintsPage() {
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  // Loading starts true: the first check runs on mount, and the page
+  // must say so instead of showing a blank area under the header until
+  // the verdict arrives.
+  const [loading, setLoading] = useState(true);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -139,6 +142,7 @@ export default function ConstraintsPage() {
           {loading ? "Checking…" : "Recheck"}
         </button>
       </p>
+      {loading && !analysis && <p>Checking the business data…</p>}
       {error !== "" && (
         <p>
           <strong>{error}</strong>

@@ -66,6 +66,10 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
   const [verticalActive, setVerticalActive] = useState(0);
   // Step 3.
   const [startChoice, setStartChoice] = useState<"" | "clean" | "demo">(draft.startChoice);
+  // Remove the pre-loaded demo companies at the start step. On by
+  // default: after setup only the customer's own data should stay. The
+  // working entity is never touched by the removal.
+  const [removeDemos, setRemoveDemos] = useState(true);
   // Step 4.
   const [personName, setPersonName] = useState("");
   const [personEmail, setPersonEmail] = useState("");
@@ -90,6 +94,13 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
   );
   const demoMaps = useMemo(() => data.maps.filter((m) => m.demo), [data.maps]);
   const demoEntities = useMemo(() => data.entities.filter((e) => e.status === "Demo"), [data.entities]);
+  // Demo entities the start step can remove: every Demo-status entity
+  // except the working entity, which is the business being set up and is
+  // never removed (it is renamed to the business in step 1).
+  const removableDemos = useMemo(
+    () => demoEntities.filter((e) => e.tag !== data.workingEntity),
+    [demoEntities, data.workingEntity]
+  );
   // The demo entity for the recap: the one this install's demo start
   // loaded, or the first Demo-status entity when the draft does not name
   // one (e.g. a pre-seeded demo on an already-completed install).
@@ -218,7 +229,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
     }
     setBusy(true);
     setError("");
-    const res = await post("apply-start", { choice: startChoice });
+    const res = await post("apply-start", { choice: startChoice, removeDemos });
     if (res.error || !res.status) return fail(res.error || "Could not apply the start choice.");
     setStatus({ ...res.status, firstRun: status.firstRun });
     if (startChoice === "demo") {
@@ -560,10 +571,24 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
                   </button>
                 </div>
                 <p className="ob-note">
-                  Clean start clears Burgundy sample rows from your business entity (customers, deals, jobs, tasks, and the other
+                  Clean start clears the Demo Company sample rows from your business entity (customers, deals, jobs, tasks, and the other
                   operational tables) plus the bank-feed inbox. It never touches the chart of accounts, journal entries, or bank
                   accounts, so the books stay balanced.
                 </p>
+                {removableDemos.length > 0 ? (
+                  <label className="ob-check">
+                    <input
+                      type="checkbox"
+                      checked={removeDemos}
+                      onChange={(e) => setRemoveDemos(e.target.checked)}
+                    />
+                    <span>
+                      Remove the pre-loaded demo companies (
+                      {removableDemos.map((e) => `${e.tag} · ${e.legalName}`).join("; ")}). This deletes them and all
+                      their records, so only your business stays. Your business entity is never touched.
+                    </span>
+                  </label>
+                ) : null}
               </>
             )}
             <div className="ob-actions">
@@ -740,7 +765,8 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
               <p className="ob-note">
                 Demo data lives in <strong>{demoEntity.tag} · {demoEntity.legalName}</strong>, not in your business entity. Use the
                 button below to make it your default entity and open the app; if the app opens in your business entity, use the Entity
-                switcher at the top of the sidebar to open the demo entity.
+                switcher at the top of the sidebar to open the demo entity. When you finish, the demo data is removed, so only your
+                business data stays. Take a last look before finishing if you want to keep exploring it.
               </p>
             ) : null}
             <p className="ob-note">Finishing marks setup done, so it never shows again, and opens your process map.</p>

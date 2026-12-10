@@ -95,7 +95,7 @@ async function entityRow(db: ActusDb, tag: string): Promise<{ id: string; cells:
   return null;
 }
 
-async function nextEntity(db: ActusDb): Promise<{ id: string; tag: string }> {
+export async function nextEntity(db: ActusDb): Promise<{ id: string; tag: string }> {
   const rows = await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = 'users:entities'").all() as {
     id: string;
     cells: string;
@@ -116,7 +116,7 @@ async function nextEntity(db: ActusDb): Promise<{ id: string; tag: string }> {
 // Append the new entity tag to the Allowed entities of every user who can
 // already see both Entity 1 and Entity 2 (the multi-entity users). Other
 // users' access is untouched.
-async function extendMultiEntityAccess(db: ActusDb, tag: string, user: string): Promise<void> {
+export async function extendMultiEntityAccess(db: ActusDb, tag: string, user: string): Promise<void> {
   const rows = await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = 'users:entity-access'").all() as {
     id: string;
     cells: string;

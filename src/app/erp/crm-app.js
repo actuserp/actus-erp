@@ -2733,6 +2733,10 @@ export function initCrmApp(data, session) {
           if (sessionAcc.allowed.indexOf(AUTH_SESSION.defaultEntity) !== -1) state.activeEntity = AUTH_SESSION.defaultEntity;
         }
       }
+      /* A deleted entity must never stay active: resolveActiveEntity (below)
+         falls back to a live entity, so a reload after a delete cannot
+         reopen the app in a tag that no longer exists. */
+      resolveActiveEntity();
       var TODAY = (function () { /* "today" is the real current date, local time */
         var n = new Date();
         function p(x) { return (x < 10 ? "0" : "") + x; }
@@ -2857,7 +2861,35 @@ export function initCrmApp(data, session) {
          page, reached from the account menu under the initials circle
          at the bottom of the sidebar. */
       var ENTITY_MENU_OPEN = "";
+      /* STALE ACTIVE ENTITY (Dec 10, 2026): the active entity used to be
+         taken as-is from the session default or the last pick, even after
+         that entity was deleted. The switcher then kept showing the
+         deleted tag ("Entity 3") while the list itself was correct, and
+         every entity-filtered view (My Day included) showed nothing.
+         Resolve it whenever the switcher renders and once at boot: a
+         missing or inaccessible active entity falls back to the session
+         default when that one is valid, else the first accessible
+         entity. Never persisted here: the server default is repaired by
+         the demo removal, which is what makes the fallback stick across
+         reloads. */
+      function resolveActiveEntity() {
+        var ents = entityList();
+        if (!ents.length) return;
+        var allowed = allowedEntities();
+        var valid = function (tag) {
+          return ents.some(function (e) { return e.tag === tag; }) && allowed.indexOf(tag) !== -1;
+        };
+        if (valid(state.activeEntity)) return;
+        var fallback = null;
+        if (AUTH_SESSION && AUTH_SESSION.defaultEntity && valid(AUTH_SESSION.defaultEntity)) fallback = AUTH_SESSION.defaultEntity;
+        if (!fallback) {
+          var first = ents.filter(function (e) { return allowed.indexOf(e.tag) !== -1; })[0] || ents[0];
+          fallback = first.tag;
+        }
+        state.activeEntity = fallback;
+      }
       function entityDropdownHtml(prefix) {
+        resolveActiveEntity();
         var cur = entityList().filter(function (e) { return e.tag === state.activeEntity; })[0];
         var label = cur ? cur.tag + " · " + cur.legalName : state.activeEntity;
         var open = ENTITY_MENU_OPEN === prefix;
@@ -9923,18 +9955,59 @@ export function initCrmApp(data, session) {
           toast(changed ? "All tabs shown again for " + name + " in " + state.activeEntity + "." : "Every tab was already on.");
         });
       }
+      /* ORPHAN ENTITY TAGS (Dec 10, 2026): "Entity N" tags that still
+         appear in seeded rows but have no entity row any more (the
+         Entities table's per-record Delete removes the row, not the
+         data). Only tags shaped like "Entity N" count: some databases
+         reuse the Entity column for other values. The server sweeps the
+         same tags (plus CRM, AI, SimpleFIN and visibility rows) when
+         demo companies are removed; this is only the button state. */
+      function orphanEntityTags() {
+        var sd = SEED["users:entities"];
+        var live = {};
+        if (sd) sd.rows.forEach(function (r) { live[r[1]] = true; });
+        var found = {};
+        Object.keys(SEED).forEach(function (dbKey) {
+          if (dbKey === "users:entities" || dbKey === "users:entity-access") return;
+          var table = SEED[dbKey];
+          if (!table || !table.cols || !table.rows) return;
+          var entityIdx = -1;
+          for (var i = 0; i < table.cols.length; i++) if (table.cols[i][0] === "Entity") { entityIdx = i; break; }
+          if (entityIdx < 0) return;
+          table.rows.forEach(function (r) {
+            var v = String(r[entityIdx + 1] || "");
+            if (/^Entity \d+$/.test(v) && !live[v]) found[v] = true;
+          });
+        });
+        return Object.keys(found).sort();
+      }
       function renderSettingsPage() {
         /* REMOVE DEMO COMPANIES (Dec 8, 2026): the control below lists
            the workspace's demo entities from users:entities, the same
            source the Modules page uses (r[8] is the Status column). */
         var demoEnts = (SEED["users:entities"] ? SEED["users:entities"].rows : []).filter(function (r) { return r[8] === "Demo"; });
+        var orphanTags = orphanEntityTags();
         var isSettingsAdmin = currentUserRole(currentUserName()) === "Admin" && !isPreviewing();
         var demoRemoveHtml =
           !isSettingsAdmin
             ? '<p class="result-note">Removing demo companies needs an admin; switch to an admin on the Account page to do it.</p>'
-            : !demoEnts.length
+            : (!demoEnts.length && !orphanTags.length)
               ? '<p><button type="button" class="btn" id="settingsRemoveDemosBtn" disabled>Remove demo companies</button> <span class="result-note">No demo companies in this workspace.</span></p>'
-              : '<p><button type="button" class="btn" id="settingsRemoveDemosBtn">Remove demo companies</button> <span class="result-note" id="settingsRemoveDemosNote">Demo companies in this workspace: ' + esc(demoEnts.map(function (r) { return r[1] + " · " + r[2]; }).join("; ")) + '. This removes them and all their records. It cannot be undone.</span></p>';
+              : '<p><button type="button" class="btn" id="settingsRemoveDemosBtn">Remove demo companies</button> <span class="result-note" id="settingsRemoveDemosNote">' +
+                (demoEnts.length ? 'Demo companies in this workspace: ' + esc(demoEnts.map(function (r) { return r[1] + " · " + r[2]; }).join("; ")) + '. ' : '') +
+                (orphanTags.length ? 'Data left behind by deleted entities (' + esc(orphanTags.join(", ")) + ') is still here. ' : '') +
+                'This removes them and all their records. It cannot be undone.</span></p>';
+        /* ADD ENTITY (Dec 10, 2026): an admin adds a missing business (or
+           a fresh Demo account) without reseeding. The new entity gets a
+           chart of accounts copied from the Entity 1 template. */
+        var addEntityHtml = "";
+        if (isSettingsAdmin) {
+          addEntityHtml =
+            '<p>Add a business to this workspace, without reseeding. The new entity gets a chart of accounts and shows in the entity switcher.</p>' +
+            '<div class="m-field"><label for="settingsNewEntityName">Business name</label><input id="settingsNewEntityName" type="text" autocomplete="organization" placeholder="e.g. Actus ERP"></div>' +
+            '<div class="m-field"><label for="settingsNewEntityStatus">Status</label><select id="settingsNewEntityStatus"><option value="Active">Active</option><option value="Demo">Demo</option></select></div>' +
+            '<p><button type="button" class="btn" id="settingsAddEntityBtn">Add entity</button> <span class="result-note" id="settingsAddEntityNote"></span></p>';
+        }
         /* AUTH (login preview): change your own password, and (admin
            only) set a password for another user who has none yet, so
            they can sign in. While previewing as another user the
@@ -9985,6 +10058,7 @@ export function initCrmApp(data, session) {
           '<section><h2 class="section-title">Company setup</h2>' +
           '<p><button type="button" class="btn" id="settingsOnboardingBtn">Open Company setup</button> <span class="result-note">The first-run setup: business info, vertical, demo or clean start, team, modules, branding, integrations, and first process tree. Open it here any time. Once setup is done it opens as a summary, with Review setup to walk through the steps again.</span></p>' +
           demoRemoveHtml +
+          addEntityHtml +
           '</section>' +
           '<section><h2 class="section-title">Roles and permissions</h2>' +
           '<p><button type="button" class="btn" data-goto-sub="users:roles-and-permissions">Open Roles and permissions</button> <span class="result-note">Per role, which tabs a role can view and which it can edit. Only an admin can change them.</span></p></section>' +
@@ -10002,6 +10076,41 @@ export function initCrmApp(data, session) {
         if (mcpBtn) mcpBtn.addEventListener("click", openMcpDoc);
         var rdBtn = $("settingsRemoveDemosBtn");
         if (rdBtn) rdBtn.addEventListener("click", confirmRemoveDemos);
+        /* ADD ENTITY (Dec 10, 2026): POST /api/onboarding
+           { action: "create-entity", legalName, status } -> { ok, entity }.
+           A raw fetch (not apiCall) so the server's error text survives. */
+        var aeBtn = $("settingsAddEntityBtn");
+        if (aeBtn) aeBtn.addEventListener("click", function () {
+          if (isPreviewing()) { editBlockedToast(); return; }
+          var note = $("settingsAddEntityNote");
+          var nameInput = $("settingsNewEntityName");
+          var statusSel = $("settingsNewEntityStatus");
+          var name = nameInput ? nameInput.value.trim() : "";
+          var status = statusSel && statusSel.value === "Demo" ? "Demo" : "Active";
+          if (!name) { if (note) note.textContent = "Enter a business name first."; return; }
+          aeBtn.disabled = true;
+          fetch("/api/onboarding", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "create-entity", legalName: name, status: status }) })
+            .then(function (res) { return res.json().catch(function () { return {}; }).then(function (json) { return { ok: res.ok, json: json }; }); })
+            .then(function (out) {
+              aeBtn.disabled = false;
+              if (!out.ok || !out.json || out.json.error) {
+                var msg = (out.json && out.json.error) || "The server refused to add the entity.";
+                if (note) note.textContent = msg + " Nothing was added.";
+                toast(msg);
+                return;
+              }
+              var ent = out.json.entity || {};
+              var text = "Added " + (ent.tag || "the entity") + " · " + (ent.legalName || name) + ".";
+              if (note) note.textContent = text + " Reloading so the entity switcher updates.";
+              toast(text);
+              setTimeout(function () { location.reload(); }, 1200);
+            })
+            .catch(function () {
+              aeBtn.disabled = false;
+              if (note) note.textContent = "Could not reach the server. Nothing was added.";
+              toast("Could not reach the server. Nothing was added.");
+            });
+        });
         /* AUTH: change your own password (POST /api/auth/
            change-password { currentPassword, newPassword }), and for
            an admin, set another user's password (the same endpoint
@@ -10070,10 +10179,21 @@ export function initCrmApp(data, session) {
       function confirmRemoveDemos() {
         if (isPreviewing()) { toast("Previewing: editing is disabled."); return; }
         var demoEnts = (SEED["users:entities"] ? SEED["users:entities"].rows : []).filter(function (r) { return r[8] === "Demo"; });
-        if (!demoEnts.length) { toast("No demo companies to remove."); return; }
+        var orphanTags = orphanEntityTags();
+        if (!demoEnts.length && !orphanTags.length) { toast("No demo companies to remove."); return; }
         var names = demoEnts.map(function (r) { return r[1] + " · " + r[2]; }).join("; ");
-        openModal("Remove demo companies?", "This removes " + names + ", and all their records, maps and sample data. This cannot be undone.",
-          '<p class="m-sub" style="margin:0">Your own entities (Entity 1, Entity 2) are not touched.</p>', "Remove demo companies", function () {
+        var what = names;
+        if (orphanTags.length) what += (what ? "; " : "") + "data left behind by deleted entities (" + orphanTags.join(", ") + ")";
+        /* The sub names the entities that survive, from the live list:
+           hard-coding "Entity 1, Entity 2" was wrong on installs where
+           those tags are not the user's own entities. */
+        var ownEnts = (SEED["users:entities"] ? SEED["users:entities"].rows : []).filter(function (r) { return r[8] !== "Demo"; });
+        var ownText = ownEnts.length
+          ? "Your own entities (" + ownEnts.map(function (r) { return esc(r[1]) + " · " + esc(r[2]); }).join("; ") + ") are not touched."
+          : "Your own entities are not touched.";
+        var orphanText = orphanTags.length ? " Data left behind by deleted entities (" + orphanTags.map(function (t) { return esc(t); }).join(", ") + ") is removed too." : "";
+        openModal("Remove demo companies?", "This removes " + what + ", and all their records, maps and sample data. This cannot be undone.",
+          '<p class="m-sub" style="margin:0">' + ownText + orphanText + '</p>', "Remove demo companies", function () {
             var btn = $("settingsRemoveDemosBtn");
             var note = $("settingsRemoveDemosNote");
             if (btn) btn.disabled = true;
@@ -10093,7 +10213,9 @@ export function initCrmApp(data, session) {
                   : (removed && Array.isArray(removed.names) && removed.names.length
                     ? removed.names
                     : (removed && Array.isArray(removed.entities) ? removed.entities : []));
+                var orphans = removed && Array.isArray(removed.orphans) ? removed.orphans : [];
                 var text = list.length ? "Removed demo companies: " + list.join(", ") + "." : "Demo companies removed.";
+                if (orphans.length) text += " Also removed data left behind by deleted entities (" + orphans.join(", ") + ").";
                 if (note) note.textContent = text + " Reloading so the entity switcher updates.";
                 toast(text);
                 setTimeout(function () { location.reload(); }, 1200);

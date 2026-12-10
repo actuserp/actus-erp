@@ -28,24 +28,25 @@
 // renamed to their business (legal name + derived invoice prefix). A fresh
 // entity is NOT created: Entity 1 carries the seeded chart of accounts
 // and the balanced books, and renaming keeps the accounting anchors
-// (trial balance $241,998.50, Dec P&L net $73,199) intact. Demo data, when
+// (trial balance $241,138.50, Dec P&L net $73,199) intact. Demo data, when
 // chosen, goes into a FRESH entity via the Stream 2 loader
 // (loadVerticalDemo), never into Entity 1.
 //
 // WHAT "START CLEAN" CLEARS (first-run only, before the profile is marked
 // done; the API refuses it afterwards). Entity 1's operational sample
 // rows: CRM records tagged Entity 1, seed rows in Entity-column databases
-// tagged Entity 1, the Burgundy bank-feed inbox, the seeded Burgundy
-// process-map graphs (pm1-pm8), and a curated list of untagged
+// tagged Entity 1, the Demo Company bank-feed inbox, the seeded Demo
+// Company process-map graphs (pm1-pm8), and a curated list of untagged
 // transactional databases (invoices, orders, tickets, website content and
 // the like, which carry no Entity column to attribute them by). NEVER
 // cleared: the chart of accounts, journal entries/lines, bank accounts
 // (the books stay balanced), users/roles/access, research and reporting
 // definitions, bpic:* (Entity 2's real business data), integration
-// settings, or the verticals list. The pre-seeded demo entity
-// (Entity 3) is left as an example unless the user ticks
-// "remove the demo companies", which deletes its rows, maps, chart
-// copy and entity row too.
+// settings, or the verticals list. Pre-loaded demo entities, if any, are
+// left as examples unless the user ticks "remove the demo companies",
+// which deletes their rows, maps, chart copies and entity rows too.
+// Finishing setup removes any demo entities still there, so only the
+// customer's own data stays.
 //
 // LAYERS REUSED, NOT REBUILT. Module presets are users:sidebar-customization
 // rows (module:<id> Off) for the local admin in Entity 1, the same layer
@@ -64,8 +65,8 @@ import path from "node:path";
 import { assertDbMigrated } from "./db";
 import { insertMeta, localToday } from "./crm-server";
 import { ensureUsersEmailColumn } from "./auth";
-import { listVerticalDemos, loadVerticalDemo } from "./demo-loader";
-import { seedDataDir } from "./seed";
+import { extendMultiEntityAccess, listVerticalDemos, loadVerticalDemo, nextEntity } from "./demo-loader";
+import { copyChartOfAccountsForEntity, seedDataDir } from "./seed";
 
 export const ONBOARDING_USER = "Demo Admin"; // Seeded admin, same default as the demo loader.
 
@@ -405,7 +406,11 @@ export async function setModulesOff(db: ActusDb, user: string, entityTag: string
 
 // Rename Entity 1 to the customer's business. The invoice prefix derives
 // from the name (first letters of the first two words, uppercased, + "-").
-// The entity row, its books and its access stay exactly as seeded.
+// The entity row, its books and its access stay exactly as seeded, except
+// the status becomes Active: Entity 1 ships as the Demo Company, and a
+// renamed business must never read as a demo again. Before this fix the
+// status stayed Demo, so the demo removal below would have deleted the
+// customer's own business entity.
 export async function renameWorkingEntity(db: ActusDb, legalName: string): Promise<{ tag: string; legalName: string; invoicePrefix: string }> {
   const words = legalName.split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w));
   const prefix = (words.slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "CO") + "-";
@@ -416,6 +421,7 @@ export async function renameWorkingEntity(db: ActusDb, legalName: string): Promi
   const cells = JSON.parse(row.cells) as unknown[];
   cells[2] = legalName;
   cells[6] = prefix;
+  cells[8] = "Active";
   await db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = 'users:entities' AND id = 'ent1'").run(JSON.stringify(cells));
   return { tag: WORKING_ENTITY, legalName, invoicePrefix: prefix };
 }
@@ -640,30 +646,318 @@ export async function clearEntitySample(db: ActusDb, mapsDb: ActusDb, entityTag:
   return { crm, seedRows: deleted.length - crm - feed, feed, maps };
 }
 
+// ---- Attributed-only entity clearing -------------------------------------
+//
+// clearEntitySample above is first-run only and wipes Entity 1's untagged
+// sample data wholesale. Removing a demo entity (or data left behind by a
+// deleted entity) needs the opposite contract: delete ONLY rows that carry
+// the entity's tag, never untagged rows, so the user's own data in shared
+// tables is never swept up. That is what clearEntityTaggedData does.
+
+// A demo entity's books are its own rows: the chart-of-accounts copy, its
+// journal entries and their lines, and its bank accounts, all tagged with
+// the entity. Entity 1's books are NEVER deleted here: Entity 1 carries
+// the seeded chart of accounts and the balanced books, and the chart copy
+// for every new entity is taken from the Entity 1 rows, so deleting them
+// would break the accounting anchors and every future entity creation.
+// Collect the book seed rows for one tag (call inside a transaction); the
+// caller merges them into its deleted list before cleaning custom values
+// and meta.
+async function collectEntityBookSeedRows(db: ActusDb, entityTag: string): Promise<{ dbKey: string; id: string }[]> {
+  if (entityTag === WORKING_ENTITY) return [];
+  const found: { dbKey: string; id: string }[] = [];
+  const dbs = (await db.prepare("SELECT key, cols FROM seed_dbs").all()) as { key: string; cols: string }[];
+  const entryIds: string[] = [];
+  for (const key of ["accounting:chart-of-accounts", "accounting:journal-entries", "accounting:bank-accounts"]) {
+    const sdb = dbs.find((d) => d.key === key);
+    if (!sdb) continue;
+    const cols = JSON.parse(sdb.cols) as [string, string?][];
+    const entityIdx = cols.findIndex((c) => c[0] === "Entity");
+    if (entityIdx < 0) continue;
+    const rows = (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = ?").all(key)) as { id: string; cells: string }[];
+    for (const r of rows) {
+      const cells = JSON.parse(r.cells) as unknown[];
+      if (String(cells[entityIdx + 1]) === entityTag) {
+        found.push({ dbKey: key, id: r.id });
+        if (key === "accounting:journal-entries") entryIds.push(r.id);
+      }
+    }
+  }
+  if (entryIds.length) {
+    // Journal lines belong to an entry by cells[2]; a line left behind
+    // keeps the books out of balance, the same rule as the seed-row
+    // delete route.
+    const lines = (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = 'accounting:journal-lines'").all()) as {
+      id: string;
+      cells: string;
+    }[];
+    for (const line of lines) {
+      const cells = JSON.parse(line.cells) as unknown[];
+      if (entryIds.includes(String(cells[2] ?? ""))) found.push({ dbKey: "accounting:journal-lines", id: line.id });
+    }
+  }
+  return found;
+}
+
+// Dedicated tables keyed by entity (not seed rows). Guarded per table: a
+// database that predates the migration that created the table simply has
+// nothing to delete, and a missing table must not fail the removal. Runs
+// after the caller's transaction commits, so a failed statement can never
+// abort it.
+async function deleteEntityDedicatedRows(db: ActusDb, entityTag: string): Promise<number> {
+  if (entityTag === WORKING_ENTITY) return 0;
+  let removed = 0;
+  const dedicated: [string, string][] = [
+    ["ai_skills", "entity_id"],
+    ["ai_api_keys", "entity_id"],
+    ["ai_settings", "entity_id"],
+    ["ai_task_links", "entity_id"],
+    ["simplefin_connections", "entity"],
+    ["page_visibility", "entity_id"],
+  ];
+  for (const [table, col] of dedicated) {
+    try {
+      const res = (await db.prepare(`DELETE FROM ${table} WHERE ${col} = ?`).run(entityTag)) as { changes?: number };
+      removed += Number(res.changes ?? 0);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/relation .* does not exist|no such table|table .* doesn't exist/i.test(msg)) throw err;
+    }
+  }
+  return removed;
+}
+
+// Drop the process-map graphs for maps whose table rows were just
+// deleted. Shared with clearEntitySample's tail: the graphs live in the
+// maps database, a separate transaction.
+async function dropMapsForDeleted(mapsDb: ActusDb, deleted: { dbKey: string; id: string }[]): Promise<number> {
+  const mapIds = deleted.filter((d) => d.dbKey === "workflows:process-maps").map((d) => d.id);
+  if (!mapIds.length) return 0;
+  let maps = 0;
+  await mapsDb.exec("BEGIN");
+  try {
+    const delMap = mapsDb.prepare("DELETE FROM process_maps WHERE id = ?");
+    for (const id of mapIds) maps += Number((await delMap.run(id)).changes);
+    await mapsDb.exec("COMMIT");
+  } catch (err) {
+    try {
+      await mapsDb.exec("ROLLBACK");
+    } catch {
+      // Nothing to roll back.
+    }
+    throw err;
+  }
+  return maps;
+}
+
+// Delete one entity's attributed data only: CRM records, seed rows in
+// Entity-column databases, and its books (chart copy, journal entries and
+// lines, bank accounts, AI, SimpleFIN and visibility rows). Untagged rows
+// are never touched, so the user's own data in shared tables survives.
+// Unlike clearEntitySample this is safe to call after first-run time, and
+// it is what demo removal and the orphan sweep below use.
+export async function clearEntityTaggedData(
+  db: ActusDb,
+  mapsDb: ActusDb,
+  entityTag: string
+): Promise<ClearCounts & { books: number }> {
+  const deleted: { dbKey: string; id: string }[] = [];
+  let crm = 0;
+  let books = 0;
+  await db.exec("BEGIN");
+  try {
+    const crmRows = (await db.prepare("SELECT db, id, data FROM crm_records").all()) as { db: string; id: string; data: string }[];
+    const delCrm = db.prepare("DELETE FROM crm_records WHERE db = ? AND id = ?");
+    for (const r of crmRows) {
+      try {
+        if ((JSON.parse(r.data) as { entity?: string }).entity === entityTag) {
+          await delCrm.run(r.db, r.id);
+          deleted.push({ dbKey: "crm:" + r.db, id: r.id });
+          crm += 1;
+        }
+      } catch {
+        // An unparsable record is not this entity's.
+      }
+    }
+    const dbs = (await db.prepare("SELECT key, cols FROM seed_dbs").all()) as { key: string; cols: string }[];
+    const delRow = db.prepare("DELETE FROM seed_rows WHERE db_key = ? AND id = ?");
+    for (const sdb of dbs) {
+      if (CLEAR_PRESERVE_ENTITY_DBS.has(sdb.key)) continue;
+      const cols = JSON.parse(sdb.cols) as [string, string?][];
+      const entityIdx = cols.findIndex((c) => c[0] === "Entity");
+      if (entityIdx < 0) continue;
+      const rows = (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = ?").all(sdb.key)) as { id: string; cells: string }[];
+      for (const r of rows) {
+        const cells = JSON.parse(r.cells) as unknown[];
+        if (String(cells[entityIdx + 1]) === entityTag) {
+          await delRow.run(sdb.key, r.id);
+          deleted.push({ dbKey: sdb.key, id: r.id });
+        }
+      }
+    }
+    const bookRows = await collectEntityBookSeedRows(db, entityTag);
+    for (const r of bookRows) await delRow.run(r.dbKey, r.id);
+    books += bookRows.length;
+    await deleteRowsForIds(db, [...deleted, ...bookRows]);
+    await db.exec("COMMIT");
+  } catch (err) {
+    try {
+      await db.exec("ROLLBACK");
+    } catch {
+      // Nothing to roll back.
+    }
+    throw err;
+  }
+  books += await deleteEntityDedicatedRows(db, entityTag);
+  const maps = await dropMapsForDeleted(mapsDb, deleted);
+  return { crm, seedRows: deleted.length - crm, feed: 0, maps, books };
+}
+
+// Entity tags ("Entity N") that still appear in data but have no entity
+// row any more: left behind when an entity row is deleted on its own
+// (the Entities table's per-record Delete removes the row, not the
+// data). Only tags shaped like "Entity N" count: some databases reuse
+// the Entity column for other values (a site name, a count), and those
+// are never entities.
+export async function listOrphanEntityTags(db: ActusDb): Promise<string[]> {
+  const live = new Set((await listEntities(db)).map((e) => e.tag));
+  const found = new Set<string>();
+  const isTag = (v: string) => /^Entity \d+$/.test(v);
+  const dbs = (await db.prepare("SELECT key, cols FROM seed_dbs").all()) as { key: string; cols: string }[];
+  for (const sdb of dbs) {
+    if (sdb.key === "users:entities" || sdb.key === "users:entity-access") continue;
+    const cols = JSON.parse(sdb.cols) as [string, string?][];
+    const entityIdx = cols.findIndex((c) => c[0] === "Entity");
+    if (entityIdx < 0) continue;
+    const rows = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ?").all(sdb.key)) as { cells: string }[];
+    for (const r of rows) {
+      const cells = JSON.parse(r.cells) as unknown[];
+      const v = String(cells[entityIdx + 1] ?? "");
+      if (isTag(v) && !live.has(v)) found.add(v);
+    }
+  }
+  const crmRows = (await db.prepare("SELECT data FROM crm_records").all()) as { data: string }[];
+  for (const r of crmRows) {
+    try {
+      const e = (JSON.parse(r.data) as { entity?: string }).entity;
+      if (e && isTag(e) && !live.has(e)) found.add(e);
+    } catch {
+      // An unparsable record names no entity.
+    }
+  }
+  for (const [table, col] of [
+    ["ai_skills", "entity_id"],
+    ["ai_api_keys", "entity_id"],
+    ["ai_settings", "entity_id"],
+    ["ai_task_links", "entity_id"],
+    ["simplefin_connections", "entity"],
+    ["page_visibility", "entity_id"],
+  ] as [string, string][]) {
+    try {
+      const rows = (await db.prepare(`SELECT DISTINCT ${col} AS v FROM ${table}`).all()) as { v: string }[];
+      for (const r of rows) {
+        if (isTag(r.v) && !live.has(r.v)) found.add(r.v);
+      }
+    } catch {
+      // A table that does not exist yet names no entity.
+    }
+  }
+  return [...found].sort();
+}
+
+// ---- Add an entity (Settings) --------------------------------------------
+//
+// A missing business is added in the app, not by reseeding: a reseed
+// would wipe the install. The new entity gets the next free tag, a chart
+// of accounts copied from the Entity 1 template, and access for the admin
+// who added it (and the other multi-entity users, the same rule the demo
+// loader uses). Demo data for a new Demo entity is loaded separately
+// (POST /api/demo); a fresh entity starts empty.
+export async function createEntity(
+  db: ActusDb,
+  user: string,
+  legalName: string,
+  status: "Active" | "Demo"
+): Promise<{ id: string; tag: string; legalName: string; status: string; chartRows: number }> {
+  const name = legalName.trim();
+  if (!name) throw new Error("An entity name is required.");
+  if (status !== "Active" && status !== "Demo") throw new Error(`Unknown entity status "${status}".`);
+  const { id, tag } = await nextEntity(db);
+  const words = name.split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w));
+  const prefix = (words.slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "CO") + "-";
+  const today = localToday();
+  let chartRows = 0;
+  await db.exec("BEGIN");
+  try {
+    const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = 'users:entities'").get() as {
+      m: number;
+    }).m + 1;
+    await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?)").run(
+      "users:entities",
+      id,
+      JSON.stringify([id, tag, name, "", "USD", "December 31", prefix, "", status]),
+      pos
+    );
+    await insertMeta(db, "users:entities", id, today, user);
+    await extendMultiEntityAccess(db, tag, user);
+    chartRows = await copyChartOfAccountsForEntity(db, id, tag);
+    await db.exec("COMMIT");
+  } catch (err) {
+    try {
+      await db.exec("ROLLBACK");
+    } catch {
+      // Nothing to roll back.
+    }
+    throw err;
+  }
+  return { id, tag, legalName: name, status, chartRows };
+}
+
 // Remove the pre-seeded demo entities (Status Demo) entirely: their CRM
-// records, seed rows (including chart-of-accounts copies and sidebar
-// presets), process-map graphs, and entity rows; strip the tags from
-// entity-access lists. Only demo entities are ever touched.
+// records, seed rows, books (chart-of-accounts copies, journal entries
+// and lines, bank accounts, AI, SimpleFIN and visibility rows),
+// process-map graphs, and entity rows; strip the tags from entity-access
+// lists. The working entity is NEVER touched, even when it still reads
+// Demo (a business renamed in step 1 used to keep the Demo status, and
+// removing it would have deleted the customer's own business). Data left
+// behind by an entity whose row was already deleted is swept up too, so
+// deleting an entity row and then removing demo companies leaves nothing
+// orphaned behind. Only demo and orphaned data is ever touched.
 export async function removeDemoEntities(
   db: ActusDb,
   mapsDb: ActusDb
-): Promise<{ entities: string[]; names: string[]; crm: number; seedRows: number; maps: number }> {
-  const demos = (await listEntities(db)).filter((e) => e.status === "Demo");
+): Promise<{ entities: string[]; names: string[]; crm: number; seedRows: number; maps: number; books: number; orphans: string[]; orphanRows: number }> {
+  const demos = (await listEntities(db)).filter((e) => e.status === "Demo" && e.tag !== WORKING_ENTITY);
   const demoTags = demos.map((e) => e.tag);
   const demoNames = demos.map((e) => e.legalName);
   let crm = 0;
   let seedRows = 0;
   let maps = 0;
+  let books = 0;
   for (const tag of demoTags) {
-    const counts = await clearEntitySample(db, mapsDb, tag);
+    const counts = await clearEntityTaggedData(db, mapsDb, tag);
     crm += counts.crm;
     seedRows += counts.seedRows;
     maps += counts.maps;
+    books += counts.books;
+  }
+  // Orphans: tags whose entity row is already gone. Found after the demo
+  // clearing, so a demo tag being removed is never also counted as an
+  // orphan.
+  const orphans = await listOrphanEntityTags(db);
+  let orphanRows = 0;
+  for (const tag of orphans) {
+    const counts = await clearEntityTaggedData(db, mapsDb, tag);
+    orphanRows += counts.crm + counts.seedRows + counts.maps + counts.books;
+    crm += counts.crm;
+    seedRows += counts.seedRows;
+    maps += counts.maps;
+    books += counts.books;
   }
   await db.exec("BEGIN");
   try {
-    // The entity rows themselves (clearEntitySample preserves them) and
-    // the access lists that name them.
+    // The entity rows themselves (clearEntityTaggedData preserves them)
+    // and the access lists that name them.
     const delEnt = db.prepare("DELETE FROM seed_rows WHERE db_key = 'users:entities' AND id = ?");
     const delEntMeta = db.prepare("DELETE FROM record_meta WHERE db_key = 'users:entities' AND row_id = ?");
     const entRows = await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = 'users:entities'").all() as {
@@ -672,11 +966,22 @@ export async function removeDemoEntities(
     }[];
     for (const r of entRows) {
       const cells = JSON.parse(r.cells) as unknown[];
-      if (String(cells[8] || "") === "Demo") {
+      if (String(cells[8] || "") === "Demo" && String(cells[1] || "") !== WORKING_ENTITY) {
         await delEnt.run(r.id);
         await delEntMeta.run(r.id);
       }
     }
+    // Survivors, in position order: the default entity for an access row
+    // that pointed at a removed entity becomes the first surviving one
+    // (the working entity when it survives). A removed tag must never be
+    // left as a default: that is the stale "Entity 3" the switcher kept
+    // showing after a delete.
+    const survivors = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:entities' ORDER BY position ASC").all() as {
+      cells: string;
+    }[];
+    const survivorTags = survivors.map((r) => String((JSON.parse(r.cells) as unknown[])[1] || "")).filter(Boolean);
+    const fallbackDefault = survivorTags.includes(WORKING_ENTITY) ? WORKING_ENTITY : survivorTags[0] || "";
+    const gone = [...demoTags, ...orphans];
     const accessRows = await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = 'users:entity-access'").all() as {
       id: string;
       cells: string;
@@ -687,15 +992,15 @@ export async function removeDemoEntities(
       const allowed = String(cells[2] || "")
         .split(",")
         .map((s) => s.trim())
-        .filter((s) => s && !demoTags.includes(s));
+        .filter((s) => s && !gone.includes(s));
       const def = String(cells[3] || "");
       let changed = false;
       if (allowed.join(", ") !== String(cells[2] || "")) {
         cells[2] = allowed.join(", ");
         changed = true;
       }
-      if (demoTags.includes(def)) {
-        cells[3] = WORKING_ENTITY;
+      if (gone.includes(def) && fallbackDefault) {
+        cells[3] = fallbackDefault;
         changed = true;
       }
       if (changed) await updAccess.run(JSON.stringify(cells), r.id);
@@ -709,7 +1014,7 @@ export async function removeDemoEntities(
     }
     throw err;
   }
-  return { entities: demoTags, names: demoNames, crm, seedRows, maps };
+  return { entities: demoTags, names: demoNames, crm, seedRows, maps, books, orphans, orphanRows };
 }
 
 // ---- Branding / integrations / team ------------------------------------
