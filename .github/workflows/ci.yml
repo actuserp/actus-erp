@@ -1,10 +1,8 @@
 # Actus ERP CI: type check, production build, then the full test suite.
 #
-# NOTE (Dec 8, 2026): the actuserp GitHub account is suspended (appeal
-# 5104025 pending), so this workflow cannot run on GitHub yet. It is
-# written and kept here so CI lights up the moment the account is
-# restored; until then, run the same steps locally: `npx tsc --noEmit`,
-# `npm run build`, `npm test`.
+# src/lib/version.json is generated, never committed, so the workflow
+# generates it before the type check. `node scripts/write-version.mjs`
+# writes the checked-out commit into it.
 #
 # Package manager: the repo has no `packageManager` field and no
 # pnpm-lock.yaml; it is npm-based (package-lock.json), so CI uses `npm ci`.
@@ -25,6 +23,7 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci
+      - run: node scripts/write-version.mjs
       - run: npx tsc --noEmit
       - run: npm run build
       - run: npm test
