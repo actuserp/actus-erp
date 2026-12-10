@@ -488,7 +488,12 @@ async function selectTableRows(
   return rows.map((row) => {
     const out: Record<string, unknown> = {};
     for (const col of spec.cols) {
-      out[col.name] = col.json ? parseJsonColumn(row[col.name]) : (row[col.name] ?? null);
+      const raw = col.json ? parseJsonColumn(row[col.name]) : (row[col.name] ?? null);
+      // Postgres returns TIMESTAMPTZ columns as Date objects. A backup is
+      // JSON, so export the ISO string, the same value a file round-trip
+      // would produce; otherwise validateBackup (which rightly demands
+      // text) refuses an in-process export/restore.
+      out[col.name] = raw instanceof Date ? raw.toISOString() : raw;
     }
     return out;
   });

@@ -381,9 +381,11 @@ export async function deleteSkill(db: ActusDb, entityId: string, id: string): Pr
   const result = await db
     .prepare("DELETE FROM ai_skills WHERE entity_id = ? AND id = ?")
     .run(entityId, id);
-  // A task linked to a deleted skill keeps its link row but the skill
-  // reads as empty; clear the link so no task points at a missing skill.
+  // A task linked to a deleted skill keeps its API choice if it has one;
+  // a link left pointing at nothing is removed, so no task points at a
+  // missing skill and no empty link row lingers.
   await db.prepare("UPDATE ai_task_links SET skill_id = '' WHERE entity_id = ? AND skill_id = ?").run(entityId, id);
+  await db.prepare("DELETE FROM ai_task_links WHERE entity_id = ? AND skill_id = '' AND api_key_id = ''").run(entityId);
   return result.changes > 0;
 }
 
@@ -504,8 +506,10 @@ export async function updateApiKey(
 export async function deleteApiKey(db: ActusDb, entityId: string, id: string): Promise<boolean> {
   const result = await db.prepare("DELETE FROM ai_api_keys WHERE entity_id = ? AND id = ?").run(entityId, id);
   // Tasks and settings that pointed at the deleted key fall back to
-  // empty, so nothing keeps referencing a key that is gone.
+  // empty, so nothing keeps referencing a key that is gone. A task link
+  // left pointing at nothing is removed.
   await db.prepare("UPDATE ai_task_links SET api_key_id = '' WHERE entity_id = ? AND api_key_id = ?").run(entityId, id);
+  await db.prepare("DELETE FROM ai_task_links WHERE entity_id = ? AND skill_id = '' AND api_key_id = ''").run(entityId);
   await db.prepare("UPDATE ai_settings SET default_api_key_id = '' WHERE entity_id = ? AND default_api_key_id = ?").run(entityId, id);
   await db.prepare("UPDATE ai_settings SET chatbot_api_key_id = '' WHERE entity_id = ? AND chatbot_api_key_id = ?").run(entityId, id);
   return result.changes > 0;
