@@ -25,6 +25,11 @@
 //   /api/uploads/* (GET, public media), /api/docs (GET, allowlisted
 //   repo doc), /api/demo (GET), /api/social/auth/* (OAuth start and
 //   callback), /api/onboarding (first-run wizard).
+// Plus a Bearer <redacted> pass-through (Dec 10, 2026, item 2): a request to a
+// website REST route that validates its own MCP Bearer <redacted> token
+// (WEBSITE_BEARER_ROUTES below) passes the gate when it carries an
+// Authorization: Bearer <redacted> header, and the route handler is the gate.
+// Requests without a Bearer <redacted> still need a session.
 //
 // /erp itself is the login screen (the client-side gate renders the
 // login/setup screens there), so only /erp/<subpath> is gated, never
@@ -42,6 +47,35 @@ function isSecureRequest(request: NextRequest): boolean {
   if (process.env.NODE_ENV === "production") return true;
   if (request.nextUrl.protocol === "https:") return true;
   return request.headers.get("x-forwarded-proto") === "https";
+}
+
+// Website REST routes whose handlers validate an MCP Bearer <redacted> token
+// themselves (requireWebsiteAuth / requireWebsiteAdminAuth in
+// src/lib/website.ts). /api/website/preview and /api/website/redirects
+// are already public, so they are not listed here.
+const WEBSITE_BEARER_ROUTES = [
+  "/api/website/backup",
+  "/api/website/forms",
+  "/api/website/media",
+  "/api/website/menus",
+  "/api/website/pages",
+  "/api/website/posts",
+  "/api/website/publish",
+  "/api/website/revisions",
+  "/api/website/seo",
+  "/api/website/settings",
+  "/api/website/templates",
+];
+
+/** True when the path is (or sits under) a website REST route that validates its own Bearer <redacted> token. */
+function isWebsiteBearerRoute(path: string): boolean {
+  return WEBSITE_BEARER_ROUTES.some((p) => path === p || path.startsWith(p + "/"));
+}
+
+/** True when the request carries an Authorization: Bearer <redacted> header (any value; the handler validates it). */
+function hasBearerToken(request: NextRequest): boolean {
+  const header = request.headers.get("authorization");
+  return !!header && header.toLowerCase().startsWith("bearer ");
 }
 
 /** True for API paths that are public by design or carry their own credential. */
@@ -123,6 +157,18 @@ export async function middleware(request: NextRequest) {
   // --- Auth gate: protected API routes and /erp pages. ---
   if (path === "/api" || path.startsWith("/api/")) {
     if (!isPublicApi(request)) {
+      // Bearer-token REST: a website write route that validates an MCP
+      // Bearer <redacted> token itself lets the request through, and the
+      // handler is the gate (401 for an unknown token, 403 for the wrong
+      // scope). Without a Bearer <redacted> the session gate below still
+      // applies. Added Dec 10, 2026 (item 2): the Dec 9 Supabase Auth
+      // migration had gated these routes behind a session, which broke
+      // the REST API for MCP-token holders (Claude Desktop and other
+      // clients write over REST with a token and no sign-in) and broke
+      // the MCP write smoke test's REST checks.
+      if (isWebsiteBearerRoute(path) && hasBearerToken(request)) {
+        return NextResponse.next();
+      }
       const response = NextResponse.next();
       const user = await getMiddlewareUser(request, response);
       if (!user) {

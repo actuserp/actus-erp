@@ -1,15 +1,33 @@
 // Actus MCP write smoke test: exercises the website write tools over MCP
 // and their REST equivalents, with real per-connection tokens.
 //
-// Flow: create a draft-only token, a publish token, and a seo-only token
-// over REST; with the draft token, create a draft page over MCP and confirm
-// it exists as a draft; the same call with no token and with a wrong token
+// Flow: mint a draft-only token, a publish token, and a seo-only token;
+// with the draft token, create a draft page over MCP and confirm it
+// exists as a draft; the same call with no token and with a wrong token
 // is refused; publish_page with the draft-only token is refused and with
 // the publish token succeeds; a pages write with the seo-only token is
 // refused for scope; then the same checks over the REST API, plus an SEO
 // update and a media upload. Every write must appear in the AI change
 // log. Cleans up after itself (revokes the tokens, deletes the test rows
 // and the uploaded file).
+//
+// Auth notes (Dec 10, 2026, item 2): the Dec 9 Supabase Auth migration
+// put every /api/* route behind a session, and the token-management,
+// change-log, and seed-row-delete endpoints have no other credential:
+// they are admin-UI routes that rely on the middleware session gate.
+// This script has no session, so it reaches those three the direct way
+// instead of over HTTP: it mints/lists/revokes tokens with the same
+// createMcpToken/listMcpTokens/revokeMcpToken the token routes use, reads
+// the change log with listAiChangeLog, and deletes test rows by calling
+// the seed-rows/delete route handler in-process. The REST token lifecycle
+// itself (create/list/revoke over HTTP) is covered at handler level by
+// tests/mcp-tokens.test.mjs. The website write routes ARE reachable over
+// REST with a Bearer <redacted> (the middleware passes Bearer-carrying requests
+// on those routes through to the handler, which validates the token),
+// so the MCP/REST write and refusal checks below stay over HTTP.
+// The direct calls use DATABASE_URL, which scripts/run-tests.mjs points
+// at the scratch database; standalone, it is the database the app at
+// ACTUS_URL uses (the local default when unset).
 //
 // Usage: start the app first (start.bat, or PORT=3205 npm run dev), then:
 //   ACTUS_URL=http://localhost:3205 node scripts/check-mcp-write.mjs
@@ -19,6 +37,12 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import fs from "node:fs";
 import path from "node:path";
+import { register } from "node:module";
+
+// TypeScript sources below (src/lib/*, src/app/api/*) need the repo's
+// type-stripping and "@/*" alias resolvers; same pair as scripts/run-tests.mjs.
+register("../tests/ts-resolve-hooks.mjs", import.meta.url);
+register("../tests/ts-alias-hooks.mjs", import.meta.url);
 
 const BASE = process.env.ACTUS_URL ?? "http://localhost:3000";
 const MCP_URL = BASE + "/api/mcp";
@@ -110,33 +134,38 @@ async function callToolRefused(client, name, args) {
   return { refused, text: toolErrorText(result, threw) };
 }
 
-// ---- Tokens (created over the local-only management endpoint) ----
-const draftTok = await rest("POST", "/api/website/tokens", null, {
+// ---- Tokens (minted directly; see the header note) ----
+const { getDb } = await import("../src/lib/db.ts");
+const db = getDb();
+const { createMcpToken, listMcpTokens, revokeMcpToken, listAiChangeLog } = await import("../src/lib/website.ts");
+const { POST: deleteSeedRowRoute } = await import("../src/app/api/seed-rows/delete/route.ts");
+
+const draftTok = await createMcpToken(db, {
   name: "check-mcp-write draft " + RUN,
   scopes: ["pages", "posts", "media", "seo"],
   canPublish: false,
 });
-check("create draft-only token over REST", draftTok.status === 201 && typeof draftTok.json.token?.token === "string", "status=" + draftTok.status);
-const draftToken = draftTok.json.token?.token;
-const draftTokenId = draftTok.json.token?.id;
+check("create draft-only token", typeof draftTok.token === "string" && draftTok.token.startsWith("actus_mcp_"));
+const draftToken = draftTok.token;
+const draftTokenId = draftTok.id;
 
-const pubTok = await rest("POST", "/api/website/tokens", null, {
+const pubTok = await createMcpToken(db, {
   name: "check-mcp-write publish " + RUN,
   scopes: ["pages", "posts", "media", "seo"],
   canPublish: true,
 });
-check("create publish token over REST", pubTok.status === 201 && typeof pubTok.json.token?.token === "string", "status=" + pubTok.status);
-const pubToken = pubTok.json.token?.token;
-const pubTokenId = pubTok.json.token?.id;
+check("create publish token", typeof pubTok.token === "string" && pubTok.token.startsWith("actus_mcp_"));
+const pubToken = pubTok.token;
+const pubTokenId = pubTok.id;
 
-const seoTok = await rest("POST", "/api/website/tokens", null, {
+const seoTok = await createMcpToken(db, {
   name: "check-mcp-write seo-only " + RUN,
   scopes: ["seo"],
   canPublish: false,
 });
-check("create seo-only token over REST", seoTok.status === 201 && typeof seoTok.json.token?.token === "string", "status=" + seoTok.status);
-const seoToken = seoTok.json.token?.token;
-const seoTokenId = seoTok.json.token?.id;
+check("create seo-only token", typeof seoTok.token === "string" && seoTok.token.startsWith("actus_mcp_"));
+const seoToken = seoTok.token;
+const seoTokenId = seoTok.id;
 
 if (!draftToken || !pubToken || !seoToken) {
   console.log("MCP write check: could not create tokens, aborting.");
@@ -144,13 +173,12 @@ if (!draftToken || !pubToken || !seoToken) {
 }
 
 // Tokens are listed without hashes, and the raw token is never returned.
-const listed = await rest("GET", "/api/website/tokens");
+const listed = await listMcpTokens(db);
 check(
   "token list shows the 3 test tokens without a hash",
-  listed.status === 200 &&
-    (listed.json.tokens ?? []).filter((t) => (t.name ?? "").startsWith("check-mcp-write")).length === 3 &&
-    JSON.stringify(listed.json).includes("hash") === false,
-  "status=" + listed.status
+  listed.filter((t) => (t.name ?? "").startsWith("check-mcp-write")).length === 3 &&
+    JSON.stringify(listed).includes("hash") === false,
+  listed.length + " tokens"
 );
 
 // ---- MCP: draft page with the draft token ----
@@ -171,7 +199,10 @@ try {
 }
 
 if (pageId) {
-  const viaRest = await rest("GET", "/api/website/pages/" + pageId);
+  // The page read carries the draft token: the handler leaves GET open,
+  // but the middleware session gate needs a Bearer <redacted> to pass a
+  // website REST request through without a session (Dec 10, 2026, item 2).
+  const viaRest = await rest("GET", "/api/website/pages/" + pageId, draftToken);
   check(
     "draft page exists over REST as a draft",
     viaRest.status === 200 && viaRest.json.page?.status === "Draft",
@@ -207,7 +238,7 @@ if (pageId) {
     draftPublish.refused && /draft-only|publish/i.test(draftPublish.text),
     draftPublish.text.slice(0, 120)
   );
-  const stillDraft = await rest("GET", "/api/website/pages/" + pageId);
+  const stillDraft = await rest("GET", "/api/website/pages/" + pageId, draftToken);
   check("refused publish left the page a draft", stillDraft.json.page?.status === "Draft", "status=" + stillDraft.json.page?.status);
 
   const pubClient = await mcpClient(pubToken);
@@ -259,34 +290,49 @@ if (restPageId) {
     keyphrase: "smoke test",
   });
   check("REST update SEO with a draft token succeeds", seoUpdated.status === 200 && seoUpdated.json.seo?.keyphrase === "smoke test", "status=" + seoUpdated.status);
-  const seoRead = await rest("GET", "/api/website/seo?target=" + restPageId);
+  const seoRead = await rest("GET", "/api/website/seo?target=" + restPageId, draftToken);
   check("REST get SEO returns the update", seoRead.json.seo?.title === "REST smoke page | Test", "title=" + seoRead.json.seo?.title);
 }
 
 // REST media upload (base64 JSON form) + the file actually serves.
-const png1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+// Skipped when ACTUS_SKIP_MEDIA=1 (set by scripts/run-tests.mjs when
+// no Supabase Storage is configured, e.g. in CI): the upload needs
+// Storage, and everything else in this script needs only the database.
+// The AI change log floor below drops by one in that case, since the
+// upload contributes one log entry.
+const SKIP_MEDIA = process.env.ACTUS_SKIP_MEDIA === "1";
+let mediaId = null;
 const mediaName = "mcp-smoke-" + RUN + ".png";
-const uploaded = await rest("POST", "/api/website/media", draftToken, {
-  filename: mediaName,
-  data: png1x1,
-  alt: "Smoke test pixel",
-});
-const mediaId = uploaded.json.media?.id;
-check(
-  "REST media upload with a draft token succeeds",
-  uploaded.status === 201 && typeof uploaded.json.media?.url === "string",
-  "status=" + uploaded.status
-);
-if (uploaded.json.media?.url) {
-  const served = await fetch(BASE + uploaded.json.media.url);
-  check("uploaded file serves from /api/uploads", served.status === 200, "status=" + served.status);
+if (SKIP_MEDIA) {
+  console.log("SKIPPED: REST media upload (ACTUS_SKIP_MEDIA=1; needs Supabase Storage).");
+} else {
+  const png1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const uploaded = await rest("POST", "/api/website/media", draftToken, {
+    filename: mediaName,
+    data: png1x1,
+    alt: "Smoke test pixel",
+  });
+  mediaId = uploaded.json.media?.id;
+  check(
+    "REST media upload with a draft token succeeds",
+    uploaded.status === 201 && typeof uploaded.json.media?.url === "string",
+    "status=" + uploaded.status
+  );
+  if (uploaded.json.media?.url) {
+    const served = await fetch(BASE + uploaded.json.media.url);
+    check("uploaded file serves from /api/uploads", served.status === 200, "status=" + served.status);
+  }
 }
 
 // ---- AI change log ----
-const log = await rest("GET", "/api/website/ai-change-log");
-const entries = log.json.log ?? [];
+// Read directly (see the header note): the change-log route is an
+// admin-UI route with no Bearer <redacted> of its own, so it needs a session
+// over HTTP. listAiChangeLog is exactly what its GET handler calls.
+const entries = await listAiChangeLog(db);
 const mine = entries.filter((e) => (e.target === pageId || e.target === restPageId || e.target === mediaId) && (e.connection ?? "").startsWith("check-mcp-write"));
-check("AI change log records the test writes", mine.length >= 5, mine.length + " entries for the test rows");
+// Five writes log entries with media, four without it (the upload is
+// the one entry missing when ACTUS_SKIP_MEDIA=1).
+check("AI change log records the test writes", mine.length >= (SKIP_MEDIA ? 4 : 5), mine.length + " entries for the test rows");
 check(
   "AI change log names the connection and tool",
   mine.every((e) => e.connection && e.tool && e.when),
@@ -294,9 +340,18 @@ check(
 );
 
 // ---- Cleanup: delete test rows, the uploaded file, revoke the tokens ----
+// Row deletes call the seed-rows/delete handler in-process (see the
+// header note): the route has no Bearer <redacted> of its own, so it needs
+// a session over HTTP. This runs the exact production delete code,
+// including the audit entry, minus the middleware.
 async function deleteRow(dbKey, rowId) {
   if (!rowId) return;
-  await rest("POST", "/api/seed-rows/delete", null, { dbKey, rowId });
+  const req = new Request("http://localhost/api/seed-rows/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ dbKey, rowId }),
+  });
+  await deleteSeedRowRoute(req);
 }
 if (pageId) {
   await deleteRow("website:pages", pageId);
@@ -315,8 +370,12 @@ try {
 }
 for (const id of [draftTokenId, pubTokenId, seoTokenId]) {
   if (!id) continue;
-  const revoked = await rest("DELETE", "/api/website/tokens/" + id);
-  check("revoke token " + id.slice(0, 14) + "…", revoked.status === 200, "status=" + revoked.status);
+  try {
+    await revokeMcpToken(db, id);
+    check("revoke token " + id.slice(0, 14) + "…", true);
+  } catch (err) {
+    check("revoke token " + id.slice(0, 14) + "…", false, err.message.slice(0, 120));
+  }
 }
 const afterRevoke = await rest("POST", "/api/website/pages", draftToken, { title: "Revoked", slug: "/mcp-smoke-revoked-" + RUN });
 check("a revoked token is refused (401)", afterRevoke.status === 401, "status=" + afterRevoke.status);

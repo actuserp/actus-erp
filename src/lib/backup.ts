@@ -459,8 +459,19 @@ export function restoreWarnings(current: BackupCounts, backup: BackupCounts): st
   return warnings;
 }
 
-/** Replace every backed-up table with the backup's rows, in one transaction. */
+/**
+ * Replace every backed-up table with the backup's rows, in one transaction.
+ * The file is validated in full before anything is deleted: a backup that
+ * is missing a table (or has any other structural problem) is refused
+ * outright, instead of the restore silently wiping the tables it does
+ * not mention. The route validates first too; this is the second line
+ * of defence for any other caller.
+ */
 export async function restoreBackup(db: ActusDb, data: BackupData): Promise<void> {
+  const checked = validateBackup(data);
+  if (!checked.ok) {
+    throw new Error("Refusing to restore an invalid backup: " + checked.errors.join("; "));
+  }
   await db.exec("BEGIN");
   try {
     for (const [table, spec] of Object.entries(BACKUP_TABLES)) {

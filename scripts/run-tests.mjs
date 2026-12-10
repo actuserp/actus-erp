@@ -28,13 +28,19 @@
 // dropped after a passing run; on failure it is kept and its name
 // printed, so the leftover database and server log can be inspected.
 //
-// Step 4 needs the full local stack, not just Postgres: the write
-// smoke test uploads media, which needs Supabase Storage, so the
-// step runs only when a Postgres is reachable AND a service-role key
-// and Supabase URL are available to the server (process env or
-// .env.local). Otherwise it prints a SKIP note and `npm test` still
-// passes; the skipped checks are named in the output so nobody
-// mistakes a skip for a pass.
+// Step 4 runs whenever a Postgres is reachable. The MCP read checks
+// and the HTTP smoke run need only the database; the MCP write check
+// uploads media, which needs Supabase Storage, so without a
+// service-role key and Supabase URL (process env or .env.local) it
+// runs with ACTUS_SKIP_MEDIA=1 and only its media-upload check is
+// skipped, with a named note. Without any Postgres the whole step
+// prints a SKIP note and `npm test` still passes; the skipped checks
+// are named in the output so nobody mistakes a skip for a pass.
+//
+// CI sets ACTUS_REQUIRE_POSTGRES=1 (see .github/workflows/ci.yml):
+// the runner then refuses to run at all when no live Postgres is
+// reachable (scripts/require-postgres.mjs), so a green CI run means
+// the database-backed tests ran, not skipped.
 //
 // The server is `next start`, so a production build must exist. If
 // .next/BUILD_ID is missing (fresh checkout, no build yet), the runner
@@ -187,6 +193,21 @@ function printLogTail(logPath, lines = 40) {
   }
 }
 
+// ---- 0. Postgres requirement (CI only) ------------------------------------
+// With ACTUS_REQUIRE_POSTGRES=1 (set by the CI workflow), refuse to run
+// at all when no live Postgres is reachable: a green run must mean the
+// database-backed tests ran, not that they silently skipped. Locally the
+// flag is unset and the live tests skip with a named note instead.
+if (process.env.ACTUS_REQUIRE_POSTGRES === "1") {
+  step("0/4  require a reachable Postgres (ACTUS_REQUIRE_POSTGRES=1)");
+  try {
+    await runNode(path.join(root, "scripts", "require-postgres.mjs"));
+  } catch (err) {
+    console.error(`\nnpm test: FAILED — ${err.message}`);
+    process.exit(1);
+  }
+}
+
 // ---- 1. Version pill ------------------------------------------------------
 step("1/4  regenerate version pill (scripts/write-version.mjs)");
 await runOrFail("write-version", () => runNode(path.join(root, "scripts", "write-version.mjs")));
@@ -229,14 +250,20 @@ try {
         "localhost:54322, or localhost:5432. Start the local Supabase stack (`supabase start`) " +
         "or a local Postgres to run the MCP checks."
     );
-  } else if (!storageConfigured()) {
-    await found.admin.end();
-    console.log(
-      "SKIPPED: no Supabase Storage configured for the scratch server " +
-        "(SUPABASE_SERVICE_ROLE_KEY and a Supabase URL in the process env or .env.local). " +
-        "The write smoke test uploads media, which needs Storage. Set the keys to run the MCP checks."
-    );
   } else {
+    // The MCP read checks and the HTTP smoke run need only the
+    // database. The MCP write check uploads media, which needs
+    // Supabase Storage; without it, it runs with ACTUS_SKIP_MEDIA=1
+    // and only its media-upload check is skipped (named note below).
+    const hasStorage = storageConfigured();
+    if (!hasStorage) {
+      console.log(
+        "NOTE: no Supabase Storage configured for the scratch server " +
+          "(SUPABASE_SERVICE_ROLE_KEY and a Supabase URL in the process env or .env.local). " +
+          "The MCP write check runs with ACTUS_SKIP_MEDIA=1, so only its media-upload check is skipped; " +
+          "set the keys to run it in full."
+      );
+    }
     scratchAdmin = found.admin;
     scratchAdminUrl = found.url;
     scratchDb = await createScratchDb(scratchAdmin, "actus_mcp_test");
@@ -269,7 +296,10 @@ try {
       runNode(path.join(root, "scripts", "check-mcp.mjs"), { ACTUS_URL: BASE })
     );
     await runOrFail("check-mcp-write", () =>
-      runNode(path.join(root, "scripts", "check-mcp-write.mjs"), { ACTUS_URL: BASE })
+      runNode(path.join(root, "scripts", "check-mcp-write.mjs"), {
+        ACTUS_URL: BASE,
+        ...(hasStorage ? {} : { ACTUS_SKIP_MEDIA: "1" }),
+      })
     );
     await runOrFail("check-smoke", () =>
       runNode(path.join(root, "scripts", "check-smoke.mjs"), { ACTUS_URL: BASE })

@@ -53,7 +53,7 @@ for (const page of ["/health", "/audit", "/backup"]) {
 }
 
 // --- Admin APIs answer 401 without a session ------------------------------
-for (const api of ["/api/health", "/api/backup", "/api/audit", "/api/csv/history", "/api/csv?dbKey=projects:tasks"]) {
+for (const api of ["/api/health", "/api/backup", "/api/audit", "/api/csv/history", "/api/csv?dbKey=projects:tasks", "/api/website/tokens"]) {
   const { status, text } = await get(api);
   const body = jsonOf(text);
   check(`GET ${api} is gated (401)`, status === 401 && body?.error === "Not signed in", `HTTP ${status}`);
