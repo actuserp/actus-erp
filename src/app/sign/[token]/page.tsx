@@ -16,17 +16,35 @@ type Envelope = {
   fileName: string | null;
   fileUrl: string | null;
 };
+type Proposal = {
+  id: string;
+  title: string;
+  companyName: string;
+  contact: string;
+  lines: string[];
+  subtotal: number;
+  tax: number;
+  total: number;
+  validUntil: string;
+  terms: string;
+  status: string;
+};
+
+function money(n: number): string {
+  return "$" + (Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
 
 export default function SignPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = use(params);
   const [envelope, setEnvelope] = useState<Envelope | null>(null);
+  const [proposal, setProposal] = useState<Proposal | null>(null);
   const [fields, setFields] = useState<Field[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState("");
   const [typed, setTyped] = useState("");
   const [textValues, setTextValues] = useState<Record<string, string>>({});
-  const [done, setDone] = useState<{ signedUrl: string } | null>(null);
+  const [done, setDone] = useState<{ signedUrl?: string } | null>(null);
   const [signing, setSigning] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
@@ -45,6 +63,7 @@ export default function SignPage({ params }: { params: Promise<{ token: string }
           setError("This document is already signed.");
         } else {
           setEnvelope(j.envelope);
+          setProposal(j.proposal || null);
           setFields(j.fields || []);
           setName(j.envelope.signerName || "");
           setTyped(j.envelope.signerName || "");
@@ -111,7 +130,11 @@ export default function SignPage({ params }: { params: Promise<{ token: string }
       {!loading && done ? (
         <div>
           <p><strong>Signed.</strong> Thank you, the signed copy is saved.</p>
-          <p><a href={done.signedUrl}>Download the signed PDF</a></p>
+          {done.signedUrl ? (
+            <p><a href={done.signedUrl}>Download the signed PDF</a></p>
+          ) : (
+            <p>Your acceptance is recorded.</p>
+          )}
         </div>
       ) : null}
       {!loading && envelope && !done ? (
@@ -121,30 +144,60 @@ export default function SignPage({ params }: { params: Promise<{ token: string }
           {envelope.fileUrl ? (
             <iframe src={envelope.fileUrl} title={envelope.title} style={{ width: "100%", height: 480, border: "1px solid #d1d5db" }} />
           ) : null}
-          <h3>Fields to complete</h3>
-          <ul>
-            {fields.map((f) => (
-              <li key={f.id}>
-                {f.type} (page {f.page})
-                {f.type === "text" ? (
-                  <input
-                    value={textValues[f.id] || ""}
-                    onChange={(e) => setTextValues({ ...textValues, [f.id]: e.target.value })}
-                    placeholder="Type here"
-                    style={{ marginLeft: "0.5rem", padding: "0.25rem" }}
-                  />
-                ) : null}
-                {f.type === "date" ? (
-                  <input
-                    type="date"
-                    value={textValues[f.id] || ""}
-                    onChange={(e) => setTextValues({ ...textValues, [f.id]: e.target.value })}
-                    style={{ marginLeft: "0.5rem", padding: "0.25rem" }}
-                  />
-                ) : null}
-              </li>
-            ))}
-          </ul>
+          {proposal ? (
+            <div>
+              {proposal.companyName ? <p>{proposal.companyName}</p> : null}
+              {proposal.contact ? <p>Contact: {proposal.contact}</p> : null}
+              {proposal.validUntil ? <p>Prices valid until {proposal.validUntil}.</p> : null}
+              <h3>Line items</h3>
+              {proposal.lines.length === 0 ? (
+                <p>No line items listed.</p>
+              ) : (
+                <ul>
+                  {proposal.lines.map((l, i) => (
+                    <li key={i}>{l}</li>
+                  ))}
+                </ul>
+              )}
+              <p>
+                Subtotal {money(proposal.subtotal)} · Tax {money(proposal.tax)} · <strong>Total {money(proposal.total)}</strong>
+              </p>
+              {proposal.terms ? (
+                <div>
+                  <h3>Terms</h3>
+                  <p>{proposal.terms}</p>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          {fields.length > 0 ? (
+            <div>
+              <h3>Fields to complete</h3>
+              <ul>
+                {fields.map((f) => (
+                  <li key={f.id}>
+                    {f.type} (page {f.page})
+                    {f.type === "text" ? (
+                      <input
+                        value={textValues[f.id] || ""}
+                        onChange={(e) => setTextValues({ ...textValues, [f.id]: e.target.value })}
+                        placeholder="Type here"
+                        style={{ marginLeft: "0.5rem", padding: "0.25rem" }}
+                      />
+                    ) : null}
+                    {f.type === "date" ? (
+                      <input
+                        type="date"
+                        value={textValues[f.id] || ""}
+                        onChange={(e) => setTextValues({ ...textValues, [f.id]: e.target.value })}
+                        style={{ marginLeft: "0.5rem", padding: "0.25rem" }}
+                      />
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           <h3>Your signature</h3>
           <p>
             <label>
@@ -189,7 +242,7 @@ export default function SignPage({ params }: { params: Promise<{ token: string }
           </p>
           {error ? <p style={{ color: "#b91c1c" }}>{error}</p> : null}
           <button type="button" onClick={sign} disabled={signing} style={{ padding: "0.5rem 1rem" }}>
-            {signing ? "Signing…" : "Sign this document"}
+            {signing ? "Signing…" : proposal ? "Accept and sign this proposal" : "Sign this document"}
           </button>
           <p style={{ fontSize: "0.85rem", color: "#6b7280" }}>
             By signing you agree this is your signature on this document. Actus records when you opened this link and when you signed.

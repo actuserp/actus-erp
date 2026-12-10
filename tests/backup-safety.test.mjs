@@ -270,6 +270,16 @@ liveTest("restore into a database missing migration 0004 fails safely", async ()
     const legacyCounts = await currentCounts(legacyDb);
     assert.equal(legacyCounts.databases, 1, "only the sentinel database must remain");
     assert.equal(legacyCounts.importHistory, 0, "a missing import_history table counts as empty");
+    // The legacy database also predates migration 0008, so its
+    // esign_envelopes table has no quote_id column. Export must still
+    // work there (the column reads as null) so the install can back
+    // up first, migrate, then restore.
+    const legacyBackup = await exportBackup(legacyDb);
+    assert.ok(Array.isArray(legacyBackup.tables.esign_envelopes), "legacy export includes the envelopes table");
+    assert.ok(
+      legacyBackup.tables.esign_envelopes.every((r) => r.quote_id === null),
+      "a pre-0008 database exports quote_id as null"
+    );
   } finally {
     // Always switch back, even when an assertion above fails: the next
     // tests share this connection, and a leaked legacy database made

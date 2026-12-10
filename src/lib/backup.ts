@@ -307,6 +307,7 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
       { name: "title" },
       { name: "company_id", nullable: true },
       { name: "deal_id", nullable: true },
+      { name: "quote_id", nullable: true },
       { name: "file_name", nullable: true },
       { name: "status" },
       { name: "token" },
@@ -471,6 +472,13 @@ function isMissingTableError(err: unknown): boolean {
   return /relation .* does not exist|no such table/i.test(e?.message ?? "");
 }
 
+function isMissingColumnError(err: unknown): string | null {
+  const e = err as { code?: string; message?: string };
+  if (e?.code !== "42703" && !/column .* does not exist/i.test(e?.message ?? "")) return null;
+  const m = /column "([^"]+)" does not exist/i.exec(e?.message ?? "");
+  return m ? m[1] : null;
+}
+
 /**
  * Read one backed-up table, tolerating a missing import_history table.
  * A database that predates migration 0004 has no such table; export
@@ -483,6 +491,12 @@ function isMissingTableError(err: unknown): boolean {
  * fails loudly. Restore itself does NOT tolerate it (it deletes from
  * the table), so a restore onto a pre-migration database fails safely
  * and rolls back.
+ *
+ * A missing nullable column is tolerated the same way: a database
+ * that predates migration 0008 has esign_envelopes without quote_id,
+ * and export and counts must still work there (the column reads as
+ * null) so the install can back up first, migrate, then restore.
+ * A missing required column still fails loudly.
  */
 async function selectTableRows(
   db: ActusDb,
@@ -497,6 +511,18 @@ async function selectTableRows(
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
     if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility") && isMissingTableError(err)) return [];
+    // A column added by a later migration (quote_id, migration 0008)
+    // does not exist yet on an older database: retry without it and
+    // read it as null, so export and counts keep working there. Only
+    // nullable columns are tolerated; a missing required column is a
+    // genuinely broken database and still fails loudly.
+    const missingColumn = isMissingColumnError(err);
+    const missingSpec = missingColumn ? spec.cols.find((c) => c.name === missingColumn) : undefined;
+    if (missingColumn && missingSpec?.nullable) {
+      const reduced = { ...spec, cols: spec.cols.filter((c) => c.name !== missingColumn) };
+      const partial = await selectTableRows(db, table, reduced, ordered);
+      return partial.map((row) => ({ ...row, [missingColumn]: null }));
+    }
     throw err;
   }
   return rows.map((row) => {

@@ -289,6 +289,44 @@ export async function logStripePayment(
   });
 }
 
+export async function logProposalSent(
+  db: ActusDb,
+  actor: string,
+  quoteId: string,
+  title: string,
+  signer: string
+): Promise<string | null> {
+  return logAuditEvent(db, {
+    detail: `Sent proposal "${title}" for online signature to ${signer}`,
+    dbKey: "sales:quotes-and-proposals",
+    dbLabel: "Quotes and proposals",
+    rowId: quoteId,
+    title,
+    actor,
+    before: "Draft",
+    after: "Sent",
+  });
+}
+
+export async function logProposalAccepted(
+  db: ActusDb,
+  actor: string,
+  quoteId: string,
+  title: string,
+  signer: string
+): Promise<string | null> {
+  return logAuditEvent(db, {
+    detail: `Proposal "${title}" accepted online, signed by ${signer}`,
+    dbKey: "sales:quotes-and-proposals",
+    dbLabel: "Quotes and proposals",
+    rowId: quoteId,
+    title,
+    actor,
+    before: "Sent",
+    after: "Accepted",
+  });
+}
+
 export async function logAuditExported(db: ActusDb, actor: string): Promise<string | null> {
   return logAuditEvent(db, {
     detail: "Exported the audit log to CSV",

@@ -14,6 +14,9 @@ export type EsignEnvelope = {
   title: string;
   companyId: string | null;
   dealId: string | null;
+  /** Quote this envelope signs, for proposal envelopes (feature f19).
+   *  Null for PDF contract envelopes. */
+  quoteId: string | null;
   fileName: string | null;
   status: string;
   token: string;
@@ -57,6 +60,7 @@ function rowToEnvelope(r: Record<string, unknown>): EsignEnvelope {
     title: String(r.title),
     companyId: r.company_id ? String(r.company_id) : null,
     dealId: r.deal_id ? String(r.deal_id) : null,
+    quoteId: r.quote_id ? String(r.quote_id) : null,
     fileName: r.file_name ? String(r.file_name) : null,
     status: String(r.status),
     token: String(r.token),
@@ -87,30 +91,37 @@ export async function createEnvelope(
     title: string;
     companyId: string | null;
     dealId: string | null;
-    fileName: string;
+    /** Null for proposal envelopes (feature f19): the proposal document
+     *  itself is what gets accepted, there is no PDF to sign. */
+    fileName: string | null;
     token: string;
     signerName: string | null;
     signerEmail: string | null;
     contentHash: string;
     seedRowId: string | null;
-    fields: EsignFieldInput[];
+    /** No placed fields for a proposal envelope: there is no PDF page
+     *  to place them on. Defaults to none. */
+    fields?: EsignFieldInput[];
+    /** Quote this envelope signs, for proposal envelopes. */
+    quoteId?: string | null;
   },
   db: ActusDb = getDb()
 ): Promise<EsignEnvelope> {
   const now = new Date().toISOString();
   const today = now.slice(0, 10);
   const id = await nextEnvelopeId(db);
+  const fields = input.fields ?? [];
   await db.exec("BEGIN");
   try {
     await db.prepare(
-      "INSERT INTO esign_envelopes (id, seed_row_id, title, company_id, deal_id, file_name, status, token, signer_name, signer_email, created_at, sent_at, viewed_at, signed_at, signer_ip, content_hash, signed_file_name) " +
-        "VALUES (?, ?, ?, ?, ?, ?, 'Sent', ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL)"
-    ).run(id, input.seedRowId, input.title, input.companyId, input.dealId, input.fileName, input.token, input.signerName, input.signerEmail, now, today, input.contentHash);
+      "INSERT INTO esign_envelopes (id, seed_row_id, title, company_id, deal_id, quote_id, file_name, status, token, signer_name, signer_email, created_at, sent_at, viewed_at, signed_at, signer_ip, content_hash, signed_file_name) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, 'Sent', ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL)"
+    ).run(id, input.seedRowId, input.title, input.companyId, input.dealId, input.quoteId ?? null, input.fileName, input.token, input.signerName, input.signerEmail, now, today, input.contentHash);
     const insertField = db.prepare(
       "INSERT INTO esign_fields (id, envelope_id, type, page, x, y, width, height, value) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)"
     );
-    for (let i = 0; i < input.fields.length; i++) {
-      const f = input.fields[i];
+    for (let i = 0; i < fields.length; i++) {
+      const f = fields[i];
       await insertField.run(id + "-f" + (i + 1), id, f.type, f.page, f.x, f.y, f.width, f.height);
     }
     await addAudit(db, id, "created", "Sender", "Signing link created for " + (input.signerName || input.signerEmail || "signer") + ".", null);
@@ -136,6 +147,15 @@ export async function getEnvelopeByToken(token: string, db: ActusDb = getDb()): 
 
 export async function getEnvelopeBySeedRow(seedRowId: string, db: ActusDb = getDb()): Promise<EsignEnvelope | null> {
   const row = await db.prepare("SELECT * FROM esign_envelopes WHERE seed_row_id = ?").get(seedRowId) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? rowToEnvelope(row) : null;
+}
+
+/** The signing envelope for one quote, if the quote was sent for
+ *  signature. Needs migration 0008 (the quote_id column). */
+export async function getEnvelopeByQuoteId(quoteId: string, db: ActusDb = getDb()): Promise<EsignEnvelope | null> {
+  const row = await db.prepare("SELECT * FROM esign_envelopes WHERE quote_id = ?").get(quoteId) as
     | Record<string, unknown>
     | undefined;
   return row ? rowToEnvelope(row) : null;

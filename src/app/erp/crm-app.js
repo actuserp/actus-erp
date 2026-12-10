@@ -1124,7 +1124,8 @@ export function initCrmApp(data, session) {
         h += "Deal: " + (dealCell ? markerChip(dealCell) : '<span class="rel-empty">No deal</span>');
         h += " · This quote: <strong>" + esc(status || "") + "</strong>";
         h += " · Order: " + (order ? subRelChip("sales", "sales-orders", order[0]) : '<span class="rel-empty">Not converted yet</span>');
-        h += "</p><p>Totals are calculated from the quote lines linked below.</p></div>";
+        h += "</p><p>Totals are calculated from the quote lines linked below.</p>";
+        h += '<p>Proposal: <a href="/proposals/' + esc(row[0]) + '" target="_blank" rel="noreferrer">Open the proposal document</a> to send it for online signature.</p></div>';
         return h;
       }
       function q2cOrderChainHtml(row) {

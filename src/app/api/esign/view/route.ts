@@ -2,6 +2,7 @@ import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import { canTransition } from "@/lib/esign";
 import { addAudit, getEnvelopeByToken, getEnvelopeFields, setEnvelopeStatus, syncSeedRowStatus } from "@/lib/esign-store";
+import { loadProposal } from "@/lib/proposals";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -31,6 +32,27 @@ export async function POST(request: Request) {
     if (envelope.seedRowId) await syncSeedRowStatus(envelope.seedRowId, "Viewed", db);
   }
   const fields = await getEnvelopeFields(envelope.id, db);
+  // A proposal envelope has no PDF: the signer reads the proposal
+  // document itself (lines, totals, terms) on the signing page.
+  let proposal = null;
+  if (envelope.quoteId) {
+    const loaded = await loadProposal(db, envelope.quoteId);
+    if (loaded) {
+      proposal = {
+        id: loaded.quote.id,
+        title: loaded.quote.title,
+        companyName: loaded.quote.companyName,
+        contact: loaded.quote.contact,
+        lines: loaded.lines.map((l) => l.name),
+        subtotal: loaded.quote.subtotal,
+        tax: loaded.quote.tax,
+        total: loaded.quote.total,
+        validUntil: loaded.quote.validUntil,
+        terms: loaded.quote.terms,
+        status: loaded.quote.status,
+      };
+    }
+  }
   return jsonResponse({
     ok: true,
     alreadySigned: false,
@@ -44,5 +66,6 @@ export async function POST(request: Request) {
       fileUrl: envelope.fileName ? "/api/uploads/" + envelope.fileName : null,
     },
     fields: fields.map((f) => ({ id: f.id, type: f.type, page: f.page, x: f.x, y: f.y, width: f.width, height: f.height })),
+    proposal,
   });
 }

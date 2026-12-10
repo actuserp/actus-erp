@@ -13353,9 +13353,9 @@
       [
         "f19",
         "Commercial proposals with online signing",
-        "To add",
+        "Shipped",
         "High",
-        "Dolibarr proposals support online signing, so a quote can be accepted without printing or emailing a PDF back."
+        "Dec 10, 2026: shipped in Actus, reusing the e-sign envelope flow (f67). A quote opens as a commercial proposal document with line items, totals, and terms, sends for signature from Draft to Sent with a token signing link the signer opens with no account, and acceptance flips it to Accepted with who signed, when, and a SHA-256 hash of the proposal snapshot. Signing is refused when the proposal changed since it was sent. No PDF generation or download, no payment on acceptance, no second e-sign implementation."
       ],
       [
         "f20",

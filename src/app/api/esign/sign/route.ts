@@ -3,6 +3,8 @@ import { jsonResponse, localToday } from "@/lib/crm-server";
 import { readUploadBytes, uploadToStorage } from "@/lib/uploads";
 import { contentHash } from "@/lib/esign";
 import { addAudit, getEnvelopeByToken, getEnvelopeFields, setEnvelopeStatus, syncSeedRowStatus } from "@/lib/esign-store";
+import { logProposalAccepted } from "@/lib/audit";
+import { loadProposal, proposalAcceptanceHash, setQuoteStatus } from "@/lib/proposals";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 
 export const dynamic = "force-dynamic";
@@ -39,6 +41,43 @@ export async function POST(request: Request) {
   const envelope = await getEnvelopeByToken(body.token.trim(), db);
   if (!envelope) return jsonResponse({ error: "That signing link is not valid." }, 404);
   if (envelope.status === "Signed") return jsonResponse({ error: "This document is already signed." }, 400);
+  // Proposal envelopes (feature f19) have no PDF: the signer accepts
+  // the proposal document itself. The acceptance record is the
+  // envelope row plus the SHA-256 hash of the proposal snapshot, and
+  // the quote flips to Accepted. Signing is refused when the proposal
+  // changed since it was sent, so nobody accepts edited terms.
+  if (!envelope.fileName && envelope.quoteId) {
+    const proposal = await loadProposal(db, envelope.quoteId);
+    if (!proposal) return jsonResponse({ error: "That proposal could not be found." }, 400);
+    if (proposal.quote.status === "Accepted") {
+      return jsonResponse({ error: "This proposal was already accepted." }, 400);
+    }
+    if (proposal.quote.status === "Declined") {
+      return jsonResponse({ error: "This proposal was declined, so it can no longer be signed." }, 400);
+    }
+    const hash = proposalAcceptanceHash(proposal);
+    if (hash !== envelope.contentHash) {
+      return jsonResponse(
+        { error: "This proposal changed since it was sent. Ask the sender to send a fresh signing link." },
+        400
+      );
+    }
+    const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || null;
+    const today = localToday();
+    const now = new Date().toISOString();
+    await setEnvelopeStatus(envelope.id, "Signed", { signedAt: now, signerIp: ip, contentHash: hash }, db);
+    await addAudit(db, envelope.id, "signed", signerName, "Proposal accepted and signed by " + signerName + " on " + today + ".", ip);
+    await setQuoteStatus(db, envelope.quoteId, "Accepted", signerName);
+    await logProposalAccepted(db, signerName, envelope.quoteId, proposal.quote.title, signerName);
+    return jsonResponse({
+      ok: true,
+      envelopeId: envelope.id,
+      status: "Signed",
+      signedAt: now,
+      contentHash: hash,
+      proposalId: envelope.quoteId,
+    });
+  }
   if (!envelope.fileName) return jsonResponse({ error: "This envelope has no PDF to sign." }, 400);
   const originalBytes = await readUploadBytes(envelope.fileName);
   if (!originalBytes) return jsonResponse({ error: "The original PDF could not be found." }, 400);
