@@ -237,7 +237,7 @@ test("database check fails when the query throws", async () => {
 
 // --- Migration check (fake adapter) -----------------------------------------
 
-function migrationDb({ app = ["0001_initial_schema.sql", "0002_login_attempts.sql", "0003_storage.sql", "0004_import_history.sql", "0005_audit_details.sql"], cli = [] }) {
+function migrationDb({ app = ["0001_initial_schema.sql", "0002_login_attempts.sql", "0003_storage.sql", "0004_import_history.sql", "0005_audit_details.sql", "0007_constraint_visibility.sql"], cli = [] }) {
   return fakeDb({
     all: (sql) => {
       if (sql.includes("FROM schema_migrations") && !sql.includes("supabase_migrations")) {
@@ -255,7 +255,7 @@ test("migration check passes when all files are recorded as applied", async () =
   const check = await checkMigrations(migrationDb({}));
   assert.equal(check.id, "migrations");
   assert.equal(check.status, "pass");
-  assert.match(check.detail, /5 of 5 applied/);
+  assert.match(check.detail, /6 of 6 applied/);
   assert.match(check.detail, /0001_initial_schema\.sql/);
 });
 
@@ -264,16 +264,16 @@ test("migration check fails naming the missing file", async () => {
   const check = await checkMigrations(db);
   assert.equal(check.status, "fail");
   assert.match(check.detail, /0003_storage\.sql/);
-  assert.match(check.detail, /2 of 5 applied/);
+  assert.match(check.detail, /2 of 6 applied/);
 });
 
 test("migration check counts a CLI-only version as applied by its prefix", async () => {
   // A database started by `supabase start`: the app table is empty,
-  // the CLI history lists versions 0001-0005.
-  const db = migrationDb({ app: [], cli: ["0001", "0002", "0003", "0004", "0005"] });
+  // the CLI history lists versions 0001-0005 and 0007.
+  const db = migrationDb({ app: [], cli: ["0001", "0002", "0003", "0004", "0005", "0007"] });
   const check = await checkMigrations(db);
   assert.equal(check.status, "pass");
-  assert.match(check.detail, /5 of 5 applied/);
+  assert.match(check.detail, /6 of 6 applied/);
 });
 
 test("migration check fails when no migration files exist on disk", async () => {
@@ -419,6 +419,7 @@ test("runHealthChecks returns exactly the six v1 checks, in order", async () => 
           { filename: "0003_storage.sql" },
           { filename: "0004_import_history.sql" },
           { filename: "0005_audit_details.sql" },
+          { filename: "0007_constraint_visibility.sql" },
         ];
       }
       return [];
@@ -513,7 +514,7 @@ if (live) {
     await recorder.query(
       "CREATE TABLE IF NOT EXISTS schema_migrations (filename TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())"
     );
-    for (const f of ["0001_initial_schema.sql", "0002_login_attempts.sql", "0003_storage.sql", "0004_import_history.sql", "0005_audit_details.sql"]) {
+    for (const f of ["0001_initial_schema.sql", "0002_login_attempts.sql", "0003_storage.sql", "0004_import_history.sql", "0005_audit_details.sql", "0007_constraint_visibility.sql"]) {
       await recorder.query("INSERT INTO schema_migrations (filename) VALUES ($1) ON CONFLICT DO NOTHING", [f]);
     }
   } finally {

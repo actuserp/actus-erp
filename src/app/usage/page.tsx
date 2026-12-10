@@ -72,7 +72,7 @@ function NavLinks() {
   return (
     <p>
       <a href="/erp">Back to the app</a> · <a href="/backup">Backups</a> ·{" "}
-      <a href="/audit">Audit log</a> · <a href="/health">System health</a>
+      <a href="/audit">Audit log</a> · <a href="/health">System health</a> · <a href="/constraints">Constraints</a>
     </p>
   );
 }

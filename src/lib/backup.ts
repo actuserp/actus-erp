@@ -155,7 +155,7 @@ type ColSpec = { name: string; json?: boolean; num?: boolean; nullable?: boolean
 
 type TableSpec = { cols: ColSpec[]; orderBy: string };
 
-/** The 23 backed-up tables, in export order. */
+/** The 24 backed-up tables, in export order. */
 export const BACKUP_TABLES: Record<string, TableSpec> = {
   seed_dbs: {
     cols: [{ name: "key" }, { name: "module" }, { name: "sub_key" }, { name: "cols", json: true }],
@@ -390,6 +390,19 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
     ],
     orderBy: "created_at, id",
   },
+  // Page visibility settings (Dec 10, 2026, constraint feature). A
+  // restore carries the owner's settings with the rest of the install.
+  page_visibility: {
+    cols: [
+      { name: "entity_id" },
+      { name: "item_key" },
+      { name: "subject_type" },
+      { name: "subject_id" },
+      { name: "visible", num: true },
+      { name: "updated_at" },
+    ],
+    orderBy: "entity_id, item_key, subject_type, subject_id",
+  },
 };
 
 function parseJsonColumn(value: unknown): unknown {
@@ -420,10 +433,13 @@ function isMissingTableError(err: unknown): boolean {
  * A database that predates migration 0004 has no such table; export
  * and counts must still work there (the table reads as empty) instead
  * of crashing, because a pre-0004 install backs up first, migrates,
- * then restores. Only import_history is tolerated: any other missing
- * table means the database is genuinely broken and still fails loudly.
- * Restore itself does NOT tolerate it (it deletes from the table), so
- * a restore onto a pre-0004 database fails safely and rolls back.
+ * then restores. The same tolerance covers page_visibility (migration
+ * 0007) and the AI section's ai_* tables (migration 0006): a database
+ * that predates those migrations reads them as empty. Any other
+ * missing table means the database is genuinely broken and still
+ * fails loudly. Restore itself does NOT tolerate it (it deletes from
+ * the table), so a restore onto a pre-migration database fails safely
+ * and rolls back.
  */
 async function selectTableRows(
   db: ActusDb,
@@ -437,13 +453,18 @@ async function selectTableRows(
   try {
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
-    if (table === "import_history" && isMissingTableError(err)) return [];
+    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility") && isMissingTableError(err)) return [];
     throw err;
   }
   return rows.map((row) => {
     const out: Record<string, unknown> = {};
     for (const col of spec.cols) {
-      out[col.name] = col.json ? parseJsonColumn(row[col.name]) : (row[col.name] ?? null);
+      const raw = col.json ? parseJsonColumn(row[col.name]) : (row[col.name] ?? null);
+      // Postgres returns TIMESTAMPTZ columns as Date objects. A backup is
+      // JSON, so export the ISO string, the same value a file round-trip
+      // would produce; otherwise validateBackup (which rightly demands
+      // text) refuses an in-process export/restore.
+      out[col.name] = raw instanceof Date ? raw.toISOString() : raw;
     }
     return out;
   });
