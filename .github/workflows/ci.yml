@@ -1,0 +1,55 @@
+# Actus ERP CI: type check, production build, then the full test suite.
+#
+# src/lib/version.json is generated, never committed, so the workflow
+# generates it before the type check. `node scripts/write-version.mjs`
+# writes the checked-out commit into it.
+#
+# Package manager: the repo has no `packageManager` field and no
+# pnpm-lock.yaml; it is npm-based (package-lock.json), so CI uses `npm ci`.
+# Node 22: node:sqlite (used by the app and the seed) needs Node >= 22.5.
+#
+# Postgres (Dec 10, 2026, item 2): the test suite has live-Postgres
+# tests that skip when no database is reachable. CI runs a Postgres 16
+# service container so those tests actually run here; the runner refuses
+# to run at all when it cannot reach one (ACTUS_REQUIRE_POSTGRES=1,
+# scripts/require-postgres.mjs), so a green CI run means the
+# database-backed behavior was tested, not skipped. The tests find the
+# service through tests/test-db.mjs (ACTUS_TEST_DATABASE_URL first,
+# then localhost:5432 with postgres/postgres).
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      ACTUS_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      ACTUS_REQUIRE_POSTGRES: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: node scripts/write-version.mjs
+      - run: npx tsc --noEmit
+      - run: npm run build
+      - run: npm test

@@ -1,0 +1,89 @@
+import { getDb } from "@/lib/db";
+import { insertMeta, jsonResponse, localToday, parseDbKey } from "@/lib/crm-server";
+import { AUDIT_DB_KEY, auditDbLabel, logAudit, seedRowEntity } from "@/lib/audit";
+import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
+import { handleOnboardingSave } from "@/lib/onboarding";
+
+export const dynamic = "force-dynamic";
+
+// Create one seeded row with caller-supplied cells and custom-column
+// values, appended at the end of the database. Used by the quote-to-cash
+// conversions (quote to order, order to invoice, record payment), where
+// the new row must carry copied values instead of the blank defaults
+// from POST /api/seed-rows. Mirrors that route's insert + metadata.
+export async function POST(request: Request) {
+  const body = (await request.json()) as {
+    dbKey?: string;
+    id?: string;
+    cells?: unknown[];
+    customValues?: Record<string, unknown>;
+  };
+  if (typeof body.dbKey !== "string" || typeof body.id !== "string" || !body.id) {
+    return jsonResponse({ error: "dbKey and id required" }, 400);
+  }
+  if (!Array.isArray(body.cells) || !body.cells.length || body.cells[0] !== body.id) {
+    return jsonResponse({ error: "cells must be an array starting with the row id" }, 400);
+  }
+  const db = getDb();
+  const parsed = await parseDbKey(db, body.dbKey);
+  if (!parsed || parsed.kind !== "seed") return jsonResponse({ error: "unknown seeded database" }, 404);
+  const dbRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(parsed.key)) as { cols: string } | undefined;
+  if (!dbRow) return jsonResponse({ error: "unknown seeded database" }, 404);
+  const cols = JSON.parse(dbRow.cols) as [string, string?][];
+  if (body.cells.length !== cols.length + 1) {
+    return jsonResponse({ error: "cells must have one entry per column plus the id" }, 400);
+  }
+  const existing = await db.prepare("SELECT id FROM seed_rows WHERE db_key = ? AND id = ?").get(parsed.key, body.id);
+  if (existing) return jsonResponse({ error: "a row with that id already exists" }, 409);
+  const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = ?").get(parsed.key)) as {
+    m: number;
+  };
+  await db.exec("BEGIN");
+  try {
+    await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?)").run(
+      parsed.key,
+      body.id,
+      JSON.stringify(body.cells),
+      pos.m + 1
+    );
+    const known = (await db.prepare("SELECT col_id FROM custom_cols WHERE db_key = ?").all(parsed.key)) as { col_id: string }[];
+    const knownIds = new Set(known.map((c) => c.col_id));
+    const insertVal = await db.prepare("INSERT INTO custom_values (db_key, col_id, row_id, value) VALUES (?, ?, ?, ?)");
+    for (const [colId, value] of Object.entries(body.customValues || {})) {
+      if (!knownIds.has(colId)) continue;
+      await insertVal.run(parsed.key, colId, body.id, JSON.stringify(value ?? ""));
+    }
+    await insertMeta(db, parsed.key, body.id, localToday(), "Ron Burgundy");
+    await db.exec("COMMIT");
+  } catch (err) {
+    await db.exec("ROLLBACK");
+    throw err;
+  }
+  // Audit trail (bug 8): the create is logged after the commit, so an
+  // audit failure can never roll back the row itself.
+  const auditId = await logAudit(db, {
+    action: "created",
+    dbKey: body.dbKey,
+    dbLabel: auditDbLabel(body.dbKey),
+    rowId: body.id,
+    title: String(body.cells[1] ?? ""),
+    entity: await seedRowEntity(db, body.dbKey, body.cells),
+  });
+  // Flow automation: a new row can be a Pending approval request or a
+  // completed job. Engine errors never fail the save.
+  let effects: AutomationEffect[] = [];
+  try {
+    effects = await handleAutomationEvent(db, { type: "seed_row.created", dbKey: body.dbKey, rowId: body.id, after: body.cells });
+  } catch (err) {
+    console.error("[automation] event failed:", err instanceof Error ? err.message : String(err));
+  }
+  // Employee onboarding (rank 20): a row created already Hired starts a
+  // checklist instance; a new employee row links a waiting instance.
+  // Hook errors never fail the save.
+  try {
+    effects = effects.concat(await handleOnboardingSave(db, { dbKey: body.dbKey, rowId: body.id, after: body.cells }));
+  } catch (err) {
+    console.error("[onboarding] hook failed:", err instanceof Error ? err.message : String(err));
+  }
+  return jsonResponse({ ok: true, id: body.id, effects, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
+}

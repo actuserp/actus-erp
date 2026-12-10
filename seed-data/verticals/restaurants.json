@@ -1,0 +1,1375 @@
+{
+  "slug": "restaurants",
+  "name": "Restaurant",
+  "listRows": [
+    "Full-service restaurants"
+  ],
+  "shipWeek": "Week 2",
+  "entity": {
+    "id": "ent1",
+    "tag": "Entity 1",
+    "legalName": "Demo Company",
+    "taxId": "",
+    "currency": "USD",
+    "fiscalYearEnd": "December 31",
+    "invoicePrefix": "DEMO-",
+    "bankAccounts": "Demo checking",
+    "status": "Demo"
+  },
+  "modulesOff": [
+    "integrations"
+  ],
+  "presetUsers": [
+    "Demo Admin",
+    "Veronica Corningstone"
+  ],
+  "crm": {
+    "companies": [
+      {
+        "id": "co-rt0",
+        "name": "Harbor & Thyme Bistro (Demo)",
+        "industry": "Food and drink",
+        "type": "Own business",
+        "since": "2023",
+        "review": "2026-12-08",
+        "owner": 0,
+        "address": "9 Dockside Ln, Fort Mill, SC 29708",
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      },
+      {
+        "id": "co-rt1",
+        "name": "Piedmont Produce Co.",
+        "industry": "Food and drink",
+        "type": "Supplier",
+        "since": "2024",
+        "review": "2026-12-10",
+        "owner": 0,
+        "address": "400 Farm Rd, Fort Mill, SC 29708",
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      },
+      {
+        "id": "co-rt2",
+        "name": "Harbor Seafood Supply",
+        "industry": "Food and drink",
+        "type": "Supplier",
+        "since": "2024",
+        "review": "2026-12-11",
+        "owner": 0,
+        "address": "22 Pier St, Charlotte, NC 28202",
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      },
+      {
+        "id": "co-rt3",
+        "name": "Blue Ridge Dairy",
+        "industry": "Food and drink",
+        "type": "Supplier",
+        "since": "2025",
+        "review": "2026-12-09",
+        "owner": 0,
+        "address": "88 Dairy Ln, Fort Mill, SC 29708",
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      },
+      {
+        "id": "co-rt4",
+        "name": "Willow Creek Events",
+        "industry": "Events",
+        "type": "Client",
+        "since": "2025",
+        "review": "2026-12-15",
+        "owner": 0,
+        "address": "15 Willow Way, Fort Mill, SC 29708",
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      }
+    ],
+    "contacts": [
+      {
+        "id": "c-rt1",
+        "name": "Rosa Delgado",
+        "company": "Harbor & Thyme Bistro (Demo)",
+        "companyId": "co-rt0",
+        "role": "General manager",
+        "status": "Active",
+        "email": "rosa@harborandthyme.example",
+        "follow": "2026-12-10",
+        "owner": 0,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      },
+      {
+        "id": "c-rt2",
+        "name": "Marcus Webb",
+        "company": "Piedmont Produce Co.",
+        "companyId": "co-rt1",
+        "role": "Sales rep",
+        "status": "Active",
+        "email": "marcus@piedmontproduce.example",
+        "follow": "2026-12-10",
+        "owner": 0,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      },
+      {
+        "id": "c-rt3",
+        "name": "Aisha Bello",
+        "company": "Harbor Seafood Supply",
+        "companyId": "co-rt2",
+        "role": "Account manager",
+        "status": "Active",
+        "email": "aisha@harborseafood.example",
+        "follow": "2026-12-11",
+        "owner": 0,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      },
+      {
+        "id": "c-rt4",
+        "name": "Grace Nakamura",
+        "company": "Willow Creek Events",
+        "companyId": "co-rt4",
+        "role": "Events coordinator",
+        "status": "Customer",
+        "email": "grace@willowcreekevents.example",
+        "follow": "2026-12-15",
+        "owner": 0,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      },
+      {
+        "id": "c-rt5",
+        "name": "Liam O'Connor",
+        "company": "Harbor & Thyme Bistro (Demo)",
+        "companyId": "co-rt0",
+        "role": "Head chef",
+        "status": "Active",
+        "email": "liam@harborandthyme.example",
+        "follow": "2026-12-12",
+        "owner": 0,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      }
+    ],
+    "deals": [
+      {
+        "id": "d-rt1",
+        "name": "Willow Creek holiday party catering",
+        "company": "Willow Creek Events",
+        "companyId": "co-rt4",
+        "contact": "Grace Nakamura",
+        "contactId": "c-rt4",
+        "stage": "Proposal",
+        "value": 4200,
+        "next": "2026-12-15",
+        "owner": 0,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales",
+        "project": "Willow Creek holiday party"
+      },
+      {
+        "id": "d-rt2",
+        "name": "New Year brunch buyout",
+        "company": "Harbor & Thyme Bistro (Demo)",
+        "companyId": "co-rt0",
+        "contact": "Rosa Delgado",
+        "contactId": "c-rt1",
+        "stage": "Negotiation",
+        "value": 6500,
+        "next": "2026-12-12",
+        "owner": 0,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales",
+        "project": "New Year brunch buyout"
+      },
+      {
+        "id": "d-rt3",
+        "name": "Spring wedding tasting",
+        "company": "Willow Creek Events",
+        "companyId": "co-rt4",
+        "contact": "Grace Nakamura",
+        "contactId": "c-rt4",
+        "stage": "Qualified",
+        "value": 1800,
+        "next": "2026-12-18",
+        "owner": 0,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales",
+        "project": "Spring wedding tasting"
+      }
+    ]
+  },
+  "seedRows": {
+    "purchasing:suppliers-and-vendors": [
+      [
+        "sv-rt1",
+        "Piedmont Produce Co.",
+        "Net 14",
+        "2",
+        "4.8"
+      ],
+      [
+        "sv-rt2",
+        "Harbor Seafood Supply",
+        "Net 7",
+        "1",
+        "4.9"
+      ],
+      [
+        "sv-rt3",
+        "Blue Ridge Dairy",
+        "Net 14",
+        "0",
+        "4.7"
+      ],
+      [
+        "sv-rt4",
+        "Dockside Linen Service",
+        "Net 30",
+        "0",
+        "4.2"
+      ]
+    ],
+    "purchasing:purchase-orders": [
+      [
+        "po-rt1",
+        "PO-501 Produce, week of Dec 8",
+        "@sb:purchasing:suppliers-and-vendors:sv-rt1",
+        640,
+        "Ordered",
+        "2026-12-10"
+      ],
+      [
+        "po-rt2",
+        "PO-502 Seafood, weekend service",
+        "@sb:purchasing:suppliers-and-vendors:sv-rt2",
+        1120,
+        "Ordered",
+        "2026-12-11"
+      ],
+      [
+        "po-rt3",
+        "PO-503 Dairy and eggs",
+        "@sb:purchasing:suppliers-and-vendors:sv-rt3",
+        380,
+        "Received",
+        "2026-12-09"
+      ]
+    ],
+    "purchasing:products-and-stock": [
+      [
+        "pd-rt1",
+        "Heirloom tomatoes, case",
+        "PRD-TOM-01",
+        12,
+        4,
+        "",
+        18.5
+      ],
+      [
+        "pd-rt2",
+        "Atlantic salmon fillets, lb",
+        "SEA-SAL-02",
+        40,
+        10,
+        "",
+        14.25
+      ],
+      [
+        "pd-rt3",
+        "House salad mix, case",
+        "PRD-SAL-03",
+        8,
+        3,
+        "",
+        22
+      ],
+      [
+        "pd-rt4",
+        "Bistro dinner menu, printed",
+        "MNU-DIN-04",
+        60,
+        20,
+        "",
+        1.2
+      ],
+      [
+        "pd-rt5",
+        "Private dining room hire",
+        "SRV-PDR-01",
+        1,
+        0,
+        "",
+        350
+      ],
+      [
+        "pd-rt6",
+        "Catering delivery set-up",
+        "SRV-CAT-02",
+        1,
+        0,
+        "",
+        95
+      ]
+    ],
+    "website:bookings": [
+      [
+        "bk-rt1",
+        "Anniversary dinner, table 12",
+        "Dana Whitfield",
+        "Anniversary dinner",
+        "2026-12-12",
+        "19:00",
+        "Confirmed"
+      ],
+      [
+        "bk-rt2",
+        "Birthday table, 8 guests",
+        "Chris Dalton",
+        "Birthday dinner",
+        "2026-12-13",
+        "18:30",
+        "Confirmed"
+      ],
+      [
+        "bk-rt3",
+        "Willow Creek tasting",
+        "Grace Nakamura",
+        "Catering tasting",
+        "2026-12-18",
+        "12:00",
+        "Confirmed"
+      ],
+      [
+        "bk-rt4",
+        "Private dining room, 20 guests",
+        "Fatima Al-Sayed",
+        "Private dining",
+        "2026-12-19",
+        "19:30",
+        "Pending"
+      ]
+    ],
+    "hr:employees": [
+      [
+        "e-rt1",
+        "Rosa Delgado",
+        "General manager",
+        "2023-05-01",
+        "Active",
+        "Front of house",
+        28,
+        "rosa@harborandthyme.example",
+        "803-555-0141",
+        "Salary",
+        1100,
+        "First Bank",
+        "123456780",
+        "100200300",
+        "Checking"
+      ],
+      [
+        "e-rt2",
+        "Liam O'Connor",
+        "Head chef",
+        "2023-05-01",
+        "Active",
+        "Kitchen",
+        32,
+        "liam@harborandthyme.example",
+        "803-555-0142",
+        "Salary",
+        1250,
+        "First Bank",
+        "123456780",
+        "100200301",
+        "Checking"
+      ],
+      [
+        "e-rt3",
+        "Ben Carter",
+        "Server",
+        "2024-02-15",
+        "Active",
+        "Front of house",
+        18,
+        "ben.carter@example.com",
+        "803-555-0143",
+        "Hourly",
+        "",
+        "Community Credit Union",
+        "234567898",
+        "200300400",
+        "Checking"
+      ],
+      [
+        "e-rt4",
+        "Sofia Marino",
+        "Server",
+        "2024-06-01",
+        "Active",
+        "Front of house",
+        18,
+        "sofia.marino@example.com",
+        "803-555-0144",
+        "Hourly",
+        "",
+        "Community Credit Union",
+        "234567898",
+        "200300401",
+        "Savings"
+      ],
+      [
+        "e-rt5",
+        "Dev Patel",
+        "Line cook",
+        "2025-01-10",
+        "Active",
+        "Kitchen",
+        22,
+        "dev.patel@example.com",
+        "803-555-0145",
+        "Hourly",
+        "",
+        "Community Credit Union",
+        "234567898",
+        "200300402",
+        "Checking"
+      ]
+    ],
+    "hr:shift-scheduling": [
+      [
+        "sh-rt1",
+        "Friday dinner service",
+        "Front of house",
+        "17:00-22:00",
+        "Fri"
+      ],
+      [
+        "sh-rt2",
+        "Saturday brunch",
+        "Front of house",
+        "09:00-14:00",
+        "Sat"
+      ],
+      [
+        "sh-rt3",
+        "Saturday dinner, kitchen",
+        "Kitchen",
+        "16:00-23:00",
+        "Sat"
+      ],
+      [
+        "sh-rt4",
+        "Sunday brunch",
+        "Kitchen",
+        "09:00-14:00",
+        "Sun"
+      ]
+    ],
+    "projects:jobs": [
+      [
+        "j-rt1",
+        "Willow Creek holiday party",
+        "@co:co-rt4",
+        "Scheduled",
+        "2026-12-19",
+        "2026-12-19",
+        "9 Dockside Ln, Fort Mill, SC 29708",
+        "Fort Mill",
+        "Delivery/Operations"
+      ],
+      [
+        "j-rt2",
+        "New Year brunch buyout",
+        "@co:co-rt0",
+        "Planning",
+        "2027-01-01",
+        "2027-01-01",
+        "9 Dockside Ln, Fort Mill, SC 29708",
+        "Fort Mill",
+        "Delivery/Operations"
+      ]
+    ],
+    "projects:tasks": [
+      [
+        "t-rt1",
+        "Confirm Willow Creek headcount",
+        "To do",
+        "2026-12-15",
+        "High",
+        "Rosa Delgado"
+      ],
+      [
+        "t-rt2",
+        "Order seafood for weekend service",
+        "In progress",
+        "2026-12-11",
+        "High",
+        "Liam O'Connor"
+      ],
+      [
+        "t-rt3",
+        "Print New Year brunch menus",
+        "To do",
+        "2026-12-28",
+        "Medium",
+        "Sofia Marino"
+      ],
+      [
+        "t-rt4",
+        "Deep clean the dining room",
+        "To do",
+        "2026-12-14",
+        "Medium",
+        "Ben Carter"
+      ]
+    ],
+    "sales:quotes-and-proposals": [
+      [
+        "q-rt1",
+        "Q-3001 Willow Creek holiday catering",
+        "@co:co-rt4",
+        "@dl:d-rt1",
+        "@ct:c-rt4",
+        4200,
+        294,
+        4494,
+        "Sent",
+        "2026-12-20",
+        "50% deposit to confirm.",
+        "Fort Mill",
+        "Delivery/Operations",
+        "Willow Creek holiday party"
+      ],
+      [
+        "q-rt2",
+        "Q-3002 New Year brunch buyout",
+        "@co:co-rt0",
+        "@dl:d-rt2",
+        "@ct:c-rt1",
+        6500,
+        455,
+        6955,
+        "Draft",
+        "2026-12-27",
+        "Full buyout, 9am to 1pm.",
+        "Fort Mill",
+        "Delivery/Operations",
+        "New Year brunch buyout"
+      ]
+    ],
+    "databases:document-templates": [
+      [
+        "dt-rt1",
+        "Catering contract",
+        "Catering",
+        "2026-11-28",
+        6
+      ],
+      [
+        "dt-rt2",
+        "Reservation confirmation",
+        "Reservations",
+        "2026-12-01",
+        18
+      ]
+    ],
+    "workflows:workflows": [
+      [
+        "wf-rt1",
+        "Supplier ordering",
+        "Weekly order run",
+        6,
+        "Active",
+        "2026-12-11",
+        "Head chef"
+      ],
+      [
+        "wf-rt2",
+        "Daily open and close",
+        "Every day",
+        30,
+        "Active",
+        "2026-12-12",
+        "General manager"
+      ],
+      [
+        "wf-rt3",
+        "Catering booking",
+        "Catering enquiry",
+        2,
+        "Active",
+        "2026-12-15",
+        "Catering coordinator"
+      ]
+    ],
+    "workflows:process-maps": [
+      [
+        "pm-rt1",
+        "[Demo · Restaurant] Supplier ordering",
+        6,
+        "Liam O'Connor",
+        "2026-12-08"
+      ],
+      [
+        "pm-rt2",
+        "[Demo · Restaurant] Daily open and close",
+        9,
+        "Rosa Delgado",
+        "2026-12-08"
+      ],
+      [
+        "pm-rt3",
+        "[Demo · Restaurant] Catering booking",
+        7,
+        "Grace Nakamura",
+        "2026-12-08"
+      ]
+    ],
+    "workflows:sop-library-and-knowledge-base": [
+      [
+        "sop-rt1",
+        "How to close the dining room",
+        "Closing",
+        "2026-12-03",
+        19
+      ],
+      [
+        "sop-rt2",
+        "Allergen and dietary notes",
+        "Kitchen",
+        "2026-12-06",
+        27
+      ]
+    ],
+    "users:sidebar-customization": [
+      [
+        "sc-rt-admin-integrations",
+        "Demo Admin",
+        "Entity 1",
+        "module:integrations",
+        "Off"
+      ],
+      [
+        "sc-rt-veronica-integrations",
+        "Veronica Corningstone",
+        "Entity 1",
+        "module:integrations",
+        "Off"
+      ]
+    ]
+  },
+  "customValues": {
+    "workflows:workflows": {
+      "owner": {
+        "wf-rt1": "Liam O'Connor",
+        "wf-rt2": "Rosa Delgado",
+        "wf-rt3": "Grace Nakamura"
+      },
+      "deal": {
+        "wf-rt3": "@dl:d-rt1"
+      },
+      "company": {
+        "wf-rt1": "@co:co-rt1",
+        "wf-rt3": "@co:co-rt4"
+      },
+      "job": {
+        "wf-rt3": "@sb:projects:jobs:j-rt1"
+      },
+      "map": {
+        "wf-rt1": "pm-rt1",
+        "wf-rt2": "pm-rt2",
+        "wf-rt3": "pm-rt3"
+      }
+    },
+    "projects:tasks": {
+      "assignee": {
+        "t-rt1": "Rosa Delgado",
+        "t-rt2": "Liam O'Connor",
+        "t-rt3": "Sofia Marino",
+        "t-rt4": "Ben Carter"
+      },
+      "deal": {
+        "t-rt1": "@dl:d-rt1",
+        "t-rt2": "@dl:d-rt2"
+      },
+      "company": {
+        "t-rt1": "@co:co-rt4",
+        "t-rt2": "@co:co-rt2",
+        "t-rt3": "@co:co-rt0",
+        "t-rt4": "@co:co-rt0"
+      },
+      "job": {
+        "t-rt1": "@sb:projects:jobs:j-rt1",
+        "t-rt3": "@sb:projects:jobs:j-rt2"
+      }
+    },
+    "sales:quotes-and-proposals": {
+      "taxrate": {
+        "q-rt1": 7,
+        "q-rt2": 7
+      }
+    }
+  },
+  "maps": [
+    {
+      "id": "pm-rt1",
+      "title": "[Demo · Restaurant] Supplier ordering",
+      "current": {
+        "nodes": [
+          {
+            "id": "n-pm-rt1-start",
+            "kind": "start",
+            "title": "Start",
+            "x": 60,
+            "y": 382
+          },
+          {
+            "id": "n-pm-rt1-1",
+            "kind": "task",
+            "title": "Check stock levels",
+            "x": 280,
+            "y": 382,
+            "stepId": "s-pm-rt1-1"
+          },
+          {
+            "id": "n-pm-rt1-2",
+            "kind": "task",
+            "title": "List what to order",
+            "x": 500,
+            "y": 382,
+            "stepId": "s-pm-rt1-2"
+          },
+          {
+            "id": "n-pm-rt1-3",
+            "kind": "task",
+            "title": "Send orders to suppliers",
+            "x": 720,
+            "y": 382,
+            "stepId": "s-pm-rt1-3"
+          },
+          {
+            "id": "n-pm-rt1-4",
+            "kind": "task",
+            "title": "Confirm delivery times",
+            "x": 940,
+            "y": 382,
+            "stepId": "s-pm-rt1-4"
+          },
+          {
+            "id": "n-pm-rt1-5",
+            "kind": "task",
+            "title": "Check the delivery in",
+            "x": 1160,
+            "y": 382,
+            "stepId": "s-pm-rt1-5"
+          },
+          {
+            "id": "n-pm-rt1-6",
+            "kind": "task",
+            "title": "File the invoice",
+            "x": 1380,
+            "y": 382,
+            "stepId": "s-pm-rt1-6"
+          },
+          {
+            "id": "n-pm-rt1-end",
+            "kind": "end",
+            "title": "End",
+            "x": 1600,
+            "y": 382
+          }
+        ],
+        "edges": [
+          {
+            "id": "e-pm-rt1-1",
+            "from": "n-pm-rt1-start",
+            "to": "n-pm-rt1-1"
+          },
+          {
+            "id": "e-pm-rt1-2",
+            "from": "n-pm-rt1-1",
+            "to": "n-pm-rt1-2"
+          },
+          {
+            "id": "e-pm-rt1-3",
+            "from": "n-pm-rt1-2",
+            "to": "n-pm-rt1-3"
+          },
+          {
+            "id": "e-pm-rt1-4",
+            "from": "n-pm-rt1-3",
+            "to": "n-pm-rt1-4"
+          },
+          {
+            "id": "e-pm-rt1-5",
+            "from": "n-pm-rt1-4",
+            "to": "n-pm-rt1-5"
+          },
+          {
+            "id": "e-pm-rt1-6",
+            "from": "n-pm-rt1-5",
+            "to": "n-pm-rt1-6"
+          },
+          {
+            "id": "e-pm-rt1-end",
+            "from": "n-pm-rt1-6",
+            "to": "n-pm-rt1-end"
+          }
+        ],
+        "steps": [
+          {
+            "id": "s-pm-rt1-1",
+            "title": "Check stock levels",
+            "details": "",
+            "role": "Head chef",
+            "minutesPerRun": 20,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 32,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-rt1-2",
+            "title": "List what to order",
+            "details": "",
+            "role": "Head chef",
+            "minutesPerRun": 15,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 32,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-rt1-3",
+            "title": "Send orders to suppliers",
+            "details": "",
+            "role": "Head chef",
+            "minutesPerRun": 20,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 32,
+            "timesPerMonth": 4,
+            "linkDbKey": "purchasing:purchase-orders",
+            "linkRecordId": "po-rt1"
+          },
+          {
+            "id": "s-pm-rt1-4",
+            "title": "Confirm delivery times",
+            "details": "",
+            "role": "General manager",
+            "minutesPerRun": 15,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 28,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-rt1-5",
+            "title": "Check the delivery in",
+            "details": "",
+            "role": "Line cook",
+            "minutesPerRun": 30,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 22,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-rt1-6",
+            "title": "File the invoice",
+            "details": "",
+            "role": "General manager",
+            "minutesPerRun": 10,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 28,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "pm-rt2",
+      "title": "[Demo · Restaurant] Daily open and close",
+      "current": {
+        "nodes": [
+          {
+            "id": "n-pm-rt2-start",
+            "kind": "start",
+            "title": "Start",
+            "x": 60,
+            "y": 382
+          },
+          {
+            "id": "n-pm-rt2-1",
+            "kind": "task",
+            "title": "Unlock and check the dining room",
+            "x": 280,
+            "y": 382,
+            "stepId": "s-pm-rt2-1"
+          },
+          {
+            "id": "n-pm-rt2-2",
+            "kind": "task",
+            "title": "Start the coffee and prep list",
+            "x": 500,
+            "y": 382,
+            "stepId": "s-pm-rt2-2"
+          },
+          {
+            "id": "n-pm-rt2-3",
+            "kind": "task",
+            "title": "Set the tables",
+            "x": 720,
+            "y": 382,
+            "stepId": "s-pm-rt2-3"
+          },
+          {
+            "id": "n-pm-rt2-4",
+            "kind": "task",
+            "title": "Brief the floor team",
+            "x": 940,
+            "y": 382,
+            "stepId": "s-pm-rt2-4"
+          },
+          {
+            "id": "n-pm-rt2-5",
+            "kind": "task",
+            "title": "Run lunch service",
+            "x": 1160,
+            "y": 382,
+            "stepId": "s-pm-rt2-5"
+          },
+          {
+            "id": "n-pm-rt2-6",
+            "kind": "task",
+            "title": "Run dinner service",
+            "x": 1380,
+            "y": 382,
+            "stepId": "s-pm-rt2-6"
+          },
+          {
+            "id": "n-pm-rt2-7",
+            "kind": "task",
+            "title": "Count the till",
+            "x": 1600,
+            "y": 382,
+            "stepId": "s-pm-rt2-7"
+          },
+          {
+            "id": "n-pm-rt2-8",
+            "kind": "task",
+            "title": "Clean and reset the dining room",
+            "x": 280,
+            "y": 562,
+            "stepId": "s-pm-rt2-8"
+          },
+          {
+            "id": "n-pm-rt2-9",
+            "kind": "task",
+            "title": "Lock up and set the alarm",
+            "x": 500,
+            "y": 562,
+            "stepId": "s-pm-rt2-9"
+          },
+          {
+            "id": "n-pm-rt2-end",
+            "kind": "end",
+            "title": "End",
+            "x": 720,
+            "y": 562
+          }
+        ],
+        "edges": [
+          {
+            "id": "e-pm-rt2-1",
+            "from": "n-pm-rt2-start",
+            "to": "n-pm-rt2-1"
+          },
+          {
+            "id": "e-pm-rt2-2",
+            "from": "n-pm-rt2-1",
+            "to": "n-pm-rt2-2"
+          },
+          {
+            "id": "e-pm-rt2-3",
+            "from": "n-pm-rt2-2",
+            "to": "n-pm-rt2-3"
+          },
+          {
+            "id": "e-pm-rt2-4",
+            "from": "n-pm-rt2-3",
+            "to": "n-pm-rt2-4"
+          },
+          {
+            "id": "e-pm-rt2-5",
+            "from": "n-pm-rt2-4",
+            "to": "n-pm-rt2-5"
+          },
+          {
+            "id": "e-pm-rt2-6",
+            "from": "n-pm-rt2-5",
+            "to": "n-pm-rt2-6"
+          },
+          {
+            "id": "e-pm-rt2-7",
+            "from": "n-pm-rt2-6",
+            "to": "n-pm-rt2-7"
+          },
+          {
+            "id": "e-pm-rt2-8",
+            "from": "n-pm-rt2-7",
+            "to": "n-pm-rt2-8"
+          },
+          {
+            "id": "e-pm-rt2-9",
+            "from": "n-pm-rt2-8",
+            "to": "n-pm-rt2-9"
+          },
+          {
+            "id": "e-pm-rt2-end",
+            "from": "n-pm-rt2-9",
+            "to": "n-pm-rt2-end"
+          }
+        ],
+        "steps": [
+          {
+            "id": "s-pm-rt2-1",
+            "title": "Unlock and check the dining room",
+            "details": "",
+            "role": "General manager",
+            "minutesPerRun": 15,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 28,
+            "timesPerMonth": 30,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-rt2-2",
+            "title": "Start the coffee and prep list",
+            "details": "",
+            "role": "Head chef",
+            "minutesPerRun": 20,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 32,
+            "timesPerMonth": 30,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-rt2-3",
+            "title": "Set the tables",
+            "details": "",
+            "role": "Server lead",
+            "minutesPerRun": 30,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 20,
+            "timesPerMonth": 30,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-rt2-4",
+            "title": "Brief the floor team",
+            "details": "",
+            "role": "General manager",
+            "minutesPerRun": 10,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 28,
+            "timesPerMonth": 30,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-rt2-5",
+            "title": "Run lunch service",
+            "details": "",
+            "role": "Server lead",
+            "minutesPerRun": 180,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 20,
+            "timesPerMonth": 30,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-rt2-6",
+            "title": "Run dinner service",
+            "details": "",
+            "role": "Server lead",
+            "minutesPerRun": 240,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 20,
+            "timesPerMonth": 30,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-rt2-7",
+            "title": "Count the till",
+            "details": "",
+            "role": "General manager",
+            "minutesPerRun": 20,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 28,
+            "timesPerMonth": 30,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-rt2-8",
+            "title": "Clean and reset the dining room",
+            "details": "",
+            "role": "Server lead",
+            "minutesPerRun": 45,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 20,
+            "timesPerMonth": 30,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-rt2-9",
+            "title": "Lock up and set the alarm",
+            "details": "",
+            "role": "General manager",
+            "minutesPerRun": 10,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 28,
+            "timesPerMonth": 30,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "pm-rt3",
+      "title": "[Demo · Restaurant] Catering booking",
+      "current": {
+        "nodes": [
+          {
+            "id": "n-pm-rt3-start",
+            "kind": "start",
+            "title": "Start",
+            "x": 60,
+            "y": 382
+          },
+          {
+            "id": "n-pm-rt3-1",
+            "kind": "task",
+            "title": "Take the enquiry",
+            "x": 280,
+            "y": 382,
+            "stepId": "s-pm-rt3-1"
+          },
+          {
+            "id": "n-pm-rt3-2",
+            "kind": "task",
+            "title": "Send the tasting invite",
+            "x": 500,
+            "y": 382,
+            "stepId": "s-pm-rt3-2"
+          },
+          {
+            "id": "n-pm-rt3-3",
+            "kind": "task",
+            "title": "Run the tasting",
+            "x": 720,
+            "y": 382,
+            "stepId": "s-pm-rt3-3"
+          },
+          {
+            "id": "n-pm-rt3-4",
+            "kind": "task",
+            "title": "Send the quote",
+            "x": 940,
+            "y": 382,
+            "stepId": "s-pm-rt3-4"
+          },
+          {
+            "id": "n-pm-rt3-5",
+            "kind": "task",
+            "title": "Take the deposit",
+            "x": 1160,
+            "y": 382,
+            "stepId": "s-pm-rt3-5"
+          },
+          {
+            "id": "n-pm-rt3-6",
+            "kind": "task",
+            "title": "Plan the event as a job",
+            "x": 1380,
+            "y": 382,
+            "stepId": "s-pm-rt3-6"
+          },
+          {
+            "id": "n-pm-rt3-7",
+            "kind": "task",
+            "title": "Send the final headcount confirmation",
+            "x": 1600,
+            "y": 382,
+            "stepId": "s-pm-rt3-7"
+          },
+          {
+            "id": "n-pm-rt3-end",
+            "kind": "end",
+            "title": "End",
+            "x": 1820,
+            "y": 382
+          }
+        ],
+        "edges": [
+          {
+            "id": "e-pm-rt3-1",
+            "from": "n-pm-rt3-start",
+            "to": "n-pm-rt3-1"
+          },
+          {
+            "id": "e-pm-rt3-2",
+            "from": "n-pm-rt3-1",
+            "to": "n-pm-rt3-2"
+          },
+          {
+            "id": "e-pm-rt3-3",
+            "from": "n-pm-rt3-2",
+            "to": "n-pm-rt3-3"
+          },
+          {
+            "id": "e-pm-rt3-4",
+            "from": "n-pm-rt3-3",
+            "to": "n-pm-rt3-4"
+          },
+          {
+            "id": "e-pm-rt3-5",
+            "from": "n-pm-rt3-4",
+            "to": "n-pm-rt3-5"
+          },
+          {
+            "id": "e-pm-rt3-6",
+            "from": "n-pm-rt3-5",
+            "to": "n-pm-rt3-6"
+          },
+          {
+            "id": "e-pm-rt3-7",
+            "from": "n-pm-rt3-6",
+            "to": "n-pm-rt3-7"
+          },
+          {
+            "id": "e-pm-rt3-end",
+            "from": "n-pm-rt3-7",
+            "to": "n-pm-rt3-end"
+          }
+        ],
+        "steps": [
+          {
+            "id": "s-pm-rt3-1",
+            "title": "Take the enquiry",
+            "details": "",
+            "role": "Catering coordinator",
+            "minutesPerRun": 20,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 25,
+            "timesPerMonth": 2,
+            "linkDbKey": "crm:deals",
+            "linkRecordId": "d-rt1"
+          },
+          {
+            "id": "s-pm-rt3-2",
+            "title": "Send the tasting invite",
+            "details": "",
+            "role": "Catering coordinator",
+            "minutesPerRun": 15,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 25,
+            "timesPerMonth": 2,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-rt3-3",
+            "title": "Run the tasting",
+            "details": "",
+            "role": "Head chef",
+            "minutesPerRun": 90,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 32,
+            "timesPerMonth": 2,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-rt3-4",
+            "title": "Send the quote",
+            "details": "",
+            "role": "Catering coordinator",
+            "minutesPerRun": 30,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 25,
+            "timesPerMonth": 2,
+            "linkDbKey": "sales:quotes-and-proposals",
+            "linkRecordId": "q-rt1"
+          },
+          {
+            "id": "s-pm-rt3-5",
+            "title": "Take the deposit",
+            "details": "",
+            "role": "General manager",
+            "minutesPerRun": 15,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 28,
+            "timesPerMonth": 2,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-rt3-6",
+            "title": "Plan the event as a job",
+            "details": "",
+            "role": "Catering coordinator",
+            "minutesPerRun": 45,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 25,
+            "timesPerMonth": 2,
+            "linkDbKey": "projects:jobs",
+            "linkRecordId": "j-rt1"
+          },
+          {
+            "id": "s-pm-rt3-7",
+            "title": "Send the final headcount confirmation",
+            "details": "",
+            "role": "Catering coordinator",
+            "minutesPerRun": 15,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 25,
+            "timesPerMonth": 2,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          }
+        ]
+      }
+    }
+  ]
+}

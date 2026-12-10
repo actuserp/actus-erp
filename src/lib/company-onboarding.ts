@@ -1,0 +1,1077 @@
+// First-run company onboarding wizard (Stream 4, Dec 8, 2026).
+//
+// When a customer downloads the zip and opens Actus for the first time,
+// /erp redirects them to /onboarding, a nine-step wizard that turns the
+// seeded My Business sample into their business: business info,
+// vertical, clean start or demo data, team, modules, branding,
+// integrations, first process map, finish on their process map.
+//
+// FIRST-RUN DETECTION (the tricky part). The completion marker lives
+// OUTSIDE the seeded database, in data/onboarding.json:
+//   - `npm run seed -- --force` truncates the app tables but never
+//     touches data/onboarding.json, so the marker survives a reseed and
+//     a completed install never sees the wizard again.
+//   - The zip ships no data/ directory (data/ is gitignored and excluded
+//     from the zip), so a truly fresh extract has no marker and no database.
+//   - An install that predates the wizard is grandfathered: if the
+//     Postgres database is already migrated (or a data/uploads directory
+//     exists from an earlier install) when the wizard code first runs and
+//     there is no marker, the install is treated as completed
+//     (grandfathered) and the marker is written silently.
+//   - Deleting the whole data/ directory is a true fresh start and shows
+//     the wizard again; that is the only way back, by design.
+// A mid-wizard user can defer ("Finish later"): the draft and step are
+// saved in the same file, /erp stops redirecting, and Settings >
+// Company setup reopens the wizard at the saved step.
+//
+// HOW THE CUSTOMER'S BUSINESS BECOMES THE WORKING ENTITY. Entity 1 is
+// renamed to their business (legal name + derived invoice prefix). A fresh
+// entity is NOT created: Entity 1 carries the seeded chart of accounts
+// and the balanced books, and renaming keeps the accounting anchors
+// (trial balance $241,998.50, Dec P&L net $73,199) intact. Demo data, when
+// chosen, goes into a FRESH entity via the Stream 2 loader
+// (loadVerticalDemo), never into Entity 1.
+//
+// WHAT "START CLEAN" CLEARS (first-run only, before the profile is marked
+// done; the API refuses it afterwards). Entity 1's operational sample
+// rows: CRM records tagged Entity 1, seed rows in Entity-column databases
+// tagged Entity 1, the Burgundy bank-feed inbox, the seeded Burgundy
+// process-map graphs (pm1-pm8), and a curated list of untagged
+// transactional databases (invoices, orders, tickets, website content and
+// the like, which carry no Entity column to attribute them by). NEVER
+// cleared: the chart of accounts, journal entries/lines, bank accounts
+// (the books stay balanced), users/roles/access, research and reporting
+// definitions, bpic:* (Entity 2's real business data), integration
+// settings, or the verticals list. The pre-seeded demo entity
+// (Entity 3) is left as an example unless the user ticks
+// "remove the demo companies", which deletes its rows, maps, chart
+// copy and entity row too.
+//
+// LAYERS REUSED, NOT REBUILT. Module presets are users:sidebar-customization
+// rows (module:<id> Off) for the local admin in Entity 1, the same layer
+// Stream 2 uses for demo presets; the global Admin Modules tab and role
+// permissions are untouched. Branding writes the marketing:white-labeling
+// rows (Logo + Colors per surface). Stripe keys write
+// integrations:stripe-settings, the Groq key writes
+// meetings:transcription-settings (ts5). Team members become hr:employees
+// + users:users + users:entity-access rows in Entity 1. Starter maps are
+// real process_maps rows plus workflows:process-maps rows.
+// Secrets are never returned by the API and never stored in the draft.
+
+import type { ActusDb } from "./db";
+import fs from "node:fs";
+import path from "node:path";
+import { assertDbMigrated } from "./db";
+import { insertMeta, localToday } from "./crm-server";
+import { ensureUsersEmailColumn } from "./auth";
+import { listVerticalDemos, loadVerticalDemo } from "./demo-loader";
+import { seedDataDir } from "./seed";
+
+export const ONBOARDING_USER = "Demo Admin"; // Seeded admin, same default as the demo loader.
+
+// The admin who owns onboarding side effects (module presets, default
+// entity, record meta). The constant above is only the fallback: a
+// private install's admin is Brendan Steele, so resolve the real admin
+// from users:users instead of assuming the constant. First row with
+// Role Admin, else the first user row, else the constant. setDefaultEntity
+// throws when no entity-access row matches the user, so the constant
+// alone would break onboarding on a private install.
+export async function getOnboardingUser(db: ActusDb): Promise<string> {
+  try {
+    const rows = (await db
+      .prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:users' ORDER BY position ASC")
+      .all()) as { cells: string }[];
+    const users = rows.map((r) => JSON.parse(r.cells) as unknown[]);
+    // users:users row: [id, name, Role, Last active, Status, Cost rate, Email].
+    const admin = users.find((u) => String(u[2] ?? "") === "Admin");
+    if (admin) return String(admin[1]);
+    if (users.length > 0) return String(users[0][1]);
+  } catch {
+    // users:users unreadable (older database): fall through to the constant.
+  }
+  return ONBOARDING_USER;
+}
+export const WORKING_ENTITY = "Entity 1";
+
+export type OnboardingDraft = {
+  businessName: string;
+  businessApplied: boolean;
+  verticalId: string;
+  verticalName: string;
+  demoSlug: string | null;
+  presetApplied: boolean;
+  location: string;
+  logo: string;
+  primaryColor: string;
+  accentColor: string;
+  startChoice: "" | "clean" | "demo";
+  removeDemos: boolean;
+  startApplied: boolean;
+  demoEntityTag: string;
+  demoEntityId: string;
+  mapId: string;
+  mapTitle: string;
+  teamAdded: string[];
+  modulesOff: string[];
+  stripeSaved: boolean;
+  groqSaved: boolean;
+};
+
+export type OnboardingState = {
+  completed: boolean;
+  grandfathered: boolean;
+  deferred: boolean;
+  completedAt: string | null;
+  step: number;
+  draft: OnboardingDraft;
+};
+
+export function defaultDraft(): OnboardingDraft {
+  return {
+    businessName: "",
+    businessApplied: false,
+    verticalId: "",
+    verticalName: "",
+    demoSlug: null,
+    presetApplied: false,
+    location: "",
+    logo: "",
+    primaryColor: "#2e6b4f",
+    accentColor: "#2e6b4f",
+    startChoice: "",
+    removeDemos: false,
+    startApplied: false,
+    demoEntityTag: "",
+    demoEntityId: "",
+    mapId: "",
+    mapTitle: "",
+    teamAdded: [],
+    modulesOff: [],
+    stripeSaved: false,
+    groqSaved: false,
+  };
+}
+
+export function onboardingFilePath(): string {
+  return path.join(process.cwd(), "data", "onboarding.json");
+}
+
+export function readOnboardingFile(): OnboardingState | null {
+  try {
+    const raw = fs.readFileSync(onboardingFilePath(), "utf8");
+    const parsed = JSON.parse(raw) as Partial<OnboardingState>;
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      completed: parsed.completed === true,
+      grandfathered: parsed.grandfathered === true,
+      deferred: parsed.deferred === true,
+      completedAt: typeof parsed.completedAt === "string" ? parsed.completedAt : null,
+      step: typeof parsed.step === "number" && parsed.step >= 1 && parsed.step <= 9 ? parsed.step : 1,
+      draft: { ...defaultDraft(), ...(parsed.draft || {}) },
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function writeOnboardingFile(state: OnboardingState): void {
+  const file = onboardingFilePath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(state, null, 2) + "\n", "utf8");
+}
+
+function freshState(): OnboardingState {
+  return { completed: false, grandfathered: false, deferred: false, completedAt: null, step: 1, draft: defaultDraft() };
+}
+
+// The single first-run check. A migrated database (or a data/uploads
+// directory left from an earlier install) means this install predates
+// the wizard and is grandfathered as completed. Otherwise the install
+// is fresh: the marker is claimed BEFORE anything seeds, so a second
+// request can never mistake the just-seeded database for a pre-existing
+// install and grandfather it. Seeding itself is no longer done here:
+// the database must be migrated and seeded first (npm run db:migrate
+// && npm run seed), and getDb() fails loudly until it is.
+export async function getOnboardingStatus(): Promise<OnboardingState & { firstRun: boolean }> {
+  const existing = readOnboardingFile();
+  if (existing) return { ...existing, firstRun: !existing.completed };
+  let dbMigrated = false;
+  try {
+    await assertDbMigrated();
+    dbMigrated = true;
+  } catch {
+    dbMigrated = false;
+  }
+  const dbExisted =
+    dbMigrated ||
+    fs.existsSync(path.join(process.cwd(), "data", "uploads"));
+  if (!dbExisted) {
+    const state = freshState();
+    writeOnboardingFile(state);
+    return { ...state, firstRun: true };
+  }
+  const state: OnboardingState = {
+    ...freshState(),
+    completed: true,
+    grandfathered: true,
+    completedAt: localToday(),
+    step: 9,
+  };
+  writeOnboardingFile(state);
+  return { ...state, firstRun: false };
+}
+
+function slugify(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+export type OnboardingVertical = {
+  id: string;
+  name: string;
+  group: string;
+  demoStatus: string;
+  shipWeek: string;
+  demoSlug: string | null;
+  modulesOff: string[];
+};
+
+// The 100-category verticals list (databases:verticals) joined to the
+// loadable demo files: a list row names a demo when its name appears in
+// that demo file's listRows (agency covers the four agency rows,
+// restaurants covers Full-service restaurants).
+export async function listOnboardingVerticals(db: ActusDb): Promise<OnboardingVertical[]> {
+  const demoByName = new Map<string, { slug: string; modulesOff: string[] }>();
+  for (const demo of listVerticalDemos()) {
+    for (const name of demo.listRows) demoByName.set(name, { slug: demo.slug, modulesOff: demo.modulesOff });
+  }
+  const rows = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = 'databases:verticals' ORDER BY position ASC").all() as {
+    cells: string;
+  }[];
+  return rows.map((r) => {
+    const cells = JSON.parse(r.cells) as unknown[];
+    const name = String(cells[1] || "");
+    const demo = demoByName.get(name);
+    return {
+      id: String(cells[0] || ""),
+      name,
+      group: String(cells[2] || ""),
+      demoStatus: String(cells[3] || ""),
+      shipWeek: String(cells[4] || ""),
+      demoSlug: demo ? demo.slug : null,
+      modulesOff: demo ? demo.modulesOff : [],
+    };
+  });
+}
+
+export async function verticalDemoSlug(db: ActusDb, verticalId: string): Promise<string | null> {
+  const found = (await listOnboardingVerticals(db)).find((v) => v.id === verticalId);
+  return found ? found.demoSlug : null;
+}
+
+// The module ids a vertical's demo preset switches off ([] for a
+// list-only vertical with no demo). Shared by apply-business (the
+// vertical is chosen in step 1) and apply-vertical, so skipping step 2
+// can never lose the preset.
+export async function verticalPresetModules(db: ActusDb, verticalId: string): Promise<string[]> {
+  const vertical = (await listOnboardingVerticals(db)).find((v) => v.id === verticalId);
+  if (!vertical || !vertical.demoSlug) return [];
+  const demo = listVerticalDemos().find((d) => d.slug === vertical.demoSlug);
+  return demo ? demo.modulesOff : [];
+}
+
+// Make an entity the user's Default Entity (users:entity-access, Default
+// Entity column) and make sure it is in their Allowed list, so the entity
+// switcher offers it. This is the only persisted entity preference the
+// app reads: the active entity itself lives only in the /erp page's
+// memory and always boots as Entity 1, so setting the default does NOT
+// by itself switch an open /erp session; the user still picks the entity
+// in the switcher, or a future crm-app.js change reads the
+// "actus-active-entity" localStorage key the wizard also writes.
+export async function setDefaultEntity(db: ActusDb, user: string, entityTag: string): Promise<{ tag: string; legalName: string }> {
+  const ent = (await listEntities(db)).find((e) => e.tag === entityTag);
+  if (!ent) throw new Error(`No entity "${entityTag}".`);
+  const rows = await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = 'users:entity-access'").all() as {
+    id: string;
+    cells: string;
+  }[];
+  const row = rows.find((r) => String((JSON.parse(r.cells) as unknown[])[1] || "") === user);
+  if (!row) throw new Error(`No entity-access row for "${user}"; cannot set a default entity.`);
+  const cells = JSON.parse(row.cells) as unknown[];
+  const allowed = String(cells[2] || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!allowed.includes(entityTag)) allowed.push(entityTag);
+  cells[2] = allowed.join(", ");
+  cells[3] = entityTag;
+  await db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = 'users:entity-access' AND id = ?").run(JSON.stringify(cells), row.id);
+  return { tag: entityTag, legalName: ent.legalName };
+}
+
+export async function listEntities(db: ActusDb): Promise<{ tag: string; legalName: string; status: string }[]> {
+  const rows = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:entities' ORDER BY position ASC").all() as {
+    cells: string;
+  }[];
+  return rows.map((r) => {
+    const cells = JSON.parse(r.cells) as unknown[];
+    return { tag: String(cells[1] || ""), legalName: String(cells[2] || ""), status: String(cells[8] || "") };
+  });
+}
+
+export async function listRoles(db: ActusDb): Promise<string[]> {
+  const rows = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:roles-and-permissions' ORDER BY position ASC").all() as {
+    cells: string;
+  }[];
+  return rows.map((r) => String((JSON.parse(r.cells) as unknown[])[1] || "")).filter(Boolean);
+}
+
+export type OnboardingModule = { id: string; label: string; desc: string };
+
+export function listOnboardingModules(): OnboardingModule[] {
+  try {
+    const modules = JSON.parse(
+      fs.readFileSync(path.join(seedDataDir(), "modules.json"), "utf8")
+    ) as { id: string; label: string; desc: string }[];
+    return modules.map((m) => ({ id: m.id, label: m.label, desc: m.desc }));
+  } catch {
+    return [];
+  }
+}
+
+// Module ids switched off for the local admin in the working entity
+// (users:sidebar-customization rows, module:<id> Off).
+export async function modulesOffForEntity(db: ActusDb, user: string, entityTag: string): Promise<string[]> {
+  const rows = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:sidebar-customization'").all() as {
+    cells: string;
+  }[];
+  const off: string[] = [];
+  for (const r of rows) {
+    const cells = JSON.parse(r.cells) as unknown[];
+    if (String(cells[1]) === user && String(cells[2]) === entityTag && String(cells[4]) === "Off") {
+      const tab = String(cells[3] || "");
+      if (tab.startsWith("module:")) off.push(tab.slice("module:".length));
+    }
+  }
+  return off;
+}
+
+// Replace the module:<id> Off rows for one user in one entity with exactly
+// the given off list. Idempotent; the global Admin Modules tab is untouched.
+async function applyModulesOffScoped(db: ActusDb, user: string, entityTag: string, modulesOff: string[]): Promise<void> {
+  const rows = await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = 'users:sidebar-customization'").all() as {
+    id: string;
+    cells: string;
+  }[];
+  const del = db.prepare("DELETE FROM seed_rows WHERE db_key = 'users:sidebar-customization' AND id = ?");
+  const delMeta = db.prepare("DELETE FROM record_meta WHERE db_key = 'users:sidebar-customization' AND row_id = ?");
+  for (const r of rows) {
+    const cells = JSON.parse(r.cells) as unknown[];
+    if (String(cells[1]) === user && String(cells[2]) === entityTag && String(cells[3] || "").startsWith("module:")) {
+      await del.run(r.id);
+      await delMeta.run(r.id);
+    }
+  }
+  const maxPos = await db.prepare(
+    "SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = 'users:sidebar-customization'"
+  ).get() as { m: number };
+  let pos = maxPos.m;
+  const insert = db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?)");
+  for (const mod of modulesOff) {
+    const tabKey = "module:" + mod;
+    const id = "sc-" + slugify(user) + "-" + slugify(entityTag) + "-" + slugify(tabKey);
+    pos += 1;
+    await insert.run("users:sidebar-customization", id, JSON.stringify([id, user, entityTag, tabKey, "Off"]), pos);
+    await insertMeta(db, "users:sidebar-customization", id, localToday(), user);
+  }
+}
+
+export async function setModulesOff(db: ActusDb, user: string, entityTag: string, modulesOff: string[]): Promise<void> {
+  await db.exec("BEGIN");
+  try {
+    await applyModulesOffScoped(db, user, entityTag, modulesOff);
+    await db.exec("COMMIT");
+  } catch (err) {
+    try {
+      await db.exec("ROLLBACK");
+    } catch {
+      // Nothing to roll back.
+    }
+    throw err;
+  }
+}
+
+// Rename Entity 1 to the customer's business. The invoice prefix derives
+// from the name (first letters of the first two words, uppercased, + "-").
+// The entity row, its books and its access stay exactly as seeded.
+export async function renameWorkingEntity(db: ActusDb, legalName: string): Promise<{ tag: string; legalName: string; invoicePrefix: string }> {
+  const words = legalName.split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w));
+  const prefix = (words.slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "CO") + "-";
+  const row = await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = 'users:entities' AND id = 'ent1'").get() as
+    | { id: string; cells: string }
+    | undefined;
+  if (!row) throw new Error("Entity 1 is missing; cannot rename the working entity.");
+  const cells = JSON.parse(row.cells) as unknown[];
+  cells[2] = legalName;
+  cells[6] = prefix;
+  await db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = 'users:entities' AND id = 'ent1'").run(JSON.stringify(cells));
+  return { tag: WORKING_ENTITY, legalName, invoicePrefix: prefix };
+}
+
+// ---- Start clean / demo data -------------------------------------------
+//
+// Entity-column databases whose rows are NEVER cleared for Entity 1:
+// the books (chart of accounts, journal entries, bank accounts) and the
+// entity row itself. Everything else with an Entity column loses its
+// Entity 1 rows.
+const CLEAR_PRESERVE_ENTITY_DBS = new Set([
+  "accounting:chart-of-accounts",
+  "accounting:journal-entries",
+  "accounting:bank-accounts",
+  "users:entities",
+]);
+
+// Untagged transactional databases whose seeded rows are all Burgundy
+// sample data: with no Entity column there is nothing to attribute them
+// by, so a clean start clears them whole. Deliberately NOT in this list:
+// bpic:* (Entity 2's real business), research:* and reporting definitions,
+// users/roles/access, integration settings, white-labeling, verticals,
+// accounting cash-flow/budgets/tax/multi-currency, website SEO settings
+// and MCP tokens, HR onboarding templates and leave types.
+const CLEAR_ALL_DBS = [
+  "accounting:invoices-and-payments",
+  "accounting:invoice-lines",
+  "accounting:payments",
+  "accounting:vendor-bills",
+  "accounting:vendor-bill-lines",
+  "accounting:bill-payments",
+  "accounting:bank-transactions",
+  "sales:sales-orders",
+  "sales:order-lines",
+  "sales:quote-lines",
+  "sales:e-commerce-orders",
+  "sales:point-of-sale",
+  "sales:e-signatures-and-contracts",
+  "crm:support-tickets",
+  "crm:messages",
+  "crm:customer-chat",
+  "crm:client-portal",
+  "crm:lead-capture-forms",
+  "crm:loyalty-and-rewards",
+  "crm:pipeline-analytics",
+  "crm:referrals-and-reviews",
+  "crm:service-contracts-and-slas",
+  "crm:surveys-and-feedback",
+  "crm:warranty-and-returns",
+  "projects:time-tracking",
+  "projects:scheduling-and-dispatch",
+  "projects:field-service",
+  "projects:mobile-field-app",
+  "projects:maintenance-scheduling",
+  "projects:bugs",
+  "projects:research-notes",
+  "purchasing:assets-and-equipment",
+  "purchasing:bill-of-materials",
+  "purchasing:fleet",
+  "purchasing:locations",
+  "purchasing:manufacturing-and-production",
+  "purchasing:quality-control",
+  "purchasing:warehouses",
+  "purchasing:vendor-portal",
+  "hr:hiring-and-applicants",
+  "hr:job-postings",
+  "hr:pay-stubs",
+  "hr:payroll",
+  "hr:leave-balances",
+  "hr:time-off-and-leave",
+  "hr:performance-reviews",
+  "hr:expense-lines",
+  "hr:expense-reports",
+  "meetings:meetings",
+  "workflows:automations",
+  "workflows:approval-workflows",
+  "workflows:ai-document-drafting",
+  "databases:document-management",
+  "databases:file-storage-and-media",
+  "databases:custom-fields-and-forms",
+  "databases:data-import-and-export",
+  "databases:backup-and-retention",
+  "databases:global-search",
+  "databases:offline-mode",
+  "databases:voice-notes",
+  "marketing:events",
+  "marketing:marketing-analytics",
+  "marketing:ai-content-generation",
+  "marketing:appointment-booking",
+  "marketing:community-forum",
+  "marketing:seo-tools",
+  "marketing:website-pages",
+  "website:activity-log",
+  "website:analytics-events",
+  "website:case-studies",
+  "website:comments",
+  "website:faqs",
+  "website:field-groups",
+  "website:form-submissions",
+  "website:forms",
+  "website:locations",
+  "website:media",
+  "website:menus",
+  "website:offers",
+  "website:page-versions",
+  "website:pages",
+  "website:portal-access",
+  "website:portfolio",
+  "website:post-seo",
+  "website:post-types",
+  "website:posts",
+  "website:redirects",
+  "website:search-queries",
+  "website:seo",
+  "website:store-products",
+  "website:tags",
+  "website:templates",
+  "website:testimonials",
+  "users:audit-trail",
+  "users:notification-feed",
+  "users:notifications",
+];
+
+export type ClearCounts = { crm: number; seedRows: number; feed: number; maps: number };
+
+async function deleteRowsForIds(db: ActusDb, deleted: { dbKey: string; id: string }[]): Promise<void> {
+  if (!deleted.length) return;
+  const ids = [...new Set(deleted.map((d) => d.id))];
+  const delVal = db.prepare("DELETE FROM custom_values WHERE row_id = ?");
+  const delMeta = db.prepare("DELETE FROM record_meta WHERE row_id = ?");
+  for (const id of ids) {
+    await delVal.run(id);
+    await delMeta.run(id);
+  }
+}
+
+// Delete one entity's operational sample rows. Only ever called at
+// first-run time (the API refuses it once the profile is done or the
+// start step already applied). The books are preserved by the
+// CLEAR_PRESERVE_ENTITY_DBS list above.
+export async function clearEntitySample(db: ActusDb, mapsDb: ActusDb, entityTag: string): Promise<ClearCounts> {
+  const deleted: { dbKey: string; id: string }[] = [];
+  let crm = 0;
+  let feed = 0;
+  await db.exec("BEGIN");
+  try {
+    // CRM records tagged with this entity.
+    const crmRows = await db.prepare("SELECT db, id, data FROM crm_records").all() as { db: string; id: string; data: string }[];
+    const delCrm = db.prepare("DELETE FROM crm_records WHERE db = ? AND id = ?");
+    for (const r of crmRows) {
+      try {
+        if ((JSON.parse(r.data) as { entity?: string }).entity === entityTag) {
+          await delCrm.run(r.db, r.id);
+          deleted.push({ dbKey: "crm:" + r.db, id: r.id });
+          crm += 1;
+        }
+      } catch {
+        // An unparsable record is not this entity's.
+      }
+    }
+    // Seed rows in Entity-column databases tagged with this entity.
+    const dbs = await db.prepare("SELECT key, cols FROM seed_dbs").all() as { key: string; cols: string }[];
+    const delRow = db.prepare("DELETE FROM seed_rows WHERE db_key = ? AND id = ?");
+    for (const sdb of dbs) {
+      if (CLEAR_PRESERVE_ENTITY_DBS.has(sdb.key)) continue;
+      const cols = JSON.parse(sdb.cols) as [string, string?][];
+      const entityIdx = cols.findIndex((c) => c[0] === "Entity");
+      if (entityIdx < 0) continue;
+      const rows = await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = ?").all(sdb.key) as { id: string; cells: string }[];
+      for (const r of rows) {
+        const cells = JSON.parse(r.cells) as unknown[];
+        if (String(cells[entityIdx + 1]) === entityTag) {
+          await delRow.run(sdb.key, r.id);
+          deleted.push({ dbKey: sdb.key, id: r.id });
+        }
+      }
+    }
+    // Untagged transactional databases: clear whole (Burgundy sample only).
+    if (entityTag === WORKING_ENTITY) {
+      for (const key of CLEAR_ALL_DBS) {
+        const rows = await db.prepare("SELECT id FROM seed_rows WHERE db_key = ?").all(key) as { id: string }[];
+        for (const r of rows) {
+          await delRow.run(key, r.id);
+          deleted.push({ dbKey: key, id: r.id });
+        }
+      }
+      // The Burgundy bank-feed inbox belongs to Entity 1's books.
+      const feedRows = await db.prepare("SELECT id FROM bank_feed_txns").all() as { id: string }[];
+      feed = feedRows.length;
+      await db.prepare("DELETE FROM bank_feed_txns").run();
+      for (const r of feedRows) deleted.push({ dbKey: "bank-feed", id: r.id });
+    }
+    await deleteRowsForIds(db, deleted);
+    await db.exec("COMMIT");
+  } catch (err) {
+    try {
+      await db.exec("ROLLBACK");
+    } catch {
+      // Nothing to roll back.
+    }
+    throw err;
+  }
+  // Seeded Burgundy process-map graphs (pm1-pm8) live in the maps
+  // database; drop the graphs for maps whose table rows were just deleted.
+  let maps = 0;
+  const mapIds = deleted.filter((d) => d.dbKey === "workflows:process-maps").map((d) => d.id);
+  if (mapIds.length) {
+    await mapsDb.exec("BEGIN");
+    try {
+      const delMap = mapsDb.prepare("DELETE FROM process_maps WHERE id = ?");
+      for (const id of mapIds) maps += Number((await delMap.run(id)).changes);
+      await mapsDb.exec("COMMIT");
+    } catch (err) {
+      try {
+        await mapsDb.exec("ROLLBACK");
+      } catch {
+        // Nothing to roll back.
+      }
+      throw err;
+    }
+  }
+  return { crm, seedRows: deleted.length - crm - feed, feed, maps };
+}
+
+// Remove the pre-seeded demo entities (Status Demo) entirely: their CRM
+// records, seed rows (including chart-of-accounts copies and sidebar
+// presets), process-map graphs, and entity rows; strip the tags from
+// entity-access lists. Only demo entities are ever touched.
+export async function removeDemoEntities(
+  db: ActusDb,
+  mapsDb: ActusDb
+): Promise<{ entities: string[]; names: string[]; crm: number; seedRows: number; maps: number }> {
+  const demos = (await listEntities(db)).filter((e) => e.status === "Demo");
+  const demoTags = demos.map((e) => e.tag);
+  const demoNames = demos.map((e) => e.legalName);
+  let crm = 0;
+  let seedRows = 0;
+  let maps = 0;
+  for (const tag of demoTags) {
+    const counts = await clearEntitySample(db, mapsDb, tag);
+    crm += counts.crm;
+    seedRows += counts.seedRows;
+    maps += counts.maps;
+  }
+  await db.exec("BEGIN");
+  try {
+    // The entity rows themselves (clearEntitySample preserves them) and
+    // the access lists that name them.
+    const delEnt = db.prepare("DELETE FROM seed_rows WHERE db_key = 'users:entities' AND id = ?");
+    const delEntMeta = db.prepare("DELETE FROM record_meta WHERE db_key = 'users:entities' AND row_id = ?");
+    const entRows = await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = 'users:entities'").all() as {
+      id: string;
+      cells: string;
+    }[];
+    for (const r of entRows) {
+      const cells = JSON.parse(r.cells) as unknown[];
+      if (String(cells[8] || "") === "Demo") {
+        await delEnt.run(r.id);
+        await delEntMeta.run(r.id);
+      }
+    }
+    const accessRows = await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = 'users:entity-access'").all() as {
+      id: string;
+      cells: string;
+    }[];
+    const updAccess = db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = 'users:entity-access' AND id = ?");
+    for (const r of accessRows) {
+      const cells = JSON.parse(r.cells) as unknown[];
+      const allowed = String(cells[2] || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s && !demoTags.includes(s));
+      const def = String(cells[3] || "");
+      let changed = false;
+      if (allowed.join(", ") !== String(cells[2] || "")) {
+        cells[2] = allowed.join(", ");
+        changed = true;
+      }
+      if (demoTags.includes(def)) {
+        cells[3] = WORKING_ENTITY;
+        changed = true;
+      }
+      if (changed) await updAccess.run(JSON.stringify(cells), r.id);
+    }
+    await db.exec("COMMIT");
+  } catch (err) {
+    try {
+      await db.exec("ROLLBACK");
+    } catch {
+      // Nothing to roll back.
+    }
+    throw err;
+  }
+  return { entities: demoTags, names: demoNames, crm, seedRows, maps };
+}
+
+// ---- Branding / integrations / team ------------------------------------
+
+export async function getBranding(db: ActusDb): Promise<{ logo: string; colors: string }> {
+  try {
+    const row = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = 'marketing:white-labeling' ORDER BY position ASC LIMIT 1").get() as
+      | { cells: string }
+      | undefined;
+    if (!row) return { logo: "", colors: "" };
+    const cells = JSON.parse(row.cells) as unknown[];
+    const logo = String(cells[2] || "");
+    const colors = String(cells[3] || "");
+    return {
+      logo: logo === "Your logo" ? "" : logo,
+      colors: colors === "Your palette" ? "" : colors,
+    };
+  } catch {
+    return { logo: "", colors: "" };
+  }
+}
+
+// Branding writes the existing White labeling rows (one per surface):
+// Logo and Colors cells, Status untouched. This is the mechanism the
+// Website > White labeling page already renders.
+export async function applyBranding(db: ActusDb, logo: string, colors: string): Promise<number> {
+  const rows = await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = 'marketing:white-labeling'").all() as {
+    id: string;
+    cells: string;
+  }[];
+  const upd = db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = 'marketing:white-labeling' AND id = ?");
+  let n = 0;
+  for (const r of rows) {
+    const cells = JSON.parse(r.cells) as unknown[];
+    if (logo) cells[2] = logo;
+    if (colors) cells[3] = colors;
+    await upd.run(JSON.stringify(cells), r.id);
+    n += 1;
+  }
+  return n;
+}
+
+export async function getIntegrationsStatus(db: ActusDb): Promise<{ stripe: boolean; groq: boolean }> {
+  const read = async (dbKey: string, setting: string): Promise<string> => {
+    try {
+      const rows = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ?").all(dbKey) as { cells: string }[];
+      for (const r of rows) {
+        const cells = JSON.parse(r.cells) as unknown[];
+        if (String(cells[1]) === setting) return String(cells[2] || "");
+      }
+    } catch {
+      // Missing table: not set up.
+    }
+    return "";
+  };
+  return {
+    stripe: (await read("integrations:stripe-settings", "Publishable key")) !== "" || (await read("integrations:stripe-settings", "Secret key")) !== "",
+    groq: (await read("meetings:transcription-settings", "Groq API key")) !== "",
+  };
+}
+
+// Keys are stored in the same settings rows Settings already uses.
+// Only booleans are ever returned; values are never echoed back.
+export async function saveIntegrations(
+  db: ActusDb,
+  keys: { stripePublishable?: string; stripeSecret?: string; stripeWebhook?: string; groqKey?: string }
+): Promise<{ stripeSaved: boolean; groqSaved: boolean }> {
+  const set = async (dbKey: string, setting: string, value: string): Promise<void> => {
+    const rows = await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = ?").all(dbKey) as { id: string; cells: string }[];
+    for (const r of rows) {
+      const cells = JSON.parse(r.cells) as unknown[];
+      if (String(cells[1]) === setting) {
+        cells[2] = value;
+        await db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = ? AND id = ?").run(JSON.stringify(cells), dbKey, r.id);
+      }
+    }
+  };
+  let stripeSaved = false;
+  let groqSaved = false;
+  await db.exec("BEGIN");
+  try {
+    if (keys.stripePublishable) {
+      await set("integrations:stripe-settings", "Publishable key", keys.stripePublishable.trim());
+      stripeSaved = true;
+    }
+    if (keys.stripeSecret) {
+      await set("integrations:stripe-settings", "Secret key", keys.stripeSecret.trim());
+      stripeSaved = true;
+    }
+    if (keys.stripeWebhook) {
+      await set("integrations:stripe-settings", "Webhook secret", keys.stripeWebhook.trim());
+      stripeSaved = true;
+    }
+    if (keys.groqKey) {
+      await set("meetings:transcription-settings", "Groq API key", keys.groqKey.trim());
+      groqSaved = true;
+    }
+    await db.exec("COMMIT");
+  } catch (err) {
+    try {
+      await db.exec("ROLLBACK");
+    } catch {
+      // Nothing to roll back.
+    }
+    throw err;
+  }
+  return { stripeSaved, groqSaved };
+}
+
+export async function listTeam(db: ActusDb): Promise<{ name: string; title: string; email: string; status: string }[]> {
+  const rows = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = 'hr:employees' ORDER BY position ASC").all() as {
+    cells: string;
+  }[];
+  return rows
+    .map((r) => {
+      const cells = JSON.parse(r.cells) as unknown[];
+      return {
+        name: String(cells[1] || ""),
+        title: String(cells[2] || ""),
+        email: String(cells[7] || ""),
+        status: String(cells[4] || ""),
+        entity: String(cells[15] || ""),
+      };
+    })
+    .filter((r) => r.entity === WORKING_ENTITY)
+    .map(({ name, title, email, status }) => ({ name, title, email, status }));
+}
+
+async function nextWizId(db: ActusDb, dbKey: string, prefix: string): Promise<string> {
+  const rows = await db.prepare("SELECT id FROM seed_rows WHERE db_key = ?").all(dbKey) as { id: string }[];
+  let n = 1;
+  const used = new Set(rows.map((r) => r.id));
+  while (used.has(prefix + n)) n += 1;
+  return prefix + n;
+}
+
+// Add one team member: an hr:employees row, a users:users row with the
+// chosen system role, and a users:entity-access row for Entity 1.
+export async function addTeamMember(
+  db: ActusDb,
+  member: { name: string; email: string; role: string; title: string; department: string }
+): Promise<{ employeeId: string; userId: string }> {
+  const today = localToday();
+  const user = await getOnboardingUser(db);
+  const employeeId = await nextWizId(db, "hr:employees", "e-wiz-");
+  const userId = await nextWizId(db, "users:users", "u-wiz-");
+  const accessId = await nextWizId(db, "users:entity-access", "ea-wiz-");
+  const title = member.title || member.role;
+  // The users:users insert below carries 7 cells (Email last). A
+  // database seeded before the Email column existed gets the column
+  // (and a blank email on every existing row) first, so the insert
+  // always matches the column count.
+  await ensureUsersEmailColumn(db);
+  await db.exec("BEGIN");
+  try {
+    const pos = async (dbKey: string) =>
+      (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = ?").get(dbKey) as { m: number }).m + 1;
+    const insert = db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?)");
+    await insert.run(
+      "hr:employees",
+      employeeId,
+      JSON.stringify([
+        employeeId, member.name, title, today, "Active", member.department || "", 0, member.email, "", "Salary", 0, "", "", "", "", WORKING_ENTITY,
+      ]),
+      await pos("hr:employees")
+    );
+    await insertMeta(db, "hr:employees", employeeId, today, user);
+    await insert.run(
+      "users:users",
+      userId,
+      JSON.stringify([userId, member.name, member.role, "", "Active", 0, member.email || ""]),
+      await pos("users:users")
+    );
+    await insertMeta(db, "users:users", userId, today, user);
+    await insert.run(
+      "users:entity-access",
+      accessId,
+      JSON.stringify([accessId, member.name, WORKING_ENTITY, WORKING_ENTITY]),
+      await pos("users:entity-access")
+    );
+    await insertMeta(db, "users:entity-access", accessId, today, user);
+    await db.exec("COMMIT");
+  } catch (err) {
+    try {
+      await db.exec("ROLLBACK");
+    } catch {
+      // Nothing to roll back.
+    }
+    throw err;
+  }
+  return { employeeId, userId };
+}
+
+// ---- First process map ---------------------------------------------------
+
+export type StarterTemplate = { id: string; title: string; steps: { title: string; role: string }[] };
+
+export const STARTER_TEMPLATES: StarterTemplate[] = [
+  {
+    id: "quote-to-cash",
+    title: "Quote to cash",
+    steps: [
+      { title: "Qualify the lead", role: "Owner" },
+      { title: "Send the quote", role: "Owner" },
+      { title: "Win the order", role: "Owner" },
+      { title: "Deliver the work", role: "Owner" },
+      { title: "Send the invoice and get paid", role: "Owner" },
+    ],
+  },
+  {
+    id: "client-onboarding",
+    title: "Client onboarding",
+    steps: [
+      { title: "Welcome call", role: "Owner" },
+      { title: "Collect what you need", role: "Owner" },
+      { title: "Set up their records", role: "Owner" },
+      { title: "First delivery", role: "Owner" },
+      { title: "Check in after 30 days", role: "Owner" },
+    ],
+  },
+  {
+    id: "daily-open-close",
+    title: "Daily open and close",
+    steps: [
+      { title: "Open up and check the day", role: "Owner" },
+      { title: "Run the day's work", role: "Owner" },
+      { title: "Handle anything left over", role: "Owner" },
+      { title: "Close up and record the day", role: "Owner" },
+    ],
+  },
+];
+
+type Graph = { nodes: unknown[]; edges: unknown[]; steps: unknown[] };
+
+function buildGraph(mapId: string, steps: { title: string; role: string }[]): Graph {
+  const nodes: unknown[] = [{ id: "n-" + mapId + "-start", kind: "start", title: "Start", x: 60, y: 382 }];
+  const edges: unknown[] = [];
+  const graphSteps: unknown[] = [];
+  let prev = "n-" + mapId + "-start";
+  steps.forEach((s, i) => {
+    const nodeId = "n-" + mapId + "-" + (i + 1);
+    const stepId = "s-" + mapId + "-" + (i + 1);
+    nodes.push({ id: nodeId, kind: "task", title: s.title, x: 280 + i * 220, y: 382, stepId });
+    edges.push({ id: "e-" + mapId + "-" + (i + 1), from: prev, to: nodeId });
+    graphSteps.push({
+      id: stepId,
+      title: s.title,
+      details: "",
+      role: s.role,
+      minutesPerRun: 30,
+      reworkMinutesPerRun: 0,
+      hourlyRate: 50,
+      timesPerMonth: 4,
+      linkDbKey: "",
+      linkRecordId: "",
+    });
+    prev = nodeId;
+  });
+  const endId = "n-" + mapId + "-end";
+  nodes.push({ id: endId, kind: "end", title: "End", x: 280 + steps.length * 220, y: 382 });
+  edges.push({ id: "e-" + mapId + "-end", from: prev, to: endId });
+  return { nodes, edges, steps: graphSteps };
+}
+
+async function nextMapId(db: ActusDb, mapsDb: ActusDb): Promise<string> {
+  const inMain = new Set(
+    (await db.prepare("SELECT id FROM seed_rows WHERE db_key = 'workflows:process-maps'").all() as { id: string }[]).map((r) => r.id)
+  );
+  const inMaps = new Set(
+    (await mapsDb.prepare("SELECT id FROM process_maps").all() as { id: string }[]).map((r) => r.id)
+  );
+  let n = 1;
+  while (inMain.has("pm-wiz-" + n) || inMaps.has("pm-wiz-" + n)) n += 1;
+  return "pm-wiz-" + n;
+}
+
+export async function listFirstProcessOptions(db: ActusDb, mapsDb: ActusDb): Promise<{ id: string; title: string; entity: string; demo: boolean }[]> {
+  const rows = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = 'workflows:process-maps' ORDER BY position ASC").all() as {
+    cells: string;
+  }[];
+  // A demo map is only offered for copying when its graph is actually in
+  // the maps database: the seeded demo rows exist before their graphs do
+  // on some installs, and copying a graphless map would fail.
+  const graphed = new Set(
+    (await mapsDb.prepare("SELECT id FROM process_maps").all() as { id: string }[]).map((r) => r.id)
+  );
+  return rows
+    .map((r) => {
+      const cells = JSON.parse(r.cells) as unknown[];
+      const id = String(cells[0] || "");
+      const entity = String(cells[5] || "");
+      return { id, title: String(cells[1] || ""), entity, demo: entity !== WORKING_ENTITY };
+    })
+    .filter((m) => !m.demo || graphed.has(m.id));
+}
+
+// Create the first process map in Entity 1: from a starter template, from
+// a copy of a demo map (retitled without its [Demo · ...] prefix), or a
+// blank placeholder when the step was skipped.
+export async function createFirstMap(
+  db: ActusDb,
+  mapsDb: ActusDb,
+  opts: { templateId?: string; copyMapId?: string; title?: string }
+): Promise<{ mapId: string; title: string }> {
+  const today = localToday();
+  const user = await getOnboardingUser(db);
+  const mapId = await nextMapId(db, mapsDb);
+  let title = opts.title || "";
+  let graph: Graph;
+  if (opts.copyMapId) {
+    const src = await mapsDb.prepare("SELECT title, current_json FROM process_maps WHERE id = ?").get(opts.copyMapId) as
+      | { title: string; current_json: string }
+      | undefined;
+    if (!src) throw new Error(`No process map "${opts.copyMapId}" to copy.`);
+    title = title || src.title.replace(/^\[Demo · [^\]]+\]\s*/, "");
+    const parsed = JSON.parse(src.current_json) as Graph;
+    graph = parsed;
+  } else if (opts.templateId) {
+    const template = STARTER_TEMPLATES.find((t) => t.id === opts.templateId);
+    if (!template) throw new Error(`Unknown starter template "${opts.templateId}".`);
+    title = title || template.title;
+    graph = buildGraph(mapId, template.steps);
+  } else {
+    title = title || "First process";
+    graph = buildGraph(mapId, [{ title: "Define your first step", role: "Owner" }]);
+  }
+  const stepsCount = String((graph.steps as unknown[]).length);
+  await db.exec("BEGIN");
+  try {
+    const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = 'workflows:process-maps'").get() as {
+      m: number;
+    }).m + 1;
+    await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?)").run(
+      "workflows:process-maps",
+      mapId,
+      JSON.stringify([mapId, title, stepsCount, user, today, WORKING_ENTITY]),
+      pos
+    );
+    await insertMeta(db, "workflows:process-maps", mapId, today, user);
+    await db.exec("COMMIT");
+  } catch (err) {
+    try {
+      await db.exec("ROLLBACK");
+    } catch {
+      // Nothing to roll back.
+    }
+    throw err;
+  }
+  await mapsDb.exec("BEGIN");
+  try {
+    await mapsDb.prepare(
+      `INSERT INTO process_maps (id, title, seed_key, current_json, after_a_json, after_b_json, after_c_json, updated_at, entity)
+       VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`
+    ).run(mapId, title, mapId, JSON.stringify(graph), today, WORKING_ENTITY);
+    await mapsDb.exec("COMMIT");
+  } catch (err) {
+    try {
+      await mapsDb.exec("ROLLBACK");
+    } catch {
+      // Nothing to roll back.
+    }
+    throw err;
+  }
+  return { mapId, title };
+}

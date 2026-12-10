@@ -1,0 +1,81 @@
+[
+ {
+  "id": "accounting",
+  "icon": "accounting",
+  "label": "Accounting",
+  "desc": "Invoices, expenses, and the books, kept in the same workspace as everything else."
+ },
+ {
+  "id": "sales",
+  "icon": "sales",
+  "label": "Sales / orders",
+  "desc": "Orders from quote to paid, tied straight back to the customer record in the CRM."
+ },
+ {
+  "id": "crm",
+  "icon": "contacts",
+  "label": "CRM",
+  "desc": "Companies, contacts, and deals in one database with table, board, and calendar views.",
+  "active": true
+ },
+ {
+  "id": "purchasing",
+  "icon": "purchasing",
+  "label": "Purchasing",
+  "desc": "Purchase orders, suppliers, vendors, and stock, linked to the jobs that need the materials."
+ },
+ {
+  "id": "reporting",
+  "icon": "reporting",
+  "label": "Reporting",
+  "desc": "Rollups across every module, built from the same databases you already keep up to date."
+ },
+ {
+  "id": "users",
+  "icon": "users",
+  "label": "Users / roles / audit",
+  "desc": "Who can see and change what, with a full audit log of every change."
+ },
+ {
+  "id": "projects",
+  "icon": "projects",
+  "label": "Projects / jobs",
+  "desc": "Jobs and projects with their own boards and calendars, linked to customers and invoices."
+ },
+ {
+  "id": "hr",
+  "icon": "hr",
+  "label": "HR basics",
+  "desc": "Team directory, roles, and time off, enough for a small business to run day to day."
+ },
+ {
+  "id": "workflows",
+  "icon": "workflows",
+  "label": "Processes",
+  "desc": "The mapped processes from BPI work, living next to the data they run on."
+ },
+ {
+  "id": "databases",
+  "icon": "databases",
+  "label": "Databases / views",
+  "desc": "Notion-style databases under every module: one set of records, as many views as you need."
+ },
+ {
+  "id": "integrations",
+  "icon": "integrations",
+  "label": "Integrations",
+  "desc": "Connections to the tools the business already uses, so records stay in sync."
+ },
+ {
+  "id": "marketing",
+  "icon": "marketing",
+  "label": "marketing/advertising",
+  "desc": "Outbound marketing: ads, social, email, and the content calendar."
+ },
+ {
+  "id": "website",
+  "icon": "template",
+  "label": "Website",
+  "desc": "The business website: pages, posts, custom post types, field groups and templates, built in Actus and published from its own databases."
+ }
+]

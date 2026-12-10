@@ -1,0 +1,39 @@
+{
+  "dependencies": {
+    "@measured/puck": "^0.20.2",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.120.0",
+    "next": "^15.1.0",
+    "pdf-lib": "^1.17.1",
+    "pg": "^8.23.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "stripe": "^23.2.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.7.0"
+  },
+  "name": "actus",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "next build",
+    "prebuild": "node scripts/write-version.mjs",
+    "dev": "next dev",
+    "start": "next start",
+    "seed": "node scripts/seed.mjs",
+    "seed:private": "node scripts/seed-private.mjs",
+    "db:migrate": "node scripts/db-migrate.mjs",
+    "test": "node scripts/run-tests.mjs",
+    "test:e2e": "node --test tests/smoke.test.mjs",
+    "tauri:dev": "cargo tauri dev --manifest-path src-tauri/Cargo.toml",
+    "tauri:build": "cargo tauri build --manifest-path src-tauri/Cargo.toml"
+  },
+  "version": "0.1.0"
+}

@@ -1,0 +1,72 @@
+# Actus local Supabase config (Supabase CLI + Docker).
+#
+# This file configures the local stack only. It is not a hosted project:
+# `supabase start` reads it and boots Postgres, the API, Auth, Storage,
+# and Studio on your own machine. The database schema itself lives in
+# supabase/migrations/ (0001, 0002, 0003) and is applied by
+# `npm run db:migrate`. See docs/local-supabase-setup.md for the full
+# Windows walkthrough.
+#
+# Ports are fixed on purpose. They must match the app default
+# DATABASE_URL in src/lib/db.ts:
+#   Postgres 54322, API 54321, Studio 54323.
+
+project_id = "actus"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+shadow_port = 54320
+major_version = 15
+
+[db.pooler]
+enabled = false
+port = 6543
+pool_mode = "transaction"
+max_client_conn = 100
+default_pool_size = 20
+
+[realtime]
+enabled = true
+port = 54321
+
+[studio]
+enabled = true
+port = 54323
+api_url = "http://127.0.0.1"
+
+[inbucket]
+enabled = true
+port = 54324
+
+[storage]
+enabled = true
+file_size_limit = "50MiB"
+
+[storage.image_transformation]
+enabled = true
+
+[auth]
+enabled = true
+port = 9999
+site_url = "http://127.0.0.1:3000"
+additional_redirect_urls = ["http://localhost:3000"]
+jwt_expiry = 3600
+enable_signup = true
+enable_anonymous_sign_ins = false
+
+# Email confirmations are OFF for local development. The first admin
+# must be able to sign in immediately after first-run setup, with no
+# mailbox and no confirmation link in the loop. Hosted Supabase
+# projects keep confirmations on; this setting is local only.
+[auth.email]
+enable_confirmations = false
+enable_signup = true
+double_confirm_changes = true
+secure_password_change = true

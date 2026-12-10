@@ -1,0 +1,17 @@
+// Relation resolver API (V3).
+//   GET ?dbKey=projects:projects&rowId=pj1
+//     -> { ok, dbKey, rowId, fields: [{ columnId, label, targetDbKey,
+//          items: [{ dbKey, id, title, url }] }] }
+
+import { jsonResponse } from "@/lib/crm-server";
+import { resolveRelations } from "@/lib/website/relations";
+
+export const dynamic = "force-dynamic";
+
+export async function GET(request: Request) {
+  const params = new URL(request.url).searchParams;
+  const dbKey = params.get("dbKey");
+  const rowId = params.get("rowId");
+  if (!dbKey || !rowId) return jsonResponse({ error: "dbKey and rowId required" }, 400);
+  return jsonResponse({ ok: true, dbKey, rowId, fields: await resolveRelations(dbKey, rowId) });
+}

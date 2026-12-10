@@ -1,0 +1,121 @@
+// Audit-log viewer data (Dec 10, 2026, pre-public four, item 3).
+//
+// The trail is the seeded database users:audit-trail (cells [id, Change,
+// Record, By, When]). The Change text carries the action, the record
+// title, the database and the entity ("Created "Acme" in Companies ·
+// Entity 1"); single-column edits made after this batch also carry
+// before/after values as a trailing suffix (was "Open", now "Done").
+// This module parses that text back into structured entries so the
+// viewer can filter by actor, entity, action and date, and export the
+// filtered list to CSV.
+//
+// Filtering happens in code, not SQL: the trail is small (a few hundred
+// rows at most on a fresh install), and the action and entity live
+// inside the Change text.
+
+import type { ActusDb } from "./db";
+import { AUDIT_DB_KEY } from "./audit";
+import { toCsv } from "./saved-search";
+
+export type AuditViewerAction = "created" | "edited" | "deleted" | "other";
+
+export type AuditViewerEntry = {
+  id: string;
+  action: AuditViewerAction;
+  change: string;
+  record: string;
+  by: string;
+  when: string;
+  entity: string;
+  before?: string;
+  after?: string;
+};
+
+export type AuditFilters = {
+  actor?: string;
+  entity?: string;
+  action?: string;
+  from?: string;
+  to?: string;
+  q?: string;
+};
+
+const BEFORE_AFTER_RE = / \(was "(.*)", now "(.*)"\)$/;
+const ENTITY_RE = / · (Entity \d+)$/;
+
+/** Parse one audit-trail row's cells into a structured entry. */
+export function parseAuditEntry(id: string, cells: unknown[]): AuditViewerEntry {
+  const change = String(cells[1] ?? "");
+  const record = String(cells[2] ?? "");
+  const by = String(cells[3] ?? "");
+  const when = String(cells[4] ?? "");
+  let action: AuditViewerAction = "other";
+  if (change.startsWith("Created ")) action = "created";
+  else if (change.startsWith("Edited ")) action = "edited";
+  else if (change.startsWith("Deleted ")) action = "deleted";
+  let body = change;
+  let before: string | undefined;
+  let after: string | undefined;
+  const ba = BEFORE_AFTER_RE.exec(body);
+  if (ba) {
+    before = ba[1];
+    after = ba[2];
+    body = body.slice(0, ba.index);
+  }
+  let entity = "";
+  const ent = ENTITY_RE.exec(body);
+  if (ent) entity = ent[1];
+  return { id, action, change, record, by, when, entity, before, after };
+}
+
+function matches(entry: AuditViewerEntry, f: AuditFilters): boolean {
+  if (f.actor && !entry.by.toLowerCase().includes(f.actor.toLowerCase())) return false;
+  if (f.entity && entry.entity !== f.entity) return false;
+  if (f.action && entry.action !== f.action) return false;
+  if (f.from && entry.when < f.from) return false;
+  if (f.to && entry.when > f.to) return false;
+  if (f.q) {
+    const q = f.q.toLowerCase();
+    const hay = (entry.change + " " + entry.record + " " + entry.by).toLowerCase();
+    if (!hay.includes(q)) return false;
+  }
+  return true;
+}
+
+/** Newest first (the trail appends at the end). Returns the page and the filtered total. */
+export async function listAuditEntries(
+  db: ActusDb,
+  filters: AuditFilters,
+  limit = 200,
+  offset = 0
+): Promise<{ entries: AuditViewerEntry[]; total: number }> {
+  const rows = (await db
+    .prepare("SELECT id, cells FROM seed_rows WHERE db_key = ? ORDER BY position DESC LIMIT 5000")
+    .all(AUDIT_DB_KEY)) as { id: string; cells: string }[];
+  const entries = rows
+    .map((r) => parseAuditEntry(r.id, JSON.parse(r.cells) as unknown[]))
+    .filter((e) => matches(e, filters));
+  return { entries: entries.slice(offset, offset + limit), total: entries.length };
+}
+
+/** Distinct actors and entities in the trail, for the filter dropdowns. */
+export async function auditFilterOptions(db: ActusDb): Promise<{ actors: string[]; entities: string[] }> {
+  const rows = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ?").all(AUDIT_DB_KEY)) as {
+    cells: string;
+  }[];
+  const actors = new Set<string>();
+  const entities = new Set<string>();
+  for (const r of rows) {
+    const e = parseAuditEntry("", JSON.parse(r.cells) as unknown[]);
+    if (e.by) actors.add(e.by);
+    if (e.entity) entities.add(e.entity);
+  }
+  return { actors: [...actors].sort(), entities: [...entities].sort() };
+}
+
+export function auditEntriesToCsv(entries: AuditViewerEntry[]): string {
+  return toCsv(
+    ["Date", "Actor", "Action", "Entity", "Record", "Change", "Before", "After"],
+    entries.map((e) => [e.when, e.by, e.action, e.entity, e.record, e.change, e.before ?? "", e.after ?? ""])
+  );
+}

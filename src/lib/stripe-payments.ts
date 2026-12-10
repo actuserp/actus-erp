@@ -1,0 +1,543 @@
+// Stripe payment confirmation (module 13, part 3): the one shared
+// record-payment path for the webhook and the manual sync/verify action.
+//
+// THE MANUAL FLOW, SERVER-SIDE: the manual mark-paid flow in the client
+// (q2cRecordPaymentFlow in src/app/erp/crm-app.js) creates a row in
+// `accounting:payments` — [payId, PAY-n, invoice marker, amount, date,
+// method] — and recomputes the invoice (Amount paid = sum of its
+// payments, Amount owed = amount - paid, Status Paid / Partially paid /
+// Sent). This module does exactly that, cell for cell, on the server, so
+// a Stripe-confirmed payment lands in the books the same way a manual
+// one does. The manual client flow is untouched.
+//
+// ONE DIFFERENCE, ON PURPOSE: the manual flow leaves the payment's
+// "Journal entry" cell empty; the seeded payments each name their
+// posting entry (debit Cash 1000 / credit Receivables 1100), and the
+// accounting reports read journal lines, so a payment with no entry is
+// invisible to the P&L, balance sheet, and cash flow. This path posts
+// that entry, following the seed pattern exactly: a new JE "Payment
+// PAY-n received" with two balanced lines, and the payment's Journal
+// entry cell points at it. Nothing else about accounting changes.
+//
+// IDEMPOTENCY: a payment is keyed on its Stripe payment intent id
+// (custom column `stripePaymentId` on the payment row). A second
+// delivery of the same event, or a `payment_intent.succeeded` arriving
+// for a payment already recorded from `checkout.session.completed`,
+// finds the existing payment and records nothing. Processed webhook
+// event ids are also kept in `stripe_webhook_events` so a duplicate
+// delivery is recognised even before the payment lookup.
+//
+// STRIPE REFERENCES: the Checkout worker (part 2) stores
+// `stripeSessionId` and `stripePaymentIntentId` as custom columns on
+// the invoice. This module writes them too when it confirms a payment
+// (creating the columns first if they do not exist yet, so part 3 works
+// standalone), so the invoice always shows the Stripe reference.
+//
+// Amounts: Stripe reports minor units (cents); invoices are whole
+// dollars. Amounts are rounded to the cent, never invented.
+
+import type { ActusDb } from "./db";
+import { getDb } from "./db";
+import { insertMeta, localToday, touchMeta } from "./crm-server";
+import { accountIdByCode, type CoaRow } from "./accounting";
+
+export const INVOICES_DB = "accounting:invoices-and-payments";
+export const PAYMENTS_DB = "accounting:payments";
+export const ENTRIES_DB = "accounting:journal-entries";
+export const LINES_DB = "accounting:journal-lines";
+export const COA_DB = "accounting:chart-of-accounts";
+
+/** Custom-column ids for the Stripe references (part 2 names, kept). */
+export const COL_STRIPE_SESSION_ID = "stripeSessionId";
+export const COL_STRIPE_PAYMENT_INTENT_ID = "stripePaymentIntentId";
+export const COL_STRIPE_PAYMENT_ID = "stripePaymentId";
+
+/** Cash and receivables accounts, found by code in the invoice's
+ *  entity chart, never by hardcoded id (Entity 2's copies are
+ *  "ac1-ent2" and friends; see src/lib/accounting.ts). */
+export const CASH_ACCOUNT_CODE = "1000";
+export const RECEIVABLES_ACCOUNT_CODE = "1100";
+
+const CREATED_BY = "Ron Burgundy";
+
+export type RecordStripePaymentInput = {
+  /** Invoice row id, e.g. "in3". */
+  invoiceId: string;
+  /** Amount Stripe reports, in minor units (cents). */
+  amountCents: number;
+  /** Stripe payment intent id, e.g. "pi_...". Falls back to the
+   *  Checkout Session id when a payment has no intent yet. */
+  stripePaymentId: string;
+  /** Checkout Session id, e.g. "cs_...". */
+  stripeSessionId?: string;
+  /** Payment date (YYYY-MM-DD). Defaults to today. */
+  date?: string;
+  /** Stripe event id, for duplicate-delivery dedupe. */
+  eventId?: string;
+  /** Payment method recorded on the payment row: Card (default), Wire,
+   *  or ACH. A wire payment is only recorded through the admin-confirmed
+   *  wire route, never on send alone. */
+  method?: string;
+};
+
+export type RecordStripePaymentResult = {
+  ok: true;
+  /** True when the payment was already recorded: nothing was created. */
+  alreadyRecorded: boolean;
+  /** True when this call recognised a duplicate webhook event id. */
+  duplicateEvent: boolean;
+  paymentId: string;
+  paymentNumber: string;
+  journalEntryId: string | null;
+  journalEntryNumber: string | null;
+  invoiceStatus: string;
+  amountPaid: number;
+  amountOwed: number;
+};
+
+/** YYYY-MM-DD in UTC from a Stripe unix timestamp (seconds). */
+export function stripeDate(timestampSeconds: number | null | undefined): string {
+  const d = timestampSeconds ? new Date(timestampSeconds * 1000) : new Date();
+  const p = (n: number) => (n < 10 ? "0" : "") + n;
+  return d.getUTCFullYear() + "-" + p(d.getUTCMonth() + 1) + "-" + p(d.getUTCDate());
+}
+
+/** Minor units (cents) to whole dollars, rounded to the cent. */
+export function centsToDollars(cents: number): number {
+  return Math.round(cents) / 100;
+}
+
+async function readCells(db: ActusDb, dbKey: string, id: string): Promise<unknown[] | null> {
+  const row = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?").get(dbKey, id)) as
+    | { cells: string }
+    | undefined;
+  if (!row) return null;
+  return JSON.parse(row.cells) as unknown[];
+}
+
+async function writeCells(db: ActusDb, dbKey: string, id: string, cells: unknown[]): Promise<void> {
+  await db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = ? AND id = ?").run(JSON.stringify(cells), dbKey, id);
+}
+
+/** Seed-column index of a label in a database (cells[seedIdx + 1]). */
+async function colIndex(db: ActusDb, dbKey: string, label: string): Promise<number> {
+  const row = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(dbKey)) as { cols: string } | undefined;
+  if (!row) return -1;
+  const cols = JSON.parse(row.cols) as [string, string?][];
+  return cols.findIndex((c) => c[0] === label);
+}
+
+async function readCustom(db: ActusDb, dbKey: string, colId: string, rowId: string): Promise<string> {
+  const row = (await db
+    .prepare("SELECT value FROM custom_values WHERE db_key = ? AND col_id = ? AND row_id = ?")
+    .get(dbKey, colId, rowId)) as { value: string } | undefined;
+  if (!row) return "";
+  try {
+    const v = JSON.parse(row.value) as unknown;
+    return typeof v === "string" ? v : "";
+  } catch {
+    return "";
+  }
+}
+
+async function writeCustom(db: ActusDb, dbKey: string, colId: string, rowId: string, value: string): Promise<void> {
+  await db
+    .prepare(
+      "INSERT INTO custom_values (db_key, col_id, row_id, value) VALUES (?, ?, ?, ?) " +
+        "ON CONFLICT(db_key, col_id, row_id) DO UPDATE SET value = excluded.value"
+    )
+    .run(dbKey, colId, rowId, JSON.stringify(value));
+}
+
+/** Find the row id holding a custom-column value (e.g. the invoice
+ *  whose stripeSessionId is a given Checkout Session id). */
+export async function findRowByCustom(
+  db: ActusDb,
+  dbKey: string,
+  colId: string,
+  value: string
+): Promise<string | null> {
+  const rows = (await db
+    .prepare("SELECT row_id, value FROM custom_values WHERE db_key = ? AND col_id = ?")
+    .all(dbKey, colId)) as { row_id: string; value: string }[];
+  for (const r of rows) {
+    try {
+      if (JSON.parse(r.value) === value) return r.row_id;
+    } catch {
+      // Not JSON: compare raw.
+      if (r.value === value) return r.row_id;
+    }
+  }
+  return null;
+}
+
+/** Make sure a Stripe custom column exists (INSERT OR IGNORE, so a
+ *  column the Checkout worker already seeded is left exactly as is).
+ *  Returns true when the column exists afterwards. */
+export async function ensureStripeColumn(db: ActusDb, dbKey: string, colId: string, label: string): Promise<boolean> {
+  const max = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM custom_cols WHERE db_key = ?").get(dbKey)) as {
+    m: number;
+  };
+  await db
+    .prepare(
+      "INSERT OR IGNORE INTO custom_cols (db_key, col_id, label, type, options, target, multi, position) " +
+        "VALUES (?, ?, ?, 'text', NULL, NULL, NULL, ?)"
+    )
+    .run(dbKey, colId, label, max.m + 1);
+  const found = await db.prepare("SELECT col_id FROM custom_cols WHERE db_key = ? AND col_id = ?").get(dbKey, colId);
+  return !!found;
+}
+
+async function ensureStripeEventTable(db: ActusDb): Promise<void> {
+  await db.exec(
+    "CREATE TABLE IF NOT EXISTS stripe_webhook_events (" +
+      "event_id TEXT PRIMARY KEY, type TEXT, invoice_id TEXT, payment_id TEXT, received_at TEXT)"
+  );
+}
+
+async function nextId(db: ActusDb, dbKey: string, prefix: string): Promise<string> {
+  const rows = (await db.prepare("SELECT id FROM seed_rows WHERE db_key = ?").all(dbKey)) as { id: string }[];
+  let max = 0;
+  for (const r of rows) {
+    const m = r.id.match(new RegExp("^" + prefix + "(\\d+)$"));
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return prefix + (max + 1);
+}
+
+async function nextDocNumber(db: ActusDb, dbKey: string, cellIdx: number, prefix: string): Promise<number> {
+  const rows = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ?").all(dbKey)) as { cells: string }[];
+  let max = 0;
+  for (const r of rows) {
+    const cells = JSON.parse(r.cells) as unknown[];
+    const m = String(cells[cellIdx] || "").match(new RegExp("^" + prefix + "-(\\d+)$"));
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return max + 1;
+}
+
+async function insertSeedRow(db: ActusDb, dbKey: string, id: string, cells: unknown[]): Promise<void> {
+  const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = ?").get(dbKey)) as {
+    m: number;
+  };
+  await db
+    .prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?)")
+    .run(dbKey, id, JSON.stringify(cells), pos.m + 1);
+}
+
+/** The invoice row id for a Stripe Checkout Session or Payment Intent:
+ *  session / intent metadata first, then the invoice's stored Stripe
+ *  references, then the client reference. Returns null when nothing
+ *  points at a real invoice row. */
+export async function findInvoiceForStripe(
+  db: ActusDb,
+  opts: {
+    sessionId?: string | null;
+    paymentIntentId?: string | null;
+    metadataInvoiceId?: string | null;
+    clientReferenceId?: string | null;
+  }
+): Promise<string | null> {
+  const candidates: (string | null | undefined)[] = [
+    opts.metadataInvoiceId,
+    opts.clientReferenceId,
+    opts.sessionId ? await findRowByCustom(db, INVOICES_DB, COL_STRIPE_SESSION_ID, opts.sessionId) : null,
+    opts.paymentIntentId ? await findRowByCustom(db, INVOICES_DB, COL_STRIPE_PAYMENT_INTENT_ID, opts.paymentIntentId) : null,
+  ];
+  for (const id of candidates) {
+    if (!id) continue;
+    if (await readCells(db, INVOICES_DB, id)) return id;
+  }
+  return null;
+}
+
+/**
+ * Record a Stripe-confirmed payment on an invoice: the manual
+ * mark-paid flow, server-side, plus the seed-pattern journal posting.
+ * Idempotent on the Stripe payment id (and on the webhook event id
+ * when one is given): a duplicate call returns the existing payment
+ * and creates nothing. Runs in one transaction.
+ */
+export async function recordStripePayment(
+  input: RecordStripePaymentInput,
+  db: ActusDb = getDb()
+): Promise<RecordStripePaymentResult> {
+  await ensureStripeEventTable(db);
+  await ensureStripeColumn(db, PAYMENTS_DB, COL_STRIPE_PAYMENT_ID, "Stripe payment");
+  await ensureStripeColumn(db, INVOICES_DB, COL_STRIPE_SESSION_ID, "Stripe session");
+  await ensureStripeColumn(db, INVOICES_DB, COL_STRIPE_PAYMENT_INTENT_ID, "Stripe payment intent");
+
+  const amount = centsToDollars(input.amountCents);
+  const date = input.date || localToday();
+  const stripePaymentId = input.stripePaymentId;
+
+  await db.exec("BEGIN");
+  try {
+    // Duplicate webhook delivery: recognised by event id alone.
+    if (input.eventId) {
+      const seen = (await db
+        .prepare("SELECT payment_id FROM stripe_webhook_events WHERE event_id = ?")
+        .get(input.eventId)) as { payment_id: string } | undefined;
+      if (seen) {
+        const done = await finishInvoiceTotals(db, input.invoiceId);
+        await db.exec("COMMIT");
+        return {
+          ok: true,
+          alreadyRecorded: true,
+          duplicateEvent: true,
+          paymentId: seen.payment_id,
+          paymentNumber: await paymentNumberFor(db, seen.payment_id),
+          journalEntryId: null,
+          journalEntryNumber: null,
+          invoiceStatus: done.status,
+          amountPaid: done.paid,
+          amountOwed: done.owed,
+        };
+      }
+    }
+
+    // Same Stripe payment recorded already (e.g. payment_intent.
+    // succeeded arriving after checkout.session.completed).
+    const existingPaymentId = await findRowByCustom(db, PAYMENTS_DB, COL_STRIPE_PAYMENT_ID, stripePaymentId);
+    if (existingPaymentId) {
+      if (input.eventId) await markEvent(db, input.eventId, "duplicate", input.invoiceId, existingPaymentId);
+      const done = await finishInvoiceTotals(db, input.invoiceId);
+      await db.exec("COMMIT");
+      return {
+        ok: true,
+        alreadyRecorded: true,
+        duplicateEvent: false,
+        paymentId: existingPaymentId,
+        paymentNumber: await paymentNumberFor(db, existingPaymentId),
+        journalEntryId: null,
+        journalEntryNumber: null,
+        invoiceStatus: done.status,
+        amountPaid: done.paid,
+        amountOwed: done.owed,
+      };
+    }
+
+    // Same Checkout payment recorded already under its session id:
+    // the session event arrived before the payment intent existed
+    // (session.payment_intent may come back empty), and now the
+    // intent event — or the sync — brings the real intent id. Keep
+    // the one payment; upgrade its Stripe reference to the intent.
+    if (input.stripeSessionId && input.stripeSessionId !== stripePaymentId) {
+      const bySession = await findInvoicePaymentByStripeRef(db, input.invoiceId, input.stripeSessionId);
+      if (bySession) {
+        if (input.eventId) await markEvent(db, input.eventId, "duplicate", input.invoiceId, bySession);
+        if (stripePaymentId.startsWith("pi_")) {
+          await writeCustom(db, PAYMENTS_DB, COL_STRIPE_PAYMENT_ID, bySession, stripePaymentId);
+          await writeCustom(db, INVOICES_DB, COL_STRIPE_PAYMENT_INTENT_ID, input.invoiceId, stripePaymentId);
+        }
+        const upgraded = await finishInvoiceTotals(db, input.invoiceId);
+        await db.exec("COMMIT");
+        return {
+          ok: true,
+          alreadyRecorded: true,
+          duplicateEvent: false,
+          paymentId: bySession,
+          paymentNumber: await paymentNumberFor(db, bySession),
+          journalEntryId: null,
+          journalEntryNumber: null,
+          invoiceStatus: upgraded.status,
+          amountPaid: upgraded.paid,
+          amountOwed: upgraded.owed,
+        };
+      }
+    }
+
+    const invoice = await readCells(db, INVOICES_DB, input.invoiceId);
+    if (!invoice) throw new Error("Invoice " + input.invoiceId + " not found.");
+
+    // The payment row, exactly as the manual flow builds it:
+    // [payId, PAY-n, invoice marker, amount, date, method], plus the
+    // journal entry cell, which the manual flow leaves empty and this
+    // path fills with the posting entry below. Method defaults to Card:
+    // a Stripe Checkout payment is a card payment, and Card is one of
+    // the manual flow's own method options. Wire and ACH arrive here
+    // from their own confirmation paths. An unknown method falls back
+    // to Card rather than writing a value the books do not know.
+    const payId = await nextId(db, PAYMENTS_DB, "pay");
+    const payNum = await nextDocNumber(db, PAYMENTS_DB, 1, "PAY");
+    const payNumber = "PAY-" + payNum;
+    const marker = "@sb:" + INVOICES_DB + ":" + input.invoiceId;
+
+    // The posting entry, seed pattern: "Payment PAY-n received",
+    // debit Cash, credit Receivables, balanced, in the invoice's
+    // entity (from the invoice's own posting entry, Entity 1 when
+    // the invoice has none).
+    const jeId = await nextId(db, ENTRIES_DB, "je");
+    const jeNum = await nextDocNumber(db, ENTRIES_DB, 1, "JE");
+    const jeNumber = "JE-" + jeNum;
+    const entity = await invoiceEntity(db, invoice);
+    const coa = (
+      (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ?").all(COA_DB)) as { cells: string }[]
+    ).map((r) => JSON.parse(r.cells) as unknown as CoaRow);
+    const cashId = accountIdByCode(coa, entity, CASH_ACCOUNT_CODE);
+    const recvId = accountIdByCode(coa, entity, RECEIVABLES_ACCOUNT_CODE);
+    if (!cashId || !recvId) throw new Error("Cash or receivables account not found for entity " + entity + ".");
+    const memo = "Payment " + payNumber + " received";
+    await insertSeedRow(db, ENTRIES_DB, jeId, [jeId, jeNumber, date, memo, entity]);
+    await insertMeta(db, ENTRIES_DB, jeId, localToday(), CREATED_BY);
+    const jlId1 = await nextId(db, LINES_DB, "jl");
+    // The second line id is the next one after the first: compute it
+    // from the ids present plus the one just claimed.
+    const jlId2 = await nextLineIdAfter(db, jlId1);
+    await insertSeedRow(db, LINES_DB, jlId1, [
+      jlId1,
+      jeNumber + " - " + CASH_ACCOUNT_CODE + " Business checking",
+      jeId,
+      cashId,
+      amount,
+      0,
+      memo,
+    ]);
+    await insertMeta(db, LINES_DB, jlId1, localToday(), CREATED_BY);
+    await insertSeedRow(db, LINES_DB, jlId2, [
+      jlId2,
+      jeNumber + " - " + RECEIVABLES_ACCOUNT_CODE + " Accounts receivable",
+      jeId,
+      recvId,
+      0,
+      amount,
+      memo,
+    ]);
+    await insertMeta(db, LINES_DB, jlId2, localToday(), CREATED_BY);
+
+    const method = input.method === "Wire" || input.method === "ACH" ? input.method : "Card";
+    const payCells: unknown[] = [payId, payNumber, marker, amount, date, method, jeId];
+    await insertSeedRow(db, PAYMENTS_DB, payId, payCells);
+    await insertMeta(db, PAYMENTS_DB, payId, localToday(), CREATED_BY);
+    await writeCustom(db, PAYMENTS_DB, COL_STRIPE_PAYMENT_ID, payId, stripePaymentId);
+
+    // The invoice's Stripe references, so the invoice shows them.
+    // Only a real payment intent id belongs in the intent column:
+    // when a Checkout Session carries no intent yet, the session id
+    // is the payment's dedupe key but not a payment intent, and the
+    // real intent id is filled in when it arrives (see the
+    // session-id dedupe above).
+    if (input.stripeSessionId) await writeCustom(db, INVOICES_DB, COL_STRIPE_SESSION_ID, input.invoiceId, input.stripeSessionId);
+    if (stripePaymentId.startsWith("pi_")) {
+      await writeCustom(db, INVOICES_DB, COL_STRIPE_PAYMENT_INTENT_ID, input.invoiceId, stripePaymentId);
+    }
+
+    const done = await finishInvoiceTotals(db, input.invoiceId);
+    if (input.eventId) await markEvent(db, input.eventId, "recorded", input.invoiceId, payId);
+    await db.exec("COMMIT");
+    return {
+      ok: true,
+      alreadyRecorded: false,
+      duplicateEvent: false,
+      paymentId: payId,
+      paymentNumber: payNumber,
+      journalEntryId: jeId,
+      journalEntryNumber: jeNumber,
+      invoiceStatus: done.status,
+      amountPaid: done.paid,
+      amountOwed: done.owed,
+    };
+  } catch (err) {
+    await db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
+/** Entity of an invoice, from its own posting entry; Entity 1 default. */
+async function invoiceEntity(db: ActusDb, invoiceCells: unknown[]): Promise<string> {
+  const jeIdx = await colIndex(db, INVOICES_DB, "Journal entry");
+  const jeId = jeIdx >= 0 ? String(invoiceCells[jeIdx + 1] || "") : "";
+  if (!jeId) return "Entity 1";
+  const entry = await readCells(db, ENTRIES_DB, jeId);
+  if (!entry) return "Entity 1";
+  const entIdx = await colIndex(db, ENTRIES_DB, "Entity");
+  const entity = entIdx >= 0 ? String(entry[entIdx + 1] || "") : "";
+  return entity || "Entity 1";
+}
+
+/** Next journal-line id after a claimed one (ids are jl1, jl2, ...). */
+async function nextLineIdAfter(db: ActusDb, claimedId: string): Promise<string> {
+  const n = Number(claimedId.replace(/^jl/, "")) || 0;
+  const rows = (await db.prepare("SELECT id FROM seed_rows WHERE db_key = ?").all(LINES_DB)) as { id: string }[];
+  let max = n;
+  for (const r of rows) {
+    const m = r.id.match(/^jl(\d+)$/);
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return "jl" + (max + 1);
+}
+
+async function paymentNumberFor(db: ActusDb, paymentId: string): Promise<string> {
+  const cells = await readCells(db, PAYMENTS_DB, paymentId);
+  return cells ? String(cells[1] || "") : "";
+}
+
+/** The payment on one invoice whose Stripe reference is `ref`
+ *  (a payment intent id, or a Checkout Session id used as the
+ *  reference when the intent was not known yet). */
+async function findInvoicePaymentByStripeRef(db: ActusDb, invoiceId: string, ref: string): Promise<string | null> {
+  const payInvIdx = await colIndex(db, PAYMENTS_DB, "Invoice");
+  if (payInvIdx < 0) return null;
+  const marker = "@sb:" + INVOICES_DB + ":" + invoiceId;
+  for (const r of (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = ?").all(PAYMENTS_DB)) as {
+    id: string;
+    cells: string;
+  }[]) {
+    const cells = JSON.parse(r.cells) as unknown[];
+    if (String(cells[payInvIdx + 1] || "") !== marker) continue;
+    if ((await readCustom(db, PAYMENTS_DB, COL_STRIPE_PAYMENT_ID, r.id)) === ref) return r.id;
+  }
+  return null;
+}
+
+async function markEvent(db: ActusDb, eventId: string, type: string, invoiceId: string, paymentId: string): Promise<void> {
+  await db
+    .prepare(
+      "INSERT OR IGNORE INTO stripe_webhook_events (event_id, type, invoice_id, payment_id, received_at) VALUES (?, ?, ?, ?, ?)"
+    )
+    .run(eventId, type, invoiceId, paymentId, new Date().toISOString());
+}
+
+/**
+ * Recompute an invoice from its payments, mirroring
+ * q2cRecomputeInvoice in the client: Amount paid is the sum of its
+ * payments, Amount owed is amount minus paid (never below zero),
+ * Status is Paid when paid covers the amount, Partially paid when
+ * something is paid, otherwise the stored status (Draft stays Draft).
+ * Returns the new totals.
+ */
+export async function finishInvoiceTotals(
+  db: ActusDb,
+  invoiceId: string
+): Promise<{ paid: number; owed: number; status: string }> {
+  const invoice = await readCells(db, INVOICES_DB, invoiceId);
+  if (!invoice) throw new Error("Invoice " + invoiceId + " not found.");
+  const amtIdx = await colIndex(db, INVOICES_DB, "Amount");
+  const paidIdx = await colIndex(db, INVOICES_DB, "Amount paid");
+  const owedIdx = await colIndex(db, INVOICES_DB, "Amount owed");
+  const statusIdx = await colIndex(db, INVOICES_DB, "Status");
+  const amount = amtIdx >= 0 ? Number(invoice[amtIdx + 1] || 0) : 0;
+
+  const payInvIdx = await colIndex(db, PAYMENTS_DB, "Invoice");
+  const payAmtIdx = await colIndex(db, PAYMENTS_DB, "Amount");
+  const marker = "@sb:" + INVOICES_DB + ":" + invoiceId;
+  let paid = 0;
+  for (const r of (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ?").all(PAYMENTS_DB)) as { cells: string }[]) {
+    const cells = JSON.parse(r.cells) as unknown[];
+    if (payInvIdx >= 0 && String(cells[payInvIdx + 1] || "") === marker) paid += Number(cells[payAmtIdx + 1] || 0);
+  }
+  // Money is whole dollars in this app; round away float dust.
+  paid = Math.round(paid * 100) / 100;
+  const owed = Math.max(0, Math.round((amount - paid) * 100) / 100);
+  let status = statusIdx >= 0 ? String(invoice[statusIdx + 1] || "Sent") : "Sent";
+  if (amount > 0 && paid >= amount) status = "Paid";
+  else if (paid > 0) status = "Partially paid";
+  else if (status !== "Draft") status = "Sent";
+
+  if (paidIdx >= 0) invoice[paidIdx + 1] = paid;
+  if (owedIdx >= 0) invoice[owedIdx + 1] = owed;
+  if (statusIdx >= 0) invoice[statusIdx + 1] = status;
+  await writeCells(db, INVOICES_DB, invoiceId, invoice);
+  await touchMeta(db, INVOICES_DB, invoiceId, CREATED_BY);
+  return { paid, owed, status };
+}

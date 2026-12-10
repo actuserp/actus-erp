@@ -1,0 +1,384 @@
+// Saved searches: the one definition behind both dashboard charts and
+// reports. A chart is a saved search rendered as a visual (bar, line, pie,
+// table); a report is the same saved search run as a tabular detail list
+// that can be exported and scheduled. Dashboards are ordered lists of
+// chart widgets. This module is the server-side runner; the client in
+// crm-app.js mirrors it (runSavedSearchClient) for live rendering.
+
+import type { ActusDb } from "./db";
+import fs from "node:fs";
+import path from "node:path";
+import { CRM_COLS, seedDataDir } from "./seed";
+import { baseSchema, parseDbKey } from "./crm-server";
+import { localToday } from "./crm-server";
+
+export type SavedFilter = {
+  colId: string;
+  op: "is" | "is_not" | "contains" | "not_contains" | "is_empty" | "is_not_empty" | "before" | "after" | "lt" | "gt" | "lt_col" | "gt_col";
+  value?: string;
+  valueCol?: string;
+};
+
+export type SavedSearchDef = {
+  dbKey: string;
+  filters: SavedFilter[];
+  groupBy?: string | null;
+  metric?: string | null;
+  chartType?: "bar" | "line" | "pie" | "table";
+  sortBy?: string;
+  sortDir?: "asc" | "desc";
+  columns?: string[];
+};
+
+export type SavedSearch = {
+  id: string;
+  kind: "chart" | "report";
+  name: string;
+  def: SavedSearchDef;
+  schedule: string;
+  lastRun: string | null;
+};
+
+export type DashboardLayout = {
+  id: string;
+  name: string;
+  owner: string;
+  chartIds: string[];
+};
+
+export type DbCol = { id: string; label: string; type: string; custom?: boolean };
+export type DbRow = { id: string; values: Record<string, unknown> };
+
+function readOwners(): { name: string }[] {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(seedDataDir(), "owners.json"), "utf8")) as { name: string }[];
+  } catch {
+    return [{ name: "Ron Burgundy" }];
+  }
+}
+
+// Display text for a stored cell: relation markers resolve to the linked
+// record's name, so grouping by Company or Deal groups by name, not marker.
+export async function displayValue(db: ActusDb, raw: unknown): Promise<string> {
+  if (raw == null) return "";
+  const s = String(raw);
+  if (!s.startsWith("@")) return s;
+  const parts = s.split(":");
+  if (parts[0] === "@co" || parts[0] === "@ct" || parts[0] === "@dl") {
+    const table = parts[0] === "@co" ? "companies" : parts[0] === "@ct" ? "contacts" : "deals";
+    const row = await db.prepare("SELECT data FROM crm_records WHERE db = ? AND id = ?").get(table, parts[1]) as
+      | { data: string }
+      | undefined;
+    if (!row) return s;
+    const rec = JSON.parse(row.data) as { name?: string };
+    return rec.name ?? s;
+  }
+  if (parts[0] === "@sb" && parts.length === 4) {
+    const row = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?").get(parts[1] + ":" + parts[2], parts[3]) as
+      | { cells: string }
+      | undefined;
+    if (!row) return s;
+    const cells = JSON.parse(row.cells) as unknown[];
+    return cells.length > 1 ? String(cells[1] ?? "") : s;
+  }
+  return s;
+}
+
+export async function getDbRows(db: ActusDb, dbKey: string): Promise<{ cols: DbCol[]; rows: DbRow[] } | null> {
+  const parsed = await parseDbKey(db, dbKey);
+  if (!parsed) return null;
+  const base = await baseSchema(db, parsed);
+  // User-added columns come after the base columns. Rows in custom_cols
+  // whose id matches a base column are type/label overrides for that base
+  // column, not extra columns, so they are excluded here.
+  const baseIds = new Set(base.map((c) => c.id));
+  const customRows = (await db
+    .prepare("SELECT col_id, label, type FROM custom_cols WHERE db_key = ? ORDER BY position ASC")
+    .all(parsed.key)) as { col_id: string; label: string; type: string }[];
+  const customs = customRows.filter((c) => !baseIds.has(c.col_id));
+  const cols: DbCol[] = base
+    .map((c) => ({ id: c.id, label: c.label ?? c.id, type: c.type }))
+    .concat(customs.map((c) => ({ id: c.col_id, label: c.label ?? c.col_id, type: c.type, custom: true })));
+  const rows: DbRow[] = [];
+  if (parsed.kind === "crm") {
+    const owners = readOwners();
+    const recs = (await db.prepare("SELECT data FROM crm_records WHERE db = ? ORDER BY position ASC").all(parsed.db)) as {
+      data: string;
+    }[];
+    for (const r of recs) {
+      const rec = JSON.parse(r.data) as Record<string, unknown>;
+      const values: Record<string, unknown> = {};
+      for (const c of cols) {
+        if (c.id === "owner") {
+          const o = owners[typeof rec.owner === "number" ? rec.owner : 0];
+          values[c.id] = o ? o.name : "";
+        } else {
+          values[c.id] = rec[c.id] ?? "";
+        }
+      }
+      rows.push({ id: String(rec.id), values });
+    }
+    return { cols, rows };
+  }
+  // Custom-column values live in custom_values as JSON-encoded values,
+  // keyed by (column, row); a missing entry reads as empty.
+  const customVals = new Map<string, unknown>();
+  const valueRows = (await db.prepare("SELECT col_id, row_id, value FROM custom_values WHERE db_key = ?").all(parsed.key)) as {
+    col_id: string;
+    row_id: string;
+    value: string | null;
+  }[];
+  for (const v of valueRows) {
+    let val: unknown = v.value;
+    if (v.value != null) {
+      try {
+        val = JSON.parse(v.value);
+      } catch {
+        val = v.value;
+      }
+    }
+    customVals.set(v.col_id + "\0" + v.row_id, val ?? "");
+  }
+  const seedRows = (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = ? ORDER BY position ASC").all(parsed.key)) as {
+    id: string;
+    cells: string;
+  }[];
+  for (const r of seedRows) {
+    const cells = JSON.parse(r.cells) as unknown[];
+    const values: Record<string, unknown> = {};
+    // Base columns live in the row cells at position (base index + 1);
+    // custom columns are appended after the base columns, so count base
+    // columns separately instead of using the position in cols.
+    let baseIdx = 0;
+    for (const c of cols) {
+      if (c.custom) values[c.id] = customVals.get(c.id + "\0" + r.id) ?? "";
+      else values[c.id] = cells[baseIdx++ + 1] ?? "";
+    }
+    rows.push({ id: r.id, values });
+  }
+  return { cols, rows };
+}
+
+export function moneyValue(v: unknown): number | null {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string") {
+    const n = Number(v.replace(/[$,\s]/g, ""));
+    return Number.isFinite(n) && v.trim() !== "" ? n : null;
+  }
+  return null;
+}
+
+function filterValue(f: SavedFilter, row: DbRow, today: string): string {
+  if (f.value === "$today") return today;
+  if (f.op === "lt_col" || f.op === "gt_col") {
+    const other = f.valueCol ? row.values[f.valueCol] : undefined;
+    return other == null ? "" : String(other);
+  }
+  return f.value ?? "";
+}
+
+export async function matchSavedFilter(db: ActusDb, row: DbRow, f: SavedFilter, today: string): Promise<boolean> {
+  const col = f.colId;
+  const raw = row.values[col];
+  const v = await displayValue(db, raw);
+  const fv = filterValue(f, row, today);
+  const vl = v.toLowerCase();
+  const fl = fv.toLowerCase();
+  switch (f.op) {
+    case "is":
+      return vl === fl;
+    case "is_not":
+      return vl !== fl;
+    case "contains":
+      return vl.indexOf(fl) !== -1;
+    case "not_contains":
+      return vl.indexOf(fl) === -1;
+    case "is_empty":
+      return v === "";
+    case "is_not_empty":
+      return v !== "";
+    case "before":
+      return v !== "" && v < fv;
+    case "after":
+      return v !== "" && v > fv;
+    case "lt":
+    case "lt_col": {
+      const a = moneyValue(raw);
+      const b = moneyValue(f.op === "lt_col" ? row.values[f.valueCol ?? ""] : f.value);
+      return a != null && b != null && a < b;
+    }
+    case "gt":
+    case "gt_col": {
+      const a = moneyValue(raw);
+      const b = moneyValue(f.op === "gt_col" ? row.values[f.valueCol ?? ""] : f.value);
+      return a != null && b != null && a > b;
+    }
+    default:
+      return true;
+  }
+}
+
+export type RunResult = {
+  dbKey: string;
+  cols: DbCol[];
+  rows: DbRow[];
+  groups: { label: string; value: number; count: number }[];
+  total: number;
+  moneyTotals: Record<string, number>;
+};
+
+export async function runSavedSearch(db: ActusDb, def: SavedSearchDef, today: string = localToday()): Promise<RunResult | null> {
+  const data = await getDbRows(db, def.dbKey);
+  if (!data) return null;
+  const filtered: DbRow[] = [];
+  for (const r of data.rows) {
+    let ok = true;
+    for (const f of def.filters || []) {
+      if (!(await matchSavedFilter(db, r, f, today))) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) filtered.push(r);
+  }
+  const moneyTotals: Record<string, number> = {};
+  for (const c of data.cols) {
+    if (c.type !== "money" && c.type !== "number") continue;
+    let sum = 0;
+    let any = false;
+    for (const r of filtered) {
+      const n = moneyValue(r.values[c.id]);
+      if (n != null) {
+        sum += n;
+        any = true;
+      }
+    }
+    if (any) moneyTotals[c.id] = sum;
+  }
+  let groups: { label: string; value: number; count: number }[] = [];
+  let total = 0;
+  if (def.groupBy) {
+    const by = new Map<string, { value: number; count: number }>();
+    const metricCol = def.metric && def.metric.startsWith("sum:") ? def.metric.slice(4) : null;
+    for (const r of filtered) {
+      const label = await displayValue(db, r.values[def.groupBy]) || "(No value)";
+      const cur = by.get(label) ?? { value: 0, count: 0 };
+      cur.count += 1;
+      if (metricCol) {
+        const n = moneyValue(r.values[metricCol]);
+        if (n != null) cur.value += n;
+      } else {
+        cur.value = cur.count;
+      }
+      by.set(label, cur);
+    }
+    groups = [...by.entries()]
+      .map(([label, g]) => ({ label, value: g.value, count: g.count }))
+      .sort((a, b) => b.value - a.value || a.label.localeCompare(b.label));
+    total = groups.reduce((t, g) => t + g.value, 0);
+  } else {
+    total = filtered.length;
+  }
+  let rows = filtered.slice();
+  if (def.sortBy) {
+    const key = def.sortBy;
+    const dir = def.sortDir === "desc" ? -1 : 1;
+    rows.sort((a, b) => {
+      const av = a.values[key];
+      const bv = b.values[key];
+      const an = moneyValue(av);
+      const bn = moneyValue(bv);
+      if (an != null && bn != null) return (an - bn) * dir;
+      return String(av ?? "").localeCompare(String(bv ?? "")) * dir;
+    });
+  }
+  return { dbKey: def.dbKey, cols: data.cols, rows, groups, total, moneyTotals };
+}
+
+export async function loadSavedSearches(db: ActusDb): Promise<SavedSearch[]> {
+  try {
+    const rows = (await db
+      .prepare("SELECT id, kind, name, definition, schedule, last_run FROM saved_searches ORDER BY position ASC")
+      .all()) as { id: string; kind: string; name: string; definition: string; schedule: string | null; last_run: string | null }[];
+    return rows.map((r) => ({
+      id: r.id,
+      kind: r.kind === "report" ? "report" : "chart",
+      name: r.name,
+      def: JSON.parse(r.definition) as SavedSearchDef,
+      schedule: r.schedule ?? "None",
+      lastRun: r.last_run,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function loadDashboards(db: ActusDb): Promise<DashboardLayout[]> {
+  try {
+    const rows = (await db.prepare("SELECT id, name, owner, chart_ids FROM dashboard_layouts ORDER BY position ASC").all()) as {
+      id: string;
+      name: string;
+      owner: string;
+      chart_ids: string;
+    }[];
+    return rows.map((r) => ({ id: r.id, name: r.name, owner: r.owner, chartIds: JSON.parse(r.chart_ids) as string[] }));
+  } catch {
+    return [];
+  }
+}
+
+// CSV: RFC 4180 quoting, one row per line.
+export function toCsv(headers: string[], rows: string[][]): string {
+  const cell = (v: string): string => {
+    const s = v ?? "";
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  return [headers, ...rows].map((r) => r.map(cell).join(",")).join("\r\n") + "\r\n";
+}
+
+// Small CSV parser: handles quoted cells, escaped quotes, CRLF.
+export function parseCsv(text: string): string[][] {
+  const out: string[][] = [];
+  let row: string[] = [];
+  let cur = "";
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          quoted = false;
+        }
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === '"') quoted = true;
+    else if (ch === ",") {
+      row.push(cur);
+      cur = "";
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cur);
+      cur = "";
+      out.push(row);
+      row = [];
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur !== "" || row.length) {
+    row.push(cur);
+    out.push(row);
+  }
+  return out.filter((r) => r.length > 1 || (r.length === 1 && r[0] !== ""));
+}
+
+// CRM column metadata, for row export (CRM_COLS lives in seed.ts).
+export function crmCols(dbName: string): DbCol[] {
+  return (CRM_COLS[dbName] ?? []).map((c) => ({ id: c.id, label: c.label, type: c.type }));
+}

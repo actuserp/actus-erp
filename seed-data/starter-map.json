@@ -1,0 +1,181 @@
+{
+  "id": "pm-e1-onboarding",
+  "title": "Client onboarding",
+  "current": {
+    "nodes": [
+      {
+        "id": "n-pm-e1-onboarding-start",
+        "kind": "start",
+        "title": "Start",
+        "x": 60,
+        "y": 382
+      },
+      {
+        "id": "n-pm-e1-onboarding-1",
+        "kind": "task",
+        "title": "Record the enquiry and book a measure",
+        "x": 280,
+        "y": 382,
+        "stepId": "s-pm-e1-onboarding-1"
+      },
+      {
+        "id": "n-pm-e1-onboarding-2",
+        "kind": "task",
+        "title": "Measure the room and confirm the design",
+        "x": 500,
+        "y": 382,
+        "stepId": "s-pm-e1-onboarding-2"
+      },
+      {
+        "id": "n-pm-e1-onboarding-3",
+        "kind": "task",
+        "title": "Send the written quote",
+        "x": 720,
+        "y": 382,
+        "stepId": "s-pm-e1-onboarding-3"
+      },
+      {
+        "id": "n-pm-e1-onboarding-4",
+        "kind": "task",
+        "title": "Take the deposit and order materials",
+        "x": 940,
+        "y": 382,
+        "stepId": "s-pm-e1-onboarding-4"
+      },
+      {
+        "id": "n-pm-e1-onboarding-5",
+        "kind": "task",
+        "title": "Build and install",
+        "x": 1160,
+        "y": 382,
+        "stepId": "s-pm-e1-onboarding-5"
+      },
+      {
+        "id": "n-pm-e1-onboarding-6",
+        "kind": "task",
+        "title": "Walk through, snag and take final payment",
+        "x": 1380,
+        "y": 382,
+        "stepId": "s-pm-e1-onboarding-6"
+      },
+      {
+        "id": "n-pm-e1-onboarding-end",
+        "kind": "end",
+        "title": "End",
+        "x": 1600,
+        "y": 382
+      }
+    ],
+    "edges": [
+      {
+        "id": "e-pm-e1-onboarding-1",
+        "from": "n-pm-e1-onboarding-start",
+        "to": "n-pm-e1-onboarding-1"
+      },
+      {
+        "id": "e-pm-e1-onboarding-2",
+        "from": "n-pm-e1-onboarding-1",
+        "to": "n-pm-e1-onboarding-2"
+      },
+      {
+        "id": "e-pm-e1-onboarding-3",
+        "from": "n-pm-e1-onboarding-2",
+        "to": "n-pm-e1-onboarding-3"
+      },
+      {
+        "id": "e-pm-e1-onboarding-4",
+        "from": "n-pm-e1-onboarding-3",
+        "to": "n-pm-e1-onboarding-4"
+      },
+      {
+        "id": "e-pm-e1-onboarding-5",
+        "from": "n-pm-e1-onboarding-4",
+        "to": "n-pm-e1-onboarding-5"
+      },
+      {
+        "id": "e-pm-e1-onboarding-6",
+        "from": "n-pm-e1-onboarding-5",
+        "to": "n-pm-e1-onboarding-6"
+      },
+      {
+        "id": "e-pm-e1-onboarding-end",
+        "from": "n-pm-e1-onboarding-6",
+        "to": "n-pm-e1-onboarding-end"
+      }
+    ],
+    "steps": [
+      {
+        "id": "s-pm-e1-onboarding-1",
+        "title": "Record the enquiry and book a measure",
+        "details": "",
+        "role": "Office manager",
+        "minutesPerRun": 20,
+        "reworkMinutesPerRun": 0,
+        "hourlyRate": 45,
+        "timesPerMonth": 4,
+        "linkDbKey": "",
+        "linkRecordId": ""
+      },
+      {
+        "id": "s-pm-e1-onboarding-2",
+        "title": "Measure the room and confirm the design",
+        "details": "",
+        "role": "Lead installer",
+        "minutesPerRun": 60,
+        "reworkMinutesPerRun": 0,
+        "hourlyRate": 65,
+        "timesPerMonth": 4,
+        "linkDbKey": "",
+        "linkRecordId": ""
+      },
+      {
+        "id": "s-pm-e1-onboarding-3",
+        "title": "Send the written quote",
+        "details": "",
+        "role": "Office manager",
+        "minutesPerRun": 30,
+        "reworkMinutesPerRun": 0,
+        "hourlyRate": 45,
+        "timesPerMonth": 4,
+        "linkDbKey": "crm:deals",
+        "linkRecordId": "d1"
+      },
+      {
+        "id": "s-pm-e1-onboarding-4",
+        "title": "Take the deposit and order materials",
+        "details": "",
+        "role": "Bookkeeper",
+        "minutesPerRun": 30,
+        "reworkMinutesPerRun": 0,
+        "hourlyRate": 55,
+        "timesPerMonth": 4,
+        "linkDbKey": "",
+        "linkRecordId": ""
+      },
+      {
+        "id": "s-pm-e1-onboarding-5",
+        "title": "Build and install",
+        "details": "",
+        "role": "Lead installer",
+        "minutesPerRun": 480,
+        "reworkMinutesPerRun": 0,
+        "hourlyRate": 65,
+        "timesPerMonth": 4,
+        "linkDbKey": "projects:jobs",
+        "linkRecordId": "j1"
+      },
+      {
+        "id": "s-pm-e1-onboarding-6",
+        "title": "Walk through, snag and take final payment",
+        "details": "",
+        "role": "Lead installer",
+        "minutesPerRun": 60,
+        "reworkMinutesPerRun": 0,
+        "hourlyRate": 65,
+        "timesPerMonth": 4,
+        "linkDbKey": "",
+        "linkRecordId": ""
+      }
+    ]
+  }
+}

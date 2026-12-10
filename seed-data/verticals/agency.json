@@ -1,0 +1,1380 @@
+{
+  "slug": "agency",
+  "name": "Marketing agency",
+  "listRows": [
+    "Marketing agencies",
+    "Advertising agencies",
+    "E-commerce agencies",
+    "Amazon agencies"
+  ],
+  "shipWeek": "Week 1",
+  "entity": {
+    "id": "ent1",
+    "tag": "Entity 1",
+    "legalName": "Demo Company",
+    "taxId": "",
+    "currency": "USD",
+    "fiscalYearEnd": "December 31",
+    "invoicePrefix": "DEMO-",
+    "bankAccounts": "Demo checking",
+    "status": "Demo"
+  },
+  "modulesOff": [
+    "purchasing",
+    "hr"
+  ],
+  "presetUsers": [
+    "Demo Admin",
+    "Veronica Corningstone"
+  ],
+  "crm": {
+    "companies": [
+      {
+        "id": "co-ag0",
+        "name": "Northwind Creative (Demo)",
+        "industry": "Marketing and advertising",
+        "type": "Own business",
+        "since": "2024",
+        "review": "2026-12-08",
+        "owner": 0,
+        "address": "214 Meridian Ave, Charlotte, NC 28203",
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      },
+      {
+        "id": "co-ag1",
+        "name": "Bluebell Fitness Co.",
+        "industry": "Health and wellness",
+        "type": "Client",
+        "since": "2025",
+        "review": "2026-12-15",
+        "owner": 0,
+        "address": "48 Harbor St, Fort Mill, SC 29708",
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      },
+      {
+        "id": "co-ag2",
+        "name": "Maple & Main Realty",
+        "industry": "Real estate",
+        "type": "Client",
+        "since": "2025",
+        "review": "2026-12-12",
+        "owner": 1,
+        "address": "12 Oak St, Fort Mill, SC 29708",
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      },
+      {
+        "id": "co-ag3",
+        "name": "Copperline Coffee Roasters",
+        "industry": "Food and drink",
+        "type": "Prospect",
+        "since": "2026",
+        "review": "2026-12-18",
+        "owner": 0,
+        "address": "7 Roast Way, Charlotte, NC 28202",
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      }
+    ],
+    "contacts": [
+      {
+        "id": "c-ag1",
+        "name": "Maya Chen",
+        "company": "Bluebell Fitness Co.",
+        "companyId": "co-ag1",
+        "role": "Marketing director",
+        "status": "Customer",
+        "email": "maya@bluebellfitness.example",
+        "follow": "2026-12-15",
+        "owner": 0,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      },
+      {
+        "id": "c-ag2",
+        "name": "Sam Okafor",
+        "company": "Bluebell Fitness Co.",
+        "companyId": "co-ag1",
+        "role": "Owner",
+        "status": "Customer",
+        "email": "sam@bluebellfitness.example",
+        "follow": "2026-12-16",
+        "owner": 0,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      },
+      {
+        "id": "c-ag3",
+        "name": "Elena Ruiz",
+        "company": "Maple & Main Realty",
+        "companyId": "co-ag2",
+        "role": "Broker owner",
+        "status": "Customer",
+        "email": "elena@mapleandmain.example",
+        "follow": "2026-12-12",
+        "owner": 1,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      },
+      {
+        "id": "c-ag4",
+        "name": "Tom Becker",
+        "company": "Maple & Main Realty",
+        "companyId": "co-ag2",
+        "role": "Operations manager",
+        "status": "Active",
+        "email": "tom@mapleandmain.example",
+        "follow": "2026-12-14",
+        "owner": 1,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      },
+      {
+        "id": "c-ag5",
+        "name": "Nina Kowalski",
+        "company": "Copperline Coffee Roasters",
+        "companyId": "co-ag3",
+        "role": "Owner",
+        "status": "Lead",
+        "email": "nina@copperlinecoffee.example",
+        "follow": "2026-12-18",
+        "owner": 0,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      },
+      {
+        "id": "c-ag6",
+        "name": "Priya Nair",
+        "company": "Northwind Creative (Demo)",
+        "companyId": "co-ag0",
+        "role": "Account manager",
+        "status": "Active",
+        "email": "priya@northwindcreative.example",
+        "follow": "2026-12-10",
+        "owner": 0,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales"
+      }
+    ],
+    "deals": [
+      {
+        "id": "d-ag1",
+        "name": "Bluebell Fitness Q1 retainer",
+        "company": "Bluebell Fitness Co.",
+        "companyId": "co-ag1",
+        "contact": "Maya Chen",
+        "contactId": "c-ag1",
+        "stage": "Negotiation",
+        "value": 5400,
+        "next": "2026-12-15",
+        "owner": 0,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales",
+        "project": "Bluebell Fitness Q1 campaign"
+      },
+      {
+        "id": "d-ag2",
+        "name": "Maple & Main listing campaign",
+        "company": "Maple & Main Realty",
+        "companyId": "co-ag2",
+        "contact": "Elena Ruiz",
+        "contactId": "c-ag3",
+        "stage": "Proposal",
+        "value": 3800,
+        "next": "2026-12-14",
+        "owner": 1,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales",
+        "project": "Maple & Main spring listings"
+      },
+      {
+        "id": "d-ag3",
+        "name": "Copperline Coffee launch package",
+        "company": "Copperline Coffee Roasters",
+        "companyId": "co-ag3",
+        "contact": "Nina Kowalski",
+        "contactId": "c-ag5",
+        "stage": "Qualified",
+        "value": 7200,
+        "next": "2026-12-18",
+        "owner": 0,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales",
+        "project": "Copperline launch"
+      },
+      {
+        "id": "d-ag4",
+        "name": "Bluebell Fitness holiday push",
+        "company": "Bluebell Fitness Co.",
+        "companyId": "co-ag1",
+        "contact": "Sam Okafor",
+        "contactId": "c-ag2",
+        "stage": "Won",
+        "value": 2900,
+        "next": "2026-12-09",
+        "owner": 0,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales",
+        "project": "Bluebell holiday push"
+      },
+      {
+        "id": "d-ag5",
+        "name": "Maple & Main SEO retainer",
+        "company": "Maple & Main Realty",
+        "companyId": "co-ag2",
+        "contact": "Elena Ruiz",
+        "contactId": "c-ag3",
+        "stage": "Contacted",
+        "value": 2400,
+        "next": "2026-12-16",
+        "owner": 1,
+        "entity": "Entity 1",
+        "location": "Fort Mill",
+        "department": "Sales",
+        "project": "Maple & Main SEO"
+      }
+    ]
+  },
+  "seedRows": {
+    "projects:projects": [
+      [
+        "pj-ag1",
+        "Bluebell Fitness Q1 campaign",
+        "@co:co-ag1",
+        "In progress",
+        "2027-03-31",
+        "Fort Mill",
+        "Delivery/Operations",
+        16200
+      ],
+      [
+        "pj-ag2",
+        "Maple & Main spring listings",
+        "@co:co-ag2",
+        "In progress",
+        "2027-02-28",
+        "Fort Mill",
+        "Delivery/Operations",
+        11400
+      ],
+      [
+        "pj-ag3",
+        "Copperline launch",
+        "@co:co-ag3",
+        "Planning",
+        "2027-04-15",
+        "Fort Mill",
+        "Delivery/Operations",
+        7200
+      ]
+    ],
+    "projects:jobs": [
+      [
+        "j-ag1",
+        "Bluebell Q1 ad sets build",
+        "@co:co-ag1",
+        "In progress",
+        "2026-12-08",
+        "2026-12-19",
+        "214 Meridian Ave, Charlotte, NC 28203",
+        "Fort Mill",
+        "Delivery/Operations"
+      ],
+      [
+        "j-ag2",
+        "Maple & Main photo day",
+        "@co:co-ag2",
+        "Scheduled",
+        "2026-12-16",
+        "2026-12-16",
+        "12 Oak St, Fort Mill, SC 29708",
+        "Fort Mill",
+        "Delivery/Operations"
+      ],
+      [
+        "j-ag3",
+        "Copperline brand shoot",
+        "@co:co-ag3",
+        "Scheduled",
+        "2027-01-06",
+        "2027-01-07",
+        "214 Meridian Ave, Charlotte, NC 28203",
+        "Fort Mill",
+        "Delivery/Operations"
+      ]
+    ],
+    "projects:tasks": [
+      [
+        "t-ag1",
+        "Draft Bluebell January ad copy",
+        "In progress",
+        "2026-12-10",
+        "High",
+        "Priya Nair"
+      ],
+      [
+        "t-ag2",
+        "Build Maple & Main landing page",
+        "To do",
+        "2026-12-15",
+        "High",
+        "Devon Marsh"
+      ],
+      [
+        "t-ag3",
+        "Launch Copperline teaser ads",
+        "To do",
+        "2026-12-17",
+        "Medium",
+        "Lena Fischer"
+      ],
+      [
+        "t-ag4",
+        "Write Bluebell February email",
+        "To do",
+        "2026-12-12",
+        "Medium",
+        "Omar Haddad"
+      ],
+      [
+        "t-ag5",
+        "Send Maple & Main monthly report",
+        "In progress",
+        "2026-12-11",
+        "High",
+        "Priya Nair"
+      ],
+      [
+        "t-ag6",
+        "Refresh Copperline logo files",
+        "To do",
+        "2026-12-19",
+        "Low",
+        "Devon Marsh"
+      ]
+    ],
+    "marketing:content-calendar": [
+      [
+        "ctn-ag1",
+        "Bluebell New Year challenge post",
+        "Instagram",
+        "2026-12-09",
+        "Scheduled",
+        "Northwind Creative",
+        "",
+        ""
+      ],
+      [
+        "ctn-ag2",
+        "Maple & Main sold story",
+        "Facebook",
+        "2026-12-12",
+        "Scheduled",
+        "Northwind Creative",
+        "",
+        ""
+      ],
+      [
+        "ctn-ag3",
+        "Copperline behind the roast",
+        "Instagram",
+        "2026-12-16",
+        "Draft",
+        "Northwind Creative",
+        "",
+        ""
+      ],
+      [
+        "ctn-ag4",
+        "Bluebell trainer tip reel",
+        "TikTok",
+        "2026-12-18",
+        "Draft",
+        "Northwind Creative",
+        "",
+        ""
+      ]
+    ],
+    "marketing:social-media": [
+      [
+        "sm-ag1",
+        "Bluebell challenge launch",
+        "Northwind Creative kicks off the Bluebell New Year challenge today. Thirty days, one small habit a day, and a community keeping each other honest. If your gym or studio wants the challenge kit, message us and we will send it over.",
+        "The Bluebell New Year challenge starts today. Thirty days, one small habit a day. Join us.",
+        "",
+        "LinkedIn + Facebook",
+        "2026-12-09",
+        "Scheduled",
+        "",
+        ""
+      ],
+      [
+        "sm-ag2",
+        "Maple & Main just sold",
+        "Maple & Main just sold its latest listing after nine days on the market. Three open houses, twelve private showings, and one very happy seller. Northwind Creative ran the launch campaign from first photos to final post.",
+        "Just sold: the latest Maple & Main listing went in nine days. Congratulations to the sellers.",
+        "",
+        "Facebook",
+        "2026-12-12",
+        "Scheduled",
+        "",
+        ""
+      ],
+      [
+        "sm-ag3",
+        "Copperline roast day",
+        "Roast day at Copperline Coffee, and the Northwind Creative team was there with the camera. Fresh beans, a full house, and a line out the door before 8 in the morning. The launch photos go out to the mailing list this week.",
+        "Roast day at Copperline Coffee. Fresh beans, a full house, and a line out the door before 8.",
+        "",
+        "LinkedIn",
+        "2026-12-16",
+        "Draft",
+        "",
+        ""
+      ]
+    ],
+    "marketing:email-campaigns": [
+      [
+        "em-ag1",
+        "Bluebell January challenge invite",
+        "Bluebell members",
+        1240,
+        512,
+        "Scheduled"
+      ],
+      [
+        "em-ag2",
+        "Maple & Main new listings",
+        "Maple buyers list",
+        860,
+        301,
+        "Sent"
+      ],
+      [
+        "em-ag3",
+        "Copperline launch waitlist",
+        "Copperline subscribers",
+        430,
+        188,
+        "Draft"
+      ]
+    ],
+    "marketing:ad-management": [
+      [
+        "ad-ag1",
+        "Bluebell New Year signups",
+        "Meta",
+        900,
+        74
+      ],
+      [
+        "ad-ag2",
+        "Maple & Main spring listings",
+        "Google",
+        650,
+        41
+      ],
+      [
+        "ad-ag3",
+        "Copperline launch teaser",
+        "Meta",
+        400,
+        22
+      ]
+    ],
+    "sales:quotes-and-proposals": [
+      [
+        "q-ag1",
+        "Q-2001 Bluebell Q1 retainer",
+        "@co:co-ag1",
+        "@dl:d-ag1",
+        "@ct:c-ag1",
+        5400,
+        378,
+        5778,
+        "Accepted",
+        "2026-12-31",
+        "Monthly retainer, net 15 days.",
+        "Fort Mill",
+        "Delivery/Operations",
+        "Bluebell Fitness Q1 campaign"
+      ],
+      [
+        "q-ag2",
+        "Q-2002 Maple & Main listing campaign",
+        "@co:co-ag2",
+        "@dl:d-ag2",
+        "@ct:c-ag3",
+        3800,
+        266,
+        4066,
+        "Sent",
+        "2026-12-28",
+        "Net 30 days.",
+        "Fort Mill",
+        "Delivery/Operations",
+        "Maple & Main spring listings"
+      ],
+      [
+        "q-ag3",
+        "Q-2003 Copperline launch package",
+        "@co:co-ag3",
+        "@dl:d-ag3",
+        "@ct:c-ag5",
+        7200,
+        504,
+        7704,
+        "Draft",
+        "2027-01-15",
+        "Net 30 days.",
+        "Fort Mill",
+        "Delivery/Operations",
+        "Copperline launch"
+      ]
+    ],
+    "sales:renewals-and-retainers": [
+      [
+        "rn-ag1",
+        "Bluebell monthly retainer",
+        "@co:co-ag1",
+        1800,
+        "2027-01-05",
+        "Monthly",
+        "Active",
+        "",
+        "No"
+      ],
+      [
+        "rn-ag2",
+        "Maple & Main SEO retainer",
+        "@co:co-ag2",
+        800,
+        "2027-01-09",
+        "Monthly",
+        "Active",
+        "",
+        "No"
+      ]
+    ],
+    "databases:document-templates": [
+      [
+        "dt-ag1",
+        "Client onboarding checklist",
+        "Onboarding",
+        "2026-12-01",
+        12
+      ],
+      [
+        "dt-ag2",
+        "Monthly report template",
+        "Reporting",
+        "2026-11-20",
+        9
+      ],
+      [
+        "dt-ag3",
+        "Campaign brief template",
+        "Campaigns",
+        "2026-11-15",
+        14
+      ]
+    ],
+    "workflows:workflows": [
+      [
+        "wf-ag1",
+        "Client onboarding",
+        "New client signed",
+        3,
+        "Active",
+        "2026-12-10",
+        "Account manager"
+      ],
+      [
+        "wf-ag2",
+        "Campaign launch",
+        "Campaign approved",
+        5,
+        "Active",
+        "2026-12-12",
+        "Media buyer"
+      ],
+      [
+        "wf-ag3",
+        "Monthly reporting",
+        "Month end",
+        4,
+        "Active",
+        "2026-12-11",
+        "Analyst"
+      ]
+    ],
+    "workflows:process-maps": [
+      [
+        "pm-ag1",
+        "[Demo · Agency] Client onboarding",
+        7,
+        "Priya Nair",
+        "2026-12-08"
+      ],
+      [
+        "pm-ag2",
+        "[Demo · Agency] Campaign launch",
+        8,
+        "Lena Fischer",
+        "2026-12-08"
+      ],
+      [
+        "pm-ag3",
+        "[Demo · Agency] Monthly reporting",
+        6,
+        "Omar Haddad",
+        "2026-12-08"
+      ]
+    ],
+    "workflows:sop-library-and-knowledge-base": [
+      [
+        "sop-ag1",
+        "How to run a client onboarding call",
+        "Onboarding",
+        "2026-12-02",
+        24
+      ],
+      [
+        "sop-ag2",
+        "Monthly report checklist",
+        "Reporting",
+        "2026-12-05",
+        31
+      ]
+    ],
+    "users:sidebar-customization": [
+      [
+        "sc-ag-admin-purchasing",
+        "Demo Admin",
+        "Entity 1",
+        "module:purchasing",
+        "Off"
+      ],
+      [
+        "sc-ag-admin-hr",
+        "Demo Admin",
+        "Entity 1",
+        "module:hr",
+        "Off"
+      ],
+      [
+        "sc-ag-veronica-purchasing",
+        "Veronica Corningstone",
+        "Entity 1",
+        "module:purchasing",
+        "Off"
+      ],
+      [
+        "sc-ag-veronica-hr",
+        "Veronica Corningstone",
+        "Entity 1",
+        "module:hr",
+        "Off"
+      ]
+    ]
+  },
+  "customValues": {
+    "workflows:workflows": {
+      "owner": {
+        "wf-ag1": "Priya Nair",
+        "wf-ag2": "Lena Fischer",
+        "wf-ag3": "Omar Haddad"
+      },
+      "deal": {
+        "wf-ag1": "@dl:d-ag1",
+        "wf-ag2": "@dl:d-ag2",
+        "wf-ag3": "@dl:d-ag1"
+      },
+      "company": {
+        "wf-ag1": "@co:co-ag1",
+        "wf-ag2": "@co:co-ag2",
+        "wf-ag3": "@co:co-ag1"
+      },
+      "job": {
+        "wf-ag2": "@sb:projects:jobs:j-ag1"
+      },
+      "map": {
+        "wf-ag1": "pm-ag1",
+        "wf-ag2": "pm-ag2",
+        "wf-ag3": "pm-ag3"
+      }
+    },
+    "projects:tasks": {
+      "assignee": {
+        "t-ag1": "Priya Nair",
+        "t-ag2": "Devon Marsh",
+        "t-ag3": "Lena Fischer",
+        "t-ag4": "Omar Haddad",
+        "t-ag5": "Priya Nair",
+        "t-ag6": "Devon Marsh"
+      },
+      "deal": {
+        "t-ag1": "@dl:d-ag1",
+        "t-ag2": "@dl:d-ag2",
+        "t-ag3": "@dl:d-ag3",
+        "t-ag5": "@dl:d-ag2"
+      },
+      "company": {
+        "t-ag1": "@co:co-ag1",
+        "t-ag2": "@co:co-ag2",
+        "t-ag3": "@co:co-ag3",
+        "t-ag4": "@co:co-ag1",
+        "t-ag5": "@co:co-ag2",
+        "t-ag6": "@co:co-ag3"
+      },
+      "job": {
+        "t-ag1": "@sb:projects:jobs:j-ag1",
+        "t-ag2": "@sb:projects:jobs:j-ag2",
+        "t-ag3": "@sb:projects:jobs:j-ag3"
+      }
+    },
+    "sales:quotes-and-proposals": {
+      "taxrate": {
+        "q-ag1": 7,
+        "q-ag2": 7,
+        "q-ag3": 7
+      }
+    }
+  },
+  "maps": [
+    {
+      "id": "pm-ag1",
+      "title": "[Demo · Agency] Client onboarding",
+      "current": {
+        "nodes": [
+          {
+            "id": "n-pm-ag1-start",
+            "kind": "start",
+            "title": "Start",
+            "x": 60,
+            "y": 382
+          },
+          {
+            "id": "n-pm-ag1-1",
+            "kind": "task",
+            "title": "Sign the agreement",
+            "x": 280,
+            "y": 382,
+            "stepId": "s-pm-ag1-1"
+          },
+          {
+            "id": "n-pm-ag1-2",
+            "kind": "task",
+            "title": "Collect brand assets",
+            "x": 500,
+            "y": 382,
+            "stepId": "s-pm-ag1-2"
+          },
+          {
+            "id": "n-pm-ag1-3",
+            "kind": "task",
+            "title": "Set up ad accounts",
+            "x": 720,
+            "y": 382,
+            "stepId": "s-pm-ag1-3"
+          },
+          {
+            "id": "n-pm-ag1-4",
+            "kind": "task",
+            "title": "Kickoff call",
+            "x": 940,
+            "y": 382,
+            "stepId": "s-pm-ag1-4"
+          },
+          {
+            "id": "n-pm-ag1-5",
+            "kind": "task",
+            "title": "Build the first campaign",
+            "x": 1160,
+            "y": 382,
+            "stepId": "s-pm-ag1-5"
+          },
+          {
+            "id": "n-pm-ag1-6",
+            "kind": "task",
+            "title": "Launch and check tracking",
+            "x": 1380,
+            "y": 382,
+            "stepId": "s-pm-ag1-6"
+          },
+          {
+            "id": "n-pm-ag1-7",
+            "kind": "task",
+            "title": "Send the week-one update",
+            "x": 1600,
+            "y": 382,
+            "stepId": "s-pm-ag1-7"
+          },
+          {
+            "id": "n-pm-ag1-end",
+            "kind": "end",
+            "title": "End",
+            "x": 1820,
+            "y": 382
+          }
+        ],
+        "edges": [
+          {
+            "id": "e-pm-ag1-1",
+            "from": "n-pm-ag1-start",
+            "to": "n-pm-ag1-1"
+          },
+          {
+            "id": "e-pm-ag1-2",
+            "from": "n-pm-ag1-1",
+            "to": "n-pm-ag1-2"
+          },
+          {
+            "id": "e-pm-ag1-3",
+            "from": "n-pm-ag1-2",
+            "to": "n-pm-ag1-3"
+          },
+          {
+            "id": "e-pm-ag1-4",
+            "from": "n-pm-ag1-3",
+            "to": "n-pm-ag1-4"
+          },
+          {
+            "id": "e-pm-ag1-5",
+            "from": "n-pm-ag1-4",
+            "to": "n-pm-ag1-5"
+          },
+          {
+            "id": "e-pm-ag1-6",
+            "from": "n-pm-ag1-5",
+            "to": "n-pm-ag1-6"
+          },
+          {
+            "id": "e-pm-ag1-7",
+            "from": "n-pm-ag1-6",
+            "to": "n-pm-ag1-7"
+          },
+          {
+            "id": "e-pm-ag1-end",
+            "from": "n-pm-ag1-7",
+            "to": "n-pm-ag1-end"
+          }
+        ],
+        "steps": [
+          {
+            "id": "s-pm-ag1-1",
+            "title": "Sign the agreement",
+            "details": "",
+            "role": "Account manager",
+            "minutesPerRun": 30,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 65,
+            "timesPerMonth": 2,
+            "linkDbKey": "crm:deals",
+            "linkRecordId": "d-ag1"
+          },
+          {
+            "id": "s-pm-ag1-2",
+            "title": "Collect brand assets",
+            "details": "",
+            "role": "Account manager",
+            "minutesPerRun": 45,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 65,
+            "timesPerMonth": 2,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-ag1-3",
+            "title": "Set up ad accounts",
+            "details": "",
+            "role": "Media buyer",
+            "minutesPerRun": 60,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 70,
+            "timesPerMonth": 2,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-ag1-4",
+            "title": "Kickoff call",
+            "details": "",
+            "role": "Account manager",
+            "minutesPerRun": 60,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 65,
+            "timesPerMonth": 2,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-ag1-5",
+            "title": "Build the first campaign",
+            "details": "",
+            "role": "Media buyer",
+            "minutesPerRun": 120,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 70,
+            "timesPerMonth": 2,
+            "linkDbKey": "projects:jobs",
+            "linkRecordId": "j-ag1"
+          },
+          {
+            "id": "s-pm-ag1-6",
+            "title": "Launch and check tracking",
+            "details": "",
+            "role": "Analyst",
+            "minutesPerRun": 45,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 60,
+            "timesPerMonth": 2,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-ag1-7",
+            "title": "Send the week-one update",
+            "details": "",
+            "role": "Account manager",
+            "minutesPerRun": 20,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 65,
+            "timesPerMonth": 2,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "pm-ag2",
+      "title": "[Demo · Agency] Campaign launch",
+      "current": {
+        "nodes": [
+          {
+            "id": "n-pm-ag2-start",
+            "kind": "start",
+            "title": "Start",
+            "x": 60,
+            "y": 382
+          },
+          {
+            "id": "n-pm-ag2-1",
+            "kind": "task",
+            "title": "Approve the brief",
+            "x": 280,
+            "y": 382,
+            "stepId": "s-pm-ag2-1"
+          },
+          {
+            "id": "n-pm-ag2-2",
+            "kind": "task",
+            "title": "Write the ad copy",
+            "x": 500,
+            "y": 382,
+            "stepId": "s-pm-ag2-2"
+          },
+          {
+            "id": "n-pm-ag2-3",
+            "kind": "task",
+            "title": "Design the creatives",
+            "x": 720,
+            "y": 382,
+            "stepId": "s-pm-ag2-3"
+          },
+          {
+            "id": "n-pm-ag2-4",
+            "kind": "task",
+            "title": "Build the landing page",
+            "x": 940,
+            "y": 382,
+            "stepId": "s-pm-ag2-4"
+          },
+          {
+            "id": "n-pm-ag2-5",
+            "kind": "task",
+            "title": "Set up tracking",
+            "x": 1160,
+            "y": 382,
+            "stepId": "s-pm-ag2-5"
+          },
+          {
+            "id": "n-pm-ag2-6",
+            "kind": "task",
+            "title": "Launch the campaign",
+            "x": 1380,
+            "y": 382,
+            "stepId": "s-pm-ag2-6"
+          },
+          {
+            "id": "n-pm-ag2-7",
+            "kind": "task",
+            "title": "Check the first 48 hours",
+            "x": 1600,
+            "y": 382,
+            "stepId": "s-pm-ag2-7"
+          },
+          {
+            "id": "n-pm-ag2-8",
+            "kind": "task",
+            "title": "Report the first results",
+            "x": 280,
+            "y": 562,
+            "stepId": "s-pm-ag2-8"
+          },
+          {
+            "id": "n-pm-ag2-end",
+            "kind": "end",
+            "title": "End",
+            "x": 500,
+            "y": 562
+          }
+        ],
+        "edges": [
+          {
+            "id": "e-pm-ag2-1",
+            "from": "n-pm-ag2-start",
+            "to": "n-pm-ag2-1"
+          },
+          {
+            "id": "e-pm-ag2-2",
+            "from": "n-pm-ag2-1",
+            "to": "n-pm-ag2-2"
+          },
+          {
+            "id": "e-pm-ag2-3",
+            "from": "n-pm-ag2-2",
+            "to": "n-pm-ag2-3"
+          },
+          {
+            "id": "e-pm-ag2-4",
+            "from": "n-pm-ag2-3",
+            "to": "n-pm-ag2-4"
+          },
+          {
+            "id": "e-pm-ag2-5",
+            "from": "n-pm-ag2-4",
+            "to": "n-pm-ag2-5"
+          },
+          {
+            "id": "e-pm-ag2-6",
+            "from": "n-pm-ag2-5",
+            "to": "n-pm-ag2-6"
+          },
+          {
+            "id": "e-pm-ag2-7",
+            "from": "n-pm-ag2-6",
+            "to": "n-pm-ag2-7"
+          },
+          {
+            "id": "e-pm-ag2-8",
+            "from": "n-pm-ag2-7",
+            "to": "n-pm-ag2-8"
+          },
+          {
+            "id": "e-pm-ag2-end",
+            "from": "n-pm-ag2-8",
+            "to": "n-pm-ag2-end"
+          }
+        ],
+        "steps": [
+          {
+            "id": "s-pm-ag2-1",
+            "title": "Approve the brief",
+            "details": "",
+            "role": "Account manager",
+            "minutesPerRun": 30,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 65,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-ag2-2",
+            "title": "Write the ad copy",
+            "details": "",
+            "role": "Copywriter",
+            "minutesPerRun": 90,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 60,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-ag2-3",
+            "title": "Design the creatives",
+            "details": "",
+            "role": "Designer",
+            "minutesPerRun": 120,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 70,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-ag2-4",
+            "title": "Build the landing page",
+            "details": "",
+            "role": "Designer",
+            "minutesPerRun": 180,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 70,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-ag2-5",
+            "title": "Set up tracking",
+            "details": "",
+            "role": "Analyst",
+            "minutesPerRun": 60,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 60,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-ag2-6",
+            "title": "Launch the campaign",
+            "details": "",
+            "role": "Media buyer",
+            "minutesPerRun": 45,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 70,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-ag2-7",
+            "title": "Check the first 48 hours",
+            "details": "",
+            "role": "Analyst",
+            "minutesPerRun": 30,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 60,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-ag2-8",
+            "title": "Report the first results",
+            "details": "",
+            "role": "Account manager",
+            "minutesPerRun": 45,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 65,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "pm-ag3",
+      "title": "[Demo · Agency] Monthly reporting",
+      "current": {
+        "nodes": [
+          {
+            "id": "n-pm-ag3-start",
+            "kind": "start",
+            "title": "Start",
+            "x": 60,
+            "y": 382
+          },
+          {
+            "id": "n-pm-ag3-1",
+            "kind": "task",
+            "title": "Pull the ad platform numbers",
+            "x": 280,
+            "y": 382,
+            "stepId": "s-pm-ag3-1"
+          },
+          {
+            "id": "n-pm-ag3-2",
+            "kind": "task",
+            "title": "Pull the website numbers",
+            "x": 500,
+            "y": 382,
+            "stepId": "s-pm-ag3-2"
+          },
+          {
+            "id": "n-pm-ag3-3",
+            "kind": "task",
+            "title": "Write the summary",
+            "x": 720,
+            "y": 382,
+            "stepId": "s-pm-ag3-3"
+          },
+          {
+            "id": "n-pm-ag3-4",
+            "kind": "task",
+            "title": "Build the report deck",
+            "x": 940,
+            "y": 382,
+            "stepId": "s-pm-ag3-4"
+          },
+          {
+            "id": "n-pm-ag3-5",
+            "kind": "task",
+            "title": "Send the report",
+            "x": 1160,
+            "y": 382,
+            "stepId": "s-pm-ag3-5"
+          },
+          {
+            "id": "n-pm-ag3-6",
+            "kind": "task",
+            "title": "Book the review call",
+            "x": 1380,
+            "y": 382,
+            "stepId": "s-pm-ag3-6"
+          },
+          {
+            "id": "n-pm-ag3-end",
+            "kind": "end",
+            "title": "End",
+            "x": 1600,
+            "y": 382
+          }
+        ],
+        "edges": [
+          {
+            "id": "e-pm-ag3-1",
+            "from": "n-pm-ag3-start",
+            "to": "n-pm-ag3-1"
+          },
+          {
+            "id": "e-pm-ag3-2",
+            "from": "n-pm-ag3-1",
+            "to": "n-pm-ag3-2"
+          },
+          {
+            "id": "e-pm-ag3-3",
+            "from": "n-pm-ag3-2",
+            "to": "n-pm-ag3-3"
+          },
+          {
+            "id": "e-pm-ag3-4",
+            "from": "n-pm-ag3-3",
+            "to": "n-pm-ag3-4"
+          },
+          {
+            "id": "e-pm-ag3-5",
+            "from": "n-pm-ag3-4",
+            "to": "n-pm-ag3-5"
+          },
+          {
+            "id": "e-pm-ag3-6",
+            "from": "n-pm-ag3-5",
+            "to": "n-pm-ag3-6"
+          },
+          {
+            "id": "e-pm-ag3-end",
+            "from": "n-pm-ag3-6",
+            "to": "n-pm-ag3-end"
+          }
+        ],
+        "steps": [
+          {
+            "id": "s-pm-ag3-1",
+            "title": "Pull the ad platform numbers",
+            "details": "",
+            "role": "Analyst",
+            "minutesPerRun": 45,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 60,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-ag3-2",
+            "title": "Pull the website numbers",
+            "details": "",
+            "role": "Analyst",
+            "minutesPerRun": 30,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 60,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-ag3-3",
+            "title": "Write the summary",
+            "details": "",
+            "role": "Account manager",
+            "minutesPerRun": 60,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 65,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-ag3-4",
+            "title": "Build the report deck",
+            "details": "",
+            "role": "Designer",
+            "minutesPerRun": 60,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 70,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-ag3-5",
+            "title": "Send the report",
+            "details": "",
+            "role": "Account manager",
+            "minutesPerRun": 15,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 65,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          },
+          {
+            "id": "s-pm-ag3-6",
+            "title": "Book the review call",
+            "details": "",
+            "role": "Account manager",
+            "minutesPerRun": 10,
+            "reworkMinutesPerRun": 0,
+            "hourlyRate": 65,
+            "timesPerMonth": 4,
+            "linkDbKey": "",
+            "linkRecordId": ""
+          }
+        ]
+      }
+    }
+  ]
+}

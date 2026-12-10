@@ -1,0 +1,22 @@
+import { authJson, getSessionUser } from "@/lib/auth";
+import { runHealthChecks } from "@/lib/health";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+// GET /api/health — system health report (admin only).
+// Returns { ok, checkedAt, checks: [{ id, label, status, detail }] }.
+// The report is read-only: it never migrates, seeds, or repairs
+// anything. Non-admins get 403 and signed-out callers 401; the page at
+// /health shows the sign-in message in those cases instead of data.
+// (Middleware also gates this route on a valid Supabase session, so an
+// install whose Auth is not configured answers 401 before this route
+// runs; the auth check in the report covers the configured-but-
+// unreachable case.)
+export async function GET(request: Request) {
+  const session = await getSessionUser(request);
+  if (!session) return authJson({ error: "Not signed in" }, 401);
+  if (session.role !== "Admin") return authJson({ error: "Admin only" }, 403);
+  const report = await runHealthChecks();
+  return authJson(report);
+}
