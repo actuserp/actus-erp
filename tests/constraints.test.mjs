@@ -412,11 +412,14 @@ const liveTest = live ? test : test.skip;
 liveTest("live engine over the seeded data names supply from real rows", async () => {
   const { analyzeConstraints, loadConstraintInput } = await import("../src/lib/constraints.ts");
   const input = await loadConstraintInput(liveDb, "Entity 1");
-  assert.equal(input.quotes.length, 9, "seeded quotes");
+  // Seeded totals are seed.json plus the two shipped demo verticals
+  // (agency and restaurants), which add 5 quotes and 10 tasks. Orders,
+  // invoices, and tickets get no vertical rows.
+  assert.equal(input.quotes.length, 14, "seeded quotes (9 base + 5 vertical)");
   assert.equal(input.orders.length, 6, "seeded orders");
   assert.equal(input.invoices.length, 6, "seeded invoices");
   assert.equal(input.tickets.length, 8, "seeded tickets");
-  assert.equal(input.tasks.length, 12, "seeded tasks");
+  assert.equal(input.tasks.length, 22, "seeded tasks (12 base + 10 vertical)");
   assert.ok(input.deals.length >= 19, "seeded open deals");
   const a = await analyzeConstraints(liveDb, "Entity 1");
   assert.equal(a.verdict, "supply", a.verdictReason);
