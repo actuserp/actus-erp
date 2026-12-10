@@ -385,7 +385,8 @@ export default function AiPage() {
         Connect the AI the business uses, write the skills that tell it how each workflow task is done, and chat
         with it about the business. The AI answers only from the information in this ERP.{" "}
         <a href="/erp">Back to the app</a> · <a href="/usage">Usage</a> · <a href="/backup">Backups</a> ·{" "}
-        <a href="/audit">Audit log</a> · <a href="/health">System health</a>
+        <a href="/audit">Audit log</a> · <a href="/health">System health</a> ·{" "}
+        <a href="/constraints">Constraints</a>
       </p>
       {loadError ? (
         <p style={{ background: "#fef2f2", border: "1px solid #fecaca", padding: "0.75rem", borderRadius: 8 }}>
