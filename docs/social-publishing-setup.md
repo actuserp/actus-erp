@@ -70,7 +70,7 @@ Scheduled posts set to that page go out the same way as personal profile posts.
 
 ## 4. How scheduled posts go out
 
-Actus publishes scheduled posts through a timer route, not through a timer inside the app. Every 5 minutes, Vercel Cron calls GET /api/social/tick on the deployed app. That call sends the CRON_SECRET value in the x-cron-secret header, and the route only runs when the header matches. The schedule lives in vercel.json in the repo. There is no in-process timer: the app runs serverless, so a timer inside one instance would never fire reliably.
+Actus publishes scheduled posts through a timer route, not through a timer inside the app. Every 5 minutes, Vercel Cron calls GET /api/social/tick on the deployed app. That call sends the CRON_SECRET value as the Authorization Bearer token (`Authorization: Bearer <CRON_SECRET>`), and the route only runs when it matches. A manual or external caller may send the same secret as the `x-cron-secret` header instead. The schedule lives in vercel.json in the repo. There is no in-process timer: the app runs serverless, so a timer inside one instance would never fire reliably.
 
 Set CRON_SECRET in the environment (Vercel project settings on a hosted deploy, .env.local locally) to a fresh long random string. Without it, the tick route answers 401 and runs nothing.
 

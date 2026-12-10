@@ -24,7 +24,8 @@
 //   /api/esign/view + /api/esign/sign (POST, signing-link token),
 //   /api/uploads/* (GET, public media), /api/docs (GET, allowlisted
 //   repo doc), /api/demo (GET), /api/social/auth/* (OAuth start and
-//   callback), /api/onboarding (first-run wizard).
+//   callback), /api/onboarding (first-run wizard), /api/social/tick
+//   and /api/automations/tick (each validates CRON_SECRET itself).
 // Plus a Bearer <redacted> pass-through (Dec 10, 2026, item 2): a request to a
 // website REST route that validates its own MCP Bearer <redacted> token
 // (WEBSITE_BEARER_ROUTES below) passes the gate when it carries an
@@ -106,6 +107,14 @@ function isPublicApi(request: NextRequest): boolean {
   if (path === "/api/website/newsletter" && method === "POST") return true;
   // Stripe verifies the webhook signature itself.
   if (path === "/api/stripe/webhook" && method === "POST") return true;
+  // Cron routes: each validates CRON_SECRET itself (x-cron-secret
+  // header or Authorization: Bearer), so the session gate would block
+  // the scheduler outright. Vercel Cron sends no session cookies and
+  // no sign-in exists for it; the secret is the credential. Added Dec
+  // 10, 2026 (auth gaps): before this, the Dec 9 migration's gate
+  // 401'd every scheduled tick, so scheduled publishing and the
+  // automation tick never ran on a hosted deploy.
+  if (path === "/api/social/tick" || path === "/api/automations/tick") return true;
   // Public signing links: the envelope token is the credential.
   if ((path === "/api/esign/view" || path === "/api/esign/sign") && method === "POST") return true;
   // Public media files.

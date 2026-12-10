@@ -24,7 +24,7 @@
 
 import { getDb } from "@/lib/db";
 import { jsonResponse, parseDbKey } from "@/lib/crm-server";
-import { getSessionUser } from "@/lib/auth";
+import { authJson, getSessionUser } from "@/lib/auth";
 import { logCsvExported } from "@/lib/audit";
 import { applyImportPreview, buildImportPreview, loadImportContext } from "@/lib/csv-import";
 import { displayValue, getDbRows, parseCsv, toCsv } from "@/lib/saved-search";
@@ -217,6 +217,16 @@ async function computedReportCsv(db: ReturnType<typeof getDb>, dbKey: string, pe
 }
 
 export async function GET(request: Request) {
+  // Session gate (Dec 10, 2026, auth gaps): a whole-database CSV
+  // download needs a signed-in Active user. Before this, the handler
+  // served the file to anyone the middleware let through, and the
+  // middleware only verifies a Supabase user exists, so a deactivated
+  // user (or a Supabase user with no profile row) could still export.
+  // The 401 the smoke test saw came from the middleware, not this
+  // handler; the handler now enforces it itself too. Any Active role
+  // may export; the import dialog is a regular-user flow in the UI.
+  const session = await getSessionUser(request);
+  if (!session) return authJson({ error: "Not signed in" }, 401);
   const db = getDb();
   const url = new URL(request.url);
   const dbKey = url.searchParams.get("dbKey") ?? "";
@@ -242,8 +252,7 @@ export async function GET(request: Request) {
     for (const c of data.cols) row.push(await displayValue(db, r.values[c.id]));
     rows.push(row);
   }
-  const session = await getSessionUser(request);
-  await logCsvExported(db, session?.name ?? "Unknown", dbKey);
+  await logCsvExported(db, session.name, dbKey);
   return new Response(toCsv(headers, rows), {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
@@ -253,6 +262,10 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  // Same session gate as GET above: importing a CSV rewrites a whole
+  // database, so it needs a signed-in Active user at the handler too.
+  const session = await getSessionUser(request);
+  if (!session) return authJson({ error: "Not signed in" }, 401);
   const body = (await request.json()) as {
     dbKey?: string;
     csv?: string;
@@ -303,8 +316,7 @@ export async function POST(request: Request) {
       400
     );
   }
-  const session = await getSessionUser(request);
-  const actor = session?.name ?? "Ron Burgundy";
+  const actor = session.name;
   const { imported, historyId } = await applyImportPreview(db, body.dbKey, preview, actor);
   return jsonResponse({
     ok: true,

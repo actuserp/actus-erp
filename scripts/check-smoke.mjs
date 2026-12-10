@@ -10,7 +10,12 @@
 //     gate and the route-level admin check both fire);
 //   - the login route is reachable and rejects an unknown email;
 //   - the CSV export and the import preview/history endpoints are
-//     gated (401) without a session.
+//     gated (401) without a session;
+//   - the social publish route is gated (401) without a session;
+//   - the tick routes answer from the route, not the middleware: a
+//     secret-less tick gets the route's 401 "unauthorized", which
+//     proves the middleware exemption lets the scheduler's request
+//     reach the route (only the secret runs it).
 // A successful sign-in and the signed-in flows (backup download,
 // restore, audit listing, import) need a real Supabase session, so
 // they are covered by tests/smoke.test.mjs at the handler level and
@@ -67,6 +72,29 @@ check("POST /api/backup/restore is gated (401)", restore.status === 401, `HTTP $
 
 const rollback = await postJson("/api/csv/rollback", { historyId: "imp-none" });
 check("POST /api/csv/rollback is gated (401)", rollback.status === 401, `HTTP ${rollback.status}`);
+
+const publish = await postJson("/api/social/publish/does-not-exist", {});
+check("POST /api/social/publish/:rowId is gated (401)", publish.status === 401, `HTTP ${publish.status}`);
+
+// --- Cron routes answer from the route, not the middleware ------------------
+// A tick with no secret must be refused by the route's own CRON_SECRET
+// check (error "unauthorized"), not by the middleware session gate
+// (error "Not signed in"). That proves the middleware exemption works:
+// the scheduler's request reaches the route, and only the secret runs it.
+const socialTick = await get("/api/social/tick");
+const socialTickBody = jsonOf(socialTick.text);
+check(
+  "GET /api/social/tick without a secret is refused by the route (401 unauthorized)",
+  socialTick.status === 401 && socialTickBody?.error === "unauthorized",
+  `HTTP ${socialTick.status}`
+);
+const autoTick = await postJson("/api/automations/tick", {});
+const autoTickBody = jsonOf(autoTick.text);
+check(
+  "POST /api/automations/tick without a secret is refused by the route (401 unauthorized)",
+  autoTick.status === 401 && autoTickBody?.error === "unauthorized",
+  `HTTP ${autoTick.status}`
+);
 
 // --- Login route is reachable and rejects an unknown email ----------------
 const login = await postJson("/api/auth/login", { email: "nobody@example.com", password: "wrong-password" });

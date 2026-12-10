@@ -553,6 +553,28 @@ tickRouteTest("tick route: wrong or missing secret runs nothing, correct secret 
   assert.equal((await readRow("t-long-post")).Status, "Failed");
 });
 
+tickRouteTest("tick route: Authorization Bearer CRON_SECRET runs the tick (Vercel Cron)", async () => {
+  // Vercel Cron sends the secret as Authorization: Bearer <CRON_SECRET>,
+  // not as x-cron-secret. Before Dec 10, 2026 the route only accepted
+  // x-cron-secret, so the shipped Vercel cron could never run a tick.
+  const { GET } = await import("../src/app/api/social/tick/route.ts");
+  await clearSocialRows();
+  await connectFakeLinkedIn();
+
+  const wrongBearer = await GET(
+    new Request("http://localhost/api/social/tick", { headers: { Authorization: "Bearer wrong-secret" } })
+  );
+  assert.equal(wrongBearer.status, 401);
+
+  await insertRow("t-long-bearer", { Post: "Too long", "LinkedIn text": "x".repeat(3001), Platform: "LinkedIn", Scheduled: TODAY, Status: "Scheduled", Entity: "Entity 1" }, 0);
+  const ok = await GET(
+    new Request("http://localhost/api/social/tick", { headers: { Authorization: "Bearer test-cron-secret" } })
+  );
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).ok, true);
+  assert.equal((await readRow("t-long-bearer")).Status, "Failed");
+});
+
 // --- Social key preflight (item 14) ---------------------------------------
 
 function saveSocialKeyEnv() {

@@ -86,9 +86,13 @@ Actus runs scheduled work by calling cron routes on a timer. The routes are:
 - GET /api/social/tick (POST also works, for a manual run): runs the social scheduler, publishing posts whose time has come.
 - POST /api/automations/tick: evaluates the time-based automation rules, such as overdue invoices, low stock, and the weekly digest.
 
-Both routes are guarded by the `CRON_SECRET` header `x-cron-secret`:
-the caller must send `x-cron-secret: <your CRON_SECRET value>` and
-the route rejects the call without it.
+Both routes are guarded by `CRON_SECRET`, sent in one of two header
+forms: Vercel Cron sends it as `Authorization: Bearer <your
+CRON_SECRET value>`, and a manual or external caller may send it as
+`x-cron-secret: <your CRON_SECRET value>` instead. The route rejects
+the call without a matching secret. The middleware session gate does
+not apply to these two routes, because the scheduler has no sign-in;
+the secret is the credential.
 
 `vercel.json` is shipped in the repo with the social tick cron: GET
 /api/social/tick every 5 minutes, so scheduled posts go out close to

@@ -1,5 +1,6 @@
 import { getDb } from "@/lib/db";
 import { jsonResponse, parseDbKey } from "@/lib/crm-server";
+import { authJson, getSessionUser } from "@/lib/auth";
 import { buildImportPreview, loadImportContext } from "@/lib/csv-import";
 import { parseCsv } from "@/lib/saved-search";
 
@@ -11,6 +12,11 @@ export const dynamic = "force-dynamic";
 // validation errors with line numbers, so the user can fix the file
 // before importing. CRM databases are export-only, like the import.
 export async function POST(request: Request) {
+  // Session gate (Dec 10, 2026, auth gaps): the preview reads the live
+  // database to classify rows, so it needs a signed-in Active user,
+  // same as the import it previews. Any Active role may preview.
+  const session = await getSessionUser(request);
+  if (!session) return authJson({ error: "Not signed in" }, 401);
   const body = (await request.json()) as {
     dbKey?: string;
     csv?: string;

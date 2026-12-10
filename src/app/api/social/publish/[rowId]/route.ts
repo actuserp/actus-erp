@@ -13,7 +13,7 @@
 
 import { getDb } from "@/lib/db";
 import { fullSchema, jsonResponse, parseDbKey } from "@/lib/crm-server";
-import { getSessionUser } from "@/lib/auth";
+import { authJson, getSessionUser } from "@/lib/auth";
 import { logSocialPublished } from "@/lib/audit";
 import { publishSocialPost } from "@/lib/social";
 
@@ -36,6 +36,14 @@ function cellAt(cells: unknown[], idx: number): string {
 }
 
 export async function POST(_request: Request, { params }: { params: Promise<{ rowId: string }> }) {
+  // Session gate (Dec 10, 2026, auth gaps): publishing posts to the
+  // company's public LinkedIn/Facebook accounts needs a signed-in
+  // Active user. The middleware session check alone is not enough: it
+  // only verifies a Supabase user exists, so a deactivated user (or a
+  // Supabase user with no profile row) would still reach this handler.
+  // Any Active role may publish; admin-only was not the UI's rule.
+  const session = await getSessionUser(_request);
+  if (!session) return authJson({ error: "Not signed in" }, 401);
   const { rowId } = await params;
   const db = getDb();
   const parsed = await parseDbKey(db, DB_KEY);
@@ -95,10 +103,8 @@ export async function POST(_request: Request, { params }: { params: Promise<{ ro
     .join(" · ");
   await writeBack("Published", linksText, "");
   // A successful publish is logged in the audit trail (Dec 10, 2026,
-  // item 7). Best-effort: a failed entry never fails the publish.
-  // (This route has no session check, like the CSV export; the actor
-  // falls back to the standard audit fallback when nobody is signed in.)
-  const publishSession = await getSessionUser(_request);
-  await logSocialPublished(db, publishSession?.name ?? "Ron Burgundy", rowId, Object.keys(result.links));
+  // item 7). Best-effort: a failed entry never fails the publish. The
+  // actor is the gated session above, never a fallback name.
+  await logSocialPublished(db, session.name, rowId, Object.keys(result.links));
   return jsonResponse({ ok: true, links: result.links });
 }

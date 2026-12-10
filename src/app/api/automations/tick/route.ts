@@ -7,18 +7,33 @@ export const dynamic = "force-dynamic";
 
 // Evaluate the time-based rules: overdue invoices, low stock, the weekly
 // digest. This is a cron route, not a page-load hook: Vercel Cron calls
-// it on a schedule, sending the CRON_SECRET as the x-cron-secret header.
+// it on a schedule, sending the CRON_SECRET as the Authorization Bearer
+// token. A manual or external caller may send the same secret as the
+// x-cron-secret header instead.
 // Every action is deduped to once per day per target, so repeated ticks
 // are harmless. Without CRON_SECRET set, or with a wrong secret, the
 // route answers 401 and runs nothing.
+//
+// NOTE (Dec 10, 2026, auth gaps): the route used to accept only
+// x-cron-secret, which Vercel Cron never sends, and the middleware
+// session gate blocked the cron outright because the route was not
+// exempt. Both are fixed here: the route accepts either header form,
+// and the middleware exempts the tick paths because the route validates
+// CRON_SECRET itself (same shape as the Stripe webhook exemption).
 function cronAuthorized(request: Request): boolean {
   const secret = process.env.CRON_SECRET;
   if (!secret) return false;
-  const given = request.headers.get("x-cron-secret");
-  if (!given) return false;
-  const a = Buffer.from(given, "utf8");
   const b = Buffer.from(secret, "utf8");
-  return a.length === b.length && timingSafeEqual(a, b);
+  const matches = (given: string | null): boolean => {
+    if (!given) return false;
+    const a = Buffer.from(given, "utf8");
+    return a.length === b.length && timingSafeEqual(a, b);
+  };
+  // Vercel Cron: Authorization: Bearer <CRON_SECRET>.
+  const bearer = request.headers.get("authorization");
+  if (bearer && bearer.toLowerCase().startsWith("bearer ") && matches(bearer.slice(7))) return true;
+  // Manual run / external scheduler: x-cron-secret: <CRON_SECRET>.
+  return matches(request.headers.get("x-cron-secret"));
 }
 
 export async function POST(request: Request) {
