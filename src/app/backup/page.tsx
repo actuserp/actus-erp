@@ -1,13 +1,22 @@
-// Backups page (v1, Dec 10, 2026, pre-public four, item 2).
+// Backups page (v1, Dec 10, 2026, pre-public four, item 2; encryption
+// added Dec 10, 2026, item 4).
 // Admin only. Download a backup of the whole install as one JSON file,
 // or restore one: upload, preview the counts, then confirm. A restore
 // that would remove data (fewer databases, rows, CRM records, or an
 // entity the install has) needs an explicit acknowledgment and is
 // never silent. The page itself holds no data: without an admin
 // session the API answers 401/403 and the page shows the sign-in
-// message instead. No scheduled or automatic backups in v1, and no
-// encryption: the file holds the install's data in plain JSON, so
-// keep it somewhere safe.
+// message instead. No scheduled or automatic backups in v1.
+//
+// Encryption: a backup download can carry a passphrase (at least 8
+// characters). With one, the file is an encrypted envelope (scrypt +
+// AES-256-GCM, with a SHA-256 checksum); without one, the file is the
+// same plain JSON as before, and the page warns plainly that an
+// unencrypted backup holds business data and must be stored securely.
+// An encrypted restore asks for the passphrase; a wrong passphrase
+// (or a damaged file) is refused with a plain-language error. Actus
+// never stores the passphrase: lose it and the backup cannot be
+// restored. Old unencrypted backups still restore exactly as before.
 "use client";
 
 import { Suspense, useCallback, useEffect, useState } from "react";
@@ -25,19 +34,37 @@ type BackupCounts = {
 
 const boxStyle: React.CSSProperties = { padding: "0.75rem", borderRadius: 8, marginBottom: "1rem" };
 
+const ENCRYPTED_BACKUP_KIND = "actus-backup-encrypted";
+
+function isEncryptedBackup(data: unknown): boolean {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    !Array.isArray(data) &&
+    (data as Record<string, unknown>).kind === ENCRYPTED_BACKUP_KIND
+  );
+}
+
 function BackupInner() {
   const [file, setFile] = useState<File | null>(null);
   const [backupJson, setBackupJson] = useState<unknown>(null);
+  const [isEncryptedFile, setIsEncryptedFile] = useState(false);
+  const [restorePassphrase, setRestorePassphrase] = useState("");
   const [preview, setPreview] = useState<{ current: BackupCounts; backup: BackupCounts; warnings: string[] } | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [working, setWorking] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
   const [restored, setRestored] = useState<BackupCounts | null>(null);
+  const [passphrase, setPassphrase] = useState("");
+  const [confirmPassphrase, setConfirmPassphrase] = useState("");
+  const [unencryptedAck, setUnencryptedAck] = useState(false);
 
   const resetRestore = useCallback(() => {
     setFile(null);
     setBackupJson(null);
+    setIsEncryptedFile(false);
+    setRestorePassphrase("");
     setPreview(null);
     setAcknowledged(false);
     setRestored(null);
@@ -50,11 +77,14 @@ function BackupInner() {
     setPreview(null);
     setAcknowledged(false);
     setRestored(null);
+    setRestorePassphrase("");
     file
       .text()
       .then((text) => {
         try {
-          setBackupJson(JSON.parse(text) as unknown);
+          const parsed = JSON.parse(text) as unknown;
+          setBackupJson(parsed);
+          setIsEncryptedFile(isEncryptedBackup(parsed));
         } catch {
           setError("That file is not valid JSON.");
         }
@@ -62,8 +92,60 @@ function BackupInner() {
       .catch(() => setError("Could not read that file."));
   }, [file]);
 
+  const downloadBackup = async (encrypted: boolean) => {
+    setError("");
+    setNotice("");
+    setWorking(true);
+    try {
+      const pass = encrypted ? passphrase : "";
+      if (encrypted && pass !== confirmPassphrase) {
+        setError("The two passphrases do not match.");
+        return;
+      }
+      const res = await fetch("/api/backup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ passphrase: pass }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(body.error ?? `Backup download failed (HTTP ${res.status}).`);
+        return;
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get("Content-Disposition") ?? "";
+      const nameMatch = /filename="([^"]+)"/.exec(disposition);
+      const name = nameMatch?.[1] ?? (encrypted ? "actus-backup.encrypted.json" : "actus-backup.json");
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      a.click();
+      URL.revokeObjectURL(url);
+      setNotice(
+        encrypted
+          ? "Encrypted backup downloaded. Keep the passphrase somewhere safe: without it, this file cannot be restored."
+          : "Backup downloaded. It is not encrypted: store it somewhere safe, and delete it when you no longer need it."
+      );
+    } catch {
+      setError("Could not reach the backup download. Is the app running?");
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const restoreBody = (extra: Record<string, unknown>) => ({
+    backup: backupJson,
+    ...(isEncryptedFile ? { passphrase: restorePassphrase } : {}),
+    ...extra,
+  });
+
   const previewRestore = async () => {
     if (!backupJson) return;
+    if (isEncryptedFile && restorePassphrase === "") {
+      setError("This backup is encrypted. Enter the passphrase it was downloaded with.");
+      return;
+    }
     setWorking(true);
     setError("");
     setNotice("");
@@ -71,7 +153,7 @@ function BackupInner() {
       const res = await fetch("/api/backup/restore", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ backup: backupJson, preview: true }),
+        body: JSON.stringify(restoreBody({ preview: true })),
       });
       const body = (await res.json()) as {
         error?: string;
@@ -106,7 +188,7 @@ function BackupInner() {
       const res = await fetch("/api/backup/restore", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ backup: backupJson, acknowledgeLoss: true }),
+        body: JSON.stringify(restoreBody({ acknowledgeLoss: true })),
       });
       const body = (await res.json()) as { error?: string; errors?: string[]; restored?: BackupCounts };
       if (!res.ok) {
@@ -114,6 +196,7 @@ function BackupInner() {
         return;
       }
       setRestored(body.restored ?? null);
+      setRestorePassphrase("");
       setNotice("Backup restored. Refresh the app to see the restored data.");
       setPreview(null);
     } catch {
@@ -131,6 +214,8 @@ function BackupInner() {
     </tr>
   );
 
+  const passphraseMismatch = passphrase !== "" && confirmPassphrase !== "" && passphrase !== confirmPassphrase;
+
   return (
     <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
       <h1>Backups</h1>
@@ -143,19 +228,66 @@ function BackupInner() {
       </p>
 
       <h2>Download a backup</h2>
+      <div style={{ ...boxStyle, background: "#fffbeb", border: "1px solid #fcd34d" }}>
+        <strong>A backup holds your business data.</strong> Customer, financial, payroll and
+        business records are all in the file. An unencrypted backup can be read by anyone who
+        gets the file, so store it somewhere safe and delete it when you no longer need it. A
+        passphrase protects the file: without the passphrase, the backup cannot be read or
+        restored. Actus never stores your passphrase, so keep it somewhere safe too. Losing it
+        means losing the backup.
+      </div>
       <p>
-        <a href="/api/backup" download>
-          <button type="button">Download backup</button>
-        </a>{" "}
-        The file is named actus-backup-YYYY-MM-DD.json. Keep it somewhere safe: it holds the
-        install's data in plain JSON.
+        <label>
+          Passphrase (optional, at least 8 characters):{" "}
+          <input
+            type="password"
+            value={passphrase}
+            autoComplete="new-password"
+            onChange={(e) => setPassphrase(e.target.value)}
+            placeholder="Leave empty for an unencrypted backup"
+            style={{ width: "22rem" }}
+          />
+        </label>
+      </p>
+      <p>
+        <label>
+          Confirm passphrase:{" "}
+          <input
+            type="password"
+            value={confirmPassphrase}
+            autoComplete="new-password"
+            onChange={(e) => setConfirmPassphrase(e.target.value)}
+            style={{ width: "22rem" }}
+          />
+        </label>{" "}
+        {passphraseMismatch ? <span style={{ color: "#b91c1c" }}>The two passphrases do not match.</span> : null}
+      </p>
+      <p>
+        <button onClick={() => downloadBackup(true)} disabled={working || passphrase.length < 8 || passphraseMismatch}>
+          {working ? "Preparing…" : "Download encrypted backup"}
+        </button>{" "}
+        <button onClick={() => downloadBackup(false)} disabled={working || !unencryptedAck}>
+          {working ? "Preparing…" : "Download unencrypted backup"}
+        </button>
+      </p>
+      <p>
+        <label>
+          <input type="checkbox" checked={unencryptedAck} onChange={(e) => setUnencryptedAck(e.target.checked)} /> I
+          understand an unencrypted backup holds my business data in plain text and must be stored securely.
+        </label>
+      </p>
+      <p>
+        Encrypted files are named actus-backup-YYYY-MM-DD.encrypted.json; unencrypted files
+        actus-backup-YYYY-MM-DD.json. The encrypted file records when it was made and which
+        Actus version made it, and its checksum is verified on restore.
       </p>
 
       <h2>Restore a backup</h2>
       <p>
         Upload a backup file, preview what it holds against this install, then confirm. Restoring
         replaces every data table with the backup's rows. A backup that does not match this install
-        is refused, or needs an explicit acknowledgment when it would remove data.
+        is refused, or needs an explicit acknowledgment when it would remove data. Encrypted
+        backups ask for their passphrase; old unencrypted backups restore exactly as before.
       </p>
       {error ? (
         <p style={{ ...boxStyle, background: "#fef2f2", border: "1px solid #fecaca" }}>{error}</p>
@@ -171,14 +303,30 @@ function BackupInner() {
         />
       </p>
       {file && backupJson ? (
-        <p>
-          <button onClick={previewRestore} disabled={working}>
-            {working ? "Checking…" : "Preview restore"}
-          </button>{" "}
-          <button onClick={resetRestore} disabled={working} type="button">
-            Clear
-          </button>
-        </p>
+        <div>
+          {isEncryptedFile ? (
+            <p>
+              <label>
+                This backup is encrypted. Passphrase:{" "}
+                <input
+                  type="password"
+                  value={restorePassphrase}
+                  autoComplete="current-password"
+                  onChange={(e) => setRestorePassphrase(e.target.value)}
+                  style={{ width: "22rem" }}
+                />
+              </label>
+            </p>
+          ) : null}
+          <p>
+            <button onClick={previewRestore} disabled={working}>
+              {working ? "Checking…" : "Preview restore"}
+            </button>{" "}
+            <button onClick={resetRestore} disabled={working} type="button">
+              Clear
+            </button>
+          </p>
+        </div>
       ) : null}
       {preview ? (
         <div>

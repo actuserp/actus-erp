@@ -237,7 +237,7 @@ test("database check fails when the query throws", async () => {
 
 // --- Migration check (fake adapter) -----------------------------------------
 
-function migrationDb({ app = ["0001_initial_schema.sql", "0002_login_attempts.sql", "0003_storage.sql", "0004_import_history.sql"], cli = [] }) {
+function migrationDb({ app = ["0001_initial_schema.sql", "0002_login_attempts.sql", "0003_storage.sql", "0004_import_history.sql", "0005_audit_details.sql"], cli = [] }) {
   return fakeDb({
     all: (sql) => {
       if (sql.includes("FROM schema_migrations") && !sql.includes("supabase_migrations")) {
@@ -255,7 +255,7 @@ test("migration check passes when all files are recorded as applied", async () =
   const check = await checkMigrations(migrationDb({}));
   assert.equal(check.id, "migrations");
   assert.equal(check.status, "pass");
-  assert.match(check.detail, /4 of 4 applied/);
+  assert.match(check.detail, /5 of 5 applied/);
   assert.match(check.detail, /0001_initial_schema\.sql/);
 });
 
@@ -264,16 +264,16 @@ test("migration check fails naming the missing file", async () => {
   const check = await checkMigrations(db);
   assert.equal(check.status, "fail");
   assert.match(check.detail, /0003_storage\.sql/);
-  assert.match(check.detail, /2 of 4 applied/);
+  assert.match(check.detail, /2 of 5 applied/);
 });
 
 test("migration check counts a CLI-only version as applied by its prefix", async () => {
   // A database started by `supabase start`: the app table is empty,
-  // the CLI history lists versions 0001-0004.
-  const db = migrationDb({ app: [], cli: ["0001", "0002", "0003", "0004"] });
+  // the CLI history lists versions 0001-0005.
+  const db = migrationDb({ app: [], cli: ["0001", "0002", "0003", "0004", "0005"] });
   const check = await checkMigrations(db);
   assert.equal(check.status, "pass");
-  assert.match(check.detail, /4 of 4 applied/);
+  assert.match(check.detail, /5 of 5 applied/);
 });
 
 test("migration check fails when no migration files exist on disk", async () => {
@@ -418,6 +418,7 @@ test("runHealthChecks returns exactly the six v1 checks, in order", async () => 
           { filename: "0002_login_attempts.sql" },
           { filename: "0003_storage.sql" },
           { filename: "0004_import_history.sql" },
+          { filename: "0005_audit_details.sql" },
         ];
       }
       return [];

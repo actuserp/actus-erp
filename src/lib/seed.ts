@@ -877,6 +877,16 @@ export async function seedDatabase(db: ActusDb): Promise<void> {
     // yet or not.
     await ensureSocialSchema(db as unknown as Parameters<typeof ensureSocialSchema>[0]);
 
+    // Audit trail Details column (Dec 10, 2026, item 7): the fifth
+    // column holds structured before/after JSON. Hide it in the app's
+    // trail table by default, so the table keeps showing Change,
+    // Record, By, When; the /audit viewer reads it directly.
+    // (The db layer translates INSERT OR IGNORE to ON CONFLICT DO
+    // NOTHING on Postgres.)
+    await db
+      .prepare("INSERT OR IGNORE INTO hidden_cols (db_key, col_id) VALUES (?, ?)")
+      .run("users:audit-trail", "c4");
+
     await db.prepare("INSERT INTO meta (key, value) VALUES ('seeded', '1')").run();
     await db.exec("COMMIT");
   } catch (err) {

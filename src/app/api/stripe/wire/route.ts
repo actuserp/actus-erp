@@ -158,6 +158,7 @@ export async function POST(request: Request) {
       stripePaymentId: wirePaymentId,
       date: localToday(),
       method: "Wire",
+      actor: "Admin",
     },
     db
   );

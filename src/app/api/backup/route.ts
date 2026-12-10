@@ -1,7 +1,14 @@
 import { getDb } from "@/lib/db";
 import { localToday } from "@/lib/crm-server";
 import { authJson, getSessionUser } from "@/lib/auth";
-import { exportBackup } from "@/lib/backup";
+import { logBackupDownloaded } from "@/lib/audit";
+import {
+  backupCounts,
+  encryptBackup,
+  validateBackupPassphrase,
+  exportBackup,
+} from "@/lib/backup";
+import versionInfo from "@/lib/version.json";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -11,6 +18,13 @@ export const runtime = "nodejs";
 // extra data (Entity 2, the BPIC workspace, private CRM records) is
 // included automatically. Encrypted credentials and short-lived tokens
 // are not in the file; see src/lib/backup.ts for the full list.
+// The plain download is unencrypted: the /backup page warns about it
+// and offers the encrypted download instead (POST below).
+// POST /api/backup — the same download, with an optional passphrase.
+// Body: { passphrase?: string }. With a passphrase (at least 8
+// characters) the file is an encrypted envelope (scrypt + AES-256-GCM,
+// SHA-256 checksum); without one it is the same plain JSON as GET.
+// The download is logged in the audit trail either way.
 export async function GET(request: Request) {
   const session = await getSessionUser(request);
   if (!session) return authJson({ error: "Not signed in" }, 401);
@@ -18,7 +32,47 @@ export async function GET(request: Request) {
   const db = getDb();
   const backup = await exportBackup(db);
   const name = "actus-backup-" + localToday() + ".json";
+  await logBackupDownloaded(db, session.name, false, backupCounts(backup));
   return new Response(JSON.stringify(backup, null, 2), {
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Disposition": 'attachment; filename="' + name + '"',
+    },
+  });
+}
+
+export async function POST(request: Request) {
+  const session = await getSessionUser(request);
+  if (!session) return authJson({ error: "Not signed in" }, 401);
+  if (session.role !== "Admin") return authJson({ error: "Admin only" }, 403);
+  let body: { passphrase?: unknown };
+  try {
+    body = (await request.json()) as { passphrase?: unknown };
+  } catch {
+    return authJson({ error: "Invalid JSON body" }, 400);
+  }
+  const passphrase = typeof body.passphrase === "string" ? body.passphrase : "";
+  if (passphrase !== "") {
+    const problem = validateBackupPassphrase(passphrase);
+    if (problem) return authJson({ error: problem }, 400);
+  }
+  const db = getDb();
+  const backup = await exportBackup(db);
+  const counts = backupCounts(backup);
+  if (passphrase === "") {
+    const name = "actus-backup-" + localToday() + ".json";
+    await logBackupDownloaded(db, session.name, false, counts);
+    return new Response(JSON.stringify(backup, null, 2), {
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="' + name + '"',
+      },
+    });
+  }
+  const envelope = encryptBackup(backup, passphrase, versionInfo.commit ?? versionInfo.version ?? "unknown");
+  const name = "actus-backup-" + localToday() + ".encrypted.json";
+  await logBackupDownloaded(db, session.name, true, counts);
+  return new Response(JSON.stringify(envelope, null, 2), {
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Content-Disposition": 'attachment; filename="' + name + '"',

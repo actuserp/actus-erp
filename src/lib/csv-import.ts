@@ -20,6 +20,7 @@ import { getDbRows, parseCsv } from "./saved-search";
 import type { ActusDb } from "./db";
 import { insertMeta, localToday } from "./crm-server";
 import { recordImportHistory, snapshotDatabase } from "./import-history";
+import { logCsvImported } from "./audit";
 
 // Check a cell value against its column type, returning an error message
 // or null when the value fits. Clearing a cell (empty, null, undefined)
@@ -307,5 +308,8 @@ export async function applyImportPreview(
     await db.exec("ROLLBACK");
     throw err;
   }
+  // The import is logged in the audit trail after the commit (Dec 10,
+  // 2026, item 7). Best-effort: a failed entry never fails the import.
+  await logCsvImported(db, actor, dbKey, imported);
   return { imported, historyId };
 }

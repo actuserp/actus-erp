@@ -4333,6 +4333,9 @@
       [
         "When",
         "date"
+      ],
+      [
+        "Details"
       ]
     ],
     "rows": [
@@ -4341,56 +4344,64 @@
         "Stage moved to Proposal",
         "@dl:d1",
         "Veronica Corningstone",
-        "2026-12-03"
+        "2026-12-03",
+        ""
       ],
       [
         "au2",
         "Value updated",
         "@dl:d6",
         "Veronica Corningstone",
-        "2026-12-02"
+        "2026-12-02",
+        ""
       ],
       [
         "au3",
         "Company linked",
         "@dl:d2",
         "Ron Burgundy",
-        "2026-12-01"
+        "2026-12-01",
+        ""
       ],
       [
         "au4",
         "Record created",
         "@dl:d12",
         "Ron Burgundy",
-        "2026-11-30"
+        "2026-11-30",
+        ""
       ],
       [
         "au5",
         "Record created",
         "@dl:d1",
         "Veronica Corningstone",
-        "2026-12-05"
+        "2026-12-05",
+        ""
       ],
       [
         "au6",
         "Stage moved to Won",
         "@dl:d6",
         "Veronica Corningstone",
-        "2026-12-06"
+        "2026-12-06",
+        ""
       ],
       [
         "au7",
         "Invoice marked paid",
         "@dl:d2",
         "Ron Burgundy",
-        "2026-12-07"
+        "2026-12-07",
+        ""
       ],
       [
         "au8",
         "Column renamed",
         "@dl:d12",
         "Ron Burgundy",
-        "2026-12-08"
+        "2026-12-08",
+        ""
       ]
     ]
   },

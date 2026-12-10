@@ -25,6 +25,7 @@
 import { getDb } from "@/lib/db";
 import { jsonResponse, parseDbKey } from "@/lib/crm-server";
 import { getSessionUser } from "@/lib/auth";
+import { logCsvExported } from "@/lib/audit";
 import { applyImportPreview, buildImportPreview, loadImportContext } from "@/lib/csv-import";
 import { displayValue, getDbRows, parseCsv, toCsv } from "@/lib/saved-search";
 import { DEFAULT_ENTITY, balanceSheet, coaForEntity, entityOfEntry, profitAndLoss } from "@/lib/accounting";
@@ -241,6 +242,8 @@ export async function GET(request: Request) {
     for (const c of data.cols) row.push(await displayValue(db, r.values[c.id]));
     rows.push(row);
   }
+  const session = await getSessionUser(request);
+  await logCsvExported(db, session?.name ?? "Unknown", dbKey);
   return new Response(toCsv(headers, rows), {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",

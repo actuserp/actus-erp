@@ -1,14 +1,29 @@
 import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import { authJson, getSessionUser } from "@/lib/auth";
-import { backupCounts, currentCounts, restoreBackup, restoreWarnings, validateBackup } from "@/lib/backup";
+import { logBackupRestored } from "@/lib/audit";
+import {
+  backupCounts,
+  currentCounts,
+  decryptBackup,
+  isEncryptedBackup,
+  restoreBackup,
+  restoreWarnings,
+  validateBackup,
+} from "@/lib/backup";
 import { recordImportHistory } from "@/lib/import-history";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 // POST /api/backup/restore — restore a backup file (admin only).
-// Body: { backup, preview?, acknowledgeLoss? }.
+// Body: { backup, passphrase?, preview?, acknowledgeLoss? }.
+//
+// An encrypted backup (kind "actus-backup-encrypted") needs its
+// passphrase in the same call: the file is decrypted and its checksum
+// verified before anything else happens. A wrong passphrase answers
+// 400 ("Wrong passphrase, or the file is damaged"); a damaged file is
+// refused the same way. A plain backup restores exactly as before.
 //
 // Two steps, and never silent:
 // 1. Preview: { backup, preview: true } validates the file in full and
@@ -23,14 +38,34 @@ export const runtime = "nodejs";
 //    acknowledgeLoss: true.
 //
 // The restore replaces every data table in one transaction. The restore
-// itself is recorded in the import history (kind "restore") after the
-// commit, so the history shows what was restored and when.
+// itself is recorded in the import history (kind "restore") and in the
+// audit trail after the commit, so the history shows what was restored
+// and when.
 export async function POST(request: Request) {
   const session = await getSessionUser(request);
   if (!session) return authJson({ error: "Not signed in" }, 401);
   if (session.role !== "Admin") return authJson({ error: "Admin only" }, 403);
-  const body = (await request.json()) as { backup?: unknown; preview?: boolean; acknowledgeLoss?: boolean };
-  const checked = validateBackup(body.backup);
+  const body = (await request.json()) as {
+    backup?: unknown;
+    passphrase?: unknown;
+    preview?: boolean;
+    acknowledgeLoss?: boolean;
+  };
+  let rawBackup: unknown = body.backup;
+  let encrypted = false;
+  if (isEncryptedBackup(body.backup)) {
+    encrypted = true;
+    const passphrase = typeof body.passphrase === "string" ? body.passphrase : "";
+    if (passphrase === "") {
+      return jsonResponse({ error: "This backup is encrypted. Enter the passphrase it was downloaded with." }, 400);
+    }
+    const decrypted = decryptBackup(body.backup, passphrase);
+    if (!decrypted.ok) {
+      return jsonResponse({ error: decrypted.error }, 400);
+    }
+    rawBackup = decrypted.data;
+  }
+  const checked = validateBackup(rawBackup);
   if (!checked.ok) {
     return jsonResponse({ error: "This file is not a valid Actus backup", errors: checked.errors }, 400);
   }
@@ -61,5 +96,6 @@ export async function POST(request: Request) {
     snapshot: null,
     detail: `${incoming.databases} databases, ${incoming.seedRows} seeded rows, ${incoming.crmRecords} CRM records restored`,
   });
+  await logBackupRestored(db, session.name, checked.data.exportedAt, encrypted, incoming);
   return jsonResponse({ ok: true, historyId, restored: incoming, warnings });
 }

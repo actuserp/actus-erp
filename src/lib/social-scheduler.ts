@@ -19,6 +19,7 @@
 import { getDb } from "./db";
 import { ensureSocialSchema, SOCIAL_COLUMNS, SOCIAL_DB_KEY } from "./social-schema";
 import { publishSocialPost } from "./social";
+import { logSocialPublished } from "./audit";
 import type { ActusDb } from "./db";
 
 
@@ -337,6 +338,9 @@ export async function checkDueSocialPosts(
           await writeCell(db, row.id, cells, colIndex, "Status", "Published");
           await writeCell(db, row.id, cells, colIndex, "Published link", formatPublishedLinks(result.links));
           await writeCell(db, row.id, cells, colIndex, "Error", "");
+          // Scheduled publish, logged in the audit trail (Dec 10, 2026,
+          // item 7). Best-effort: a failed entry never fails the tick.
+          await logSocialPublished(db, "Scheduler", row.id, platforms);
           summary.published += 1;
         } else {
           await writeCell(db, row.id, cells, colIndex, "Status", "Failed");

@@ -1,5 +1,6 @@
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
+import { logAuditExported } from "@/lib/audit";
 import { auditEntriesToCsv, auditFilterOptions, listAuditEntries, type AuditFilters } from "@/lib/audit-view";
 
 export const dynamic = "force-dynamic";
@@ -9,7 +10,8 @@ export const runtime = "nodejs";
 // Query: actor, entity, action, from, to (YYYY-MM-DD), q (search),
 // limit (default 200, max 500), offset. Returns the filtered page,
 // the total, and the actor/entity values for the filter dropdowns.
-// With ?format=csv the whole filtered list downloads as a CSV file.
+// With ?format=csv the whole filtered list downloads as a CSV file,
+// and the download itself is logged in the trail (one row per export).
 export async function GET(request: Request) {
   const session = await getSessionUser(request);
   if (!session) return authJson({ error: "Not signed in" }, 401);
@@ -26,6 +28,7 @@ export async function GET(request: Request) {
   };
   if (url.searchParams.get("format") === "csv") {
     const all = await listAuditEntries(db, filters, 5000, 0);
+    await logAuditExported(db, session.name);
     return new Response(auditEntriesToCsv(all.entries), {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",

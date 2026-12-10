@@ -18,8 +18,21 @@ register("./ts-alias-hooks.mjs", import.meta.url);
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-const { BACKUP_TABLES, BACKUP_VERSION, backupCounts, currentCounts, exportBackup, restoreBackup, restoreWarnings, validateBackup } =
-  await import("../src/lib/backup.ts");
+const {
+  BACKUP_TABLES,
+  BACKUP_VERSION,
+  ENCRYPTED_BACKUP_KIND,
+  backupCounts,
+  currentCounts,
+  decryptBackup,
+  encryptBackup,
+  exportBackup,
+  isEncryptedBackup,
+  restoreBackup,
+  restoreWarnings,
+  validateBackup,
+  validateBackupPassphrase,
+} = await import("../src/lib/backup.ts");
 const { expectedSeedCounts, privateSeedDir } = await import("../src/lib/health.ts");
 
 // --- Pure: validation ---------------------------------------------------------
@@ -95,6 +108,61 @@ test("backupCounts reads the counts out of a backup", () => {
   assert.equal(counts.crmRecords, 1);
   assert.equal(counts.auditEntries, 1);
   assert.deepEqual(counts.entities, ["Entity 1", "Entity 2"]);
+});
+
+// --- Pure: encryption (Dec 10, 2026, item 4) ------------------------------------
+
+function emptyBackup() {
+  const tables = {};
+  for (const name of Object.keys(BACKUP_TABLES)) tables[name] = [];
+  return { version: BACKUP_VERSION, kind: "actus-backup", exportedAt: "2026-12-10T00:00:00.000Z", tables };
+}
+
+test("encryptBackup round-trips through decryptBackup with the right passphrase", () => {
+  const backup = emptyBackup();
+  const envelope = encryptBackup(backup, "correct horse battery", "test-version");
+  assert.equal(envelope.kind, ENCRYPTED_BACKUP_KIND);
+  assert.equal(envelope.version, 1);
+  assert.equal(envelope.exportedAt, backup.exportedAt);
+  assert.equal(envelope.actusVersion, "test-version");
+  assert.match(envelope.checksum, /^[0-9a-f]{64}$/);
+  assert.ok(isEncryptedBackup(envelope));
+  assert.equal(isEncryptedBackup(backup), false);
+  const decrypted = decryptBackup(envelope, "correct horse battery");
+  assert.equal(decrypted.ok, true);
+  assert.deepEqual(decrypted.data, backup);
+  assert.equal(validateBackup(decrypted.data).ok, true);
+});
+
+test("decryptBackup refuses a wrong passphrase, tampered data and a tampered checksum", () => {
+  const envelope = encryptBackup(emptyBackup(), "correct horse battery", "test-version");
+  const wrong = decryptBackup(envelope, "wrong passphrase");
+  assert.equal(wrong.ok, false);
+  assert.match(wrong.error, /Wrong passphrase/);
+  // Tamper with the ciphertext: flip one base64 character.
+  const tamperedData = { ...envelope, data: (envelope.data[0] === "A" ? "B" : "A") + envelope.data.slice(1) };
+  const tampered = decryptBackup(tamperedData, "correct horse battery");
+  assert.equal(tampered.ok, false);
+  // Tamper with the checksum: the plaintext decrypts but no longer matches.
+  const tamperedChecksum = { ...envelope, checksum: "0".repeat(64) };
+  const badChecksum = decryptBackup(tamperedChecksum, "correct horse battery");
+  assert.equal(badChecksum.ok, false);
+  assert.match(badChecksum.error, /checksum does not match/);
+  // A plain backup is not an encrypted backup.
+  const plain = decryptBackup(emptyBackup(), "correct horse battery");
+  assert.equal(plain.ok, false);
+  assert.match(plain.error, /not an encrypted/);
+  // An envelope with an unknown version is refused.
+  const future = decryptBackup({ ...envelope, version: 99 }, "correct horse battery");
+  assert.equal(future.ok, false);
+  assert.match(future.error, /Unsupported encrypted backup version/);
+});
+
+test("validateBackupPassphrase requires at least 8 characters", () => {
+  assert.match(validateBackupPassphrase("short") ?? "", /at least 8/);
+  assert.match(validateBackupPassphrase("") ?? "", /at least 8/);
+  assert.equal(validateBackupPassphrase("12345678"), null);
+  assert.equal(validateBackupPassphrase("a much longer passphrase"), null);
 });
 
 // --- Live Postgres setup ------------------------------------------------------
@@ -217,4 +285,34 @@ liveTest("restoreBackup into the same database is a no-op for the counts", async
   await restoreBackup(liveDb, backup);
   const after = await currentCounts(liveDb);
   assert.deepEqual(after, before);
+});
+
+liveTest("an encrypted backup round-trips through decrypt and restore", async () => {
+  const backup = await exportBackup(liveDb);
+  const envelope = encryptBackup(backup, "correct horse battery", "test-version");
+  assert.ok(isEncryptedBackup(envelope));
+  const decrypted = decryptBackup(envelope, "correct horse battery");
+  assert.equal(decrypted.ok, true);
+  // Restore the decrypted backup into the target database, then switch
+  // back to the source database in a finally so a failure here cannot
+  // leak the target connection into the remaining tests.
+  await closeDb();
+  process.env.DATABASE_URL = targetUrl;
+  const targetDb = dbMod.getDb();
+  try {
+    await restoreBackup(targetDb, decrypted.data);
+    const after = await currentCounts(targetDb);
+    const counts = backupCounts(backup);
+    assert.equal(after.databases, counts.databases);
+    assert.equal(after.seedRows, counts.seedRows);
+    assert.equal(after.crmRecords, counts.crmRecords);
+    assert.equal(after.auditEntries, counts.auditEntries);
+  } finally {
+    await closeDb();
+  process.env.DATABASE_URL = sourceUrl;
+    liveDb = dbMod.getDb();
+  }
+  // The wrong passphrase refuses the same envelope.
+  const wrong = decryptBackup(envelope, "not the passphrase");
+  assert.equal(wrong.ok, false);
 });

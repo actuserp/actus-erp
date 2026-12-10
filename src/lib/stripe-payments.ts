@@ -40,6 +40,7 @@ import type { ActusDb } from "./db";
 import { getDb } from "./db";
 import { insertMeta, localToday, touchMeta } from "./crm-server";
 import { accountIdByCode, type CoaRow } from "./accounting";
+import { logStripePayment } from "./audit";
 
 export const INVOICES_DB = "accounting:invoices-and-payments";
 export const PAYMENTS_DB = "accounting:payments";
@@ -78,6 +79,9 @@ export type RecordStripePaymentInput = {
    *  or ACH. A wire payment is only recorded through the admin-confirmed
    *  wire route, never on send alone. */
   method?: string;
+  /** Actor for the audit-trail entry (the signed-in admin, or "Stripe"
+   *  for a webhook). Defaults to "Stripe". */
+  actor?: string;
 };
 
 export type RecordStripePaymentResult = {
@@ -425,6 +429,19 @@ export async function recordStripePayment(
     const done = await finishInvoiceTotals(db, input.invoiceId);
     if (input.eventId) await markEvent(db, input.eventId, "recorded", input.invoiceId, payId);
     await db.exec("COMMIT");
+    // The payment is logged in the audit trail after the commit (Dec 10,
+    // 2026, item 7): invoice id, payment number, amount, and the paid
+    // total before/after. Duplicates return early above and are not
+    // logged: only a fresh recording is an event worth proving.
+    await logStripePayment(
+      db,
+      input.actor ?? "Stripe",
+      input.invoiceId,
+      payNumber,
+      amount,
+      done.paid - amount,
+      done.paid
+    );
     return {
       ok: true,
       alreadyRecorded: false,

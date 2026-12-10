@@ -1,6 +1,7 @@
 import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import { authJson, getSessionUser } from "@/lib/auth";
+import { logImportRolledBack } from "@/lib/audit";
 import { getImportHistory, markImportRolledBack, restoreSnapshot } from "@/lib/import-history";
 
 export const dynamic = "force-dynamic";
@@ -33,5 +34,6 @@ export async function POST(request: Request) {
   }
   await restoreSnapshot(db, found.snapshot);
   await markImportRolledBack(db, body.historyId);
+  await logImportRolledBack(db, session.name, found.entry.dbKey, found.entry.label, found.snapshot.rows.length);
   return jsonResponse({ ok: true, dbKey: found.entry.dbKey, rowsRestored: found.snapshot.rows.length });
 }

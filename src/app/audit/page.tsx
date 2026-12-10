@@ -205,6 +205,7 @@ function AuditInner() {
           <option value="created">Created</option>
           <option value="edited">Edited</option>
           <option value="deleted">Deleted</option>
+          <option value="other">Other (exports, restores, publishes, payments)</option>
         </select>
         <label>
           From <input style={inputStyle} type="date" value={from} onChange={(e) => setFrom(e.target.value)} />

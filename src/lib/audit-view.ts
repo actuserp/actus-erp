@@ -1,13 +1,15 @@
 // Audit-log viewer data (Dec 10, 2026, pre-public four, item 3).
 //
 // The trail is the seeded database users:audit-trail (cells [id, Change,
-// Record, By, When]). The Change text carries the action, the record
-// title, the database and the entity ("Created "Acme" in Companies ·
-// Entity 1"); single-column edits made after this batch also carry
-// before/after values as a trailing suffix (was "Open", now "Done").
-// This module parses that text back into structured entries so the
-// viewer can filter by actor, entity, action and date, and export the
-// filtered list to CSV.
+// Record, By, When, Details]). The Change text carries the action, the
+// record title, the database and the entity ("Created "Acme" in Companies ·
+// Entity 1"). Before/after values live as structured JSON in the
+// Details column ({"before": ..., "after": ...}) on entries written
+// after Dec 10, 2026 (item 7); older entries carry them as a trailing
+// suffix on the Change text ("(was "Open", now "Done")"), which this
+// module still parses, so old rows keep rendering. This module parses
+// rows into structured entries so the viewer can filter by actor,
+// entity, action and date, and export the filtered list to CSV.
 //
 // Filtering happens in code, not SQL: the trail is small (a few hundred
 // rows at most on a fresh install), and the action and entity live
@@ -43,7 +45,10 @@ export type AuditFilters = {
 const BEFORE_AFTER_RE = / \(was "(.*)", now "(.*)"\)$/;
 const ENTITY_RE = / · (Entity \d+)$/;
 
-/** Parse one audit-trail row's cells into a structured entry. */
+/** Parse one audit-trail row's cells into a structured entry.
+ * Before/after come from the Details column (structured JSON) when
+ * the row has one; rows written before Dec 10, 2026 fall back to the
+ * old trailing suffix on the Change text. */
 export function parseAuditEntry(id: string, cells: unknown[]): AuditViewerEntry {
   const change = String(cells[1] ?? "");
   const record = String(cells[2] ?? "");
@@ -56,15 +61,32 @@ export function parseAuditEntry(id: string, cells: unknown[]): AuditViewerEntry 
   let body = change;
   let before: string | undefined;
   let after: string | undefined;
-  const ba = BEFORE_AFTER_RE.exec(body);
-  if (ba) {
-    before = ba[1];
-    after = ba[2];
-    body = body.slice(0, ba.index);
+  const detailsRaw = cells[5];
+  if (typeof detailsRaw === "string" && detailsRaw !== "") {
+    try {
+      const parsed = JSON.parse(detailsRaw) as { before?: unknown; after?: unknown };
+      if (parsed && typeof parsed === "object") {
+        if (parsed.before != null) before = String(parsed.before);
+        if (parsed.after != null) after = String(parsed.after);
+      }
+    } catch {
+      // A Details cell that is not JSON is ignored; the suffix fallback below still applies.
+    }
+  }
+  if (before === undefined && after === undefined) {
+    const ba = BEFORE_AFTER_RE.exec(body);
+    if (ba) {
+      before = ba[1];
+      after = ba[2];
+      body = body.slice(0, ba.index);
+    }
   }
   let entity = "";
   const ent = ENTITY_RE.exec(body);
   if (ent) entity = ent[1];
+  // `change` keeps the full stored text (old rows still show their
+  // suffix in the Change column, as they always have); `body` is only
+  // the parsing scratch copy.
   return { id, action, change, record, by, when, entity, before, after };
 }
 

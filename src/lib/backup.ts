@@ -18,8 +18,131 @@
 // row is deleted, and a failure rolls everything back.
 
 import type { ActusDb } from "./db";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from "node:crypto";
 
 export const BACKUP_VERSION = 1;
+
+// Encrypted backups (Dec 10, 2026, item 4).
+//
+// A backup download is optional-passphrase encrypted: scrypt derives a
+// 256-bit key from the passphrase (random 16-byte salt), AES-256-GCM
+// encrypts the backup JSON, and a SHA-256 checksum of the plaintext
+// is stored in the envelope so a tampered or truncated file is refused
+// on restore. The passphrase never leaves the browser's request body
+// to be stored anywhere: it is used once to derive the key and then
+// dropped. An unencrypted backup is exactly the old plain-JSON format
+// and still restores; a wrong passphrase fails the GCM authentication
+// and is reported as "wrong passphrase, or the file is damaged"
+// (the two cannot be told apart, and neither should be).
+export const ENCRYPTED_BACKUP_KIND = "actus-backup-encrypted";
+export const ENVELOPE_VERSION = 1;
+export const MIN_BACKUP_PASSPHRASE_LENGTH = 8;
+
+export type EncryptedBackupEnvelope = {
+  kind: typeof ENCRYPTED_BACKUP_KIND;
+  version: number;
+  exportedAt: string;
+  actusVersion: string;
+  checksum: string;
+  salt: string;
+  iv: string;
+  authTag: string;
+  data: string;
+};
+
+const BACKUP_SCRYPT_OPTS = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+
+/** Null when the passphrase is usable, else the plain-language reason. */
+export function validateBackupPassphrase(passphrase: unknown): string | null {
+  if (typeof passphrase !== "string" || passphrase.length < MIN_BACKUP_PASSPHRASE_LENGTH) {
+    return `Passphrase must be at least ${MIN_BACKUP_PASSPHRASE_LENGTH} characters`;
+  }
+  return null;
+}
+
+export function isEncryptedBackup(data: unknown): data is EncryptedBackupEnvelope {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    !Array.isArray(data) &&
+    (data as Record<string, unknown>).kind === ENCRYPTED_BACKUP_KIND
+  );
+}
+
+/** Encrypt a backup into its versioned envelope. The plaintext is the exact JSON the plain download serves. */
+export function encryptBackup(backup: BackupData, passphrase: string, actusVersion: string): EncryptedBackupEnvelope {
+  const plaintext = Buffer.from(JSON.stringify(backup), "utf8");
+  const checksum = createHash("sha256").update(plaintext).digest("hex");
+  const salt = randomBytes(16);
+  const key = scryptSync(passphrase, salt, 32, BACKUP_SCRYPT_OPTS);
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  return {
+    kind: ENCRYPTED_BACKUP_KIND,
+    version: ENVELOPE_VERSION,
+    exportedAt: backup.exportedAt,
+    actusVersion,
+    checksum,
+    salt: salt.toString("base64"),
+    iv: iv.toString("base64"),
+    authTag: cipher.getAuthTag().toString("base64"),
+    data: ciphertext.toString("base64"),
+  };
+}
+
+/** Decrypt an encrypted envelope back to a validated backup. Any failure is a plain-language error, never a stack trace. */
+export function decryptBackup(
+  envelope: unknown,
+  passphrase: string
+): { ok: true; data: BackupData } | { ok: false; error: string } {
+  if (!isEncryptedBackup(envelope)) {
+    return { ok: false, error: "This file is not an encrypted Actus backup" };
+  }
+  const env = envelope as EncryptedBackupEnvelope;
+  if (env.version !== ENVELOPE_VERSION) {
+    return { ok: false, error: `Unsupported encrypted backup version ${String(env.version)} (expected ${ENVELOPE_VERSION})` };
+  }
+  let salt: Buffer;
+  let iv: Buffer;
+  let authTag: Buffer;
+  let ciphertext: Buffer;
+  try {
+    salt = Buffer.from(env.salt, "base64");
+    iv = Buffer.from(env.iv, "base64");
+    authTag = Buffer.from(env.authTag, "base64");
+    ciphertext = Buffer.from(env.data, "base64");
+  } catch {
+    return { ok: false, error: "This backup file is damaged: its contents are not valid" };
+  }
+  if (salt.length !== 16 || iv.length !== 12 || authTag.length !== 16 || ciphertext.length === 0) {
+    return { ok: false, error: "This backup file is damaged: its contents are not valid" };
+  }
+  let plaintext: Buffer;
+  try {
+    const key = scryptSync(passphrase, salt, 32, BACKUP_SCRYPT_OPTS);
+    const decipher = createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(authTag);
+    plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  } catch {
+    return { ok: false, error: "Wrong passphrase, or the file is damaged" };
+  }
+  const checksum = createHash("sha256").update(plaintext).digest("hex");
+  if (checksum !== env.checksum) {
+    return { ok: false, error: "This backup file is damaged: its checksum does not match" };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(plaintext.toString("utf8")) as unknown;
+  } catch {
+    return { ok: false, error: "This backup file is damaged: its contents are not valid" };
+  }
+  const checked = validateBackup(parsed);
+  if (!checked.ok) {
+    return { ok: false, error: "This file is not a valid Actus backup: " + checked.errors.join("; ") };
+  }
+  return { ok: true, data: checked.data };
+}
 
 export type BackupData = {
   version: number;

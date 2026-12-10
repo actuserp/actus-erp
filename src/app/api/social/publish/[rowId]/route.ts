@@ -13,6 +13,8 @@
 
 import { getDb } from "@/lib/db";
 import { fullSchema, jsonResponse, parseDbKey } from "@/lib/crm-server";
+import { getSessionUser } from "@/lib/auth";
+import { logSocialPublished } from "@/lib/audit";
 import { publishSocialPost } from "@/lib/social";
 
 export const dynamic = "force-dynamic";
@@ -92,5 +94,11 @@ export async function POST(_request: Request, { params }: { params: Promise<{ ro
     .map(([network, url]) => `${network}: ${url}`)
     .join(" · ");
   await writeBack("Published", linksText, "");
+  // A successful publish is logged in the audit trail (Dec 10, 2026,
+  // item 7). Best-effort: a failed entry never fails the publish.
+  // (This route has no session check, like the CSV export; the actor
+  // falls back to the standard audit fallback when nobody is signed in.)
+  const publishSession = await getSessionUser(_request);
+  await logSocialPublished(db, publishSession?.name ?? "Ron Burgundy", rowId, Object.keys(result.links));
   return jsonResponse({ ok: true, links: result.links });
 }

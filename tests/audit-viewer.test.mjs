@@ -46,6 +46,60 @@ test("parseAuditEntry reads before/after values off an edit", () => {
   assert.equal(e.after, "Done");
 });
 
+test("parseAuditEntry reads structured before/after from the Details column", () => {
+  // Entries written after Dec 10, 2026 carry no suffix on the Change
+  // text: the values live as JSON in the Details column (cells[5]).
+  const e = parseAuditEntry("au-new", [
+    "au-new",
+    'Edited Status on "Draft quarterly review" in Tasks · Entity 1',
+    "@sb:projects:tasks:t1",
+    "Ron Burgundy",
+    "2026-12-10",
+    JSON.stringify({ before: "In progress", after: "Done" }),
+  ]);
+  assert.equal(e.action, "edited");
+  assert.equal(e.entity, "Entity 1");
+  assert.equal(e.before, "In progress");
+  assert.equal(e.after, "Done");
+  // The Details column wins over a suffix when both are present.
+  const both = parseAuditEntry("au-both", [
+    "au-both",
+    'Edited Status on "X" in Tasks · Entity 1 (was "Old", now "Older")',
+    "@sb:projects:tasks:t1",
+    "Ron Burgundy",
+    "2026-12-10",
+    JSON.stringify({ before: "Structured before", after: "Structured after" }),
+  ]);
+  assert.equal(both.before, "Structured before");
+  assert.equal(both.after, "Structured after");
+  // A Details cell that is not JSON falls back to the old suffix.
+  const broken = parseAuditEntry("au-broken", [
+    "au-broken",
+    'Edited Status on "X" in Tasks · Entity 1 (was "Open", now "Done")',
+    "@sb:projects:tasks:t1",
+    "Ron Burgundy",
+    "2026-12-10",
+    "not json",
+  ]);
+  assert.equal(broken.before, "Open");
+  assert.equal(broken.after, "Done");
+});
+
+test("parseAuditEntry reads event entries as other", () => {
+  const e = parseAuditEntry("au-ev", [
+    "au-ev",
+    "Downloaded a backup (encrypted): 179 databases, 1,839 seeded rows",
+    "",
+    "Brendan Steele",
+    "2026-12-10",
+    "",
+  ]);
+  assert.equal(e.action, "other");
+  assert.equal(e.entity, "");
+  assert.equal(e.before, undefined);
+  assert.equal(e.after, undefined);
+});
+
 test("parseAuditEntry handles deletes and entries with no action or entity", () => {
   const d = parseAuditEntry("au-z", ["au-z", 'Deleted "Old deal" from Deals · Entity 2', "@dl:d9", "Veronica Corningstone", "2026-12-01"]);
   assert.equal(d.action, "deleted");
@@ -168,4 +222,30 @@ liveTest("a logAudit edit with before/after shows up with the values parsed", as
   // The new entry is the newest row.
   const all = await listAuditEntries(liveDb, {}, 1, 0);
   assert.equal(all.entries[0].id, id);
+  // Structured storage (item 7): the row carries six cells, the Change
+  // text has no before/after suffix, and the values live as JSON in
+  // the Details column.
+  const stored = await liveDb
+    .prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:audit-trail' AND id = ?")
+    .get(id);
+  const cells = JSON.parse(stored.cells);
+  assert.equal(cells.length, 6);
+  assert.doesNotMatch(String(cells[1]), /was "/);
+  assert.deepEqual(JSON.parse(String(cells[5])), { before: "In progress", after: "Done" });
+});
+
+liveTest("a logAudit event entry shows up under the other action filter", async () => {
+  const { logAuditEvent } = await import("../src/lib/audit.ts");
+  const id = await logAuditEvent(liveDb, {
+    detail: "Downloaded a backup (encrypted): 179 databases, 1,839 seeded rows",
+    dbKey: "",
+    dbLabel: "Backups",
+    actor: "Brendan Steele",
+  });
+  assert.ok(id, "logAuditEvent should return an id");
+  const other = await listAuditEntries(liveDb, { action: "other" }, 200, 0);
+  assert.ok(other.entries.some((e) => e.id === id), "the event entry should list under other");
+  const found = other.entries.find((e) => e.id === id);
+  assert.match(found.change, /Downloaded a backup \(encrypted\)/);
+  assert.equal(found.by, "Brendan Steele");
 });
