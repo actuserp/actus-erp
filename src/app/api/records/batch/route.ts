@@ -1,5 +1,7 @@
 import { getDb } from "@/lib/db";
+import { getSessionUser } from "@/lib/auth";
 import { jsonResponse, readOwners, touchMeta } from "@/lib/crm-server";
+import { firstDeniedWriteColumn, resolveActingUser, restoreHiddenValues } from "@/lib/column-access";
 import { AUDIT_DB_KEY, auditDbLabel, logAudit } from "@/lib/audit";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 
@@ -9,7 +11,7 @@ export const dynamic = "force-dynamic";
 // a board drag. The client sends the full record plus any records touched by
 // a name change cascade; the server stores exactly what it is given.
 export async function POST(request: Request) {
-  const body = (await request.json()) as { records?: { db: string; rec: Record<string, unknown> }[] };
+  const body = (await request.json()) as { records?: { db: string; rec: Record<string, unknown> }[]; actor?: string };
   if (!Array.isArray(body.records)) return jsonResponse({ error: "records array required" }, 400);
   const db = getDb();
   // Capture the before-state of every record in the batch first: the
@@ -22,6 +24,24 @@ export async function POST(request: Request) {
       | { data: string }
       | undefined;
     if (row) beforeById.set(item.rec.id, JSON.parse(row.data) as Record<string, unknown>);
+  }
+  // Per-column access (Dec 11, 2026): an identified non-admin caller may
+  // not change a column they cannot edit. Checked for the whole batch
+  // before any write, so a denied column fails the batch with 403 and
+  // nothing is half-saved. Values in columns the caller cannot see are
+  // restored from the stored record first, so a full-record save from a
+  // stripped boot payload cannot delete them.
+  const session = await getSessionUser(request);
+  const caller = await resolveActingUser(db, session, body.actor);
+  if (caller && caller.role !== "Admin") {
+    for (const item of body.records) {
+      if (!item || typeof item.db !== "string" || !item.rec || typeof item.rec.id !== "string") continue;
+      if (item.db !== "deals" && item.db !== "contacts" && item.db !== "companies") continue;
+      const dbKey = "crm:" + item.db;
+      const denied = await firstDeniedWriteColumn(db, dbKey, beforeById.get(item.rec.id) ?? null, item.rec, caller);
+      if (denied) return jsonResponse({ error: "Column \"" + denied + "\" is read-only for your role." }, 403);
+      await restoreHiddenValues(db, dbKey, beforeById.get(item.rec.id) ?? null, item.rec, caller);
+    }
   }
   const upsert = await db.prepare(
     "INSERT INTO crm_records (db, id, data, position) VALUES (?, ?, ?, ?) " +

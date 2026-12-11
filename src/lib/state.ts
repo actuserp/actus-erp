@@ -7,6 +7,8 @@ import type { ActusDb } from "./db";
 import fs from "node:fs";
 import path from "node:path";
 import { readSeedJson, seedDataDir } from "./seed";
+import { canViewColumn, listColumnAccess, type Caller, type ColumnAccessRule } from "./column-access";
+import { listColumnOrders } from "./column-order";
 import { computeCombinedReports } from "./entity-reports";
 import type { CoaRow, EntityInfo, JournalLine } from "./entity-reports";
 import { collectEntrySources, repairBooks, type RepairEntity } from "./journal-repair";
@@ -31,7 +33,7 @@ type CrmMeta = {
   records: Record<string, unknown>[];
 };
 
-export async function loadState(db: ActusDb): Promise<Record<string, unknown>> {
+export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<string, unknown>> {
   const modules = readJson("modules.json");
   // Overlay read: a private install's subpages add the bpic/mbp rail sections.
   const subpages = readSeedJson<Record<string, { label: string; icon: string; desc: string; db?: string; key?: string }[]>>(
@@ -326,6 +328,48 @@ export async function loadState(db: ActusDb): Promise<Record<string, unknown>> {
   const savedSearches = await loadSavedSearches(db);
   const dashboards = await loadDashboards(db);
 
+  // Per-column access (Dec 11, 2026) and per-database column order, both
+  // shipped to the client so it can hide columns and order them without
+  // another round trip. An unidentified caller (no session, no actor)
+  // and an Admin see everything: canViewColumn answers true for both,
+  // so the strip below is a no-op for them and the payload is unchanged.
+  const columnAccess: Record<string, Record<string, ColumnAccessRule>> = await listColumnAccess(db);
+  const columnOrders = await listColumnOrders(db);
+  if (caller && caller.role !== "Admin") {
+    // Server-side read enforcement: values in columns this caller may
+    // not see never leave the server. Column definitions stay (the
+    // client needs the label to explain a hidden column), but the
+    // values go: CRM record fields are deleted, seeded base cells are
+    // blanked in place (removing a cell would shift every later
+    // column), and custom-column values are deleted. The client also
+    // hides these columns, so it never writes the stripped values back;
+    // the records/batch route restores hidden values from the stored
+    // record before saving, so a partial edit cannot delete them.
+    for (const [dbKey, rules] of Object.entries(columnAccess)) {
+      for (const [colId, rule] of Object.entries(rules)) {
+        if (canViewColumn(rule, caller)) continue;
+        // The title column is the record's name and stays visible in
+        // lists, like Notion's title property (see colCanView in
+        // crm-app.js); only its edit list applies.
+        if (dbKey.startsWith("crm:") ? colId === "name" : colId === "c0") continue;
+        if (dbKey.startsWith("crm:")) {
+          const d = dbs[dbKey.slice(4)] as { records?: Record<string, unknown>[] } | undefined;
+          if (d?.records) for (const rec of d.records) delete rec[colId];
+        } else if (seed[dbKey]) {
+          const m = /^c(\d+)$/.exec(colId);
+          if (m) {
+            const idx = Number(m[1]);
+            for (const row of seed[dbKey].rows as unknown[][]) {
+              if (idx + 1 < row.length) row[idx + 1] = "";
+            }
+          } else if (customValues[dbKey]) {
+            delete customValues[dbKey][colId];
+          }
+        }
+      }
+    }
+  }
+
   // Bank feed inbox (feature f21) and its categorization rules. Older
   // databases predate these tables, so a missing table yields an empty
   // inbox instead of a failed boot payload. The posted_entry column is
@@ -461,6 +505,8 @@ export async function loadState(db: ActusDb): Promise<Record<string, unknown>> {
     labels,
     customValues,
     hiddenCols,
+    columnAccess,
+    columnOrders,
     views,
     activeViews,
     savedSearches,

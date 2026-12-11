@@ -51,7 +51,8 @@ const SLICE_FNS = [
   "esc", "fmtDate", "moneyFmt", "numberFmt",
   "parseRel", "cellText", "findRec", "seedRow",
   "seedCellRaw", "seedCustomValue", "seedValueForCol",
-  "matchFilter", "applyFilters", "schemaFor", "colById",
+  "matchFilter", "applyFilters", "orderSchema", "schemaFor", "colById",
+  "colAccessRule", "colCanView", "colCanEdit",
   "q2cDerivedStatusFor", "q2cDerivedStatus", "q2cTaxRate",
   "seedRowVisible", "entityTagOf", "canAccessEntity", "allowedEntities",
   "seedVisibleRows",
@@ -112,6 +113,9 @@ function loadCustomPages(seedData, activeEntity, entities) {
     "findSub", "moduleById", "viewBar", "seedToolbarHtml", "activeView", "applyViewLimit",
     "bindSeedPageEvents", "rowActionsHtml", "chipFor", "ACCT", "renderPage", "openSeedRecord",
     "ICONS", "$", "document", "seedDb",
+    // Column headers (Dec 11, 2026): schemaFor applies the stored column
+    // order, and seedVisibleRows only searches columns the user can see.
+    "COLUMN_ORDERS", "COLUMN_ACCESS", "currentUserRole",
     src
   );
   const fns = factory(
@@ -138,7 +142,8 @@ function loadCustomPages(seedData, activeEntity, entities) {
     { table: "T", list: "L" },
     () => pageInner,
     { querySelectorAll: () => [] },
-    seedDb
+    seedDb,
+    {}, {}, () => ""
   );
   return {
     ...fns, state, pageInner, calls,

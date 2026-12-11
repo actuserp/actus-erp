@@ -113,17 +113,25 @@ export function initCrmApp(data, session) {
           .then(function (json) { noteAuditEntry(json); return json; })
           .catch(function () { toast("Could not save that change. It will be lost if you reload."); });
       }
+      /* Per-column access (Dec 11, 2026): the write routes enforce
+         per column for the acting user, so every save carries the
+         signed-in (or previewed) user's name. The server resolves the
+         role from users:users; a Supabase session, when one exists,
+         wins over this field. */
+      function withActor(body) { body.actor = effectiveUserName(); return body; }
       var api = {
-        saveCrmRecords: function (touched) { return withAutomationEffects(apiCall("/api/records/batch", { records: touched })); },
-        createCrmRecord: function (db, record) { return withAutomationEffects(apiCall("/api/records", { db: db, record: record })); },
+        saveCrmRecords: function (touched) { return withAutomationEffects(apiCall("/api/records/batch", withActor({ records: touched }))); },
+        createCrmRecord: function (db, record) { return withAutomationEffects(apiCall("/api/records", withActor({ db: db, record: record }))); },
         deleteCrmRecord: function (db, id) { return apiCall("/api/records/delete", { db: db, id: id }); },
-        saveSeedCell: function (dbKey, rowId, seedIdx, value) { if (dbKey === "integrations:stripe-settings") q2cStripeStatus = null; return withAutomationEffects(apiCall("/api/seed-rows/cell", { dbKey: dbKey, rowId: rowId, seedIdx: seedIdx, value: value })); },
-        saveSeedCustomValue: function (dbKey, colId, rowId, value) { if (dbKey === "integrations:stripe-settings") q2cStripeStatus = null; return apiCall("/api/seed-rows/custom", { dbKey: dbKey, colId: colId, rowId: rowId, value: value }); },
+        saveSeedCell: function (dbKey, rowId, seedIdx, value) { if (dbKey === "integrations:stripe-settings") q2cStripeStatus = null; return withAutomationEffects(apiCall("/api/seed-rows/cell", withActor({ dbKey: dbKey, rowId: rowId, seedIdx: seedIdx, value: value }))); },
+        saveSeedCustomValue: function (dbKey, colId, rowId, value) { if (dbKey === "integrations:stripe-settings") q2cStripeStatus = null; return apiCall("/api/seed-rows/custom", withActor({ dbKey: dbKey, colId: colId, rowId: rowId, value: value })); },
         deleteSeedRow: function (dbKey, rowId) { return apiCall("/api/seed-rows/delete", { dbKey: dbKey, rowId: rowId }); },
         addColumn: function (dbKey, column) { return apiCall("/api/columns", { dbKey: dbKey, column: column }); },
         renameColumn: function (dbKey, colId, label) { return apiCall("/api/columns/rename", { dbKey: dbKey, colId: colId, label: label }); },
         deleteColumn: function (dbKey, col) { return apiCall("/api/columns/delete", { dbKey: dbKey, colId: col.id, custom: !!col.custom, seedIdx: col.seedIdx == null ? null : col.seedIdx }); },
         setColumnHidden: function (dbKey, colId, hidden) { return apiCall("/api/columns/hidden", { dbKey: dbKey, colId: colId, hidden: hidden }); },
+        setColumnOrder: function (dbKey, colIds) { return apiCall("/api/columns/order", { dbKey: dbKey, colIds: colIds }); },
+        setColumnAccess: function (dbKey, colId, rule) { return apiCall("/api/columns/access", Object.assign({ dbKey: dbKey, colId: colId, actor: effectiveUserName() }, rule)); },
         createView: function (dbKey, view) { return apiCall("/api/views", { dbKey: dbKey, view: view }); },
         updateView: function (dbKey, viewId, patch) { return apiCall("/api/views/update", { dbKey: dbKey, viewId: viewId, patch: patch }); },
         deleteView: function (dbKey, viewId) { return apiCall("/api/views/delete", { dbKey: dbKey, viewId: viewId }); },
@@ -156,7 +164,7 @@ export function initCrmApp(data, session) {
         plaidStatus: function () { return fetch("/api/plaid/status").then(function (r) { return r.json(); }); },
         plaidDisconnect: function () { return apiCall("/api/plaid/disconnect", {}); },
         bankFeedRuleDelete: function (id) { return apiCall("/api/bank-feed/rules", { action: "delete", id: id }); },
-        updateColumn: function (dbKey, colId, patch) { return apiCall("/api/columns/update", Object.assign({ dbKey: dbKey, colId: colId }, patch)); },
+        updateColumn: function (dbKey, colId, patch) { return apiCall("/api/columns/update", withActor(Object.assign({ dbKey: dbKey, colId: colId }, patch))); },
         saveSearch: function (search) { return apiCall("/api/saved-searches", { action: "save-search", search: search }); },
         deleteSearch: function (id) { return apiCall("/api/saved-searches", { action: "delete-search", id: id }); },
         runReport: function (id) { return apiCall("/api/saved-searches", { action: "run-report", id: id }); },
@@ -172,7 +180,7 @@ export function initCrmApp(data, session) {
          created (a task, a notification, a drafted invoice) appear
          without reloading the whole app. */
       function refreshSeedDb(dbKey) {
-        return fetch("/api/seed-rows?dbKey=" + encodeURIComponent(dbKey)).then(function (res) {
+        return fetch("/api/seed-rows?dbKey=" + encodeURIComponent(dbKey) + "&asUser=" + encodeURIComponent(effectiveUserName())).then(function (res) {
           return res.json().then(function (json) {
             if (json && json.ok && SEED[dbKey]) { SEED[dbKey].cols = json.cols; SEED[dbKey].rows = json.rows; }
             return json;
@@ -475,10 +483,18 @@ export function initCrmApp(data, session) {
         return preview + '<label class="file-upload-btn">Upload a file<input type="file" style="display:none" data-file-upload ' + attr + ' data-file-db="' + esc(dbKey) + '" data-file-row="' + esc(rowId) + '" accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.mp3,.wav,.webm,.m4a,.ogg"></label>' +
           (currentUrl ? ' <button type="button" class="btn" data-file-remove ' + attr + ' data-file-db="' + esc(dbKey) + '" data-file-row="' + esc(rowId) + '">Remove file</button>' : "");
       }
+      /* Column access (Dec 11, 2026): hidden columns are left out of the
+         record panel; read-only columns show their value as static text. */
       function seedPanelFields(sd, dbKey, row) {
-        return schemaFor(dbKey).map(function (col) {
+        return schemaFor(dbKey).filter(function (col) { return colCanView(dbKey, col.id); }).map(function (col) {
+          if (!colCanEdit(dbKey, col.id)) return propRow(esc(col.label), '<span class="p-val-static">' + esc(seedPanelStaticValue(sd, dbKey, col, row)) + "</span>");
           return propRow(esc(col.label), seedPanelControl(sd, dbKey, col, row));
         }).join("");
+      }
+      function seedPanelStaticValue(sd, dbKey, col, row) {
+        if (col.computed) { var pv = profitJobValue(row[0], col.profitKey); return col.type === "money" ? moneyFmt(pv) : String(pv); }
+        if (isAutoType(col.type)) return autoValue(dbKey, col, row[0]) || "—";
+        return seedValueForCol(row, col);
       }
       /* Long values get a multi-line field so the full value can be read and
          edited without scrolling a single-line box. Short values stay inputs. */
@@ -3839,6 +3855,8 @@ export function initCrmApp(data, session) {
       var CUSTOM_COLS = data.customCols || {};  /* dbKey -> [{id,label,type,options}] appended columns, for CRM and seeded databases alike */
       var SEED_CUSTOM_VALUES = data.customValues || {}; /* dbKey -> { colId: { rowId: value } } values for custom columns on seeded databases, whose rows are plain arrays */
       var HIDDEN_COLS = data.hiddenCols || {};  /* dbKey -> [colId] */
+      var COLUMN_ACCESS = data.columnAccess || {}; /* dbKey -> { colId: {viewRoles, viewUsers, editRoles, editUsers} } per-column access (Dec 11, 2026) */
+      var COLUMN_ORDERS = data.columnOrders || {}; /* dbKey -> [colId] in display order, persisted server-side (Dec 11, 2026) */
       var VIEW_STORE = data.views || {};   /* dbKey -> [{id,name,type,groupBy,dateBy}] */
       var ACTIVE_VIEW = data.activeViews || {};  /* dbKey -> viewId */
       var SAVED_SEARCHES = data.savedSearches || []; /* [{id,kind,name,def,schedule,lastRun}] — the one definition behind charts and reports */
@@ -3960,6 +3978,11 @@ export function initCrmApp(data, session) {
       var PROPS_OPEN = {};   /* dbKey -> bool */
       var PROPS_DRAFTS = {}; /* dbKey -> staged option renames [{colId, idx, origLabel, newLabel}]; applied on Done, discarded on close */
       var TYPE_LABELS = { title: "Title", text: "Text", number: "Number", money: "Money", select: "Select", tags: "Multi-select", status: "Status", date: "Date", person: "Person", file: "Files & media", checkbox: "Checkbox", url: "URL", email: "Email", phone: "Phone", relation: "Relation", created_time: "Created time", created_by: "Created by", updated_time: "Last edited time", updated_by: "Last edited by", place: "Place" };
+      /* Small type icon per column type (Dec 11, 2026, Notion-style
+         headers): the icon keys match the Add Column picker's grid, so
+         the header icon is the same one the picker shows for the type. */
+      var TYPE_ICONS = { title: "type", text: "type", number: "gauge", money: "dollar", select: "list", tags: "tag", status: "board", date: "calendar", person: "userplus", file: "image", checkbox: "checksq", url: "share", email: "mail", phone: "phone", relation: "layers", created_time: "clock", created_by: "userplus", updated_time: "refresh", updated_by: "pen", place: "pin" };
+      function colTypeIcon(type) { return smallIcon(TYPE_ICONS[type] || "type"); }
       var AUTO_TYPES = ["created_time", "created_by", "updated_time", "updated_by"]; /* values come from record_meta, never typed in */
       var GROUPABLE_TYPES = ["status", "select", "tags", "person"]; /* types the group-by picker offers */
       var DEADLINE_WORDS = ["due", "deadline", "renew", "expir", "next", "follow", "overdue", "target", "planned", "scheduled", "review", "end", "valid"];
@@ -4144,6 +4167,60 @@ export function initCrmApp(data, session) {
             order.splice(to, 0, colDrag);
             colDrag = null;
             saveViewSettings(dbKey, view, { groupOrder: order });
+            renderPage();
+            toast("Column order saved.");
+          });
+        });
+      }
+      /* Drag a table column header left or right to reorder it (Dec 11,
+         2026, Notion-style). The order saves per database through
+         /api/columns/order, so it survives a reload. The drag starts
+         from the header itself, never from the resize handle, and a
+         plain click still opens the column menu: HTML5 dragging only
+         starts after the pointer moves. Grouped tables repeat the
+         header inside every group; the drop reads the order from the
+         group table the header was dropped into, and every group
+         renders the same order. */
+      function bindTableColumnDrag(dbKey) {
+        if (!canEditDb(dbKey)) return;
+        var dragId = null, dropAfter = false;
+        Array.prototype.forEach.call(document.querySelectorAll("th[data-col-drag]"), function (th) {
+          th.addEventListener("dragstart", function (e) {
+            if (e.target && e.target.closest && e.target.closest("[data-col-resize]")) { e.preventDefault(); return; }
+            dragId = th.getAttribute("data-col-drag");
+            if (e.dataTransfer) { e.dataTransfer.effectAllowed = "move"; try { e.dataTransfer.setData("text/plain", dragId); } catch (err) { /* older browsers */ } }
+            th.classList.add("col-dragging");
+            e.stopPropagation();
+          });
+          th.addEventListener("dragend", function () {
+            dragId = null;
+            Array.prototype.forEach.call(document.querySelectorAll("th[data-col-drag]"), function (x) { x.classList.remove("col-dragging", "col-drop-target"); });
+          });
+          th.addEventListener("dragover", function (e) {
+            if (!dragId || th.getAttribute("data-col-drag") === dragId) return;
+            e.preventDefault();
+            var r = th.getBoundingClientRect();
+            dropAfter = e.clientX > r.left + r.width / 2;
+            Array.prototype.forEach.call(document.querySelectorAll("th[data-col-drag]"), function (x) { x.classList.remove("col-drop-target"); });
+            th.classList.add("col-drop-target");
+          });
+          th.addEventListener("dragleave", function () { th.classList.remove("col-drop-target"); });
+          th.addEventListener("drop", function (e) {
+            if (!dragId) return;
+            if (isPreviewing()) { editBlockedToast(); dragId = null; return; }
+            e.preventDefault();
+            var table = th.closest ? th.closest("table") : null;
+            if (!table) { dragId = null; return; }
+            var targetId = th.getAttribute("data-col-drag");
+            var ids = Array.prototype.map.call(table.querySelectorAll("th[data-col-drag]"), function (x) { return x.getAttribute("data-col-drag"); });
+            var from = ids.indexOf(dragId);
+            if (from === -1 || ids.indexOf(targetId) === -1 || dragId === targetId) { dragId = null; return; }
+            ids.splice(from, 1);
+            var at = ids.indexOf(targetId);
+            ids.splice(dropAfter ? at + 1 : at, 0, dragId);
+            dragId = null;
+            COLUMN_ORDERS[dbKey] = ids;
+            api.setColumnOrder(dbKey, ids);
             renderPage();
             toast("Column order saved.");
           });
@@ -4455,6 +4532,21 @@ export function initCrmApp(data, session) {
           { id: "department", label: "Department", type: "status", options: ["Sales", "Delivery/Operations", "Admin"] }
         ];
       }
+      /* Reorder a schema list by the database's stored column order
+         (Dec 11, 2026, header drag): ordered ids first, in stored
+         order, then any column the order does not mention (added since
+         the order was saved), in schema order. A database with no
+         stored order renders in schema order, exactly as before. */
+      function orderSchema(dbKey, list) {
+        var order = COLUMN_ORDERS[dbKey];
+        if (!order || !order.length) return list;
+        var byId = {};
+        list.forEach(function (c) { byId[c.id] = c; });
+        var out = [];
+        order.forEach(function (id) { if (byId[id]) { out.push(byId[id]); delete byId[id]; } });
+        list.forEach(function (c) { if (byId[c.id]) out.push(c); });
+        return out;
+      }
       function schemaFor(dbKey) {
         if (dbKey === "crm:deals" || dbKey === "crm:contacts" || dbKey === "crm:companies") {
           var base = crmColMeta(dbKey);
@@ -4472,7 +4564,7 @@ export function initCrmApp(data, session) {
              every read, never stored. */
           if (dbKey === "crm:companies") all = all.concat(PROFIT_JOB_COLS);
           var labels = COL_LABELS[dbKey] || {};
-          return all.map(function (c) {
+          return orderSchema(dbKey, all.map(function (c) {
             var ov = overrides[c.id];
             var n = { id: c.id, label: labels[c.id] || (ov ? ov.label : c.label), type: ov ? ov.type : c.type, options: ov ? ov.options : c.options, custom: !!c.custom };
             if (c.computed) { n.computed = true; n.profitKey = c.profitKey; }
@@ -4482,7 +4574,7 @@ export function initCrmApp(data, session) {
               if (tgt) n.target = tgt;
             }
             return n;
-          });
+          }));
         }
         var parts = dbKey.split(":");
         var sd = seedDb(parts[0], parts[1]);
@@ -4526,16 +4618,59 @@ export function initCrmApp(data, session) {
         /* Live profitability columns (feature f22) on the jobs table:
            computed from jobs, time, expenses and invoices on every read,
            never stored. */
-        return dbKey === "projects:jobs" ? sbase.concat(sextra, PROFIT_JOB_COLS) : sbase.concat(sextra);
+        return orderSchema(dbKey, dbKey === "projects:jobs" ? sbase.concat(sextra, PROFIT_JOB_COLS) : sbase.concat(sextra));
       }
       function colById(dbKey, colId) {
         var s = schemaFor(dbKey);
         for (var i = 0; i < s.length; i++) if (s[i].id === colId) return s[i];
         return null;
       }
+      /* Per-column access (Dec 11, 2026): the effective user's view of a
+         column. Admins always see and edit every column. No rule means
+         everyone. A rule with a non-empty view list shows the column
+         only to the roles and users it names; a rule with a non-empty
+         edit list lets only those roles and users change its values
+         (everyone who can see it can edit it when the edit list is
+         empty). Mirrors canViewColumn / canEditColumn in
+         src/lib/column-access.ts; keep the two in step. */
+      function colAccessRule(dbKey, colId) { var byDb = COLUMN_ACCESS[dbKey] || {}; return byDb[colId] || null; }
+      function colCanView(dbKey, colId) {
+        var rule = colAccessRule(dbKey, colId);
+        if (!rule) return true;
+        var role = currentUserRole(effectiveUserName());
+        if (role === "Admin") return true;
+        /* The title column is the record's name, so it stays visible in
+           lists, like Notion's title property. Its edit list still
+           applies: colCanEdit checks the edit list separately. */
+        var schema = schemaFor(dbKey);
+        if (schema.length && schema[0].id === colId) return true;
+        var vr = rule.viewRoles || [], vu = rule.viewUsers || [];
+        if (!vr.length && !vu.length) return true;
+        return vr.indexOf(role) !== -1 || vu.indexOf(effectiveUserName()) !== -1;
+      }
+      function colCanEdit(dbKey, colId) {
+        if (!colCanView(dbKey, colId)) return false;
+        var rule = colAccessRule(dbKey, colId);
+        if (!rule) return true;
+        var role = currentUserRole(effectiveUserName());
+        if (role === "Admin") return true;
+        var er = rule.editRoles || [], eu = rule.editUsers || [];
+        if (!er.length && !eu.length) return true;
+        return er.indexOf(role) !== -1 || eu.indexOf(effectiveUserName()) !== -1;
+      }
+      /* Roles the access picker offers: the distinct roles in the Users
+         table, with the standard four as fallback on a fresh install. */
+      function allRolesList() {
+        var seen = {};
+        var out = [];
+        usersList().forEach(function (u) { var r = u[2] || ""; if (r && !seen[r]) { seen[r] = true; out.push(r); } });
+        if (!out.length) return ["Admin", "Manager", "Staff", "Viewer"];
+        ["Admin", "Manager", "Staff", "Viewer"].forEach(function (r) { if (out.indexOf(r) === -1) out.push(r); });
+        return out;
+      }
       function visibleSchema(dbKey) {
         var hidden = HIDDEN_COLS[dbKey] || [];
-        return schemaFor(dbKey).filter(function (c) { return hidden.indexOf(c.id) === -1; });
+        return schemaFor(dbKey).filter(function (c) { return hidden.indexOf(c.id) === -1 && colCanView(dbKey, c.id); });
       }
       function ensureViews(dbKey) {
         if (VIEW_STORE[dbKey]) return VIEW_STORE[dbKey];
@@ -4555,6 +4690,19 @@ export function initCrmApp(data, session) {
         for (var i = 0; i < views.length; i++) if (views[i].id === id) return views[i];
         ACTIVE_VIEW[dbKey] = views[0].id;
         return views[0];
+      }
+      /* The column a non-table view is driven by (Dec 11, 2026): the
+         board's group-by, the calendar/timeline's date, the map's
+         address. A view driven by a column the effective user cannot
+         see falls back to the table, so group labels and dates never
+         leak hidden values. */
+      function viewDriveCol(dbKey, view) {
+        if (!view) return null;
+        if (view.type === "board" && view.groupBy) return colById(dbKey, view.groupBy);
+        if ((view.type === "calendar" || view.type === "timeline") && view.dateBy) return colById(dbKey, view.dateBy);
+        if (view.type === "timeline" && view.endBy) return colById(dbKey, view.endBy);
+        if (view.type === "map" && view.addressBy) return colById(dbKey, view.addressBy);
+        return null;
       }
       function recordValueForCol(dbKey, rec, col) {
         /* Live profitability column (feature f22): computed from jobs,
@@ -4666,7 +4814,7 @@ export function initCrmApp(data, session) {
         return esc(v == null ? "" : String(v));
       }
       function checkboxCell(dbKey, col, rowId, checked, seedIdx) {
-        return '<input type="checkbox" class="cell-check" data-check-db="' + esc(dbKey) + '" data-check-col="' + esc(col.id) + '" data-check-row="' + esc(rowId) + '"' + (seedIdx != null ? ' data-check-seed-idx="' + seedIdx + '"' : "") + (checked ? " checked" : "") + (canEditDb(dbKey) ? "" : " disabled") + ' aria-label="Toggle ' + esc(col.label) + '">';
+        return '<input type="checkbox" class="cell-check" data-check-db="' + esc(dbKey) + '" data-check-col="' + esc(col.id) + '" data-check-row="' + esc(rowId) + '"' + (seedIdx != null ? ' data-check-seed-idx="' + seedIdx + '"' : "") + (checked ? " checked" : "") + ((canEditDb(dbKey) && colCanEdit(dbKey, col.id)) ? "" : " disabled") + ' aria-label="Toggle ' + esc(col.label) + '">';
       }
       function matchFilter(value, op, fv) {
         var v = String(value == null ? "" : value).toLowerCase();
@@ -4847,9 +4995,12 @@ export function initCrmApp(data, session) {
           if (!crmRecordVisible(d.id, r)) return false;
           if (state.groupFilter !== "all" && r[d.groupProp] !== state.groupFilter) return false;
           if (!q) return true;
+          /* Column access (Dec 11, 2026): search only matches values in
+             columns the effective user can see, so a hidden value can
+             never surface a record. */
           return Object.keys(r).some(function (k) {
-            return typeof r[k] === "string" && r[k].toLowerCase().indexOf(q) !== -1;
-          }) || (r.value && String(r.value).indexOf(q) !== -1);
+            return k !== "id" && colCanView(dbKey, k) && typeof r[k] === "string" && r[k].toLowerCase().indexOf(q) !== -1;
+          }) || (colCanView(dbKey, "value") && r.value && String(r.value).indexOf(q) !== -1);
         });
         rows = applyFilters(dbKey, rows, function (r, col) { return recordValueForCol(dbKey, r, col); });
         rows.sort(function (a, b) {
@@ -5762,7 +5913,12 @@ export function initCrmApp(data, session) {
         html += viewBar(d);
         html += toolbar(d, rows.length);
         state.view = avNow.type;
-        if (avNow.type === "table") html += tableView(d, rows);
+        var driveCol = viewDriveCol(currentDbKey(), avNow);
+        if (avNow.type !== "table" && driveCol && !colCanView(currentDbKey(), driveCol.id)) {
+          html += '<p class="result-note" style="margin:0 0 10px">This view is placed by \u201C' + esc(driveCol.label) + '\u201D, which you cannot see. Showing the table instead.</p>';
+          html += tableView(d, rows);
+        }
+        else if (avNow.type === "table") html += tableView(d, rows);
         else if (avNow.type === "board") html += boardView(d, rows);
         else if (avNow.type === "gallery") html += galleryView(d, rows);
         else if (avNow.type === "timeline") html += timelineView(d, rows);
@@ -5797,10 +5953,14 @@ export function initCrmApp(data, session) {
       }
       function filterPanelHtml(dbKey) {
         if (!FILTER_OPEN[dbKey]) return "";
-        var schema = schemaFor(dbKey);
+        var schema = visibleSchema(dbKey);
         var fs = FILTERS[dbKey] || [];
         var rows = fs.map(function (f, idx) {
           var col = colById(dbKey, f.colId);
+          /* Column access (Dec 11, 2026): a filter on a column the user
+             cannot see is not offered (the row renders empty; the
+             filter itself stays and still applies). */
+          if (col && !colCanView(dbKey, f.colId)) return "";
           var colOpts = schema.map(function (c) { return '<option value="' + c.id + '"' + (f.colId === c.id ? " selected" : "") + ">" + esc(c.label) + "</option>"; }).join("");
           var ops = [["is", "is"], ["is_not", "is not"], ["contains", "contains"], ["not_contains", "does not contain"], ["is_empty", "is empty"], ["is_not_empty", "is not empty"]];
           if (col && col.type === "date") ops = ops.concat([["before", "is before"], ["after", "is after"]]);
@@ -5921,6 +6081,7 @@ export function initCrmApp(data, session) {
          the record panel stays closed. */
       function choiceCellButton(dbKey, colId, colType, label, rowId, inner) {
         if (!canEditDb(dbKey)) return inner;
+        if (!colCanEdit(dbKey, colId)) return inner;
         if (colType !== "status" && colType !== "select" && colType !== "tags") return inner;
         return '<button type="button" class="cell-pick" data-cellpick-db="' + esc(dbKey) + '" data-cellpick-col="' + esc(colId) + '" data-cellpick-row="' + esc(rowId) + '" aria-label="Change ' + esc(label) + '">' + inner + "</button>";
       }
@@ -6374,7 +6535,9 @@ export function initCrmApp(data, session) {
       function propsPanelHtml(dbKey) {
         if (!PROPS_OPEN[dbKey]) return "";
         if (!canEditDb(dbKey)) return "";
-        var schema = schemaFor(dbKey);
+        /* Column access (Dec 11, 2026): the Properties panel only lists
+           columns the effective user can see. */
+        var schema = schemaFor(dbKey).filter(function (c) { return colCanView(dbKey, c.id); });
         var hidden = HIDDEN_COLS[dbKey] || [];
         var rows = schema.map(function (c) {
           var isHidden = hidden.indexOf(c.id) !== -1;
@@ -6700,9 +6863,13 @@ export function initCrmApp(data, session) {
           return { id: col.id, lbl: col.label, type: col.type, main: col.type === "title", computed: col.computed, profitKey: col.profitKey, get: function (r) { return crmCellHtml(d, col, r); } };
         });
       }
+      /* Notion-style column header (Dec 11, 2026): a small type icon
+         and the label only, no type badge. Clicking the title itself
+         opens the column menu (rename, filter, hide, group, create
+         view, delete, column access); there is no separate caret
+         button. The whole header drags to reorder the column. */
       function thHtml(col) {
-        return '<th><span class="th-inner"><span class="th-label">' + esc(col.lbl || col.label) + '</span><span class="th-type">' + esc(TYPE_LABELS[col.type] || col.type) + '</span>' +
-          '<button type="button" class="col-menu-btn" data-colmenu="' + col.id + '" aria-label="Options for column ' + esc(col.lbl || col.label) + '" title="Rename, filter, or make a view from this column">▾</button></span>' +
+        return '<th draggable="true" data-col-drag="' + esc(col.id) + '"><span class="th-inner" data-colmenu="' + col.id + '" role="button" tabindex="0" aria-label="Options for column ' + esc(col.lbl || col.label) + '" title="Click for column options: rename, filter, hide, group, or make a view. Drag to move this column."><span class="th-type-ic" title="' + esc(TYPE_LABELS[col.type] || col.type) + '">' + colTypeIcon(col.type) + '</span><span class="th-label">' + esc(col.lbl || col.label) + '</span></span>' +
           '<span class="col-resize" data-col-resize="' + esc(col.id) + '" title="Drag to resize this column. Double-click to reset."></span></th>';
       }
       /* "overdue" is only for deadline-type dates (due dates, renewals,
@@ -6743,7 +6910,7 @@ export function initCrmApp(data, session) {
              d.records.length counted rows the active entity cannot see,
              so the footer read one more than the table showed. */
           tableFooter(currentDbKey(), rows, d.records.filter(function (r) { return crmRecordVisible(d.id, r); }).length, cols.map(function (c) { return { id: c.id, label: c.lbl, type: c.type }; }), function (r, col) { var fc = colById(currentDbKey(), col.id); if (fc && fc.computed) return profitClientValue(r.id, fc.profitKey); return r[col.id]; }) +
-          '<p class="result-note" style="margin-top:10px">Tip: open a column menu (▾) to rename it, filter by it, or turn a Date column into a calendar view and a Status, Select, Multi-select, or Person column into a board view. Drag a column\u2019s right edge to resize it; double-click the edge to reset it.</p>';
+          '<p class="result-note" style="margin-top:10px">Tip: click a column title to rename it, filter by it, or turn a Date column into a calendar view and a Status, Select, Multi-select, or Person column into a board view. Drag a column title to move it; drag a column\u2019s right edge to resize it; double-click the edge to reset it.</p>';
       }
 
       /* ================= Board view ================= */
@@ -6970,7 +7137,15 @@ export function initCrmApp(data, session) {
              never sees it, and lists show the active entity's rows. */
           if (!seedRowVisible(dbKey, row)) return false;
           if (!q) return true;
-          return row.slice(1).some(function (cell) { return cellText(cell).toLowerCase().indexOf(q) !== -1 || String(cell == null ? "" : cell).toLowerCase().indexOf(q) !== -1; });
+          /* Column access (Dec 11, 2026): search only matches values in
+             columns the effective user can see, so a hidden value can
+             never surface a row. */
+          var schema = schemaFor(dbKey);
+          return row.slice(1).some(function (cell, i) {
+            var col = schema[i];
+            if (col && !colCanView(dbKey, col.id)) return false;
+            return cellText(cell).toLowerCase().indexOf(q) !== -1 || String(cell == null ? "" : cell).toLowerCase().indexOf(q) !== -1;
+          });
         });
         rows = applyFilters(dbKey, rows, function (row, col) { return seedValueForCol(row, col); });
         return rows;
@@ -7053,7 +7228,7 @@ export function initCrmApp(data, session) {
              sd.rows.length counted rows the active entity cannot see,
              so the footer read more than the table showed. */
           tableFooter(dbKey, rows, sd.rows.filter(function (row) { return seedRowVisible(dbKey, row); }).length, schema, function (row, col) { if (col.computed) return profitJobValue(row[0], col.profitKey); return col.custom ? seedCustomValue(dbKey, col.id, row[0]) : seedCellRaw(row, col); }) +
-          '<p class="result-note" style="margin-top:10px">Sample records. Click a row to open the record; relation chips jump to the linked record. Open a column menu (▾) to rename it, filter by it, or turn a Date column into a calendar view and a Status, Select, Multi-select, or Person column into a board view. Drag a column\u2019s right edge to resize it; double-click the edge to reset it.</p>';
+          '<p class="result-note" style="margin-top:10px">Sample records. Click a row to open the record; relation chips jump to the linked record. Click a column title to rename it, filter by it, or turn a Date column into a calendar view and a Status, Select, Multi-select, or Person column into a board view. Drag a column title to move it; drag a column\u2019s right edge to resize it; double-click the edge to reset it.</p>';
       }
       function seedBoardView(dbKey, sd, rows, view) {
         var gCol = colById(dbKey, view.groupBy);
@@ -7459,7 +7634,7 @@ export function initCrmApp(data, session) {
         var ll = latLngCols(dbKey);
         initMapView(dbKey, view, rows,
           function (r) { return addrCol ? String(recordValueForCol(dbKey, r, addrCol) || "") : ""; },
-          function (r) { if (!ll.lat || !ll.lng) return null; var la = Number(r[ll.lat.id]), ln = Number(r[ll.lng.id]); return (isNaN(la) || isNaN(ln)) ? null : { lat: la, lng: ln }; },
+          function (r) { if (!ll.lat || !ll.lng) return null; if (!colCanView(dbKey, ll.lat.id) || !colCanView(dbKey, ll.lng.id)) return null; var la = Number(r[ll.lat.id]), ln = Number(r[ll.lng.id]); return (isNaN(la) || isNaN(ln)) ? null : { lat: la, lng: ln }; },
           function (r) { return r.name; });
       }
       function seedMapViewHtml(dbKey, sd, rows, view) {
@@ -7472,7 +7647,7 @@ export function initCrmApp(data, session) {
         var ll = latLngCols(dbKey);
         initMapView(dbKey, view, rows,
           function (row) { return addrCol ? String(seedColValue(dbKey, row, addrCol) || "") : ""; },
-          function (row) { if (!ll.lat || !ll.lng) return null; var la = Number(seedColValue(dbKey, row, ll.lat)), ln = Number(seedColValue(dbKey, row, ll.lng)); return (isNaN(la) || isNaN(ln)) ? null : { lat: la, lng: ln }; },
+          function (row) { if (!ll.lat || !ll.lng) return null; if (!colCanView(dbKey, ll.lat.id) || !colCanView(dbKey, ll.lng.id)) return null; var la = Number(seedColValue(dbKey, row, ll.lat)), ln = Number(seedColValue(dbKey, row, ll.lng)); return (isNaN(la) || isNaN(ln)) ? null : { lat: la, lng: ln }; },
           function (row) { return cellText(row[1]); });
       }
       function seedColValue(dbKey, row, col) {
@@ -15334,7 +15509,11 @@ export function initCrmApp(data, session) {
         var scopeNote = entityScopeNote(dbKey, sd, rows);
         var scopeHtml = scopeNote ? '<div class="result-note"><p>' + scopeNote + "</p></div>" : "";
         var body = "";
-        if (view.type === "board") body = seedBoardView(dbKey, sd, rows, view);
+        var driveColS = viewDriveCol(dbKey, view);
+        if (view.type !== "table" && driveColS && !colCanView(dbKey, driveColS.id)) {
+          body = '<p class="result-note" style="margin:0 0 10px">This view is placed by \u201C' + esc(driveColS.label) + '\u201D, which you cannot see. Showing the table instead.</p>' + seedTableView(dbKey, sd, rows);
+        }
+        else if (view.type === "board") body = seedBoardView(dbKey, sd, rows, view);
         else if (view.type === "calendar") body = seedCalendarView(dbKey, sd, rows, view);
         else if (view.type === "gallery") body = seedGalleryView(dbKey, sd, rows, view);
         else if (view.type === "timeline") body = seedTimelineView(dbKey, sd, rows, view);
@@ -15365,6 +15544,7 @@ export function initCrmApp(data, session) {
         bindCellPickers();
         bindBoardColumnDrag(dbKey, view);
         bindColumnResize(dbKey, view);
+        bindTableColumnDrag(dbKey);
         bindRelChips($("pageInner"));
         bindSubRelChips($("pageInner"));
         var q = $("seedQ");
@@ -15570,11 +15750,17 @@ export function initCrmApp(data, session) {
       function propRow(lbl, inner) {
         return '<div class="prop"><span class="p-lbl">' + lbl + '</span><span class="p-val">' + inner + "</span></div>";
       }
-      function relPropRow(lbl, targetDb, currentId, fallbackName, field) {
+      function relPropRow(dbKey, lbl, targetDb, currentId, fallbackName, field) {
+        /* Column access (Dec 11, 2026): a relation field the user cannot
+           see is hidden; one they can see but not edit shows the chip
+           without the change picker. */
+        var colId = field === "companyId" ? "company" : field === "contactId" ? "contact" : field;
+        if (!colCanView(dbKey, colId)) return "";
         var rec = findRec(targetDb, currentId);
         var chip = '<span class="rel-chips">' + relChip(targetDb, rec) + '</span><span class="rel-type" style="margin-left:6px">Relation</span>';
         var target = DBS[targetDb];
         if (!target) return propRow(lbl, chip);
+        if (!colCanEdit(dbKey, colId)) return propRow(lbl, chip);
         var opts = '<option value="">No link</option>' + target.records.map(function (x) {
           return '<option value="' + x.id + '"' + (currentId === x.id ? " selected" : "") + ">" + esc(x.name) + "</option>";
         }).join("");
@@ -15601,35 +15787,49 @@ export function initCrmApp(data, session) {
         });
         return h;
       }
+      /* One record-panel row under column access (Dec 11, 2026): hidden
+         when the effective user cannot see the column, static text when
+         they can see it but not edit it, the input otherwise. */
+      function panelProp(dbKey, colId, lbl, inputHtml, staticHtml) {
+        if (!colCanView(dbKey, colId)) return "";
+        if (!colCanEdit(dbKey, colId)) return propRow(lbl, '<span class="p-val-static">' + staticHtml + "</span>");
+        return propRow(lbl, inputHtml);
+      }
       function panelFields(d, r) {
+        var dbKeyP = "crm:" + d.id;
         var h = "";
-        h += propRow("Name", '<input data-f="name" value="' + esc(r.name) + '">');
+        h += panelProp(dbKeyP, "name", "Name", '<input data-f="name" value="' + esc(r.name) + '">', esc(r.name));
         if (d.id === "deals") {
-          h += relPropRow("Company", "companies", r.companyId, r.company, "companyId");
-          h += relPropRow("Contact", "contacts", r.contactId, r.contact, "contactId");
-          h += propRow("Value", '<input data-f="value" data-money="1" type="text" inputmode="decimal" value="' + esc(money(r.value || 0)) + '">');
-          h += propRow("Cover", seedFileControl("crm:" + d.id, { colId: "cover" }, r.id, String(r.cover || "")));
+          h += relPropRow(dbKeyP, "Company", "companies", r.companyId, r.company, "companyId");
+          h += relPropRow(dbKeyP, "Contact", "contacts", r.contactId, r.contact, "contactId");
+          h += panelProp(dbKeyP, "value", "Value", '<input data-f="value" data-money="1" type="text" inputmode="decimal" value="' + esc(money(r.value || 0)) + '">', esc(money(r.value || 0)));
+          h += panelProp(dbKeyP, "cover", "Cover", seedFileControl("crm:" + d.id, { colId: "cover" }, r.id, String(r.cover || "")), esc(fileNameOf(String(r.cover || "")) || "No file"));
         } else if (d.id === "contacts") {
-          h += relPropRow("Company", "companies", r.companyId, r.company, "companyId");
-          h += propRow("Role", '<input data-f="role" value="' + esc(r.role) + '">');
-          h += propRow("Email", '<input data-f="email" value="' + esc(r.email) + '">');
+          h += relPropRow(dbKeyP, "Company", "companies", r.companyId, r.company, "companyId");
+          h += panelProp(dbKeyP, "role", "Role", '<input data-f="role" value="' + esc(r.role) + '">', esc(r.role));
+          h += panelProp(dbKeyP, "email", "Email", '<input data-f="email" value="' + esc(r.email) + '">', esc(r.email));
         } else {
-          h += propRow("Industry", '<input data-f="industry" value="' + esc(r.industry) + '">');
-          h += propRow("Client since", '<input data-f="since" value="' + esc(r.since) + '">');
-          h += propRow("Address", '<input data-f="address" value="' + esc(r.address || "") + '" placeholder="Street address, city, state">');
+          h += panelProp(dbKeyP, "industry", "Industry", '<input data-f="industry" value="' + esc(r.industry) + '">', esc(r.industry));
+          h += panelProp(dbKeyP, "since", "Client since", '<input data-f="since" value="' + esc(r.since) + '">', esc(r.since));
+          h += panelProp(dbKeyP, "address", "Address", '<input data-f="address" value="' + esc(r.address || "") + '" placeholder="Street address, city, state">', esc(r.address || ""));
         }
         var opts = d.groups.map(function (g) {
           return '<option value="' + esc(g) + '"' + (r[d.groupProp] === g ? " selected" : "") + ">" + esc(g) + "</option>";
         }).join("");
-        var dbKeyP = "crm:" + d.id;
         var gColP = colById(dbKeyP, d.groupProp);
         var dColP = colById(dbKeyP, d.dateProp);
-        h += propRow(gColP ? gColP.label : d.groupLabel, '<select data-f="' + d.groupProp + '">' + opts + "</select>");
-        h += propRow(dColP ? dColP.label : d.dateLabel, '<input data-f="' + d.dateProp + '" type="date" value="' + esc(r[d.dateProp] || "") + '">');
+        h += panelProp(dbKeyP, d.groupProp, gColP ? gColP.label : d.groupLabel, '<select data-f="' + d.groupProp + '">' + opts + "</select>", esc(String(r[d.groupProp] || "")));
+        h += panelProp(dbKeyP, d.dateProp, dColP ? dColP.label : d.dateLabel, '<input data-f="' + d.dateProp + '" type="date" value="' + esc(r[d.dateProp] || "") + '">', esc(String(r[d.dateProp] || "")));
         /* Custom columns the user added appear here as editable properties too. */
         (CUSTOM_COLS[dbKeyP] || []).forEach(function (cc) {
           var lbl = (COL_LABELS[dbKeyP] || {})[cc.id] || cc.label;
           var val = r[cc.id] == null ? "" : r[cc.id];
+          if (!colCanView(dbKeyP, cc.id)) return;
+          if (!colCanEdit(dbKeyP, cc.id)) {
+            var staticInner = cc.type === "relation" ? markerChip(String(val || "")) : esc(isAutoType(cc.type) ? (autoValue(dbKeyP, cc, r.id) || "—") : cc.type === "file" ? (fileNameOf(String(val || "")) || "No file") : cc.type === "checkbox" ? (val === true || val === "true" ? "Yes" : "No") : String(val == null ? "" : val));
+            h += propRow(esc(lbl), '<span class="p-val-static">' + staticInner + "</span>");
+            return;
+          }
           if (isAutoType(cc.type)) {
             h += propRow(esc(lbl), '<span class="p-val-static">' + esc(autoValue(dbKeyP, cc, r.id) || "—") + "</span>");
           } else if (cc.type === "status" || cc.type === "select") {
@@ -15669,7 +15869,7 @@ export function initCrmApp(data, session) {
         var ownerOpts = OWNERS.map(function (o, i) {
           return '<option value="' + i + '"' + (r.owner === i ? " selected" : "") + ">" + esc(o.name) + "</option>";
         }).join("");
-        h += propRow("Owner", '<select data-f="owner">' + ownerOpts + "</select>");
+        h += panelProp(dbKeyP, "owner", "Owner", '<select data-f="owner">' + ownerOpts + "</select>", esc((OWNERS[r.owner] || {}).name || ""));
         return h;
       }
       function bindPanelEvents(d, r) {
@@ -15907,6 +16107,24 @@ export function initCrmApp(data, session) {
             (type === "place" || type === "text" ? " A map view is now available in + Add view." : ""));
         }
       }
+      /* Keep the stored column order in step when a column is added or
+         deleted (Dec 11, 2026). A new column appends to a stored order;
+         a database with no stored order needs nothing, because
+         orderSchema appends unknown columns at the end. */
+      function appendColumnOrder(dbKey, colId) {
+        var order = COLUMN_ORDERS[dbKey];
+        if (!order) return;
+        if (order.indexOf(colId) === -1) order.push(colId);
+        api.setColumnOrder(dbKey, order);
+      }
+      function removeColumnOrder(dbKey, colId) {
+        var order = COLUMN_ORDERS[dbKey];
+        if (!order) return;
+        var i = order.indexOf(colId);
+        if (i === -1) return;
+        order.splice(i, 1);
+        api.setColumnOrder(dbKey, order);
+      }
       function addColumnToDb(dbKey, name, type, opts, target) {
         if (dbKey.indexOf("crm:") === 0) {
           var id = "custom_" + Date.now().toString(36);
@@ -15919,6 +16137,7 @@ export function initCrmApp(data, session) {
           if (!isAutoType(type)) d.records.forEach(function (r) { r[id] = def; });
           api.addColumn(dbKey, { id: id, label: name, type: type, options: opts, target: target });
           if (type === "date" || type === "status" || type === "select" || type === "tags") ensureViews(dbKey);
+          appendColumnOrder(dbKey, id);
           return id;
         }
         var p = dbKey.split(":");
@@ -15931,6 +16150,7 @@ export function initCrmApp(data, session) {
         if (!isAutoType(type)) sd.rows.forEach(function (row) { setSeedCustomValue(dbKey, sid, row[0], defCell); });
         api.addColumn(dbKey, { id: sid, label: name, type: type, options: opts, target: target });
         if (type === "date" || type === "status" || type === "select" || type === "tags") ensureViews(dbKey);
+        appendColumnOrder(dbKey, sid);
         return sid;
       }
       function createView(dbKey, type, colId, suggestedName, extra) {
@@ -16242,6 +16462,7 @@ export function initCrmApp(data, session) {
         popHandlers.cmGallery = function () { var v = createView(dbKey, "gallery", colId); renderPage(); toast("Gallery view \u201C" + v.name + "\u201D added, using \u201C" + col.label + "\u201D as the cover."); };
         popHandlers.cmMap = function () { var v = createView(dbKey, "map", colId); renderPage(); toast("Map view \u201C" + v.name + "\u201D added, using \u201C" + col.label + "\u201D."); };
         popHandlers.cmDelete = function () { deleteColumnFlow(dbKey, col); };
+        popHandlers.cmAccess = function () { columnAccessFlow(dbKey, colId); };
         /* A computed profitability column (feature f22) has no stored
            values to delete and no type to change: only Filter and Hide
            make sense. The Delete path splices the seed columns by index
@@ -16249,6 +16470,7 @@ export function initCrmApp(data, session) {
         var html = (col.computed ? "" : '<button type="button" class="pop-item" data-pop="cmRename">Rename column</button>') +
           '<button type="button" class="pop-item" data-pop="cmFilter">Filter by this column</button>' +
           '<button type="button" class="pop-item" data-pop="cmHide">Hide column</button>' +
+          (signedInIsAdmin() && !isPreviewing() ? '<button type="button" class="pop-item" data-pop="cmAccess">Column access…</button>' : "") +
           (GROUPABLE_TYPES.indexOf(col.type) !== -1 ? '<button type="button" class="pop-item" data-pop="cmGroup">Group by this column</button>' : "");
         if (GROUPABLE_TYPES.indexOf(col.type) !== -1) html += '<div class="pop-sep"></div><button type="button" class="pop-item" data-pop="cmBoard">' + ICONS.board + ' Create board view from this column</button>';
         if (col.type === "date") html += '<div class="pop-sep"></div><button type="button" class="pop-item" data-pop="cmCal">' + ICONS.calendar + ' Create calendar view from this column</button>' +
@@ -16261,6 +16483,47 @@ export function initCrmApp(data, session) {
           '<div class="pop-note">' + esc(TYPE_LABELS[col.type] || col.type) + ' column. Deleting removes the column and its values from every record.</div>';
         openPopover(anchorEl, html);
       }
+      /* Column access (Dec 11, 2026, Notion-style Property access):
+         an admin picks who can see this column and who can change its
+         values, by role and by person. An empty list means everyone.
+         Admins always see and edit every column, whatever is picked.
+         The title column is always visible (it is the record's name),
+         so its view list is not offered; its edit list still applies. */
+      function columnAccessFlow(dbKey, colId) {
+        var col = colById(dbKey, colId); if (!col) return;
+        var rule = colAccessRule(dbKey, colId) || { viewRoles: [], viewUsers: [], editRoles: [], editUsers: [] };
+        var isTitle = (schemaFor(dbKey)[0] || {}).id === colId;
+        var roles = allRolesList();
+        var users = usersList().map(function (u) { return u[1]; }).filter(Boolean);
+        function checkList(kind, items, selected, kindLabel) {
+          return items.map(function (name) {
+            var checked = (selected || []).indexOf(name) !== -1 ? " checked" : "";
+            return '<label class="access-check"><input type="checkbox" data-acc="' + kind + '" value="' + esc(name) + '"' + checked + '> ' + esc(name) + ' <span class="access-kind">' + kindLabel + '</span></label>';
+          }).join("");
+        }
+        var viewHtml = isTitle
+          ? '<p class="m-sub">The title column is always visible: it is the record\u2019s name. Who can change it is set below.</p>'
+          : '<div class="m-field"><label>Who can see it</label><div class="access-checks">' + checkList("viewRoles", roles, rule.viewRoles, "role") + checkList("viewUsers", users, rule.viewUsers, "person") + '</div><p class="m-sub">Leave everything unchecked to let everyone see it.</p></div>';
+        openModal("Column access: " + col.label, "Choose who can see this column and who can change its values.",
+          viewHtml +
+          '<div class="m-field"><label>Who can edit it</label><div class="access-checks">' + checkList("editRoles", roles, rule.editRoles, "role") + checkList("editUsers", users, rule.editUsers, "person") + '</div><p class="m-sub">Leave everything unchecked to let everyone who can see it edit it. People who cannot see the column cannot edit it either.</p></div>' +
+          '<p class="m-sub">Admins always see and edit every column. A column people cannot see disappears from their table, board, calendar, and record panel, and the API does not return its values for them.</p>',
+          "Save access", function () {
+            function picked(kind) {
+              var out = [];
+              Array.prototype.forEach.call(document.querySelectorAll('[data-acc="' + kind + '"]'), function (el) { if (el.checked) out.push(el.value); });
+              return out;
+            }
+            var next = { viewRoles: isTitle ? (rule.viewRoles || []) : picked("viewRoles"), viewUsers: isTitle ? (rule.viewUsers || []) : picked("viewUsers"), editRoles: picked("editRoles"), editUsers: picked("editUsers") };
+            if (!next.viewRoles.length && !next.viewUsers.length && !next.editRoles.length && !next.editUsers.length) {
+              if (COLUMN_ACCESS[dbKey]) delete COLUMN_ACCESS[dbKey][colId];
+            } else {
+              (COLUMN_ACCESS[dbKey] = COLUMN_ACCESS[dbKey] || {})[colId] = next;
+            }
+            api.setColumnAccess(dbKey, colId, next);
+            closeModal(); renderPage(); toast("Column access saved for \u201C" + col.label + "\u201D.");
+          });
+      }
       function deleteColumnFlow(dbKey, col) {
         /* Computed profitability columns (feature f22) have no stored
            values; the seed branch below splices by seedIdx and would
@@ -16269,6 +16532,29 @@ export function initCrmApp(data, session) {
         if (col.computed) { toast("A computed column cannot be deleted."); return; }
         openModal("Delete column \u201C" + col.label + "\u201D?", "This removes the column and its values from every record in this database. Views grouped or placed by this column fall back to the Table view.",
           '<p class="m-sub" style="margin:0">This cannot be undone.</p>', "Delete column", function () {
+            /* Column access and order (Dec 11, 2026): the deleted column
+               drops its access rule. A CRM base column keeps its data
+               and stays in the table, so its order entry stays too; a
+               custom column's order entry goes; a seeded base column
+               splices the list, so later positional ids shift down one
+               in the stored order, mirroring the server. */
+            if (COLUMN_ACCESS[dbKey]) delete COLUMN_ACCESS[dbKey][col.id];
+            if (dbKey.indexOf("crm:") === 0) {
+              if (col.custom) removeColumnOrder(dbKey, col.id);
+            } else if (col.custom) {
+              removeColumnOrder(dbKey, col.id);
+            } else if (col.seedIdx != null && COLUMN_ORDERS[dbKey]) {
+              var shiftedOrder = [];
+              COLUMN_ORDERS[dbKey].forEach(function (id) {
+                var m = /^c(\d+)$/.exec(id);
+                if (!m) { shiftedOrder.push(id); return; }
+                var n = Number(m[1]);
+                if (n === col.seedIdx) return;
+                shiftedOrder.push(n > col.seedIdx ? "c" + (n - 1) : id);
+              });
+              COLUMN_ORDERS[dbKey] = shiftedOrder;
+              api.setColumnOrder(dbKey, shiftedOrder);
+            }
             if (dbKey.indexOf("crm:") === 0) {
               CUSTOM_COLS[dbKey] = (CUSTOM_COLS[dbKey] || []).filter(function (c) { return c.id !== col.id; });
               var d = DBS[dbKey.split(":")[1]];
@@ -16315,6 +16601,9 @@ export function initCrmApp(data, session) {
         if (avb) avb.addEventListener("click", function (e) { e.stopPropagation(); addViewFlow(dbKey, avb); }); /* stopPropagation: the document click handler closes the popover on any click outside it, so without this the menu opens and closes in the same click */
         Array.prototype.forEach.call(document.querySelectorAll("[data-colmenu]"), function (b) {
           b.addEventListener("click", function (e) { e.stopPropagation(); columnMenuFlow(dbKey, b.getAttribute("data-colmenu"), b); });
+          /* The header title is a span, not a button: Enter or Space opens
+             the menu for keyboard users, the same as a click. */
+          b.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); columnMenuFlow(dbKey, b.getAttribute("data-colmenu"), b); } });
         });
         Array.prototype.forEach.call(document.querySelectorAll("[data-addcol]"), function (b) {
           b.addEventListener("click", function () { addColumnFlow(dbKey); });
@@ -16427,6 +16716,7 @@ export function initCrmApp(data, session) {
         bindCellPickers();
         bindBoardColumnDrag(currentDbKey(), activeView(currentDbKey()));
         bindColumnResize(currentDbKey(), activeView(currentDbKey()));
+        bindTableColumnDrag(currentDbKey());
         var q = $("q");
         if (q) q.addEventListener("input", function () {
           state.query = q.value;

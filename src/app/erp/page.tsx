@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { getDb, getMapsDb } from "@/lib/db";
 import { getOnboardingStatus } from "@/lib/company-onboarding";
+import { getSessionUserFromHeaders } from "@/lib/auth";
 import { loadMaps, loadState } from "@/lib/state";
 import versionInfo from "@/lib/version.json";
 import CrmApp from "./CrmApp";
@@ -22,6 +23,14 @@ export default async function CrmPage() {
   if (!onboarding.completed && !onboarding.deferred) {
     redirect("/onboarding");
   }
-  const data = { ...await loadState(getDb()), maps: await loadMaps(getMapsDb()), version: versionInfo };
+  // Per-column access (Dec 11, 2026): when a Supabase session exists,
+  // the boot payload is filtered for that user, so values in columns
+  // they may not see never reach the browser. Without a session (a
+  // local install with no Supabase configured) the full payload loads
+  // and the client hides those columns itself; the write routes still
+  // enforce per column for any identified caller.
+  const session = await getSessionUserFromHeaders().catch(() => null);
+  const caller = session ? { name: session.name, role: session.role, userId: session.userId } : undefined;
+  const data = { ...await loadState(getDb(), caller), maps: await loadMaps(getMapsDb()), version: versionInfo };
   return <CrmApp initialData={data} />;
 }

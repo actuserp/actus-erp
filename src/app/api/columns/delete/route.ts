@@ -1,5 +1,7 @@
 import { getDb } from "@/lib/db";
 import { dropDependentViews, ensureViewsExist, jsonResponse, parseDbKey, remapBaseColumnRefs } from "@/lib/crm-server";
+import { deleteColumnAccess } from "@/lib/column-access";
+import { removeFromColumnOrder, shiftColumnOrder } from "@/lib/column-order";
 
 export const dynamic = "force-dynamic";
 
@@ -42,8 +44,14 @@ export async function POST(request: Request) {
     // later hidden column down onto the deleted id, and clearing after
     // the remap would delete that shifted entry instead.
     await db.prepare("DELETE FROM hidden_cols WHERE db_key = ? AND col_id = ?").run(parsed.key, body.colId);
+    // Per-column access (Dec 11, 2026): a deleted column drops its
+    // access rule, so a re-added column with the same id never inherits
+    // the old column's access.
+    await deleteColumnAccess(db, parsed.key, body.colId);
     if (parsed.kind === "crm") {
       if (isCustom) {
+        // The column is gone, so its order entry goes too.
+        await removeFromColumnOrder(db, parsed.key, body.colId);
         await db.prepare("DELETE FROM custom_cols WHERE db_key = ? AND col_id = ?").run(parsed.key, body.colId);
         const rows = (await db.prepare("SELECT id, data FROM crm_records WHERE db = ?").all(parsed.db)) as {
           id: string;
@@ -61,6 +69,8 @@ export async function POST(request: Request) {
       await db.prepare("DELETE FROM custom_cols WHERE db_key = ? AND col_id = ?").run(parsed.key, body.colId);
       await db.prepare("DELETE FROM custom_values WHERE db_key = ? AND col_id = ?").run(parsed.key, body.colId);
       await db.prepare("DELETE FROM col_labels WHERE db_key = ? AND col_id = ?").run(parsed.key, body.colId);
+      // The column is gone, so its order entry goes too.
+      await removeFromColumnOrder(db, parsed.key, body.colId);
     } else {
       const idx = typeof body.seedIdx === "number" ? body.seedIdx : Number(body.colId.slice(1));
       const row = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(parsed.key)) as { cols: string } | undefined;
@@ -84,6 +94,9 @@ export async function POST(request: Request) {
           // saved searches) is remapped in this same transaction; the
           // deleted column's own label and override rows go with it.
           await remapBaseColumnRefs(db, parsed.key, idx);
+          // The stored column order shifts the same way: the deleted id
+          // drops and later positional ids move down one.
+          await shiftColumnOrder(db, parsed.key, idx);
         }
       }
     }

@@ -1,5 +1,7 @@
 import { getDb } from "@/lib/db";
+import { getSessionUser } from "@/lib/auth";
 import { baseSchema, dropDependentViews, jsonResponse, parseDbKey } from "@/lib/crm-server";
+import { firstNonEditableColumn, resolveActingUser } from "@/lib/column-access";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +19,7 @@ export async function POST(request: Request) {
     type?: string;
     options?: unknown;
     values?: Record<string, unknown>;
+    actor?: string;
   };
   if (typeof body.dbKey !== "string" || typeof body.colId !== "string") {
     return jsonResponse({ error: "dbKey and colId required" }, 400);
@@ -24,6 +27,18 @@ export async function POST(request: Request) {
   const db = getDb();
   const parsed = await parseDbKey(db, body.dbKey);
   if (!parsed) return jsonResponse({ error: "unknown database" }, 404);
+  // Per-column access (Dec 11, 2026): converted values are writes to
+  // this column, so an identified non-admin caller who cannot edit it
+  // is refused before the transaction starts. (Label/type/option
+  // changes stay under the existing role-permission model.)
+  if (body.values && typeof body.values === "object") {
+    const session = await getSessionUser(request);
+    const caller = await resolveActingUser(db, session, body.actor);
+    if (caller && caller.role !== "Admin") {
+      const denied = await firstNonEditableColumn(db, parsed.key, [body.colId], caller);
+      if (denied) return jsonResponse({ error: "Column \"" + denied + "\" is read-only for your role." }, 403);
+    }
+  }
   const existing = (await db.prepare("SELECT col_id, label, type, options FROM custom_cols WHERE db_key = ? AND col_id = ?").get(
     parsed.key,
     body.colId

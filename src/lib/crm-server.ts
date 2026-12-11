@@ -223,10 +223,11 @@ export async function remapBaseColumnRefs(db: ActusDb, dbKey: string, deletedIdx
     await updateView.run(remapped[0], remapped[1], remapped[2], remapped[3], remapped[4], settings, dbKey, v.view_id);
   }
   // Tables keyed by (db_key, col_id): hidden columns, rename labels,
-  // base-column overrides in custom_cols, and custom_values rows. The
-  // deleted column's rows go; later columns shift down one. Rows are
-  // deleted and re-inserted so primary-key collisions cannot occur.
-  for (const table of ["hidden_cols", "col_labels", "custom_cols", "custom_values"]) {
+  // base-column overrides in custom_cols, custom_values rows, and
+  // per-column access rows. The deleted column's rows go; later columns
+  // shift down one. Rows are deleted and re-inserted so primary-key
+  // collisions cannot occur.
+  for (const table of ["hidden_cols", "col_labels", "custom_cols", "custom_values", "column_access"]) {
     const rows = (await db.prepare(`SELECT * FROM ${table} WHERE db_key = ?`).all(dbKey)) as Record<string, unknown>[];
     if (!rows.length) continue;
     const cols = Object.keys(rows[0]);

@@ -789,14 +789,23 @@
       .view-tab-menu-btn:hover { background: var(--sidebar-hover); color: var(--text); }
       .view-add-btn { display: inline-flex; align-items: center; gap: 4px; padding: 7px 10px; font-size: 13.5px; color: var(--text-soft); min-height: 36px; border-radius: 6px; }
       .view-add-btn:hover { background: var(--card-hover); color: var(--text); }
-      .th-inner { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
-      /* The label never shrinks below its longest word: the type badge and
-         the column menu wrap below it instead of squeezing the label to
-         nothing on a narrow column. */
+      .th-inner { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; cursor: pointer; border-radius: 5px; padding: 2px 4px; margin: -2px -4px; }
+      .th-inner:hover { background: var(--sidebar-hover); }
+      .th-inner:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      /* The label never shrinks below its longest word: the type icon
+         and the label wrap instead of squeezing the label to nothing
+         on a narrow column. */
       .th-label { flex: 1; min-width: min-content; overflow-wrap: break-word; }
-      .th-type { font-size: 10px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--text-faint); border: 1px solid var(--line-strong); border-radius: 4px; padding: 0 4px; line-height: 15px; overflow-wrap: break-word; text-align: center; }
-      .col-menu-btn { width: 24px; height: 24px; border-radius: 5px; color: var(--text-faint); font-size: 14px; flex: 0 0 24px; display: inline-flex; align-items: center; justify-content: center; }
-      .col-menu-btn:hover { background: var(--sidebar-hover); color: var(--text); }
+      /* Notion-style header (Dec 11, 2026): a small type icon, no badge. */
+      .th-type-ic { flex: 0 0 auto; display: inline-flex; color: var(--text-faint); }
+      .th-type-ic svg { width: 15px; height: 15px; }
+      /* A header being dragged, and the header it would land beside. */
+      th.col-dragging { opacity: 0.45; }
+      th.col-drop-target { box-shadow: inset 2px 0 0 var(--accent); }
+      .access-checks { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0 2px; }
+      .access-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; padding: 3px 0; }
+      .access-check input { accent-color: var(--accent); }
+      .access-kind { font-size: 11.5px; color: var(--text-faint); }
       .th-add { width: 44px; text-align: center !important; }
       .add-col-btn { width: 30px; height: 30px; border-radius: 6px; font-size: 18px; color: var(--text-soft); display: inline-flex; align-items: center; justify-content: center; }
       .add-col-btn:hover { background: var(--sidebar-hover); color: var(--text); }

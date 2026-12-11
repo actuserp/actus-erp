@@ -1,5 +1,7 @@
 import { getDb } from "@/lib/db";
+import { getSessionUser } from "@/lib/auth";
 import { insertMeta, jsonResponse, localToday, parseDbKey, seedDefaultFor } from "@/lib/crm-server";
+import { canViewColumn, listColumnAccess, resolveActingUser } from "@/lib/column-access";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +21,26 @@ export async function GET(request: Request) {
   const rows = (await db
     .prepare("SELECT cells FROM seed_rows WHERE db_key = ? ORDER BY position ASC")
     .all(parsed.key)) as { cells: string }[];
-  return jsonResponse({ ok: true, dbKey, cols: JSON.parse(dbRow.cols), rows: rows.map((r) => JSON.parse(r.cells)) });
+  const cells = rows.map((r) => JSON.parse(r.cells) as unknown[]);
+  // Per-column access (Dec 11, 2026): values in columns the caller may
+  // not see are blanked in place (removing a cell would shift every
+  // later column). Identity is the Supabase session when one exists,
+  // else the ?asUser= name.
+  const session = await getSessionUser(request);
+  const caller = await resolveActingUser(db, session, new URL(request.url).searchParams.get("asUser"));
+  if (caller && caller.role !== "Admin") {
+    const rules = (await listColumnAccess(db))[parsed.key] || {};
+    for (const [colId, rule] of Object.entries(rules)) {
+      if (canViewColumn(rule, caller)) continue;
+      // The title column (c0) is the record's name and stays visible.
+      if (colId === "c0") continue;
+      const m = /^c(\d+)$/.exec(colId);
+      if (!m) continue;
+      const idx = Number(m[1]);
+      for (const row of cells) if (idx + 1 < row.length) row[idx + 1] = "";
+    }
+  }
+  return jsonResponse({ ok: true, dbKey, cols: JSON.parse(dbRow.cols), rows: cells });
 }
 
 // Append one row to a seeded database, with a default cell per column and

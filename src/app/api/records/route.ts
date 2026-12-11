@@ -1,5 +1,7 @@
 import { getDb } from "@/lib/db";
+import { getSessionUser } from "@/lib/auth";
 import { insertMeta, jsonResponse, localToday, readOwners } from "@/lib/crm-server";
+import { firstDeniedWriteColumn, resolveActingUser } from "@/lib/column-access";
 import { AUDIT_DB_KEY, auditDbLabel, logAudit } from "@/lib/audit";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 
@@ -9,7 +11,7 @@ export const dynamic = "force-dynamic";
 // unshifts it to the top of the list, so the server shifts every existing
 // record down one position and inserts the new one at position 0.
 export async function POST(request: Request) {
-  const body = (await request.json()) as { db?: string; record?: Record<string, unknown> };
+  const body = (await request.json()) as { db?: string; record?: Record<string, unknown>; actor?: string };
   if (typeof body.db !== "string" || !body.record || typeof body.record.id !== "string") {
     return jsonResponse({ error: "db and record with id required" }, 400);
   }
@@ -17,6 +19,15 @@ export async function POST(request: Request) {
     return jsonResponse({ error: "unknown database" }, 400);
   }
   const db = getDb();
+  // Per-column access (Dec 11, 2026): an identified non-admin caller may
+  // not set a column they cannot edit to anything but its default (a
+  // create carries the defaults the system would assign anyway).
+  const session = await getSessionUser(request);
+  const caller = await resolveActingUser(db, session, body.actor);
+  if (caller && caller.role !== "Admin") {
+    const denied = await firstDeniedWriteColumn(db, "crm:" + body.db, null, body.record, caller);
+    if (denied) return jsonResponse({ error: "Column \"" + denied + "\" is read-only for your role." }, 403);
+  }
   await db.exec("BEGIN");
   try {
     await db.prepare("UPDATE crm_records SET position = position + 1 WHERE db = ?").run(body.db);

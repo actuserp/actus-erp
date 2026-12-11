@@ -1,6 +1,8 @@
 import type { ActusDb } from "@/lib/db";
 import { getDb } from "@/lib/db";
+import { getSessionUser } from "@/lib/auth";
 import { baseSchema, insertMeta, jsonResponse, localToday, parseDbKey, touchMeta } from "@/lib/crm-server";
+import { firstNonEditableColumn, resolveActingUser } from "@/lib/column-access";
 import { AUDIT_DB_KEY, auditDbLabel, logAudit, seedRowEntity } from "@/lib/audit";
 import { cellValueError } from "@/lib/csv-import";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
@@ -11,7 +13,7 @@ export const dynamic = "force-dynamic";
 // Set one cell on a seeded row: cells[seedIdx + 1] = value. Used by the
 // seeded detail panel and by board drags on a base grouping column.
 export async function POST(request: Request) {
-  const body = (await request.json()) as { dbKey?: string; rowId?: string; seedIdx?: number; value?: unknown };
+  const body = (await request.json()) as { dbKey?: string; rowId?: string; seedIdx?: number; value?: unknown; actor?: string };
   if (typeof body.dbKey !== "string" || typeof body.rowId !== "string" || typeof body.seedIdx !== "number") {
     return jsonResponse({ error: "dbKey, rowId and seedIdx required" }, 400);
   }
@@ -26,6 +28,14 @@ export async function POST(request: Request) {
   // fractional or out-of-range index would corrupt or extend the row.
   if (!Number.isInteger(body.seedIdx) || body.seedIdx < 0 || body.seedIdx >= cols.length) {
     return jsonResponse({ error: "seedIdx must be an integer from 0 to " + (cols.length - 1) }, 400);
+  }
+  // Per-column access (Dec 11, 2026): an identified non-admin caller may
+  // not write a column they cannot edit.
+  const session = await getSessionUser(request);
+  const caller = await resolveActingUser(db, session, body.actor);
+  if (caller && caller.role !== "Admin") {
+    const denied = await firstNonEditableColumn(db, parsed.key, ["c" + body.seedIdx], caller);
+    if (denied) return jsonResponse({ error: "Column \"" + denied + "\" is read-only for your role." }, 403);
   }
   // The value must fit the column's effective type (a base-column override
   // in custom_cols wins over the seed type). Clearing a cell is always
