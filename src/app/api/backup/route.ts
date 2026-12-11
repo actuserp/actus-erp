@@ -6,6 +6,7 @@ import { logBackupDownloaded } from "@/lib/audit";
 import {
   backupCounts,
   encryptBackup,
+  recordBackupDownload,
   validateBackupPassphrase,
   exportBackup,
 } from "@/lib/backup";
@@ -25,7 +26,9 @@ export const runtime = "nodejs";
 // Body: { passphrase?: string }. With a passphrase (at least 8
 // characters) the file is an encrypted envelope (scrypt + AES-256-GCM,
 // SHA-256 checksum); without one it is the same plain JSON as GET.
-// The download is logged in the audit trail either way.
+// The download is logged in the audit trail either way, and recorded
+// as a row in Backup and retention (Batch 5), which is the single
+// source of truth for the last backup shown on /backup.
 export async function GET(request: Request) {
   const session = await getSessionUser(request);
   if (!session) return authJson({ error: "Not signed in" }, 401);
@@ -37,6 +40,14 @@ export async function GET(request: Request) {
   const backup = await exportBackup(db);
   const name = "actus-backup-" + localToday() + ".json";
   await logBackupDownloaded(db, session.name, false, backupCounts(backup));
+  // Record the download in Backup and retention, the single source of
+  // truth for the last backup (Batch 5). Best effort: a recording
+  // failure must never break the download.
+  try {
+    await recordBackupDownload(db, { name, sizeBytes: JSON.stringify(backup).length, actor: session.name });
+  } catch {
+    // The download still goes out; the audit log above already recorded it.
+  }
   return new Response(JSON.stringify(backup, null, 2), {
     headers: {
       "Content-Type": "application/json; charset=utf-8",
@@ -69,6 +80,11 @@ export async function POST(request: Request) {
   if (passphrase === "") {
     const name = "actus-backup-" + localToday() + ".json";
     await logBackupDownloaded(db, session.name, false, counts);
+    try {
+      await recordBackupDownload(db, { name, sizeBytes: JSON.stringify(backup).length, actor: session.name });
+    } catch {
+      // The download still goes out; the audit log above already recorded it.
+    }
     return new Response(JSON.stringify(backup, null, 2), {
       headers: {
         "Content-Type": "application/json; charset=utf-8",
@@ -79,6 +95,11 @@ export async function POST(request: Request) {
   const envelope = encryptBackup(backup, passphrase, versionInfo.commit ?? versionInfo.version ?? "unknown");
   const name = "actus-backup-" + localToday() + ".encrypted.json";
   await logBackupDownloaded(db, session.name, true, counts);
+  try {
+    await recordBackupDownload(db, { name, sizeBytes: JSON.stringify(envelope).length, actor: session.name });
+  } catch {
+    // The download still goes out; the audit log above already recorded it.
+  }
   return new Response(JSON.stringify(envelope, null, 2), {
     headers: {
       "Content-Type": "application/json; charset=utf-8",

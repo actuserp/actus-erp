@@ -794,9 +794,9 @@
       [
         "pa1",
         "December 2026",
-        "9",
-        98400,
-        "38%"
+        "26",
+        266200,
+        "67%"
       ],
       [
         "pa2",
@@ -4292,21 +4292,21 @@
       [
         "ro5",
         "Finance",
-        "1",
+        "0",
         "Full access",
         "Owner level"
       ],
       [
         "ro6",
         "Field lead",
-        "1",
+        "0",
         "All modules",
         "Cannot delete billing records"
       ],
       [
         "ro7",
         "Showroom",
-        "4",
+        "0",
         "Assigned modules",
         "Day to day work"
       ],
@@ -6415,7 +6415,7 @@
         "In review",
         "",
         0,
-        0,
+        8940,
         ""
       ],
       [
@@ -6424,9 +6424,9 @@
         "Nov 9 to Nov 22",
         8610,
         "Paid",
-        "",
+        "2026-11-23",
         0,
-        0,
+        8610,
         ""
       ],
       [
@@ -6435,15 +6435,15 @@
         "Oct 26 to Nov 8",
         8420,
         "Paid",
-        "",
+        "2026-11-09",
         0,
-        0,
+        8420,
         ""
       ],
       [
         "pay4",
-        "PR-2026-25",
-        "Dec 7 to Dec 20",
+        "PR-2027-03",
+        "Feb 1 to Feb 14",
         0,
         "Scheduled",
         "",
@@ -6459,18 +6459,18 @@
         "In review",
         "",
         0,
-        0,
+        10281,
         ""
       ],
       [
         "pay6",
-        "PR-2026-27",
-        "Dec 21 to Jan 3",
-        7749,
+        "PR-2027-04",
+        "Feb 15 to Feb 28",
+        8350,
         "Paid",
-        "",
+        "2027-03-01",
         0,
-        0,
+        8350,
         ""
       ],
       [
@@ -6481,7 +6481,7 @@
         "Scheduled",
         "",
         0,
-        0,
+        10946,
         ""
       ],
       [
@@ -10101,13 +10101,13 @@
     "rows": [
       [
         "bug1",
-        "Roles and permissions seed claims 8 people but Users lists 5",
+        "Roles and permissions seed claims 12 people but Users lists 6",
         "@sb:research:modules:m11",
         "Resolved",
         "Medium",
         "Major",
         "seed-data, users",
-        "Fixed: Roles and permissions now shows Admin 1, Manager 1, Staff 3, Viewer 0 (5 people), matching the Users list. The seed previously claimed Admin 1, Manager 1, Staff 4, Viewer 2 (8 people)."
+        "Fixed: Roles and permissions now shows Admin 1, Manager 1, Staff 3, Viewer 1, Finance 0, Field lead 0, Showroom 0, Contractor 0 (6 people), matching the Users list. The seed previously claimed Admin 1, Manager 1, Staff 3, Viewer 1, Finance 1, Field lead 1, Showroom 4, Contractor 0 (12 people)."
       ],
       [
         "bug2",
@@ -10117,7 +10117,7 @@
         "Medium",
         "Minor",
         "seed-data, crm",
-        "Fixed: the record-owners list now includes all 5 users, Brick Tamland and Champ Kind included. The list previously had only Ron Burgundy, Veronica Corningstone, and Brian Fantana."
+        "Fixed: the record-owners list now includes all 6 users, Ed Harken included. The list previously had only Ron Burgundy, Veronica Corningstone, and Brian Fantana."
       ],
       [
         "bug3",
@@ -16453,6 +16453,253 @@
         712.5,
         0,
         712.5,
+        "",
+        "Paid"
+      ],
+      [
+        "ps8",
+        "PR-2026-23 - Ron Burgundy",
+        "@sb:hr:payroll:pay2",
+        "@sb:hr:employees:e1",
+        "Nov 9 to Nov 22",
+        "",
+        2000,
+        0,
+        2000,
+        "",
+        "Paid"
+      ],
+      [
+        "ps9",
+        "PR-2026-23 - Veronica Corningstone",
+        "@sb:hr:payroll:pay2",
+        "@sb:hr:employees:e2",
+        "Nov 9 to Nov 22",
+        "",
+        1600,
+        0,
+        1600,
+        "",
+        "Paid"
+      ],
+      [
+        "ps10",
+        "PR-2026-23 - Brian Fantana",
+        "@sb:hr:payroll:pay2",
+        "@sb:hr:employees:e3",
+        "Nov 9 to Nov 22",
+        26,
+        1690,
+        0,
+        1690,
+        "",
+        "Paid"
+      ],
+      [
+        "ps11",
+        "PR-2026-23 - Brick Tamland",
+        "@sb:hr:payroll:pay2",
+        "@sb:hr:employees:e4",
+        "Nov 9 to Nov 22",
+        30,
+        1800,
+        0,
+        1800,
+        "",
+        "Paid"
+      ],
+      [
+        "ps12",
+        "PR-2026-23 - Champ Kind",
+        "@sb:hr:payroll:pay2",
+        "@sb:hr:employees:e5",
+        "Nov 9 to Nov 22",
+        "",
+        1100,
+        0,
+        1100,
+        "",
+        "Paid"
+      ],
+      [
+        "ps13",
+        "PR-2026-23 - Clark Griswold",
+        "@sb:hr:payroll:pay2",
+        "@sb:hr:employees:e6",
+        "Nov 9 to Nov 22",
+        6,
+        420,
+        0,
+        420,
+        "",
+        "Paid"
+      ],
+      [
+        "ps14",
+        "PR-2026-22 - Ron Burgundy",
+        "@sb:hr:payroll:pay3",
+        "@sb:hr:employees:e1",
+        "Oct 26 to Nov 8",
+        "",
+        2000,
+        0,
+        2000,
+        "",
+        "Paid"
+      ],
+      [
+        "ps15",
+        "PR-2026-22 - Veronica Corningstone",
+        "@sb:hr:payroll:pay3",
+        "@sb:hr:employees:e2",
+        "Oct 26 to Nov 8",
+        "",
+        1600,
+        0,
+        1600,
+        "",
+        "Paid"
+      ],
+      [
+        "ps16",
+        "PR-2026-22 - Brian Fantana",
+        "@sb:hr:payroll:pay3",
+        "@sb:hr:employees:e3",
+        "Oct 26 to Nov 8",
+        28,
+        1820,
+        0,
+        1820,
+        "",
+        "Paid"
+      ],
+      [
+        "ps17",
+        "PR-2026-22 - Brick Tamland",
+        "@sb:hr:payroll:pay3",
+        "@sb:hr:employees:e4",
+        "Oct 26 to Nov 8",
+        20,
+        1200,
+        0,
+        1200,
+        "",
+        "Paid"
+      ],
+      [
+        "ps18",
+        "PR-2026-22 - Champ Kind",
+        "@sb:hr:payroll:pay3",
+        "@sb:hr:employees:e5",
+        "Oct 26 to Nov 8",
+        "",
+        1100,
+        0,
+        1100,
+        "",
+        "Paid"
+      ],
+      [
+        "ps19",
+        "PR-2026-22 - Clark Griswold",
+        "@sb:hr:payroll:pay3",
+        "@sb:hr:employees:e6",
+        "Oct 26 to Nov 8",
+        10,
+        700,
+        0,
+        700,
+        "",
+        "Paid"
+      ],
+      [
+        "ps20",
+        "PR-2027-04 - Ron Burgundy",
+        "@sb:hr:payroll:pay6",
+        "@sb:hr:employees:e1",
+        "Feb 15 to Feb 28",
+        "",
+        2000,
+        0,
+        2000,
+        "",
+        "Paid"
+      ],
+      [
+        "ps21",
+        "PR-2027-04 - Veronica Corningstone",
+        "@sb:hr:payroll:pay6",
+        "@sb:hr:employees:e2",
+        "Feb 15 to Feb 28",
+        "",
+        1600,
+        0,
+        1600,
+        "",
+        "Paid"
+      ],
+      [
+        "ps22",
+        "PR-2027-04 - Brian Fantana",
+        "@sb:hr:payroll:pay6",
+        "@sb:hr:employees:e3",
+        "Feb 15 to Feb 28",
+        26,
+        1690,
+        0,
+        1690,
+        "",
+        "Paid"
+      ],
+      [
+        "ps23",
+        "PR-2027-04 - Brick Tamland",
+        "@sb:hr:payroll:pay6",
+        "@sb:hr:employees:e4",
+        "Feb 15 to Feb 28",
+        20,
+        1200,
+        0,
+        1200,
+        "",
+        "Paid"
+      ],
+      [
+        "ps24",
+        "PR-2027-04 - Champ Kind",
+        "@sb:hr:payroll:pay6",
+        "@sb:hr:employees:e5",
+        "Feb 15 to Feb 28",
+        "",
+        1100,
+        0,
+        1100,
+        "",
+        "Paid"
+      ],
+      [
+        "ps25",
+        "PR-2027-04 - Clark Griswold",
+        "@sb:hr:payroll:pay6",
+        "@sb:hr:employees:e6",
+        "Feb 15 to Feb 28",
+        8,
+        560,
+        0,
+        560,
+        "",
+        "Paid"
+      ],
+      [
+        "ps26",
+        "PR-2027-04 - Marty McFly",
+        "@sb:hr:payroll:pay6",
+        "@sb:hr:employees:e7",
+        "Feb 15 to Feb 28",
+        8,
+        200,
+        0,
+        200,
         "",
         "Paid"
       ]

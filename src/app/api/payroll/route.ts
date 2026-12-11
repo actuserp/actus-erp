@@ -50,7 +50,7 @@ function num(row: Row, idx: number): number {
   return Number(row[idx + 1]) || 0;
 }
 
-// "Dec 21 to Jan 3" and "PR-2026-27" are display labels; the pay date
+// "Dec 21 to Jan 3" and "PR-2027-02" are display labels; the pay date
 // column holds the ISO date the file's effective date comes from.
 function parsePayDate(iso: string): { yymmdd: string; mmddyy: string } | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");

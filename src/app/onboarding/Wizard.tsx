@@ -369,7 +369,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
           </p>
           <div className="ob-recap" aria-label="Setup recap">
             <div><span>Vertical</span><strong>{vertical ? vertical.name : "Not chosen"}</strong></div>
-            <div><span>Modules</span><strong>{data.modules.length - modulesOff.length} of {data.modules.length} on</strong></div>
+            <div><span>Workspace modules</span><strong>{data.modules.length - modulesOff.length} of {data.modules.length} on</strong></div>
             <div><span>Stripe</span><strong>{data.integrations.stripe ? "Connected" : "Not connected"}</strong></div>
             <div><span>Groq</span><strong>{data.integrations.groq ? "Connected" : "Not connected"}</strong></div>
             <div><span>Team</span><strong>{data.team.length === 0 ? "No team members yet" : `${data.team.length} member${data.team.length === 1 ? "" : "s"}`}</strong></div>

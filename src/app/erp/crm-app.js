@@ -4611,6 +4611,15 @@ export function initCrmApp(data, session) {
           if (jlLabel === "Entry") { var je = acctEntryById()[cell]; if (je) cell = je[1]; }
           else if (jlLabel === "Account") { var ca = acctCoa().filter(function (c) { return c[0] === cell; })[0]; if (ca) cell = ca[1]; }
         }
+        /* Journal-entry columns (payroll, invoices, payments, expenses,
+           bill payments, bank transactions) store the bare entry id
+           (je24): show the entry number (JE-1059) instead. The stored
+           value stays the bare id, which q2cEntityOfInvoice and the
+           accounting synthesis read. (Batch 5.) */
+        if (sd.cols[col.seedIdx][0] === "Journal entry" && typeof cell === "string" && /^je\d+$/.test(cell)) {
+          var jeRow = acctEntryById()[cell];
+          if (jeRow) cell = jeRow[1];
+        }
         return renderSeedCell(sd.cols[col.seedIdx], cell, rowIsDone(sd, row));
       }
       function renderSeedCustomCell(sd, col, row) {
@@ -6916,6 +6925,37 @@ export function initCrmApp(data, session) {
         rows = applyFilters(dbKey, rows, function (row, col) { return seedValueForCol(row, col); });
         return rows;
       }
+      /* Cross-page contradictions (Batch 5): each of these is computed
+         live from the same source the other page reads, so the two
+         views cannot disagree. The stored seed rows stay as they are;
+         only the displayed value is derived. */
+      function syncTableHas(provider, wantStatus, moduleId, key) {
+        var t = seedDb(moduleId, key);
+        if (!t) return false;
+        return t.rows.some(function (r) { return r[2] === provider && r[4] === wantStatus; });
+      }
+      function calendarSyncConnected(provider) { return syncTableHas(provider, "Synced", "integrations", "calendar-sync"); }
+      function emailSyncConnected(provider) { return syncTableHas(provider, "Connected", "integrations", "email-sync"); }
+      function usersWithRoleCount(role) {
+        return usersList().filter(function (u) { return u[2] === role; }).length;
+      }
+      function currentMonthLabel() { return new Date().toLocaleDateString("en-US", { month: "long", year: "numeric" }); }
+      /* The current month's pipeline snapshot, from the deals table
+         itself: open = not Won/Lost, value = their sum, win rate = won
+         of closed. Mirrors pipelineStats in src/lib/data-repair.ts,
+         which is the same computation for the stored snapshot. */
+      function pipelineLiveStats() {
+        var deals = DBS.deals ? DBS.deals.records : [];
+        var open = 0, value = 0, won = 0, lost = 0;
+        deals.forEach(function (rec) {
+          if (!crmRecordVisible("deals", rec)) return;
+          if (rec.stage === "Won") won++;
+          else if (rec.stage === "Lost") lost++;
+          else { open++; value += Number(rec.value) || 0; }
+        });
+        var closed = won + lost;
+        return { open: open, value: Math.round(value * 100) / 100, winRate: closed ? Math.round((won / closed) * 100) + "%" : null };
+      }
       function seedTableView(dbKey, sd, rows) {
         var schema = visibleSchema(dbKey);
         if (!rows.length) return '<div class="empty-state"><p><strong>No records match.</strong></p><p>Try a different search or filter.</p></div>';
@@ -6923,6 +6963,10 @@ export function initCrmApp(data, session) {
         var cg = tableColgroup(schema.map(function (c) { return c.id; }), av);
         var head = schema.map(function (c) { return thHtml({ id: c.id, lbl: c.label, type: c.type }); }).join("") + (canEditDb(dbKey) ? '<th class="th-add"><button type="button" class="add-col-btn" data-addcol="1" aria-label="Add a column" title="Add a column">+</button></th>' : '<th class="th-add"></th>');
         var rowHtml = function (row) {
+          /* Pipeline analytics (Batch 5): the current month's row is
+             computed from the deals table, so it agrees with the Deals
+             list instead of the seeded snapshot. */
+          var pls = dbKey === "crm:pipeline-analytics" && row[1] === currentMonthLabel() ? pipelineLiveStats() : null;
           return '<tr data-seed-open="' + row[0] + '">' + schema.map(function (col) {
             var val = renderSeedCellForCol(sd, col, row);
             if (dbKey === "workflows:process-maps" && col.seedIdx === 1 && MAPS[row[0]]) val = String(mapTaskCount(MAPS[row[0]].current));
@@ -6932,6 +6976,21 @@ export function initCrmApp(data, session) {
                and Stripe settings. The override applies only while the
                status has been fetched; before that the seeded text shows. */
             if (dbKey === "integrations:connected-apps" && row[0] === "ca4" && col.label === "Status" && q2cStripeStatus) val = stripeStatusText(q2cStripeStatus);
+            /* Connected apps (Batch 5): Google Calendar and Gmail are
+               live state from their sync tables, the same pattern as
+               Stripe above. A synced calendar or a connected mailbox
+               means the app is connected, whatever the seeded row says. */
+            if (dbKey === "integrations:connected-apps" && row[0] === "ca1" && col.label === "Status" && calendarSyncConnected("Google")) val = "Connected";
+            if (dbKey === "integrations:connected-apps" && row[0] === "ca2" && col.label === "Status" && emailSyncConnected("Gmail")) val = "Connected";
+            /* Roles and permissions (Batch 5): the Members count is
+               counted live from users:users, so it agrees with the
+               Users list instead of the seeded count. */
+            if (dbKey === "users:roles-and-permissions" && col.label === "Members") val = esc(String(usersWithRoleCount(row[1])));
+            if (pls) {
+              if (col.label === "Open deals") val = esc(String(pls.open));
+              else if (col.label === "Pipeline value") val = '<span class="money">' + moneyFmt(pls.value, colFormat(col)) + "</span>";
+              else if (col.label === "Win rate") val = esc(pls.winRate == null ? String(row[4] || "") : pls.winRate);
+            }
             var cellInner = col.seedIdx === 0 ? '<span class="cell-title">' + val + "</span>" : choiceCellButton(dbKey, col.id, col.type, col.label, row[0], val);
             return '<td data-lbl="' + esc(col.label) + '"' + (col.seedIdx === 0 ? ' class="cell-main">' + cellInner : ">" + cellInner) + "</td>";
           }).join("") + '<td class="row-actions">' + rowActionsHtml(row[0], true, dbKey) + "</td></tr>";
@@ -11843,6 +11902,33 @@ export function initCrmApp(data, session) {
           '<tfoot><tr><td colspan="4"><strong>Totals</strong></td><td class="money" id="pr-total-gross"><strong>' + moneyFmt(t.gross, "2") + '</strong></td><td class="money" id="pr-total-ded"><strong>' + moneyFmt(t.deductions, "2") + '</strong></td><td class="money" id="pr-total-net"><strong>' + moneyFmt(t.net, "2") + '</strong></td><td></td></tr></tfoot></table>' +
           '<p><button type="button" class="btn btn-primary" id="prFinalize">Finalize pay run</button></p>';
       }
+      /* Pay data repair (Batch 5): detect the contradictions the Dec 10
+         audit found, from the rows on this page: a net that is not
+         gross minus deductions, a Paid run with no pay date, a period
+         used by two runs, a Paid run with no pay stubs. The banner in
+         payrollPageHtml offers the targeted repair (POST /api/data-
+         repair); it never reseeds and never deletes a row. */
+      function payrollRepairIssues(rows) {
+        var stubs = seedDb("hr", "pay-stubs");
+        var stubRuns = {};
+        if (stubs) stubs.rows.forEach(function (s) {
+          var m = /^@sb:hr:payroll:(.+)$/.exec(String(s[2] || ""));
+          if (m) stubRuns[m[1]] = true;
+        });
+        var issues = { nets: 0, dates: 0, dupPeriods: 0, noStubs: 0 };
+        var periods = {};
+        rows.forEach(function (r) {
+          var gross = Number(r[3]) || 0, ded = Number(r[6]) || 0, net = Number(r[7]) || 0;
+          if (Math.round(net * 100) !== Math.round((gross - ded) * 100)) issues.nets++;
+          if (String(r[4] || "") === "Paid" && !String(r[5] || "")) issues.dates++;
+          if (String(r[4] || "") === "Paid" && !stubRuns[String(r[0])]) issues.noStubs++;
+          var p = String(r[2] || "");
+          if (p) periods[p] = (periods[p] || 0) + 1;
+        });
+        Object.keys(periods).forEach(function (p) { if (periods[p] > 1) issues.dupPeriods += periods[p] - 1; });
+        issues.total = issues.nets + issues.dates + issues.dupPeriods + issues.noStubs;
+        return issues;
+      }
       function payrollPageHtml(sd, rows, view) {
         var today = TODAY;
         if (!PAYROLL.start) {
@@ -11864,6 +11950,19 @@ export function initCrmApp(data, session) {
         var startD = payrollParseIso(PAYROLL.start), endD = payrollParseIso(PAYROLL.end);
         var existing = startD && endD ? payrollExistingRunFor(payrollShort(startD) + " to " + payrollShort(endD)) : null;
         var dupNote = existing ? "<p class=\"result-note\">A pay run already exists for this period (" + esc(String(existing[1] || "")) + ", " + esc(String(existing[4] || "")) + "). Finalizing again will create a second run for the same period.</p>" : "";
+        var repairIssues = payrollRepairIssues(rows);
+        var repairBanner = "";
+        if (repairIssues.total) {
+          var bits = [];
+          if (repairIssues.nets) bits.push(repairIssues.nets + " net" + (repairIssues.nets === 1 ? "" : "s") + " wrong");
+          if (repairIssues.dates) bits.push(repairIssues.dates + " Paid run" + (repairIssues.dates === 1 ? "" : "s") + " with no pay date");
+          if (repairIssues.dupPeriods) bits.push(repairIssues.dupPeriods + " duplicated period" + (repairIssues.dupPeriods === 1 ? "" : "s"));
+          if (repairIssues.noStubs) bits.push(repairIssues.noStubs + " Paid run" + (repairIssues.noStubs === 1 ? "" : "s") + " with no pay stubs");
+          repairBanner = '<p class="acct-bad">Payroll data disagrees with itself: ' + bits.join("; ") + ". " +
+            (currentUserRole(currentUserName()) === "Admin"
+              ? '<button type="button" class="btn btn-small" id="payRepairBtn">Repair data</button>'
+              : "Ask an admin to run the repair.") + "</p>";
+        }
         var body = seedTableView(PAYROLL_DB, sd, rows);
         return '<section class="exp-panel"><h2>New pay run</h2>' +
           "<p class=\"result-note\">Pick a pay period. Hours come from projects:time-tracking; salary staff get their fixed period amount. Review and adjust before finalizing: finalizing writes the pay run, one pay stub per employee, and the balanced journal entry, and it cannot be undone from here.</p>" +
@@ -11872,6 +11971,7 @@ export function initCrmApp(data, session) {
           '<button type="button" class="btn btn-primary" id="prReview">Review hours</button></div>' +
           dupNote + doneHtml +
           '<div id="prReviewWrap">' + payrollReviewHtml() + "</div></section>" +
+          repairBanner +
           '<section><h2 style="margin-top:18px">Pay runs</h2><p class="result-note">The seeded example is PR-2027-02 (Dec 21 to Jan 3), already paid and posted as JE-1059. Open it to see its stubs, or download its direct-deposit file: Marty McFly has no bank details, so he is flagged and left out of that file.</p></section>' +
           '<div class="viewbar-sticky">' + viewBar(null) + seedToolbarHtml(PAYROLL_DB, rows.length, sd.rows.length) + "</div>" + body;
       }
@@ -11919,6 +12019,14 @@ export function initCrmApp(data, session) {
         });
         var fin = $("prFinalize");
         if (fin) fin.addEventListener("click", function () { payrollFinalize(); });
+        var prb = $("payRepairBtn");
+        if (prb) prb.addEventListener("click", function () {
+          prb.disabled = true;
+          fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).then(function (res) { return res.json(); }).then(function (json) {
+            toast(json && json.summary ? json.summary : "Nothing to repair.");
+            window.location.reload();
+          }).catch(function () { toast("Could not repair the payroll data."); prb.disabled = false; });
+        });
         var dl = $("prDownload");
         if (dl) dl.addEventListener("click", function () {
           if (PAYROLL.done) downloadFile("/api/payroll?run=" + encodeURIComponent(PAYROLL.done.runId) + "&format=nacha", "nacha-" + PAYROLL.done.runLabel + ".txt");

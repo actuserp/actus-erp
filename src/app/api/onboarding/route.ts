@@ -39,6 +39,7 @@ import {
   readOnboardingFile,
   removeDemoEntities,
   renameWorkingEntity,
+  resolveWorkingEntity,
   saveIntegrations,
   setDefaultEntity,
   setModulesOff,
@@ -82,7 +83,12 @@ export async function GET() {
   // install, Demo Admin publicly); the constant is only the fallback.
   const user = await getOnboardingUser(db);
   let status = await currentState();
-  let modulesOff = await modulesOffForEntity(db, user, WORKING_ENTITY);
+  // The recap's working entity is the resolved one (Batch 5): Entity 1
+  // when it exists, else the user's default entity, else the first
+  // entity in the switcher. On first run this is Entity 1, so the
+  // preset heal below behaves exactly as before.
+  const workingEntity = await resolveWorkingEntity(db, user);
+  let modulesOff = await modulesOffForEntity(db, user, workingEntity);
   // Heal for installs that chose a vertical in step 1 and skipped step 2
   // before the preset was applied on choosing: if this user/entity has no
   // module rows at all yet, apply the chosen vertical's preset now. The
@@ -91,7 +97,7 @@ export async function GET() {
   if (status.draft.verticalId && !status.draft.presetApplied && modulesOff.length === 0) {
     const preset = await verticalPresetModules(db, status.draft.verticalId);
     if (preset.length) {
-      await setModulesOff(db, user, WORKING_ENTITY, preset);
+      await setModulesOff(db, user, workingEntity, preset);
       modulesOff = preset;
       const healed = await saveState({ draft: { presetApplied: true, modulesOff: preset } });
       status = { ...healed, firstRun: status.firstRun };
@@ -110,7 +116,7 @@ export async function GET() {
     maps: await listFirstProcessOptions(db, mapsDb),
     templates: STARTER_TEMPLATES.map((t) => ({ id: t.id, title: t.title, steps: t.steps.map((s) => s.title) })),
     user,
-    workingEntity: WORKING_ENTITY,
+    workingEntity,
   });
 }
 

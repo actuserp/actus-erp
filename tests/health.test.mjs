@@ -100,10 +100,12 @@ async function withEnv(vars, fn) {
 // the combined private counts).
 const NO_PRIVATE_DIR = path.join(root, "tests", "no-such-private-seed-dir");
 
-test("expected seed counts match the recorded Demo-only baseline (Dec 9, 2026)", () => {
+test("expected seed counts match the recorded Demo-only baseline (Dec 11, 2026)", () => {
+  // Dec 11, 2026 (Batch 5): 1,839 + 19 pay stubs for the Paid runs
+  // that had none (PR-2026-23, PR-2026-22, PR-2027-04) = 1,858.
   assert.deepEqual(expectedSeedCounts(path.join(root, "seed-data"), NO_PRIVATE_DIR), {
     crm: 151,
-    seedRows: 1839,
+    seedRows: 1858,
     databases: 179,
   });
 });
@@ -113,12 +115,12 @@ test("expected seed counts add the private seed when seed-data-private/ is prese
   // database adds its rows whole, a row that updates an existing id
   // adds nothing, and the chart-of-accounts copies use the COMBINED
   // entity count. The public dir below is the real Demo-only seed
-  // (151 / 1,839 / 179); the private dir is synthetic: one new entity
+  // (151 / 1,858 / 179); the private dir is synthetic: one new entity
   // (ent2), one new database (test:things, 2 rows), one row updating
   // the existing admin (u1, adds 0), and one CRM company.
   // Combined: CRM 151 + 1 = 152; databases 179 + 1 = 180;
-  // seed rows 1,839 + 3 (the new entity row + 2 test rows) + (2 entities
-  // - 1) x 36 CoA copies = 1,878.
+  // seed rows 1,858 + 3 (the new entity row + 2 test rows) + (2 entities
+  // - 1) x 36 CoA copies = 1,897.
   const tmp = fs.mkdtempSync(path.join(root, "tests", ".tmp-private-"));
   try {
     const pubDir = path.join(tmp, "seed-data");
@@ -154,11 +156,11 @@ test("expected seed counts add the private seed when seed-data-private/ is prese
       },
     };
     fs.writeFileSync(path.join(privDir, "crm.json"), JSON.stringify(privCrm));
-    assert.deepEqual(expectedSeedCounts(pubDir, privDir), { crm: 152, seedRows: 1878, databases: 180 });
+    assert.deepEqual(expectedSeedCounts(pubDir, privDir), { crm: 152, seedRows: 1897, databases: 180 });
     // And the same public dir without the private bundle stays Demo-only.
     assert.deepEqual(expectedSeedCounts(pubDir, path.join(tmp, "no-such-private-dir")), {
       crm: 151,
-      seedRows: 1839,
+      seedRows: 1858,
       databases: 179,
     });
   } finally {
@@ -296,11 +298,11 @@ function seedDb(counts) {
 }
 
 test("seed check passes when live counts match the seed files", async () => {
-  const check = await checkSeed(seedDb({ databases: 179, seedRows: 1839, crm: 151 }), undefined, NO_PRIVATE_DIR);
+  const check = await checkSeed(seedDb({ databases: 179, seedRows: 1858, crm: 151 }), undefined, NO_PRIVATE_DIR);
   assert.equal(check.id, "seed");
   assert.equal(check.status, "pass");
   assert.match(check.detail, /179 of 179/);
-  assert.match(check.detail, /1,839 of 1,839/);
+  assert.match(check.detail, /1,858 of 1,858/);
   assert.match(check.detail, /151 of 151/);
 });
 
@@ -407,7 +409,7 @@ test("runHealthChecks returns exactly the six v1 checks, in order", async () => 
     get: (sql) => {
       if (sql.includes("SELECT 1")) return { ok: 1 };
       if (sql.includes("FROM seed_dbs")) return { c: 179 };
-      if (sql.includes("FROM seed_rows")) return { c: 1839 };
+      if (sql.includes("FROM seed_rows")) return { c: 1858 };
       if (sql.includes("FROM crm_records")) return { c: 151 };
       return undefined;
     },

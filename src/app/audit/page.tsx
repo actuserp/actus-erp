@@ -56,6 +56,12 @@ const inputStyle: React.CSSProperties = { padding: "0.4rem 0.5rem", border: "1px
 function AuditInner() {
   const [entries, setEntries] = useState<AuditEntry[]>([]);
   const [total, setTotal] = useState(0);
+  // Set only after a successful load. Before that, or when the load
+  // fails (not signed in, not an admin), the count line stays hidden:
+  // the initial 0 is not a real count, and showing "0 entries" next
+  // to the sign-in error is what made /audit disagree with the Audit
+  // trail table (Batch 5).
+  const [loaded, setLoaded] = useState(false);
   const [actors, setActors] = useState<string[]>([]);
   const [entities, setEntities] = useState<string[]>([]);
   const [error, setError] = useState("");
@@ -104,6 +110,7 @@ function AuditInner() {
         setActors(body.actors);
         setEntities(body.entities);
         setOffset(nextOffset);
+        setLoaded(true);
       } catch {
         setEntries([]);
         setError("Could not reach the audit log. Is the app running?");
@@ -225,10 +232,14 @@ function AuditInner() {
           {error} Sign in as an admin to view the audit log.
         </p>
       ) : null}
-      <p>
-        {total} {total === 1 ? "entry" : "entries"}
-        {entries.length < total ? ` · showing ${entries.length}` : ""}.
-      </p>
+      {loaded ? (
+        <p>
+          {total} {total === 1 ? "entry" : "entries"}
+          {entries.length < total ? ` · showing ${entries.length}` : ""}.
+        </p>
+      ) : loading ? (
+        <p>Loading…</p>
+      ) : null}
       {entries.length > 0 ? (
         <table style={{ width: "100%", borderCollapse: "collapse" }}>
           <thead>

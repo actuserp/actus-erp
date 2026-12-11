@@ -19,6 +19,7 @@
 
 import type { ActusDb } from "./db";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from "node:crypto";
+import { insertMeta, localToday } from "./crm-server";
 
 export const BACKUP_VERSION = 1;
 
@@ -724,4 +725,63 @@ export async function restoreBackup(db: ActusDb, data: BackupData): Promise<void
     await db.exec("ROLLBACK");
     throw err;
   }
+}
+
+// Backup recording (Dec 11, 2026, Batch 5).
+//
+// The Dec 10 audit found /backup saying the last backup was Dec 7
+// while the Backup and retention table's latest row was Dec 8, and the
+// page's own text contradicted itself about whether downloads are
+// recorded at all. Downloads were logged to the audit trail but never
+// written to the table, so the two sources drifted. Every download is
+// now recorded as a row in databases:backup-and-retention, and that
+// table is the single source of truth for the last backup:
+// latestBackup reads its latest When, and /backup shows that date.
+export const BACKUP_RETENTION_DB = "databases:backup-and-retention";
+
+export function formatBackupSize(bytes: number): string {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 * 1024 * 1024) return (n / (1024 * 1024 * 1024)).toFixed(1) + " GB";
+  if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + " MB";
+  if (n >= 1024) return (n / 1024).toFixed(1) + " KB";
+  return n + " B";
+}
+
+/**
+ * Record a backup download in Backup and retention. Best effort by
+ * design: the caller wraps this in try/catch so a recording failure
+ * can never break the download itself.
+ */
+export async function recordBackupDownload(
+  db: ActusDb,
+  opts: { name: string; sizeBytes: number; actor?: string }
+): Promise<void> {
+  const id = "bk-dl-" + Date.now().toString(36) + "-" + randomBytes(3).toString("hex");
+  const cells = [id, opts.name, "Download", formatBackupSize(opts.sizeBytes), localToday()];
+  const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = ?").get(
+    BACKUP_RETENTION_DB
+  )) as { m: number };
+  await db
+    .prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?)")
+    .run(BACKUP_RETENTION_DB, id, JSON.stringify(cells), pos.m + 1);
+  await insertMeta(db, BACKUP_RETENTION_DB, id, localToday(), opts.actor || "Ron Burgundy");
+}
+
+export type LatestBackup = { name: string; location: string; size: string; when: string };
+
+/** The most recent backup in Backup and retention, by When (ties go to the last row). */
+export async function latestBackup(db: ActusDb): Promise<LatestBackup | null> {
+  const rows = (await db
+    .prepare("SELECT cells FROM seed_rows WHERE db_key = ? ORDER BY position ASC")
+    .all(BACKUP_RETENTION_DB)) as { cells: string }[];
+  let best: LatestBackup | null = null;
+  for (const r of rows) {
+    const cells = JSON.parse(r.cells) as unknown[];
+    const when = String(cells[4] || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(when)) continue;
+    if (!best || when >= best.when) {
+      best = { name: String(cells[1] || ""), location: String(cells[2] || ""), size: String(cells[3] || ""), when };
+    }
+  }
+  return best;
 }

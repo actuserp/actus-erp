@@ -64,9 +64,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { assertDbMigrated } from "./db";
 import { insertMeta, localToday } from "./crm-server";
-import { ensureUsersEmailColumn } from "./auth";
+import { ensureUsersEmailColumn, getEntityAccess } from "./auth";
 import { extendMultiEntityAccess, listVerticalDemos, loadVerticalDemo, nextEntity } from "./demo-loader";
 import { copyChartOfAccountsForEntity, seedDataDir } from "./seed";
+import { describeSettings } from "./stripe";
 
 export const ONBOARDING_USER = "Demo Admin"; // Seeded admin, same default as the demo loader.
 
@@ -93,6 +94,28 @@ export async function getOnboardingUser(db: ActusDb): Promise<string> {
   return ONBOARDING_USER;
 }
 export const WORKING_ENTITY = "Entity 1";
+
+/**
+ * The working entity for the onboarding recap (Batch 5). WORKING_ENTITY
+ * ("Entity 1") is the first-run entity, but it can be deleted later
+ * (the live install did): the recap then claimed the working entity
+ * was a deleted one. Resolve to the entity that actually exists:
+ * Entity 1 when it is there, else the onboarding user's default entity
+ * when that tag still exists, else the first of their allowed entities
+ * that exists, else the first entity in the switcher. POST actions stay
+ * on WORKING_ENTITY (first-run contract); only the recap reads this.
+ */
+export async function resolveWorkingEntity(db: ActusDb, user: string): Promise<string> {
+  const entities = await listEntities(db);
+  const tags = entities.map((e) => e.tag);
+  if (tags.includes(WORKING_ENTITY)) return WORKING_ENTITY;
+  const access = await getEntityAccess(db, user);
+  if (access.defaultEntity && tags.includes(access.defaultEntity)) return access.defaultEntity;
+  for (const tag of access.entities) {
+    if (tags.includes(tag)) return tag;
+  }
+  return tags[0] || WORKING_ENTITY;
+}
 
 export type OnboardingDraft = {
   businessName: string;
@@ -1077,10 +1100,31 @@ export async function getIntegrationsStatus(db: ActusDb): Promise<{ stripe: bool
     }
     return "";
   };
-  return {
-    stripe: (await read("integrations:stripe-settings", "Publishable key")) !== "" || (await read("integrations:stripe-settings", "Secret key")) !== "",
-    groq: (await read("meetings:transcription-settings", "Groq API key")) !== "",
-  };
+  // Groq: the transcription-settings key, or a Groq key saved in the
+  // /ai section (ai_api_keys), which is where the key actually lives on
+  // the live install. The recap previously checked only the first, so
+  // it said "Not connected" with a key saved.
+  let groq = (await read("meetings:transcription-settings", "Groq API key")) !== "";
+  if (!groq) {
+    try {
+      const row = (await db.prepare("SELECT 1 AS one FROM ai_api_keys WHERE provider = 'groq' LIMIT 1").get()) as
+        | { one: number }
+        | undefined;
+      groq = !!row;
+    } catch {
+      // No ai_api_keys table yet (older install): not connected.
+    }
+  }
+  // Stripe: the same source the Connected apps page uses (Batch 4):
+  // describeSettings, stored keys plus env, mode-matched. Falls back
+  // to the seed settings row when describeSettings cannot run.
+  let stripe: boolean;
+  try {
+    stripe = (await describeSettings(db)).configured;
+  } catch {
+    stripe = (await read("integrations:stripe-settings", "Secret key")) !== "";
+  }
+  return { stripe, groq };
 }
 
 // Keys are stored in the same settings rows Settings already uses.
@@ -1131,23 +1175,23 @@ export async function saveIntegrations(
   return { stripeSaved, groqSaved };
 }
 
+// The sign-in team (Batch 5). The recap previously read hr:employees
+// filtered to Entity 1, and clearEntitySample deletes Entity 1
+// employees, so a live install with 6 users read "No team members
+// yet". The team is the people who can sign in: users:users.
 export async function listTeam(db: ActusDb): Promise<{ name: string; title: string; email: string; status: string }[]> {
-  const rows = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = 'hr:employees' ORDER BY position ASC").all() as {
+  const rows = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:users' ORDER BY position ASC").all() as {
     cells: string;
   }[];
-  return rows
-    .map((r) => {
-      const cells = JSON.parse(r.cells) as unknown[];
-      return {
-        name: String(cells[1] || ""),
-        title: String(cells[2] || ""),
-        email: String(cells[7] || ""),
-        status: String(cells[4] || ""),
-        entity: String(cells[15] || ""),
-      };
-    })
-    .filter((r) => r.entity === WORKING_ENTITY)
-    .map(({ name, title, email, status }) => ({ name, title, email, status }));
+  return rows.map((r) => {
+    const cells = JSON.parse(r.cells) as unknown[];
+    return {
+      name: String(cells[1] || ""),
+      title: String(cells[2] || ""),
+      email: String(cells[6] || ""),
+      status: String(cells[4] || ""),
+    };
+  });
 }
 
 async function nextWizId(db: ActusDb, dbKey: string, prefix: string): Promise<string> {

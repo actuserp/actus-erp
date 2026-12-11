@@ -37,6 +37,13 @@ const boxStyle: React.CSSProperties = { padding: "0.75rem", borderRadius: 8, mar
 
 const ENCRYPTED_BACKUP_KIND = "actus-backup-encrypted";
 
+type LatestBackup = { name: string; location: string; size: string; when: string };
+
+function formatBackupDate(iso: string): string {
+  const d = new Date(iso + "T00:00:00");
+  return isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+}
+
 function isEncryptedBackup(data: unknown): boolean {
   return (
     typeof data === "object" &&
@@ -60,6 +67,29 @@ function BackupInner() {
   const [passphrase, setPassphrase] = useState("");
   const [confirmPassphrase, setConfirmPassphrase] = useState("");
   const [unencryptedAck, setUnencryptedAck] = useState(false);
+  const [latest, setLatest] = useState<LatestBackup | null>(null);
+  const [latestLoaded, setLatestLoaded] = useState(false);
+
+  // The last backup, from Backup and retention: the single source of
+  // truth for the date shown below (Batch 5). Every download records a
+  // row there, so this line and the table always agree.
+  const fetchLatest = useCallback(() => {
+    fetch("/api/backup/latest")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body) => {
+        if (body && typeof body === "object") {
+          setLatest((body as { latest?: LatestBackup | null }).latest ?? null);
+          setLatestLoaded(true);
+        }
+      })
+      .catch(() => {
+        // Not signed in, or not an admin: leave the line hidden.
+      });
+  }, []);
+
+  useEffect(() => {
+    fetchLatest();
+  }, [fetchLatest]);
 
   const resetRestore = useCallback(() => {
     setFile(null);
@@ -128,6 +158,7 @@ function BackupInner() {
           ? "Encrypted backup downloaded. Keep the passphrase somewhere safe: without it, this file cannot be restored."
           : "Backup downloaded. It is not encrypted: store it somewhere safe, and delete it when you no longer need it."
       );
+      fetchLatest();
     } catch {
       setError("Could not reach the backup download. Is the app running?");
     } finally {
@@ -226,6 +257,16 @@ function BackupInner() {
         encrypted credentials (social and bank connections), short-lived tokens, or the seeded
         marker.
       </p>
+      {latestLoaded ? (
+        <p>
+          <strong>Last backup: </strong>
+          {latest
+            ? `${formatBackupDate(latest.when)}: ${latest.name} (${latest.size}, ${latest.location}).`
+            : "No backups recorded yet."}{" "}
+          Every download is recorded in Backup and retention, so this date always matches that
+          table's most recent row.
+        </p>
+      ) : null}
 
       <h2>Download a backup</h2>
       <div style={{ ...boxStyle, background: "#fffbeb", border: "1px solid #fcd34d" }}>
