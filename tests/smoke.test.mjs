@@ -121,10 +121,12 @@ liveTest("entity switching: the entities load, and BPIC maps to Entity 2", async
   const entities = (await liveDb.prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:entities' ORDER BY position ASC").all());
   const names = entities.map((r) => (JSON.parse(r.cells))[1]);
   assert.ok(names.includes("Entity 1"), names.join(", "));
-  // The BPIC module is only visible while Entity 2 is active (the
-  // client gates it on the active entity, not on a row flag).
+  // The BPIC workspace opens in its home entity (Batch 3): opening the
+  // module switches the active entity to Entity 2, instead of the rail
+  // button gating on the active entity.
   const appSrc = fs.readFileSync(path.join(root, "src", "app", "erp", "crm-app.js"), "utf8");
-  assert.match(appSrc, /m\.id === "bpic"[^}]*state\.activeEntity === "Entity 2"/);
+  assert.match(appSrc, /moduleId === "bpic"[^}]*return "Entity 2"/);
+  assert.match(appSrc, /if \(!state\.page\) ensureWorkspaceEntity\(state\.module\);/);
   // The private subpages overlay lists the BPIC group.
   if (privateSeedDir()) {
     assert.deepEqual(names, ["Entity 1", "Entity 2", "Entity 5", "Entity 6", "Entity 7"]);
