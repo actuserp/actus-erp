@@ -8722,6 +8722,10 @@ export function initCrmApp(data, session) {
          posting entry in its "Journal entry" column. */
       var ACCT = { period: (typeof TODAY === "string" ? TODAY.slice(0, 7) : "") || "2026-12", glAccount: "ac1", recAccount: "Business checking", recPeriod: (typeof TODAY === "string" ? TODAY.slice(0, 7) : "") || "2026-12" };
       var ACCT_REPORTS = { "general-ledger": 1, "trial-balance": 1, "profit-and-loss": 1, "balance-sheet": 1, "cash-flow": 1, "bank-reconciliation": 1, "bank-feeds": 1, "ap-aging": 1 };
+      /* CUSTOM PAGES - ACCOUNTING (Dec 11, 2026): the 12 accounting lists
+         rebuilt as custom layouts. Dispatched from renderSubPage; the
+         renderers live in the CUSTOM PAGES - ACCOUNTING section. */
+      var ACCT_CUSTOM_PAGES = { "chart-of-accounts": 1, "journal-entries": 1, "journal-lines": 1, "bank-accounts": 1, "invoices-and-payments": 1, "payments": 1, "vendor-bills": 1, "bill-payments": 1, "expenses-and-receipts": 1, "budgets-and-forecasting": 1, "bank-transactions": 1, "tax": 1 };
       /* Rolling report periods (Dec 10, 2026, Batch 2): the old hardcoded
          list stopped at December 2026, so a business operating in
          January 2027 could not report or reconcile January. Every month
@@ -9342,6 +9346,874 @@ export function initCrmApp(data, session) {
         if (rm) rm.addEventListener("click", function () { acctMarkReconciled(); });
         bindViewControls("accounting:" + state.sub);
       }
+      /* ================= CUSTOM PAGES - ACCOUNTING (Dec 11, 2026) ================
+         The 12 accounting lists below render as accounting layouts (a
+         grouped chart of accounts, registers, a bank statement, a budget
+         grid, tax by period) instead of the generic Notion-style table.
+         Dispatched from renderSubPage in one block (ACCT_CUSTOM_PAGES);
+         every renderer lives in this one section, so a later rebase can
+         move the block as a unit. The 9 report pages (trial balance,
+         P&L, balance sheet, general ledger, cash flow, bank
+         reconciliation, bank feeds, AP aging, combined reports) stay on
+         renderAcctReport and are not touched here.
+         Every page keeps the shared shell: the view bar, the toolbar
+         (search, Filter, Properties, + Column, Counts, + New record)
+         and the record drawer. Rows open with data-seed-open exactly
+         like the generic table, and the search box and saved filters
+         apply through seedVisibleRows (or the repaired-rows equivalent
+         for the journal pages, which read the books the reports read).
+         The generic seed table has no column sorting, so there is no
+         sort control to preserve; registers sort by date. */
+      function renderAcctCustomPage(sub) {
+        if (sub === "chart-of-accounts") renderAcctChartOfAccounts();
+        else if (sub === "journal-entries") renderAcctJournalEntries();
+        else if (sub === "journal-lines") renderAcctJournalLines();
+        else if (sub === "bank-accounts") renderAcctBankAccounts();
+        else if (sub === "invoices-and-payments") renderAcctInvoices();
+        else if (sub === "payments") renderAcctPayments();
+        else if (sub === "vendor-bills") renderAcctVendorBills();
+        else if (sub === "bill-payments") renderAcctBillPayments();
+        else if (sub === "expenses-and-receipts") renderAcctExpenses();
+        else if (sub === "budgets-and-forecasting") renderAcctBudgets();
+        else if (sub === "bank-transactions") renderAcctBankTransactions();
+        else if (sub === "tax") renderAcctTax();
+      }
+      /* The shared shell for the custom accounting pages: the view bar
+         and toolbar above the page head, so search, filters, view
+         controls and + New record behave exactly like the generic
+         table. bodyHtml is the custom layout; footerHtml is the totals
+         strip (omitted when the Counts toggle is off). */
+      function acctCustomHead() {
+        var s = findSub("accounting", state.sub);
+        return '<div class="acct-head"><h2>' + esc(s ? s.label : state.sub) + '</h2><p class="result-note">' + esc(s ? s.desc : "") + "</p></div>";
+      }
+      function acctCustomShell(dbKey, sd, rows, bodyHtml, footerHtml) {
+        return '<div class="viewbar-sticky">' + viewBar(null) + seedToolbarHtml(dbKey, rows.length, sd ? sd.rows.length : 0) + "</div>" + acctCustomHead() + bodyHtml + (footerHtml || "");
+      }
+      function acctCustomFooter(dbKey, countText, sumsText) {
+        if (FOOTER_ON[dbKey] === false) return "";
+        return '<div class="table-footer"><span class="tf-count">' + esc(countText) + "</span>" + (sumsText ? '<span class="tf-sums">' + sumsText + "</span>" : "") + "</div>";
+      }
+      /* The empty-database placeholder, mirroring renderSubPage: the
+         toolbar stays so the first record can be added. */
+      function acctCustomEmpty(dbKey, sd, note) {
+        var s = findSub("accounting", state.sub);
+        return '<div class="viewbar-sticky">' + viewBar(null) + seedToolbarHtml(dbKey, 0, 0) + "</div>" +
+          '<div class="placeholder-box"><span class="ph-ic">' + (ICONS[s.icon] || ICONS.table) + '</span><h2>No records yet</h2>' +
+          "<p>" + esc(note || (s.label + " is empty. Add the first record with + New record, or shape it first with + Column.")) + "</p></div>";
+      }
+      function acctCustomBind(dbKey, sd, view, extra) {
+        bindSeedPageEvents(dbKey, sd, view);
+        if (extra) extra();
+      }
+      function acctCustomNoMatch() {
+        return '<div class="empty-state"><p><strong>No records match.</strong></p><p>Try a different search or filter.</p></div>';
+      }
+      /* Search and saved filters over the repaired journal rows. The
+         repaired rows have the seed shape, so the filter values resolve
+         through seedValueForCol exactly as the generic table does; the
+         search also matches the display names (entry number, account
+         name) the generic table's raw ids never did. */
+      function acctVisibleRepaired(dbKey, repairedRows, entityOf, searchText) {
+        var q = state.query.trim().toLowerCase();
+        var rows = repairedRows.filter(function (row) {
+          var tag = entityOf ? entityOf(row) : null;
+          if (tag && (!canAccessEntity(tag) || tag !== state.activeEntity)) return false;
+          if (!q) return true;
+          var hay = searchText ? searchText(row) : row.slice(1).join(" ");
+          return String(hay).toLowerCase().indexOf(q) !== -1;
+        });
+        return applyFilters(dbKey, rows, function (row, col) { return seedValueForCol(row, col); });
+      }
+      /* Debit/credit totals per journal entry, from the repaired lines. */
+      function acctEntryTotals() {
+        var totals = {};
+        acctLinesRepaired().forEach(function (l) {
+          var t = totals[l[2]] || (totals[l[2]] = { debit: 0, credit: 0 });
+          t.debit += Number(l[4]) || 0;
+          t.credit += Number(l[5]) || 0;
+        });
+        return totals;
+      }
+      /* Current balance per chart account: opening plus the journal
+         lines of the active entity's entries, signed by the account's
+         normal balance, exactly as the general ledger's running
+         balance computes it. */
+      function acctCurrentBalances() {
+        var byId = acctEntryById();
+        var map = {};
+        acctReportCoaForEntity().forEach(function (c) {
+          map[c[0]] = { opening: Number(c[4]) || 0, debit: 0, credit: 0, debitNormal: c[3] === "Asset" || c[3] === "Expense" };
+        });
+        acctLinesRepaired().forEach(function (l) {
+          var m = map[l[3]];
+          if (!m) return;
+          var e = byId[l[2]];
+          if (!e || acctEntityOfEntry(e) !== state.activeEntity) return;
+          m.debit += Number(l[4]) || 0;
+          m.credit += Number(l[5]) || 0;
+        });
+        Object.keys(map).forEach(function (id) {
+          var m = map[id];
+          m.current = m.opening + (m.debitNormal ? m.debit - m.credit : m.credit - m.debit);
+        });
+        return map;
+      }
+      /* 1. CHART OF ACCOUNTS - grouped by type with opening and current
+         balances, like QuickBooks. Each account links into its ledger.
+         The chart comes from the repaired books, so a live install whose
+         books were re-homed to Demo shows the Demo chart with the
+         original openings carried over, exactly like the reports. */
+      function renderAcctChartOfAccounts() {
+        var dbKey = "accounting:chart-of-accounts";
+        var sd = seedDb("accounting", "chart-of-accounts");
+        var view = activeView(dbKey);
+        var coa = acctReportCoaForEntity();
+        if (!sd || !coa.length) {
+          $("pageInner").innerHTML = acctCustomEmpty(dbKey, sd, "No chart of accounts for this entity yet.");
+          acctCustomBind(dbKey, sd, view);
+          return;
+        }
+        var balances = acctCurrentBalances();
+        var rows = acctVisibleRepaired(dbKey, coa, acctEntityOfCoa);
+        rows = applyViewLimit(rows, view);
+        var order = ["Asset", "Liability", "Equity", "Income", "Expense"];
+        var groups = [];
+        order.forEach(function (t) {
+          var inGroup = rows.filter(function (c) { return c[3] === t; });
+          if (inGroup.length) groups.push({ type: t, rows: inGroup });
+        });
+        rows.forEach(function (c) {
+          if (order.indexOf(c[3]) !== -1) return;
+          if (groups.some(function (g) { return g.type === c[3]; })) return;
+          groups.push({ type: c[3], rows: rows.filter(function (x) { return x[3] === c[3]; }) });
+        });
+        var body = "";
+        if (!rows.length) {
+          body = acctCustomNoMatch();
+        } else {
+          body = '<div class="table-wrap"><table class="db"><thead><tr><th>Code</th><th>Account</th><th class="num">Opening balance</th><th class="num">Current balance</th><th></th></tr></thead><tbody>' +
+            groups.map(function (g) {
+              var sub = 0;
+              var acctRows = g.rows.map(function (c) {
+                var b = balances[c[0]] || { opening: Number(c[4]) || 0, current: Number(c[4]) || 0 };
+                sub += b.current;
+                return '<tr data-seed-open="' + c[0] + '"><td data-lbl="Code">' + esc(c[2]) + '</td>' +
+                  '<td data-lbl="Account" class="cell-main"><span class="cell-title">' + esc(c[1]) + "</span></td>" +
+                  '<td data-lbl="Opening balance" class="num">' + acctMoney(b.opening) + '</td>' +
+                  '<td data-lbl="Current balance" class="num">' + acctMoney(b.current) + '</td>' +
+                  '<td class="row-actions"><button type="button" class="row-act" data-acct-ledger="' + c[0] + '" title="Open this account in the general ledger">Ledger</button>' + rowActionsHtml(c[0], true, dbKey) + "</td></tr>";
+              }).join("");
+              return '<tr class="acct-group"><td colspan="5" data-lbl="Type">' + esc(g.type) + " (" + g.rows.length + " account" + (g.rows.length === 1 ? "" : "s") + ")</td></tr>" + acctRows +
+                '<tr class="acct-subtotal"><td colspan="3" data-lbl="Total">' + esc(g.type) + " total</td><td class=\"num\" data-lbl=\"Total\">" + acctMoney(sub) + "</td><td></td></tr>";
+            }).join("") + "</tbody></table></div>";
+        }
+        $("pageInner").innerHTML = acctCustomShell(dbKey, sd, rows, body,
+          acctCustomFooter(dbKey, rows.length + " account" + (rows.length === 1 ? "" : "s"), ""));
+        acctCustomBind(dbKey, sd, view, function () {
+          Array.prototype.forEach.call(document.querySelectorAll("[data-acct-ledger]"), function (b) {
+            b.addEventListener("click", function (e) {
+              e.stopPropagation();
+              ACCT.glAccount = b.getAttribute("data-acct-ledger");
+              state.sub = "general-ledger";
+              renderPage();
+            });
+          });
+        });
+      }
+      /* 2. JOURNAL ENTRIES - a register: date, entry number, memo,
+         debit total, credit total, status. The debit/credit editor
+         inside the record is already custom and is not rebuilt. The
+         entries come from the repaired books (stored entries retagged
+         to their home entity, plus synthesized entries where the entry
+         rows were lost), so the register agrees with the reports. */
+      function renderAcctJournalEntries() {
+        var dbKey = "accounting:journal-entries";
+        var sd = seedDb("accounting", "journal-entries");
+        var view = activeView(dbKey);
+        var byId = acctEntryById();
+        var entries = Object.keys(byId).map(function (id) { return byId[id]; });
+        if (!sd || !entries.length) {
+          $("pageInner").innerHTML = acctCustomEmpty(dbKey, sd);
+          acctCustomBind(dbKey, sd, view);
+          return;
+        }
+        var totals = acctEntryTotals();
+        var rows = acctVisibleRepaired(dbKey, entries, acctEntityOfEntry, function (row) {
+          var t = totals[row[0]] || { debit: 0, credit: 0 };
+          return [row[1], row[2], row[3], t.debit, t.credit].join(" ");
+        });
+        rows.sort(function (a, b) {
+          var d = String(b[2] || "").localeCompare(String(a[2] || ""));
+          return d !== 0 ? d : String(b[1]).localeCompare(String(a[1]));
+        });
+        rows = applyViewLimit(rows, view);
+        var totD = 0, totC = 0;
+        var body = "";
+        if (!rows.length) {
+          body = acctCustomNoMatch();
+        } else {
+          body = '<div class="table-wrap"><table class="db"><thead><tr><th>Date</th><th>Entry</th><th>Description</th><th class="num">Debit</th><th class="num">Credit</th><th>Status</th><th></th></tr></thead><tbody>' +
+            rows.map(function (e) {
+              var t = totals[e[0]] || { debit: 0, credit: 0 };
+              totD += t.debit; totC += t.credit;
+              var balanced = Math.abs(t.debit - t.credit) < 0.005;
+              return '<tr data-seed-open="' + e[0] + '"><td data-lbl="Date">' + esc(fmtDate(e[2])) + '</td>' +
+                '<td data-lbl="Entry" class="cell-main"><span class="cell-title">' + esc(e[1]) + "</span></td>" +
+                '<td data-lbl="Description">' + esc(e[3] || "") + '</td>' +
+                '<td data-lbl="Debit" class="num">' + (t.debit ? acctMoney(t.debit) : "—") + '</td>' +
+                '<td data-lbl="Credit" class="num">' + (t.credit ? acctMoney(t.credit) : "—") + '</td>' +
+                '<td data-lbl="Status">' + chipFor(null, balanced ? "Balanced" : "Out of balance") + '</td>' +
+                '<td class="row-actions">' + rowActionsHtml(e[0], true, dbKey) + "</td></tr>";
+            }).join("") + "</tbody></table></div>";
+        }
+        $("pageInner").innerHTML = acctCustomShell(dbKey, sd, rows, body,
+          acctCustomFooter(dbKey, rows.length + " journal " + (rows.length === 1 ? "entry" : "entries"),
+            "Debits: " + moneyFmt(totD, "2") + " · Credits: " + moneyFmt(totC, "2")));
+        acctCustomBind(dbKey, sd, view);
+      }
+      /* 3. JOURNAL LINES - the audit trail: every line in chronological
+         order with its date, entry, account and amounts, and the totals
+         that prove the books balance. */
+      function renderAcctJournalLines() {
+        var dbKey = "accounting:journal-lines";
+        var sd = seedDb("accounting", "journal-lines");
+        var view = activeView(dbKey);
+        var byId = acctEntryById();
+        var coaById = {};
+        acctCoaRepaired().forEach(function (c) { coaById[c[0]] = c; });
+        acctCoa().forEach(function (c) { if (!coaById[c[0]]) coaById[c[0]] = c; });
+        var lines = acctLinesRepaired().filter(function (l) {
+          var e = byId[l[2]];
+          if (!e) return false;
+          var tag = acctEntityOfEntry(e);
+          return canAccessEntity(tag) && tag === state.activeEntity;
+        });
+        if (!sd || !lines.length) {
+          $("pageInner").innerHTML = acctCustomEmpty(dbKey, sd);
+          acctCustomBind(dbKey, sd, view);
+          return;
+        }
+        var rows = acctVisibleRepaired(dbKey, lines, null, function (l) {
+          var e = byId[l[2]];
+          var ca = coaById[l[3]];
+          return [e ? e[2] : "", e ? e[1] : "", ca ? ca[1] : "", l[6], l[4], l[5]].join(" ");
+        });
+        rows.sort(function (a, b) {
+          var ea = byId[a[2]], eb = byId[b[2]];
+          var d = String(ea ? ea[2] : "").localeCompare(String(eb ? eb[2] : ""));
+          if (d) return d;
+          var n = String(ea ? ea[1] : "").localeCompare(String(eb ? eb[1] : ""));
+          return n !== 0 ? n : String(a[0]).localeCompare(String(b[0]));
+        });
+        rows = applyViewLimit(rows, view);
+        var totD = 0, totC = 0;
+        var body = "";
+        if (!rows.length) {
+          body = acctCustomNoMatch();
+        } else {
+          body = '<div class="table-wrap"><table class="db"><thead><tr><th>Date</th><th>Entry</th><th>Account</th><th>Memo</th><th class="num">Debit</th><th class="num">Credit</th><th></th></tr></thead><tbody>' +
+            rows.map(function (l) {
+              var e = byId[l[2]];
+              var ca = coaById[l[3]];
+              var d = Number(l[4]) || 0, c = Number(l[5]) || 0;
+              totD += d; totC += c;
+              return '<tr data-seed-open="' + l[0] + '"><td data-lbl="Date">' + esc(fmtDate(e ? e[2] : "")) + '</td>' +
+                '<td data-lbl="Entry" class="cell-main"><span class="cell-title">' + esc(e ? e[1] : l[2]) + "</span></td>" +
+                '<td data-lbl="Account">' + esc(ca ? ca[1] : l[3]) + '</td>' +
+                '<td data-lbl="Memo">' + esc(l[6] || (e ? e[3] : "")) + '</td>' +
+                '<td data-lbl="Debit" class="num">' + (d ? acctMoney(d) : "—") + '</td>' +
+                '<td data-lbl="Credit" class="num">' + (c ? acctMoney(c) : "—") + '</td>' +
+                '<td class="row-actions">' + rowActionsHtml(l[0], true, dbKey) + "</td></tr>";
+            }).join("") + "</tbody></table></div>";
+        }
+        $("pageInner").innerHTML = acctCustomShell(dbKey, sd, rows, body,
+          acctCustomFooter(dbKey, rows.length + " journal " + (rows.length === 1 ? "line" : "lines"),
+            "Debits: " + moneyFmt(totD, "2") + " · Credits: " + moneyFmt(totC, "2")));
+        acctCustomBind(dbKey, sd, view);
+      }
+      /* 4. BANK ACCOUNTS - balances with a reconcile status per account
+         and a link into reconciliation. The reconcile status is the
+         latest bank-reconciliation row for the account. */
+      var ACCT_REC_MONTHS = { January: "01", February: "02", March: "03", April: "04", May: "05", June: "06", July: "07", August: "08", September: "09", October: "10", November: "11", December: "12" };
+      function renderAcctBankAccounts() {
+        var dbKey = "accounting:bank-accounts";
+        var sd = seedDb("accounting", "bank-accounts");
+        var view = activeView(dbKey);
+        if (!sd || !sd.rows.length) {
+          $("pageInner").innerHTML = acctCustomEmpty(dbKey, sd);
+          acctCustomBind(dbKey, sd, view);
+          return;
+        }
+        var rows = seedVisibleRows(dbKey, sd);
+        rows = applyViewLimit(rows, view);
+        var rec = seedDb("accounting", "bank-reconciliation");
+        var latestRec = {};
+        if (rec) rec.rows.forEach(function (r) {
+          var p = String(r[2] || "");
+          var m = p.match(/^(\w+) (\d{4})$/);
+          var key = m && ACCT_REC_MONTHS[m[1]] ? m[2] + "-" + ACCT_REC_MONTHS[m[1]] : p;
+          var cur = latestRec[r[1]];
+          if (!cur || key > cur.key) latestRec[r[1]] = { key: key, period: p, status: r[4], diff: Number(r[3]) || 0 };
+        });
+        var coaById = {};
+        acctCoaForEntity().forEach(function (c) { coaById[c[0]] = c; });
+        var total = 0;
+        var body = "";
+        if (!rows.length) {
+          body = acctCustomNoMatch();
+        } else {
+          body = '<div class="table-wrap"><table class="db"><thead><tr><th>Account</th><th>Bank</th><th class="num">Balance</th><th>Status</th><th>Reconciled</th><th>Chart account</th><th></th></tr></thead><tbody>' +
+            rows.map(function (r) {
+              total += Number(r[3]) || 0;
+              var lr = latestRec[r[1]];
+              var recText = lr ? lr.period + " · " + lr.status + (lr.diff ? " · off by " + moneyFmt(Math.abs(lr.diff), "2") : "") : "Never reconciled";
+              var coaId = acctBankCoaId(r);
+              var coaName = coaId && coaById[coaId] ? coaById[coaId][1] : "—";
+              return '<tr data-seed-open="' + r[0] + '"><td data-lbl="Account" class="cell-main"><span class="cell-title">' + esc(r[1]) + "</span></td>" +
+                '<td data-lbl="Bank">' + esc(r[2]) + '</td>' +
+                '<td data-lbl="Balance" class="num">' + acctMoney(Number(r[3]) || 0) + '</td>' +
+                '<td data-lbl="Status">' + chipFor(null, String(r[4] || "")) + '</td>' +
+                '<td data-lbl="Reconciled">' + esc(recText) + '</td>' +
+                '<td data-lbl="Chart account">' + esc(coaName) + '</td>' +
+                '<td class="row-actions"><button type="button" class="row-act" data-acct-reconcile="' + esc(r[1]) + '" title="Open bank reconciliation for this account">Reconcile</button>' + rowActionsHtml(r[0], true, dbKey) + "</td></tr>";
+            }).join("") + "</tbody></table></div>";
+        }
+        $("pageInner").innerHTML = acctCustomShell(dbKey, sd, rows, body,
+          acctCustomFooter(dbKey, rows.length + " bank " + (rows.length === 1 ? "account" : "accounts"),
+            "Combined balance: " + moneyFmt(total, "2")));
+        acctCustomBind(dbKey, sd, view, function () {
+          Array.prototype.forEach.call(document.querySelectorAll("[data-acct-reconcile]"), function (b) {
+            b.addEventListener("click", function (e) {
+              e.stopPropagation();
+              ACCT.recAccount = b.getAttribute("data-acct-reconcile");
+              state.sub = "bank-reconciliation";
+              renderPage();
+            });
+          });
+        });
+      }
+      /* 5. INVOICES AND PAYMENTS - number, customer, date, due date,
+         amount, paid, balance due, status, with totals. The invoice
+         table stores no date, so the date comes from the invoice's
+         journal entry. The status is the derived one (an open invoice
+         past its due date reads Overdue), like the generic table. */
+      function renderAcctInvoices() {
+        var dbKey = "accounting:invoices-and-payments";
+        var sd = seedDb("accounting", "invoices-and-payments");
+        var view = activeView(dbKey);
+        if (!sd || !sd.rows.length) {
+          $("pageInner").innerHTML = acctCustomEmpty(dbKey, sd);
+          acctCustomBind(dbKey, sd, view);
+          return;
+        }
+        var rows = seedVisibleRows(dbKey, sd);
+        var byId = acctEntryById();
+        var statusCol = schemaFor(dbKey).filter(function (c) { return c.label === "Status"; })[0];
+        rows.sort(function (a, b) {
+          var da = byId[a[12]] ? byId[a[12]][2] : "";
+          var db = byId[b[12]] ? byId[b[12]][2] : "";
+          return String(db).localeCompare(String(da));
+        });
+        rows = applyViewLimit(rows, view);
+        var totAmt = 0, totPaid = 0, totOwed = 0;
+        var body = "";
+        if (!rows.length) {
+          body = acctCustomNoMatch();
+        } else {
+          body = '<div class="table-wrap"><table class="db"><thead><tr><th>Invoice</th><th>Customer</th><th>Date</th><th>Due date</th><th class="num">Amount</th><th class="num">Paid</th><th class="num">Balance due</th><th>Status</th><th></th></tr></thead><tbody>' +
+            rows.map(function (r) {
+              totAmt += Number(r[4]) || 0; totPaid += Number(r[5]) || 0; totOwed += Number(r[6]) || 0;
+              var je = byId[r[12]];
+              var status = statusCol ? seedValueForCol(r, statusCol) : String(r[8] || "");
+              return '<tr data-seed-open="' + r[0] + '"><td data-lbl="Invoice" class="cell-main"><span class="cell-title">' + esc(r[1]) + "</span></td>" +
+                '<td data-lbl="Customer">' + esc(cellText(r[2])) + '</td>' +
+                '<td data-lbl="Date">' + esc(fmtDate(je ? je[2] : "")) + '</td>' +
+                '<td data-lbl="Due date">' + esc(fmtDate(r[7])) + '</td>' +
+                '<td data-lbl="Amount" class="num">' + acctMoney(Number(r[4]) || 0) + '</td>' +
+                '<td data-lbl="Paid" class="num">' + acctMoney(Number(r[5]) || 0) + '</td>' +
+                '<td data-lbl="Balance due" class="num">' + acctMoney(Number(r[6]) || 0) + '</td>' +
+                '<td data-lbl="Status">' + chipFor(null, status) + '</td>' +
+                '<td class="row-actions">' + rowActionsHtml(r[0], true, dbKey) + "</td></tr>";
+            }).join("") + "</tbody></table></div>";
+        }
+        $("pageInner").innerHTML = acctCustomShell(dbKey, sd, rows, body,
+          acctCustomFooter(dbKey, rows.length + " " + (rows.length === 1 ? "invoice" : "invoices"),
+            "Invoiced: " + moneyFmt(totAmt, "2") + " · Paid: " + moneyFmt(totPaid, "2") + " · Owed: " + moneyFmt(totOwed, "2")));
+        acctCustomBind(dbKey, sd, view);
+      }
+      /* 6. PAYMENTS - a register: date, customer, invoice, method,
+         amount. The customer comes from the invoice the payment was
+         made against. */
+      function renderAcctPayments() {
+        var dbKey = "accounting:payments";
+        var sd = seedDb("accounting", "payments");
+        var view = activeView(dbKey);
+        if (!sd || !sd.rows.length) {
+          $("pageInner").innerHTML = acctCustomEmpty(dbKey, sd);
+          acctCustomBind(dbKey, sd, view);
+          return;
+        }
+        var rows = seedVisibleRows(dbKey, sd);
+        var invSd = seedDb("accounting", "invoices-and-payments");
+        var invById = {};
+        if (invSd) invSd.rows.forEach(function (r) { invById[r[0]] = r; });
+        rows.sort(function (a, b) { return String(b[4] || "").localeCompare(String(a[4] || "")); });
+        rows = applyViewLimit(rows, view);
+        var total = 0;
+        var body = "";
+        if (!rows.length) {
+          body = acctCustomNoMatch();
+        } else {
+          body = '<div class="table-wrap"><table class="db"><thead><tr><th>Date</th><th>Payment</th><th>Customer</th><th>Invoice</th><th>Method</th><th class="num">Amount</th><th></th></tr></thead><tbody>' +
+            rows.map(function (r) {
+              total += Number(r[3]) || 0;
+              var rel = parseRel(r[2]);
+              var inv = rel ? invById[rel.id] : null;
+              return '<tr data-seed-open="' + r[0] + '"><td data-lbl="Date">' + esc(fmtDate(r[4])) + '</td>' +
+                '<td data-lbl="Payment" class="cell-main"><span class="cell-title">' + esc(r[1]) + "</span></td>" +
+                '<td data-lbl="Customer">' + esc(inv ? cellText(inv[2]) : "") + '</td>' +
+                '<td data-lbl="Invoice">' + esc(inv ? inv[1] : "") + '</td>' +
+                '<td data-lbl="Method">' + chipFor(null, String(r[5] || "")) + '</td>' +
+                '<td data-lbl="Amount" class="num">' + acctMoney(Number(r[3]) || 0) + '</td>' +
+                '<td class="row-actions">' + rowActionsHtml(r[0], true, dbKey) + "</td></tr>";
+            }).join("") + "</tbody></table></div>";
+        }
+        $("pageInner").innerHTML = acctCustomShell(dbKey, sd, rows, body,
+          acctCustomFooter(dbKey, rows.length + " " + (rows.length === 1 ? "payment" : "payments"),
+            "Total received: " + moneyFmt(total, "2")));
+        acctCustomBind(dbKey, sd, view);
+      }
+      /* 7. VENDOR BILLS - vendor, bill number, date, due date, amount,
+         paid, balance, status, with totals. The status is the derived
+         one (an open bill past its due date reads Overdue). */
+      function renderAcctVendorBills() {
+        var dbKey = "accounting:vendor-bills";
+        var sd = seedDb("accounting", "vendor-bills");
+        var view = activeView(dbKey);
+        if (!sd || !sd.rows.length) {
+          $("pageInner").innerHTML = acctCustomEmpty(dbKey, sd);
+          acctCustomBind(dbKey, sd, view);
+          return;
+        }
+        var rows = seedVisibleRows(dbKey, sd);
+        var statusCol = schemaFor(dbKey).filter(function (c) { return c.label === "Status"; })[0];
+        rows.sort(function (a, b) { return String(a[4] || "").localeCompare(String(b[4] || "")); });
+        rows = applyViewLimit(rows, view);
+        var totAmt = 0, totPaid = 0, totOwed = 0, openCount = 0;
+        var body = "";
+        if (!rows.length) {
+          body = acctCustomNoMatch();
+        } else {
+          body = '<div class="table-wrap"><table class="db"><thead><tr><th>Bill</th><th>Vendor</th><th>Date</th><th>Due date</th><th class="num">Amount</th><th class="num">Paid</th><th class="num">Balance</th><th>Status</th><th></th></tr></thead><tbody>' +
+            rows.map(function (r) {
+              var owed = Number(r[7]) || 0;
+              totAmt += Number(r[5]) || 0; totPaid += Number(r[6]) || 0; totOwed += owed;
+              if (owed > 0) openCount += 1;
+              var status = statusCol ? seedValueForCol(r, statusCol) : String(r[8] || "");
+              return '<tr data-seed-open="' + r[0] + '"><td data-lbl="Bill" class="cell-main"><span class="cell-title">' + esc(r[1]) + "</span></td>" +
+                '<td data-lbl="Vendor">' + esc(cellText(r[2])) + '</td>' +
+                '<td data-lbl="Date">' + esc(fmtDate(r[3])) + '</td>' +
+                '<td data-lbl="Due date">' + esc(fmtDate(r[4])) + '</td>' +
+                '<td data-lbl="Amount" class="num">' + acctMoney(Number(r[5]) || 0) + '</td>' +
+                '<td data-lbl="Paid" class="num">' + acctMoney(Number(r[6]) || 0) + '</td>' +
+                '<td data-lbl="Balance" class="num">' + acctMoney(owed) + '</td>' +
+                '<td data-lbl="Status">' + chipFor(null, status) + '</td>' +
+                '<td class="row-actions">' + rowActionsHtml(r[0], true, dbKey) + "</td></tr>";
+            }).join("") + "</tbody></table></div>";
+        }
+        $("pageInner").innerHTML = acctCustomShell(dbKey, sd, rows, body,
+          acctCustomFooter(dbKey, openCount + " open " + (openCount === 1 ? "bill" : "bills") + " of " + rows.length,
+            "Billed: " + moneyFmt(totAmt, "2") + " · Paid: " + moneyFmt(totPaid, "2") + " · Owed: " + moneyFmt(totOwed, "2")));
+        acctCustomBind(dbKey, sd, view);
+      }
+      /* 8. BILL PAYMENTS - a payments-out register: date, vendor, bill,
+         method, amount. The vendor comes from the bill the payment was
+         made against. */
+      function renderAcctBillPayments() {
+        var dbKey = "accounting:bill-payments";
+        var sd = seedDb("accounting", "bill-payments");
+        var view = activeView(dbKey);
+        if (!sd || !sd.rows.length) {
+          $("pageInner").innerHTML = acctCustomEmpty(dbKey, sd);
+          acctCustomBind(dbKey, sd, view);
+          return;
+        }
+        var rows = seedVisibleRows(dbKey, sd);
+        var billSd = seedDb("accounting", "vendor-bills");
+        var billById = {};
+        if (billSd) billSd.rows.forEach(function (r) { billById[r[0]] = r; });
+        rows.sort(function (a, b) { return String(b[4] || "").localeCompare(String(a[4] || "")); });
+        rows = applyViewLimit(rows, view);
+        var total = 0;
+        var body = "";
+        if (!rows.length) {
+          body = acctCustomNoMatch();
+        } else {
+          body = '<div class="table-wrap"><table class="db"><thead><tr><th>Date</th><th>Payment</th><th>Vendor</th><th>Bill</th><th>Method</th><th class="num">Amount</th><th></th></tr></thead><tbody>' +
+            rows.map(function (r) {
+              total += Number(r[3]) || 0;
+              var rel = parseRel(r[2]);
+              var bill = rel ? billById[rel.id] : null;
+              return '<tr data-seed-open="' + r[0] + '"><td data-lbl="Date">' + esc(fmtDate(r[4])) + '</td>' +
+                '<td data-lbl="Payment" class="cell-main"><span class="cell-title">' + esc(r[1]) + "</span></td>" +
+                '<td data-lbl="Vendor">' + esc(bill ? cellText(bill[2]) : "") + '</td>' +
+                '<td data-lbl="Bill">' + esc(bill ? bill[1] : "") + '</td>' +
+                '<td data-lbl="Method">' + chipFor(null, String(r[5] || "")) + '</td>' +
+                '<td data-lbl="Amount" class="num">' + acctMoney(Number(r[3]) || 0) + '</td>' +
+                '<td class="row-actions">' + rowActionsHtml(r[0], true, dbKey) + "</td></tr>";
+            }).join("") + "</tbody></table></div>";
+        }
+        $("pageInner").innerHTML = acctCustomShell(dbKey, sd, rows, body,
+          acctCustomFooter(dbKey, rows.length + " bill " + (rows.length === 1 ? "payment" : "payments"),
+            "Total paid out: " + moneyFmt(total, "2")));
+        acctCustomBind(dbKey, sd, view);
+      }
+      /* 9. EXPENSES AND RECEIPTS - category, date, amount, receipt
+         attached, and whether it has posted to the books. No receipt
+         file is stored on accounting expenses, so the receipt column
+         says so plainly instead of pretending otherwise; an expense
+         has posted when it has a journal entry. */
+      function renderAcctExpenses() {
+        var dbKey = "accounting:expenses-and-receipts";
+        var sd = seedDb("accounting", "expenses-and-receipts");
+        var view = activeView(dbKey);
+        if (!sd || !sd.rows.length) {
+          $("pageInner").innerHTML = acctCustomEmpty(dbKey, sd);
+          acctCustomBind(dbKey, sd, view);
+          return;
+        }
+        var rows = seedVisibleRows(dbKey, sd);
+        rows.sort(function (a, b) { return String(b[4] || "").localeCompare(String(a[4] || "")); });
+        rows = applyViewLimit(rows, view);
+        var total = 0, posted = 0;
+        var body = "";
+        if (!rows.length) {
+          body = acctCustomNoMatch();
+        } else {
+          body = '<div class="table-wrap"><table class="db"><thead><tr><th>Expense</th><th>Category</th><th>Date</th><th class="num">Amount</th><th>Receipt</th><th>Posted</th><th>Status</th><th></th></tr></thead><tbody>' +
+            rows.map(function (r) {
+              total += Number(r[3]) || 0;
+              var hasJe = String(r[9] || "") !== "";
+              if (hasJe) posted += 1;
+              return '<tr data-seed-open="' + r[0] + '"><td data-lbl="Expense" class="cell-main"><span class="cell-title">' + esc(r[1]) + "</span></td>" +
+                '<td data-lbl="Category">' + chipFor(null, String(r[2] || "")) + '</td>' +
+                '<td data-lbl="Date">' + esc(fmtDate(r[4])) + '</td>' +
+                '<td data-lbl="Amount" class="num">' + acctMoney(Number(r[3]) || 0) + '</td>' +
+                '<td data-lbl="Receipt"><span class="rel-empty">No receipt on file</span></td>' +
+                '<td data-lbl="Posted">' + chipFor(null, hasJe ? "Posted" : "Not posted") + '</td>' +
+                '<td data-lbl="Status">' + chipFor(null, String(r[10] || "")) + '</td>' +
+                '<td class="row-actions">' + rowActionsHtml(r[0], true, dbKey) + "</td></tr>";
+            }).join("") + "</tbody></table></div>";
+        }
+        var note = '<p class="result-note">Receipts are not stored on accounting expenses yet: no receipt file is attached to any of these rows. An expense counts as posted once it has a journal entry.</p>';
+        $("pageInner").innerHTML = acctCustomShell(dbKey, sd, rows, body + note,
+          acctCustomFooter(dbKey, rows.length + " " + (rows.length === 1 ? "expense" : "expenses") + " · " + posted + " posted",
+            "Total: " + moneyFmt(total, "2")));
+        acctCustomBind(dbKey, sd, view);
+      }
+      /* 10. BUDGETS AND FORECASTING - a grid of accounts by month with
+         budget versus actual. Budgets are stored per period (a quarter,
+         a month, a year), so a period's Planned figure is spread evenly
+         across its months; actuals come from the journal lines of the
+         matching chart account. The stored Actual column is a period
+         total kept in the budget table and is shown in the summary
+         below, not in the grid: the grid's actuals are the books. */
+      var ACCT_BUDGET_MONTHS = { Jan: "01", Feb: "02", Mar: "03", Apr: "04", May: "05", Jun: "06", Jul: "07", Aug: "08", Sep: "09", Oct: "10", Nov: "11", Dec: "12" };
+      var ACCT_BUDGET_ACCOUNTS = { "Materials": "Materials expense", "Marketing": "Marketing and advertising", "Payroll": "Payroll expenses", "Workshop rent": "Rent expense" };
+      function acctBudgetMonths(period) {
+        var m = String(period || "").match(/^([A-Z][a-z]{2})(?: to ([A-Z][a-z]{2}))? (\d{4})$/);
+        if (!m) return [];
+        var start = Number(ACCT_BUDGET_MONTHS[m[1]] || 0), end = m[2] ? Number(ACCT_BUDGET_MONTHS[m[2]] || 0) : start, year = Number(m[3]);
+        if (!start || !end || end < start) return [];
+        var out = [];
+        for (var mo = start; mo <= end; mo++) out.push(year + "-" + (mo < 10 ? "0" : "") + mo);
+        return out;
+      }
+      function acctBudgetActuals() {
+        /* Actual spend per chart account per month, from the repaired
+           journal lines of the active entity's entries. */
+        var byId = acctEntryById();
+        var map = {};
+        acctLinesRepaired().forEach(function (l) {
+          var e = byId[l[2]];
+          if (!e || acctEntityOfEntry(e) !== state.activeEntity) return;
+          var month = String(e[2] || "").slice(0, 7);
+          if (!/^\d{4}-\d{2}$/.test(month)) return;
+          var key = l[3] + "|" + month;
+          map[key] = (map[key] || 0) + (Number(l[4]) || 0) - (Number(l[5]) || 0);
+        });
+        return map;
+      }
+      function renderAcctBudgets() {
+        var dbKey = "accounting:budgets-and-forecasting";
+        var sd = seedDb("accounting", "budgets-and-forecasting");
+        var view = activeView(dbKey);
+        if (!sd || !sd.rows.length) {
+          $("pageInner").innerHTML = acctCustomEmpty(dbKey, sd);
+          acctCustomBind(dbKey, sd, view);
+          return;
+        }
+        var rows = seedVisibleRows(dbKey, sd);
+        rows = applyViewLimit(rows, view);
+        var coaByName = {};
+        acctReportCoaForEntity().forEach(function (c) { coaByName[c[1]] = c[0]; });
+        var actuals = acctBudgetActuals();
+        var monthSet = {};
+        rows.forEach(function (r) { acctBudgetMonths(r[2]).forEach(function (mo) { monthSet[mo] = true; }); });
+        var months = Object.keys(monthSet).sort();
+        var accounts = [];
+        rows.forEach(function (r) {
+          var name = String(r[1] || "").split(",")[0].trim();
+          if (name && accounts.indexOf(name) === -1) accounts.push(name);
+        });
+        var cell = function (acctName, month) {
+          var budget = 0;
+          rows.forEach(function (r) {
+            var name = String(r[1] || "").split(",")[0].trim();
+            if (name !== acctName) return;
+            var span = acctBudgetMonths(r[2]);
+            if (span.indexOf(month) === -1) return;
+            budget += (Number(r[3]) || 0) / span.length;
+          });
+          var coaName = ACCT_BUDGET_ACCOUNTS[acctName];
+          var coaId = coaName ? coaByName[coaName] : null;
+          var actual = coaId ? actuals[coaId + "|" + month] : null;
+          return { budget: budget, actual: actual };
+        };
+        var body = "";
+        if (!rows.length || !months.length || !accounts.length) {
+          body = acctCustomNoMatch();
+        } else {
+          var totals = {};
+          months.forEach(function (mo) { totals[mo] = { budget: 0, actual: 0 }; });
+          body = '<div class="table-wrap"><table class="db"><thead><tr><th>Account</th>' +
+            months.map(function (mo) { return '<th class="num">' + esc(acctMonthLabel(mo)) + "</th>"; }).join("") + "</tr></thead><tbody>" +
+            accounts.map(function (acctName) {
+              var coaName = ACCT_BUDGET_ACCOUNTS[acctName];
+              var cells = months.map(function (mo) {
+                var c = cell(acctName, mo);
+                totals[mo].budget += c.budget;
+                if (c.actual != null) totals[mo].actual += c.actual;
+                var variance = c.actual != null ? c.budget - c.actual : null;
+                var inner = '<div>Budget ' + acctMoney(Math.round(c.budget * 100) / 100) + "</div>";
+                inner += c.actual == null
+                  ? '<div class="acct-cell-sub">No chart account, so no actual</div>'
+                  : "<div>Actual " + acctMoney(Math.round(c.actual * 100) / 100) + "</div>" +
+                    '<div class="acct-cell-sub">Variance ' + moneyFmt(Math.round(variance * 100) / 100, "2") + "</div>";
+                return '<td data-lbl="' + esc(acctMonthLabel(mo)) + '" class="num">' + inner + "</td>";
+              }).join("");
+              return '<tr data-seed-open="' + (rows.filter(function (r) { return String(r[1] || "").split(",")[0].trim() === acctName; })[0] || { 0: "" })[0] + '"><td data-lbl="Account" class="cell-main"><span class="cell-title">' + esc(acctName) + (coaName ? "" : ' <span class="acct-cell-sub">no matching chart account</span>') + "</span></td>" + cells + "</tr>";
+            }).join("") +
+            '<tr class="acct-subtotal"><td data-lbl="Total">Total</td>' +
+            months.map(function (mo) {
+              return '<td data-lbl="' + esc(acctMonthLabel(mo)) + '" class="num"><div>Budget ' + acctMoney(Math.round(totals[mo].budget * 100) / 100) + "</div><div>Actual " + acctMoney(Math.round(totals[mo].actual * 100) / 100) + "</div></td>";
+            }).join("") + "</tr></tbody></table></div>";
+        }
+        var summary = '<h2 class="report-h">Stored budgets</h2><p class="result-note">The budget table keeps one Planned and one Actual figure per period. The grid above spreads Planned evenly across the period and computes actuals from the journal; the stored Actual figures are period totals from the table, shown here so nothing is lost.</p>' +
+          '<div class="table-wrap"><table class="db"><thead><tr><th>Budget</th><th>Period</th><th class="num">Planned</th><th class="num">Actual (stored)</th><th class="num">Variance</th><th></th></tr></thead><tbody>' +
+          rows.map(function (r) {
+            var planned = Number(r[3]) || 0, actual = Number(r[4]) || 0;
+            return '<tr data-seed-open="' + r[0] + '"><td data-lbl="Budget" class="cell-main"><span class="cell-title">' + esc(r[1]) + "</span></td>" +
+              '<td data-lbl="Period">' + esc(r[2]) + '</td>' +
+              '<td data-lbl="Planned" class="num">' + acctMoney(planned) + '</td>' +
+              '<td data-lbl="Actual (stored)" class="num">' + acctMoney(actual) + '</td>' +
+              '<td data-lbl="Variance" class="num">' + acctMoney(planned - actual) + '</td>' +
+              '<td class="row-actions">' + rowActionsHtml(r[0], true, dbKey) + "</td></tr>";
+          }).join("") + "</tbody></table></div>" +
+          '<p class="result-note">Still missing for a full budgeting feature: budgets entered per month instead of per period, a forecast that projects actuals forward, and a chart account for Vehicle costs, so its actuals cannot be computed from the journal yet.</p>';
+        $("pageInner").innerHTML = acctCustomShell(dbKey, sd, rows, body + summary,
+          acctCustomFooter(dbKey, rows.length + " " + (rows.length === 1 ? "budget" : "budgets"), ""));
+        acctCustomBind(dbKey, sd, view);
+      }
+      /* 11. BANK TRANSACTIONS - a bank statement: lines in date order
+         per account with money in, money out, a running balance and the
+         match status. The running balance is anchored to the account's
+         current balance, so the last line ends at the balance the bank
+         accounts page shows. Running balances are computed from the
+         full statement, not the filtered view, so searching never
+         moves them. */
+      function renderAcctBankTransactions() {
+        var dbKey = "accounting:bank-transactions";
+        var sd = seedDb("accounting", "bank-transactions");
+        var view = activeView(dbKey);
+        if (!sd || !sd.rows.length) {
+          $("pageInner").innerHTML = acctCustomEmpty(dbKey, sd);
+          acctCustomBind(dbKey, sd, view);
+          return;
+        }
+        var byId = acctEntryById();
+        var bankSd = seedDb("accounting", "bank-accounts");
+        var banks = {};
+        if (bankSd) bankSd.rows.forEach(function (b) { banks[b[1]] = Number(b[3]) || 0; });
+        var byDate = function (a, b) {
+          var d = String(a[2] || "").localeCompare(String(b[2] || ""));
+          return d !== 0 ? d : String(a[1]).localeCompare(String(b[1]));
+        };
+        var all = sd.rows.slice().sort(byDate);
+        var byAccount = {};
+        all.forEach(function (r) { (byAccount[r[3]] = byAccount[r[3]] || []).push(r); });
+        var balAfter = {};
+        Object.keys(byAccount).forEach(function (acct) {
+          var txs = byAccount[acct];
+          if (banks[acct] == null) {
+            var run = 0;
+            txs.forEach(function (r) { run += Number(r[5]) || 0; balAfter[r[0]] = run; });
+            return;
+          }
+          var runBack = banks[acct];
+          for (var i = txs.length - 1; i >= 0; i--) {
+            balAfter[txs[i][0]] = runBack;
+            runBack -= Number(txs[i][5]) || 0;
+          }
+        });
+        var rows = seedVisibleRows(dbKey, sd);
+        rows.sort(byDate);
+        rows = applyViewLimit(rows, view);
+        var accounts = [];
+        rows.forEach(function (r) { if (accounts.indexOf(r[3]) === -1) accounts.push(r[3]); });
+        var totIn = 0, totOut = 0, unmatched = 0;
+        var body = "";
+        if (!rows.length) {
+          body = acctCustomNoMatch();
+        } else {
+          body = '<div class="table-wrap"><table class="db"><thead><tr><th>Date</th><th>Description</th><th class="num">In</th><th class="num">Out</th><th class="num">Balance</th><th>Match</th><th>Entry</th><th></th></tr></thead><tbody>' +
+            accounts.map(function (acct) {
+              var inAcct = rows.filter(function (r) { return r[3] === acct; });
+              var acctIn = 0, acctOut = 0;
+              inAcct.forEach(function (r) { var a = Number(r[5]) || 0; if (a >= 0) acctIn += a; else acctOut += -a; });
+              var head = '<tr class="acct-group"><td colspan="8" data-lbl="Account">' + esc(acct) + " · in " + moneyFmt(acctIn, "2") + " · out " + moneyFmt(acctOut, "2") + " · balance " + moneyFmt(banks[acct] != null ? banks[acct] : 0, "2") + "</td></tr>";
+              return head + inAcct.map(function (r) {
+                var amt = Number(r[5]) || 0;
+                if (amt >= 0) totIn += amt; else totOut += -amt;
+                if (String(r[7] || "") !== "Matched") unmatched += 1;
+                var je = byId[r[8]];
+                return '<tr data-seed-open="' + r[0] + '"><td data-lbl="Date">' + esc(fmtDate(r[2])) + '</td>' +
+                  '<td data-lbl="Description" class="cell-main"><span class="cell-title">' + esc(r[1]) + " — " + esc(r[4] || "") + "</span></td>" +
+                  '<td data-lbl="In" class="num">' + (amt > 0 ? acctMoney(amt) : "—") + '</td>' +
+                  '<td data-lbl="Out" class="num">' + (amt < 0 ? acctMoney(-amt) : "—") + '</td>' +
+                  '<td data-lbl="Balance" class="num">' + acctMoney(balAfter[r[0]] != null ? balAfter[r[0]] : 0) + '</td>' +
+                  '<td data-lbl="Match">' + chipFor(null, String(r[7] || "")) + '</td>' +
+                  '<td data-lbl="Entry">' + (je ? '<button type="button" class="row-act" data-acct-je="' + je[0] + '" title="Open the journal entry">' + esc(je[1]) + "</button>" : "—") + '</td>' +
+                  '<td class="row-actions">' + rowActionsHtml(r[0], true, dbKey) + "</td></tr>";
+              }).join("");
+            }).join("") + "</tbody></table></div>";
+        }
+        $("pageInner").innerHTML = acctCustomShell(dbKey, sd, rows, body,
+          acctCustomFooter(dbKey, rows.length + " statement " + (rows.length === 1 ? "line" : "lines") + (unmatched ? " · " + unmatched + " unmatched" : ""),
+            "In: " + moneyFmt(totIn, "2") + " · Out: " + moneyFmt(totOut, "2")));
+        acctCustomBind(dbKey, sd, view, function () {
+          Array.prototype.forEach.call(document.querySelectorAll("[data-acct-je]"), function (b) {
+            b.addEventListener("click", function (e) {
+              e.stopPropagation();
+              openSeedRecord("accounting", "journal-entries", b.getAttribute("data-acct-je"));
+            });
+          });
+        });
+      }
+      /* 12. TAX - what was collected and owed by period, with filing
+         due dates. The filings table stores no amounts and no payments,
+         so collected is estimated from the invoices: taxable sales in
+         the period at the rate stored on each invoice. The books post
+         the full invoice amount to revenue and split out no tax, so
+         the estimate assumes tax on top of the invoice total. */
+      var ACCT_TAX_MONTHS = { January: "01", February: "02", March: "03", April: "04", May: "05", June: "06", July: "07", August: "08", September: "09", October: "10", November: "11", December: "12" };
+      function acctTaxPeriodMonths(period) {
+        var p = String(period || "");
+        var m = p.match(/^([A-Z][a-z]+) (\d{4})$/);
+        if (m && ACCT_TAX_MONTHS[m[1]]) return [m[2] + "-" + ACCT_TAX_MONTHS[m[1]]];
+        var q = p.match(/^Q([1-4]) (\d{4})$/);
+        if (q) {
+          var start = (Number(q[1]) - 1) * 3 + 1, out = [];
+          for (var mo = start; mo < start + 3; mo++) out.push(q[2] + "-" + (mo < 10 ? "0" : "") + mo);
+          return out;
+        }
+        var y = p.match(/^(\d{4})$/);
+        if (y) {
+          var all = [];
+          for (var mm = 1; mm <= 12; mm++) all.push(y[1] + "-" + (mm < 10 ? "0" : "") + mm);
+          return all;
+        }
+        return [];
+      }
+      function acctTaxSalesByMonth() {
+        var byId = acctEntryById();
+        var invSd = seedDb("accounting", "invoices-and-payments");
+        var map = {};
+        if (!invSd) return map;
+        invSd.rows.forEach(function (r) {
+          var e = byId[r[12]];
+          var month = e ? String(e[2] || "").slice(0, 7) : "";
+          if (!/^\d{4}-\d{2}$/.test(month)) return;
+          var rate = q2cTaxRate("accounting:invoices-and-payments", r[0]);
+          var amt = Number(r[4]) || 0;
+          var slot = map[month] || (map[month] = { sales: 0, tax: 0 });
+          slot.sales += amt;
+          slot.tax += Math.round(amt * rate) / 100;
+        });
+        return map;
+      }
+      function acctTaxDueText(due, status) {
+        if (!due || status === "Filed") return "";
+        var today = typeof TODAY === "string" ? TODAY : "";
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(due) || !/^\d{4}-\d{2}-\d{2}$/.test(today)) return "";
+        var days = Math.round((Date.UTC(Number(due.slice(0, 4)), Number(due.slice(5, 7)) - 1, Number(due.slice(8, 10))) - Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1, Number(today.slice(8, 10)))) / 86400000);
+        if (days < 0) return "Overdue by " + (-days) + " " + (-days === 1 ? "day" : "days");
+        if (days === 0) return "Due today";
+        return "Due in " + days + " " + (days === 1 ? "day" : "days");
+      }
+      function renderAcctTax() {
+        var dbKey = "accounting:tax";
+        var sd = seedDb("accounting", "tax");
+        var view = activeView(dbKey);
+        if (!sd || !sd.rows.length) {
+          $("pageInner").innerHTML = acctCustomEmpty(dbKey, sd);
+          acctCustomBind(dbKey, sd, view);
+          return;
+        }
+        var rows = seedVisibleRows(dbKey, sd);
+        rows = applyViewLimit(rows, view);
+        var sales = acctTaxSalesByMonth();
+        var periods = [];
+        rows.forEach(function (r) { if (periods.indexOf(r[2]) === -1) periods.push(r[2]); });
+        periods.sort(function (a, b) {
+          var ma = acctTaxPeriodMonths(a), mb = acctTaxPeriodMonths(b);
+          var sa = ma[0] || "", sb = mb[0] || "";
+          if (sa !== sb) return sa < sb ? -1 : 1;
+          return ma.length - mb.length;
+        });
+        var grandSales = 0, grandTax = 0;
+        Object.keys(sales).forEach(function (mo) { grandSales += sales[mo].sales; grandTax += sales[mo].tax; });
+        var body = "";
+        if (!rows.length) {
+          body = acctCustomNoMatch();
+        } else {
+          body = '<p class="result-note">Taxable sales across all invoices: ' + moneyFmt(grandSales, "2") + ' · estimated sales tax at the stored rates: ' + moneyFmt(grandTax, "2") + '. The estimate assumes tax on top of the invoice total; the books post the full invoice amount to revenue and split out no tax.</p>' +
+            periods.map(function (period) {
+              var months = acctTaxPeriodMonths(period);
+              var pSales = 0, pTax = 0;
+              months.forEach(function (mo) { if (sales[mo]) { pSales += sales[mo].sales; pTax += sales[mo].tax; } });
+              var filings = rows.filter(function (r) { return r[2] === period; });
+              return '<h2 class="report-h">' + esc(period) + '</h2>' +
+                '<p class="result-note">Taxable sales ' + moneyFmt(pSales, "2") + ' · estimated sales tax collected ' + moneyFmt(pTax, "2") + (months.length ? " · at the 7% rate stored on the invoices" : "") + ". No payment or remittance is recorded, so the amount still owed is not tracked.</p>" +
+                '<div class="table-wrap"><table class="db"><thead><tr><th>Filing</th><th>Period</th><th>Due</th><th>Status</th><th></th></tr></thead><tbody>' +
+                filings.map(function (r) {
+                  var dueText = acctTaxDueText(r[3], r[4]);
+                  return '<tr data-seed-open="' + r[0] + '"><td data-lbl="Filing" class="cell-main"><span class="cell-title">' + esc(r[1]) + "</span></td>" +
+                    '<td data-lbl="Period">' + esc(r[2]) + '</td>' +
+                    '<td data-lbl="Due">' + esc(fmtDate(r[3])) + (dueText ? ' <span class="acct-cell-sub">' + esc(dueText) + "</span>" : "") + '</td>' +
+                    '<td data-lbl="Status">' + chipFor(null, String(r[4] || "")) + '</td>' +
+                    '<td class="row-actions">' + rowActionsHtml(r[0], true, dbKey) + "</td></tr>";
+                }).join("") + "</tbody></table></div>";
+            }).join("") +
+            '<p class="result-note">Still missing for a full tax feature: the amount owed on each filing, tax payments and remittances, payroll-tax and income-tax computation from the books, and 1099 recipient data.</p>';
+        }
+        $("pageInner").innerHTML = acctCustomShell(dbKey, sd, rows, body,
+          acctCustomFooter(dbKey, rows.length + " " + (rows.length === 1 ? "filing" : "filings"), ""));
+        acctCustomBind(dbKey, sd, view);
+      }
+      /* ================= END CUSTOM PAGES - ACCOUNTING (Dec 11, 2026) ================= */
+
       function acctGLHtml() {
         /* MULTI-ENTITY (Part 3): the picker lists the active entity's
            accounts only; a stale selection from the other entity falls
@@ -13167,6 +14039,1191 @@ export function initCrmApp(data, session) {
           el.addEventListener("click", function () { var row = rowById(el.getAttribute("data-mbp-inv-record")); if (row) q2cRecordPaymentFlow(row, false); });
         });
       }
+      /* ================= CUSTOM PAGES — SALES (Dec 11, 2026) =================
+         The 8 Sales / orders pages below render custom layouts instead of
+         the generic Notion-style table/board/calendar views: a sales list
+         should read like a sales list (customer, amount, status, expiry,
+         with totals), a till should read like a register, and a forecast
+         should read like revenue by month. The seeded rows, the record
+         drawers, and the toolbar are untouched: every renderer reuses
+         seedVisibleRows (search, filters, entity scope), seedToolbarHtml
+         (search box, Filter, + New record), viewBar, and
+         bindSeedPageEvents (row drawers via data-seed-open, row
+         Edit/Delete, view controls, relation chips, the "Run billing
+         now" button), so filters, search, and + New record keep working
+         exactly as on the generic pages. Sorting is per page via
+         clickable column headers (SALES_SORT); the default sort is the
+         one that surfaces what the page is for. Totals are computed
+         from the same visible rows the table shows, so a filter or a
+         search moves the totals with the rows. The Status cell keeps
+         its inline picker (choiceCellButton), so a status can still be
+         changed from the list; every other field edits in the record
+         drawer, as before.
+         Pure helpers and page bodies live in the extractable block
+         below (through the "end of extractable sales helpers" marker)
+         and are covered by tests/custom-sales-pages.test.mjs. */
+      function salesIdx(sd, label) {
+        if (!sd || !sd.cols) return -1;
+        for (var i = 0; i < sd.cols.length; i++) if (sd.cols[i][0] === label) return i;
+        return -1;
+      }
+      function salesVal(row, idx) {
+        if (idx < 0 || !row) return "";
+        var v = row[idx + 1];
+        return v == null ? "" : v;
+      }
+      function salesNum(row, idx) {
+        var n = Number(salesVal(row, idx));
+        return isNaN(n) ? 0 : n;
+      }
+      function salesSum(rows, sd, label) {
+        var idx = salesIdx(sd, label), t = 0;
+        rows.forEach(function (r) { t += salesNum(r, idx); });
+        return t;
+      }
+      function salesCountBy(rows, sd, label) {
+        var idx = salesIdx(sd, label), out = {};
+        rows.forEach(function (r) {
+          var v = String(salesVal(r, idx) || "");
+          out[v] = (out[v] || 0) + 1;
+        });
+        return out;
+      }
+      function salesDaysBetween(fromIso, toIso) {
+        function parts(s) { var p = String(s || "").split("-"); return { y: Number(p[0]), m: Number(p[1]) - 1, d: Number(p[2]) }; }
+        var a = parts(fromIso), b = parts(toIso);
+        if (isNaN(a.y) || isNaN(b.y)) return null;
+        var da = new Date(a.y, a.m, a.d), db = new Date(b.y, b.m, b.d);
+        return Math.round((db - da) / 86400000);
+      }
+      function salesDueText(iso, today) {
+        if (!iso) return "No date";
+        var n = salesDaysBetween(today, iso);
+        if (n == null) return String(iso);
+        if (n < 0) return (-n) + (n === -1 ? " day overdue" : " days overdue");
+        if (n === 0) return "Due today";
+        if (n === 1) return "Due tomorrow";
+        return "Due in " + n + " days";
+      }
+      function salesDueClass(iso, today) {
+        var n = salesDaysBetween(today, iso);
+        return n != null && n < 0 ? "sales-due-over" : "sales-due";
+      }
+      /* A quote's displayed status: Sent or Draft past its Valid until
+         date reads Expired, the same rule as q2cDerivedStatus. */
+      function salesQuoteStatus(row, sd, today) {
+        var st = String(salesVal(row, salesIdx(sd, "Status")) || "");
+        var valid = String(salesVal(row, salesIdx(sd, "Valid until")) || "");
+        if ((st === "Sent" || st === "Draft") && valid && valid < today) return "Expired";
+        return st;
+      }
+      function salesQuoteSummary(rows, sd, today) {
+        var totalIdx = salesIdx(sd, "Total");
+        var out = { count: rows.length, total: 0, accepted: 0, acceptedCount: 0, sent: 0, sentCount: 0, draft: 0, declined: 0, expired: 0, expiredCount: 0 };
+        rows.forEach(function (r) {
+          var amt = salesNum(r, totalIdx);
+          out.total += amt;
+          var st = salesQuoteStatus(r, sd, today);
+          if (st === "Accepted") { out.accepted += amt; out.acceptedCount++; }
+          else if (st === "Sent") { out.sent += amt; out.sentCount++; }
+          else if (st === "Draft") out.draft += amt;
+          else if (st === "Declined") out.declined += amt;
+          else if (st === "Expired") { out.expired += amt; out.expiredCount++; }
+        });
+        return out;
+      }
+      function salesOrderSummary(rows, sd, today) {
+        var by = salesCountBy(rows, sd, "Status");
+        return {
+          count: rows.length, total: salesSum(rows, sd, "Total"), byStatus: by,
+          overdue: rows.filter(function (r) {
+            var due = String(salesVal(r, salesIdx(sd, "Delivery due")) || "");
+            var st = String(salesVal(r, salesIdx(sd, "Status")) || "");
+            return due && due < today && st !== "Delivered";
+          }).length
+        };
+      }
+      function salesRenewalBucket(row, sd, today) {
+        var st = String(salesVal(row, salesIdx(sd, "Status")) || "");
+        if (st === "Paused") return "Paused";
+        if (st === "Ended") return "Ended";
+        var renews = String(salesVal(row, salesIdx(sd, "Renews")) || "");
+        if (!renews) return "No date";
+        var n = salesDaysBetween(today, renews);
+        if (n == null) return "No date";
+        if (n <= 0) return "Due now";
+        if (n <= 30) return "Due in 30 days";
+        return "Later";
+      }
+      function salesRenewalSummary(rows, sd, today) {
+        var out = { count: rows.length, monthly: 0, dueNow: 0, dueNowMonthly: 0, due30: 0, due30Monthly: 0, later: 0, paused: 0, ended: 0, noDate: 0 };
+        rows.forEach(function (r) {
+          var m = salesNum(r, salesIdx(sd, "Monthly"));
+          out.monthly += m;
+          var b = salesRenewalBucket(r, sd, today);
+          if (b === "Due now") { out.dueNow++; out.dueNowMonthly += m; }
+          else if (b === "Due in 30 days") { out.due30++; out.due30Monthly += m; }
+          else if (b === "Later") out.later++;
+          else if (b === "Paused") out.paused++;
+          else if (b === "Ended") out.ended++;
+          else out.noDate++;
+        });
+        return out;
+      }
+      function salesBillingSummary(rows, sd) {
+        var out = { runs: rows.length, generated: 0, failed: 0, invoices: 0, billed: 0, charged: 0 };
+        rows.forEach(function (r) {
+          var st = String(salesVal(r, salesIdx(sd, "Status")) || "");
+          var inv = String(salesVal(r, salesIdx(sd, "Invoice")) || "");
+          var amt = salesNum(r, salesIdx(sd, "Amount"));
+          if (inv) out.invoices++;
+          if (st === "Generated") { out.generated++; out.billed += amt; }
+          else if (st === "Failed") out.failed++;
+          var note = String(salesVal(r, salesIdx(sd, "Note")) || "");
+          if (note.indexOf("Charged via Stripe") !== -1) out.charged++;
+        });
+        return out;
+      }
+      function salesPosSummary(rows, sd) {
+        var out = { sales: rows.length, items: 0, total: 0, byRegister: [] };
+        var by = {};
+        rows.forEach(function (r) {
+          var reg = String(salesVal(r, salesIdx(sd, "Register")) || "No register");
+          var items = salesNum(r, salesIdx(sd, "Items"));
+          var amt = salesNum(r, salesIdx(sd, "Total"));
+          out.items += items; out.total += amt;
+          var g = by[reg] || (by[reg] = { register: reg, sales: 0, items: 0, total: 0 });
+          g.sales++; g.items += items; g.total += amt;
+        });
+        Object.keys(by).sort().forEach(function (k) { out.byRegister.push(by[k]); });
+        return out;
+      }
+      function salesEsignSummary(rows, sd) {
+        var by = salesCountBy(rows, sd, "Status");
+        return { total: rows.length, signed: by["Signed"] || 0, awaiting: by["Awaiting signature"] || 0, sent: by["Sent"] || 0, waiting: (by["Awaiting signature"] || 0) + (by["Sent"] || 0) };
+      }
+      function salesForecastSummary(rows, sd) {
+        var out = { months: rows.length, total: salesSum(rows, sd, "Forecast"), weighted: salesSum(rows, sd, "Weighted"), deals: 0, max: 0 };
+        rows.forEach(function (r) {
+          out.deals += salesNum(r, salesIdx(sd, "Deals"));
+          var f = salesNum(r, salesIdx(sd, "Forecast"));
+          if (f > out.max) out.max = f;
+        });
+        return out;
+      }
+      function salesSortRows(rows, sd, sort) {
+        if (!sort || !sort.label) return rows.slice();
+        var idx = salesIdx(sd, sort.label);
+        if (idx < 0) return rows.slice();
+        var type = (sd.cols[idx] && sd.cols[idx][1]) || "";
+        var dir = sort.dir === "desc" ? -1 : 1;
+        return rows.slice().sort(function (a, b) {
+          var av = salesVal(a, idx), bv = salesVal(b, idx);
+          if (type === "money" || type === "number") return (Number(av) - Number(bv)) * dir;
+          return String(av == null ? "" : av).localeCompare(String(bv == null ? "" : bv)) * dir;
+        });
+      }
+      var SALES_CUSTOM_PAGES = {
+        "sales:quotes-and-proposals": "quotes",
+        "sales:sales-orders": "orders",
+        "sales:renewals-and-retainers": "renewals",
+        "sales:billing-runs": "billing",
+        "sales:e-commerce-orders": "ecommerce",
+        "sales:point-of-sale": "pos",
+        "sales:e-signatures-and-contracts": "esign",
+        "sales:sales-forecasting": "forecast"
+      };
+      var SALES_SORT = {};
+      var SALES_SORT_DEFAULT = {
+        "sales:quotes-and-proposals": { label: "Valid until", dir: "asc" },
+        "sales:sales-orders": { label: "Delivery due", dir: "asc" },
+        "sales:renewals-and-retainers": { label: "Renews", dir: "asc" },
+        "sales:billing-runs": { label: "Run date", dir: "desc" },
+        "sales:e-commerce-orders": { label: "Order", dir: "desc" },
+        "sales:point-of-sale": { label: "Sale", dir: "desc" },
+        "sales:e-signatures-and-contracts": { label: "Sent", dir: "desc" }
+      };
+      function salesSortFor(dbKey) {
+        if (SALES_SORT[dbKey]) return SALES_SORT[dbKey];
+        return SALES_SORT_DEFAULT[dbKey] || null;
+      }
+      function salesStatHtml(label, value, sub) {
+        return '<div class="sales-stat"><div class="sales-stat-lbl">' + esc(label) + '</div><div class="sales-stat-val">' + esc(value) + '</div>' + (sub ? '<div class="sales-stat-sub">' + esc(sub) + "</div>" : "") + "</div>";
+      }
+      function salesStatsHtml(stats) {
+        return '<div class="sales-stats">' + stats.map(function (s) { return salesStatHtml(s[0], s[1], s[2] || ""); }).join("") + "</div>";
+      }
+      function salesSortTh(label, sort) {
+        var ind = "";
+        if (sort && sort.label === label) ind = sort.dir === "desc" ? " ▼" : " ▲";
+        return '<th class="sales-sortable" data-sales-sort="' + esc(label) + '" title="Sort by ' + esc(label) + '">' + esc(label) + ind + "</th>";
+      }
+      function salesEmptyHtml(msg) {
+        return '<div class="empty-state"><p><strong>' + esc(msg) + "</strong></p><p>Try a different search or filter.</p></div>";
+      }
+      /* One schema column rendered the way the generic table renders it
+         (relation chips, money, dates, status pills, derived Expired),
+         so a custom row shows the same values as the table did. */
+      function salesSeedCell(sd, dbKey, row, label) {
+        var col = null;
+        var schema = schemaFor(dbKey);
+        for (var i = 0; i < schema.length; i++) if (schema[i].label === label) { col = schema[i]; break; }
+        if (!col) return esc(String(salesVal(row, salesIdx(sd, label)) || ""));
+        return renderSeedCellForCol(sd, col, row);
+      }
+      /* A Status cell with its inline picker, so a status can still be
+         changed from the list. The pill itself is the generic table's
+         rendering, including the derived Expired on quotes. */
+      function salesStatusCell(sd, dbKey, row, label) {
+        var col = null;
+        var schema = schemaFor(dbKey);
+        for (var i = 0; i < schema.length; i++) if (schema[i].label === label) { col = schema[i]; break; }
+        if (!col) return chipFor(null, String(salesVal(row, salesIdx(sd, label)) || ""));
+        return choiceCellButton(dbKey, col.id, col.type, col.label, row[0], renderSeedCellForCol(sd, col, row));
+      }
+      function salesTitleCell(sd, row, label) {
+        return esc(String(salesVal(row, salesIdx(sd, label)) || ""));
+      }
+      function salesDateCell(sd, dbKey, row, label, today) {
+        var iso = String(salesVal(row, salesIdx(sd, label)) || "");
+        if (!iso) return '<span class="rel-empty">No date</span>';
+        return salesSeedCell(sd, dbKey, row, label) + ' <span class="' + salesDueClass(iso, today) + '">' + esc(salesDueText(iso, today)) + "</span>";
+      }
+      /* A register-style table: sortable headers, rows that open the
+         record drawer, row Edit/Delete, and an optional totals footer.
+         spec: [{ label, sortable, cell(row) }]; footerHtml is a <tr>
+         for the <tfoot>, or "". */
+      function salesListTable(dbKey, sd, rows, spec, sort, footerHtml) {
+        var head = spec.map(function (c) {
+          return c.sortable ? salesSortTh(c.label, sort) : "<th>" + esc(c.label) + "</th>";
+        }).join("") + '<th class="th-add"></th>';
+        var body = rows.map(function (row) {
+          return '<tr data-seed-open="' + esc(row[0]) + '">' + spec.map(function (c, i) {
+            var inner = c.cell(row);
+            return '<td data-lbl="' + esc(c.label) + '"' + (i === 0 ? ' class="cell-main"' : "") + ">" + (i === 0 ? '<span class="cell-title">' + inner + "</span>" : inner) + "</td>";
+          }).join("") + '<td class="row-actions">' + rowActionsHtml(row[0], true, dbKey) + "</td></tr>";
+        }).join("");
+        return '<div class="table-wrap"><table class="db"><thead><tr>' + head + '</tr></thead><tbody>' + body + "</tbody>" +
+          (footerHtml ? "<tfoot>" + footerHtml + "</tfoot>" : "") + "</table></div>";
+      }
+      function salesQuotesBodyHtml(dbKey, sd, rows, today, sort) {
+        var s = salesQuoteSummary(rows, sd, today);
+        var stats = salesStatsHtml([
+          ["Total quoted", moneyFmt(s.total, "2"), s.count + (s.count === 1 ? " quote" : " quotes")],
+          ["Accepted", moneyFmt(s.accepted, "2"), s.acceptedCount + " accepted"],
+          ["Sent", moneyFmt(s.sent, "2"), s.sentCount + " awaiting a decision"],
+          ["Expired", moneyFmt(s.expired, "2"), s.expiredCount + " past their valid date"]
+        ]);
+        if (!rows.length) return stats + salesEmptyHtml("No quotes match.");
+        var spec = [
+          { label: "Quote", sortable: true, cell: function (r) { return salesTitleCell(sd, r, "Quote"); } },
+          { label: "Company", sortable: false, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Company"); } },
+          { label: "Total", sortable: true, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Total"); } },
+          { label: "Status", sortable: true, cell: function (r) { return salesStatusCell(sd, dbKey, r, "Status"); } },
+          { label: "Valid until", sortable: true, cell: function (r) { return salesDateCell(sd, dbKey, r, "Valid until", today); } }
+        ];
+        var footer = '<tr class="acct-total"><td colspan="2">Total, ' + rows.length + ' quotes shown</td><td>' + moneyFmt(s.total, "2") + '</td><td colspan="3"></td></tr>';
+        return stats + salesListTable(dbKey, sd, rows, spec, sort, footer);
+      }
+      function salesOrdersBodyHtml(dbKey, sd, rows, today, sort) {
+        var s = salesOrderSummary(rows, sd, today);
+        var stats = salesStatsHtml([
+          ["Total value", moneyFmt(s.total, "2"), s.count + (s.count === 1 ? " order" : " orders")],
+          ["In production", String(s.byStatus["In production"] || 0), "being built"],
+          ["Awaiting parts", String(s.byStatus["Awaiting parts"] || 0), "held for parts"],
+          ["Delivered", String(s.byStatus["Delivered"] || 0), "out the door"],
+          ["Overdue delivery", String(s.overdue), "past their delivery date"]
+        ]);
+        if (!rows.length) return stats + salesEmptyHtml("No orders match.");
+        var spec = [
+          { label: "Order", sortable: true, cell: function (r) { return salesTitleCell(sd, r, "Order"); } },
+          { label: "Company", sortable: false, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Company"); } },
+          { label: "Total", sortable: true, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Total"); } },
+          { label: "Status", sortable: true, cell: function (r) { return salesStatusCell(sd, dbKey, r, "Status"); } },
+          { label: "Delivery due", sortable: true, cell: function (r) { return salesDateCell(sd, dbKey, r, "Delivery due", today); } }
+        ];
+        var footer = '<tr class="acct-total"><td colspan="2">Total, ' + rows.length + ' orders shown</td><td>' + moneyFmt(s.total, "2") + '</td><td colspan="3"></td></tr>';
+        return stats + salesListTable(dbKey, sd, rows, spec, sort, footer);
+      }
+      function salesRenewalsBodyHtml(dbKey, sd, rows, today, sort) {
+        var s = salesRenewalSummary(rows, sd, today);
+        var stats = salesStatsHtml([
+          ["Monthly recurring", moneyFmt(s.monthly, "2"), s.count + (s.count === 1 ? " contract" : " contracts")],
+          ["Due now", String(s.dueNow), moneyFmt(s.dueNowMonthly, "2") + " a month"],
+          ["Due in 30 days", String(s.due30), moneyFmt(s.due30Monthly, "2") + " a month"],
+          ["Paused / ended", String(s.paused + s.ended), "not billing"]
+        ]);
+        if (!rows.length) return stats + salesEmptyHtml("No renewals match.");
+        var spec = [
+          { label: "Contract", sortable: true, cell: function (r) { return salesTitleCell(sd, r, "Contract"); } },
+          { label: "Company", sortable: false, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Company"); } },
+          { label: "Monthly", sortable: true, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Monthly"); } },
+          { label: "Renews", sortable: true, cell: function (r) { return salesDateCell(sd, dbKey, r, "Renews", today); } },
+          { label: "Frequency", sortable: false, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Frequency"); } },
+          { label: "Auto-charge", sortable: false, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Auto-charge"); } },
+          { label: "Last run", sortable: false, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Last run"); } }
+        ];
+        var order = ["Due now", "Due in 30 days", "Later", "Paused", "Ended", "No date"];
+        var html = stats;
+        order.forEach(function (bucket) {
+          var inBucket = rows.filter(function (r) { return salesRenewalBucket(r, sd, today) === bucket; });
+          if (!inBucket.length) return;
+          html += '<h3 class="sales-sec">' + esc(bucket) + " · " + inBucket.length + (inBucket.length === 1 ? " contract" : " contracts") + "</h3>" +
+            salesListTable(dbKey, sd, inBucket, spec, sort, "");
+        });
+        return html;
+      }
+      function salesBillingBodyHtml(dbKey, sd, rows, today, sort) {
+        var s = salesBillingSummary(rows, sd);
+        var due = recurDueRetainers().length;
+        var stats = salesStatsHtml([
+          ["Billing runs", String(s.runs), s.generated + " generated · " + s.failed + " failed"],
+          ["Invoices created", String(s.invoices), "one per run that succeeded"],
+          ["Amount billed", moneyFmt(s.billed, "2"), "generated runs only"],
+          ["Charged", String(s.charged), "charged via Stripe"]
+        ]);
+        var head = '<p class="result-note sales-note">Each run generates one invoice per due retainer, posts it to the ledger, and advances the next run date. Invoices are left Sent for manual payment unless the retainer has Auto-charge on.</p>' +
+          '<p><button type="button" class="btn btn-primary" id="recurRunBtn">Run billing now · ' + due + " due</button></p>";
+        if (!rows.length) return stats + head + salesEmptyHtml("No billing runs yet. Run billing to generate the first invoices.");
+        var spec = [
+          { label: "Run", sortable: false, cell: function (r) { return salesTitleCell(sd, r, "Run"); } },
+          { label: "Retainer", sortable: false, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Retainer"); } },
+          { label: "Run date", sortable: true, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Run date"); } },
+          { label: "Invoice", sortable: false, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Invoice"); } },
+          { label: "Amount", sortable: true, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Amount"); } },
+          { label: "Status", sortable: true, cell: function (r) { return salesStatusCell(sd, dbKey, r, "Status"); } },
+          { label: "Note", sortable: false, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Note"); } }
+        ];
+        var footer = '<tr class="acct-total"><td colspan="4">Amount billed, ' + rows.length + ' runs shown</td><td>' + moneyFmt(s.billed, "2") + '</td><td colspan="3"></td></tr>';
+        return stats + head + salesListTable(dbKey, sd, rows, spec, sort, footer);
+      }
+      function salesEcomBodyHtml(dbKey, sd, rows, today, sort) {
+        var by = salesCountBy(rows, sd, "Status");
+        var total = salesSum(rows, sd, "Total");
+        var stats = salesStatsHtml([
+          ["Total sales", moneyFmt(total, "2"), rows.length + (rows.length === 1 ? " order" : " orders")],
+          ["Delivered", String(by["Delivered"] || 0), "with the customer"],
+          ["Shipped", String(by["Shipped"] || 0), "on its way"],
+          ["Processing", String(by["Processing"] || 0), "being picked and packed"]
+        ]);
+        if (!rows.length) return stats + salesEmptyHtml("No e-commerce orders match.");
+        var spec = [
+          { label: "Order", sortable: true, cell: function (r) { return salesTitleCell(sd, r, "Order"); } },
+          { label: "Customer", sortable: false, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Customer"); } },
+          { label: "Items", sortable: true, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Items"); } },
+          { label: "Total", sortable: true, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Total"); } },
+          { label: "Status", sortable: true, cell: function (r) { return salesStatusCell(sd, dbKey, r, "Status"); } }
+        ];
+        var footer = '<tr class="acct-total"><td colspan="3">Total, ' + rows.length + ' orders shown</td><td>' + moneyFmt(total, "2") + '</td><td colspan="2"></td></tr>';
+        return stats + salesListTable(dbKey, sd, rows, spec, sort, footer);
+      }
+      function salesPosBodyHtml(dbKey, sd, rows, today, sort) {
+        var s = salesPosSummary(rows, sd);
+        var stats = salesStatsHtml([
+          ["Takings", moneyFmt(s.total, "2"), s.sales + (s.sales === 1 ? " sale" : " sales")],
+          ["Items sold", String(s.items), "across " + s.byRegister.length + (s.byRegister.length === 1 ? " register" : " registers")],
+          ["Average sale", moneyFmt(s.sales ? s.total / s.sales : 0, "2"), "per sale"]
+        ]);
+        var registers = s.byRegister.map(function (g) {
+          return salesStatHtml(g.register, moneyFmt(g.total, "2"), g.sales + (g.sales === 1 ? " sale" : " sales") + " · " + g.items + " items");
+        }).join("");
+        var regsHtml = registers ? '<h3 class="sales-sec">Registers</h3><div class="sales-stats">' + registers + "</div>" : "";
+        if (!rows.length) return stats + regsHtml + salesEmptyHtml("No sales at the till yet.");
+        var spec = [
+          { label: "Sale", sortable: true, cell: function (r) { return salesTitleCell(sd, r, "Sale"); } },
+          { label: "Register", sortable: true, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Register"); } },
+          { label: "Items", sortable: true, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Items"); } },
+          { label: "Total", sortable: true, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Total"); } }
+        ];
+        var footer = '<tr class="acct-total"><td colspan="3">Takings, ' + rows.length + ' sales shown</td><td>' + moneyFmt(s.total, "2") + '</td><td></td></tr>';
+        return stats + regsHtml + salesListTable(dbKey, sd, rows, spec, sort, footer);
+      }
+      function salesEsignBodyHtml(dbKey, sd, rows, today, sort) {
+        var s = salesEsignSummary(rows, sd);
+        var stats = salesStatsHtml([
+          ["Signed", String(s.signed), "fully signed"],
+          ["Waiting", String(s.waiting), "still to come back"],
+          ["Awaiting signature", String(s.awaiting), "with the customer now"],
+          ["Sent", String(s.sent), "sent, not yet opened for signing"]
+        ]);
+        if (!rows.length) return stats + salesEmptyHtml("No contracts match.");
+        var spec = [
+          { label: "Document", sortable: false, cell: function (r) { return salesTitleCell(sd, r, "Document"); } },
+          { label: "Company", sortable: false, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Company"); } },
+          { label: "Status", sortable: true, cell: function (r) { return salesStatusCell(sd, dbKey, r, "Status"); } },
+          { label: "Sent", sortable: true, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Sent"); } }
+        ];
+        var waiting = rows.filter(function (r) { return String(salesVal(r, salesIdx(sd, "Status")) || "") !== "Signed"; });
+        var signed = rows.filter(function (r) { return String(salesVal(r, salesIdx(sd, "Status")) || "") === "Signed"; });
+        var html = stats;
+        if (waiting.length) html += '<h3 class="sales-sec">Waiting for signature · ' + waiting.length + "</h3>" + salesListTable(dbKey, sd, waiting, spec, sort, "");
+        if (signed.length) html += '<h3 class="sales-sec">Signed · ' + signed.length + "</h3>" + salesListTable(dbKey, sd, signed, spec, sort, "");
+        return html;
+      }
+      function salesForecastBodyHtml(dbKey, sd, rows, today, sort) {
+        var s = salesForecastSummary(rows, sd);
+        var stats = salesStatsHtml([
+          ["Total forecast", moneyFmt(s.total, "2"), s.months + (s.months === 1 ? " month" : " months")],
+          ["Weighted", moneyFmt(s.weighted, "2"), "pipeline-weighted revenue"],
+          ["Deals", String(s.deals), "open deals behind the forecast"]
+        ]);
+        if (!rows.length) return stats + salesEmptyHtml("No forecast months yet.");
+        var bars = rows.map(function (r) {
+          var month = String(salesVal(r, salesIdx(sd, "Month")) || "");
+          var fc = salesNum(r, salesIdx(sd, "Forecast"));
+          var w = salesNum(r, salesIdx(sd, "Weighted"));
+          var deals = salesNum(r, salesIdx(sd, "Deals"));
+          var pct = s.max > 0 ? Math.round((fc / s.max) * 100) : 0;
+          return '<div class="bar-row"><span class="bar-lbl">' + esc(month) + '</span><span class="bar-track"><span class="bar-fill" style="width:' + pct + '%"></span></span><span class="bar-val">' + moneyFmt(fc, "2") + ' <span style="font-weight:400;color:var(--text-soft)">· weighted ' + moneyFmt(w, "2") + " · " + deals + " deals</span></span></div>";
+        }).join("");
+        var spec = [
+          { label: "Month", sortable: false, cell: function (r) { return salesTitleCell(sd, r, "Month"); } },
+          { label: "Forecast", sortable: false, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Forecast"); } },
+          { label: "Weighted", sortable: false, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Weighted"); } },
+          { label: "Deals", sortable: false, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Deals"); } }
+        ];
+        var footer = '<tr class="acct-total"><td>Total, ' + rows.length + ' months shown</td><td>' + moneyFmt(s.total, "2") + "</td><td>" + moneyFmt(s.weighted, "2") + "</td><td>" + s.deals + "</td><td></td></tr>";
+        return stats + '<div class="dash-card" style="margin:12px 0"><div class="dash-card-head"><h3>Revenue by month</h3></div><div class="chart-bars">' + bars + "</div>" +
+          '<p class="result-note" style="margin:10px 0 0">Bars show the forecast per month; Weighted is the pipeline-weighted figure for the same month.</p></div>' +
+          salesListTable(dbKey, sd, rows, spec, sort, footer);
+      }
+      /* ---- end of extractable sales helpers ---- */
+      function renderSalesCustomPage(dbKey) {
+        var parts = dbKey.split(":");
+        var sd = seedDb(parts[0], parts[1]);
+        var s = findSub(parts[0], parts[1]);
+        var m = moduleById(parts[0]);
+        if (!sd) {
+          $("pageInner").innerHTML =
+            '<div class="placeholder-box"><span class="ph-ic">' + (ICONS[(s && s.icon) || "table"] || ICONS.table) + '</span><h2>No records yet</h2>' +
+            "<p>" + esc(s ? s.label : dbKey) + " is part of the " + esc(m ? m.label : parts[0]) + " module planned for the end of the 100-day build. It starts empty, like every new database in Actus, and fills in as the business uses it.</p></div>";
+          return;
+        }
+        var kind = SALES_CUSTOM_PAGES[dbKey];
+        var view = activeView(dbKey);
+        var rows = seedVisibleRows(dbKey, sd);
+        var sort = salesSortFor(dbKey);
+        rows = salesSortRows(rows, sd, sort);
+        rows = applyViewLimit(rows, view);
+        var body = "";
+        if (kind === "quotes") body = salesQuotesBodyHtml(dbKey, sd, rows, TODAY, sort);
+        else if (kind === "orders") body = salesOrdersBodyHtml(dbKey, sd, rows, TODAY, sort);
+        else if (kind === "renewals") body = salesRenewalsBodyHtml(dbKey, sd, rows, TODAY, sort);
+        else if (kind === "billing") body = salesBillingBodyHtml(dbKey, sd, rows, TODAY, sort);
+        else if (kind === "ecommerce") body = salesEcomBodyHtml(dbKey, sd, rows, TODAY, sort);
+        else if (kind === "pos") body = salesPosBodyHtml(dbKey, sd, rows, TODAY, sort);
+        else if (kind === "esign") body = salesEsignBodyHtml(dbKey, sd, rows, TODAY, sort);
+        else if (kind === "forecast") body = salesForecastBodyHtml(dbKey, sd, rows, TODAY, sort);
+        var scopeNote = entityScopeNote(dbKey, sd, rows);
+        var scopeHtml = scopeNote ? '<div class="result-note"><p>' + scopeNote + "</p></div>" : "";
+        $("pageInner").innerHTML = '<div class="viewbar-sticky">' + viewBar(null) + seedToolbarHtml(dbKey, rows.length, sd.rows.length) + "</div>" + scopeHtml + body +
+          '<p class="result-note" style="margin-top:10px">Sample records. Click a row to open the record; relation chips jump to the linked record. Sort by clicking a column header. Filter from the toolbar to narrow the list; totals follow the rows shown.</p>';
+        bindSeedPageEvents(dbKey, sd, view);
+        bindSalesSort(dbKey);
+      }
+      function bindSalesSort(dbKey) {
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-sales-sort]"), function (el) {
+          el.addEventListener("click", function () {
+            var label = el.getAttribute("data-sales-sort");
+            var cur = SALES_SORT[dbKey] || salesSortFor(dbKey);
+            if (cur && cur.label === label) SALES_SORT[dbKey] = { label: label, dir: cur.dir === "desc" ? "asc" : "desc" };
+            else SALES_SORT[dbKey] = { label: label, dir: "asc" };
+            renderPage();
+          });
+        });
+      }
+      /* CUSTOM PAGES — CRM / PURCHASING / REPORTING / PROJECTS / HR / MARKETING / MBP (Dec 11, 2026)
+         Ten pages that the Dec 11 audit found should be custom instead of
+         the generic Notion-style table/board/calendar views. Each page
+         keeps the seeded rows, the record drawers, the search box, the
+         filter panel, and the + New record button: the shell below renders
+         the same viewBar + seedToolbarHtml as the generic page and binds
+         the same bindSeedPageEvents, so filters, search, and adding a
+         record behave exactly as before. What changes is the body: a
+         layout that shows the information the page is actually worked
+         from (money, status, totals, charts, grids). The data functions
+         (xxxData) are pure: they take a seed db and its visible rows and
+         return plain data, so tests can run them against the fixture
+         seed. The html functions take that data and return markup.
+         Dispatch lives in renderSubPage, one contiguous block. */
+      /* ---- Shared helpers for the custom pages ---- */
+      function customColIdx(sd, label) {
+        if (!sd) return -1;
+        for (var i = 0; i < sd.cols.length; i++) if (sd.cols[i][0] === label) return i;
+        return -1;
+      }
+      /* Cell text for a 0-based column index, or "" when the column does
+         not exist. Rows are [id, cell0, cell1, ...]. */
+      function customCell(row, idx) {
+        if (idx < 0 || !row) return "";
+        var v = row[idx + 1];
+        return v == null ? "" : String(v);
+      }
+      /* A money/number cell as a number: "1,840" -> 1840, "$4,860" ->
+         4860, 4860 -> 4860, "" -> 0. Also parses "32 hrs" and "80%". */
+      function customNum(v) {
+        if (v == null || v === "") return 0;
+        var n = Number(String(v).replace(/[^0-9.\-]/g, ""));
+        return isNaN(n) ? 0 : n;
+      }
+      /* Day indices (Mon 0 .. Sun 6) a shift's Days value covers.
+         "Weekdays" -> Mon-Fri, "Saturday" -> Sat, "Mon, Wed, Fri" ->
+         those days, "Daily" -> every day. */
+      var CUSTOM_WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+      function customShiftDays(days) {
+        var s = String(days || "").toLowerCase();
+        if (!s) return [];
+        if (s.indexOf("weekday") !== -1) return [0, 1, 2, 3, 4];
+        if (s.indexOf("weekend") !== -1) return [5, 6];
+        if (s.indexOf("daily") !== -1 || s.indexOf("every day") !== -1) return [0, 1, 2, 3, 4, 5, 6];
+        var names = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+        var out = [];
+        names.forEach(function (n, i) { if (s.indexOf(n) !== -1) out.push(i); });
+        return out;
+      }
+      /* Sorted copy of rows by a value function. Numbers sort
+         numerically, everything else as text; dir -1 reverses. An empty
+         value sorts first ascending, last descending (an undated row
+         lands at the bottom of a newest-first list). */
+      function customSortRows(rows, valueFn, dir) {
+        var d = dir < 0 ? -1 : 1;
+        return rows.slice().sort(function (a, b) {
+          var va = valueFn(a), vb = valueFn(b);
+          if (va == null) va = ""; if (vb == null) vb = "";
+          var na = Number(va), nb = Number(vb);
+          var aNum = va !== "" && !isNaN(na), bNum = vb !== "" && !isNaN(nb);
+          if (aNum && bNum) return (na - nb) * d;
+          return String(va).localeCompare(String(vb)) * d;
+        });
+      }
+      /* Sort options for the four list-style custom pages. The generic
+         table has no sort control, so these are the sort the custom
+         format adds; the other six pages order by their own shape (date
+         groups, load, new-first). The first option is the default. */
+      var CUSTOM_SORT_DEFS = {
+        "purchasing:purchase-orders": [
+          { key: "due", label: "Due date", dir: 1 },
+          { key: "total", label: "Total (high to low)", dir: -1 },
+          { key: "status", label: "Status", dir: 1 },
+          { key: "supplier", label: "Supplier", dir: 1 }
+        ],
+        "hr:expense-reports": [
+          { key: "submitted", label: "Submitted (newest first)", dir: -1 },
+          { key: "total", label: "Total (high to low)", dir: -1 },
+          { key: "status", label: "Status", dir: 1 },
+          { key: "employee", label: "Employee", dir: 1 }
+        ],
+        "hr:pay-stubs": [
+          { key: "run", label: "Pay run (newest first)", dir: -1 },
+          { key: "net", label: "Net pay (high to low)", dir: -1 },
+          { key: "employee", label: "Employee", dir: 1 }
+        ],
+        "mbp:orders": [
+          { key: "date", label: "Order date (newest first)", dir: -1 },
+          { key: "amount", label: "Amount (high to low)", dir: -1 },
+          { key: "status", label: "Status", dir: 1 },
+          { key: "customer", label: "Customer", dir: 1 }
+        ]
+      };
+      var CUSTOM_SORT = {}; /* dbKey -> active sort key */
+      function customSortValue(dbKey, key, sd, row) {
+        if (dbKey === "purchasing:purchase-orders") {
+          if (key === "due") return customCell(row, customColIdx(sd, "Due date"));
+          if (key === "total") return customNum(customCell(row, customColIdx(sd, "Total")));
+          if (key === "status") return customCell(row, customColIdx(sd, "Status"));
+          if (key === "supplier") return cellText(customCell(row, customColIdx(sd, "Supplier")));
+        }
+        if (dbKey === "hr:expense-reports") {
+          if (key === "submitted") return customCell(row, customColIdx(sd, "Submitted"));
+          if (key === "total") return customNum(customCell(row, customColIdx(sd, "Total")));
+          if (key === "status") return customCell(row, customColIdx(sd, "Status"));
+          if (key === "employee") return customCell(row, customColIdx(sd, "Employee"));
+        }
+        if (dbKey === "hr:pay-stubs") {
+          if (key === "run") return cellText(customCell(row, customColIdx(sd, "Pay run")));
+          if (key === "net") return customNum(customCell(row, customColIdx(sd, "Net")));
+          if (key === "employee") return cellText(customCell(row, customColIdx(sd, "Employee")));
+        }
+        if (dbKey === "mbp:orders") {
+          if (key === "date") return customCell(row, customColIdx(sd, "Order date"));
+          if (key === "amount") return customNum(customCell(row, customColIdx(sd, "Amount")));
+          if (key === "status") return customCell(row, customColIdx(sd, "Status"));
+          if (key === "customer") return cellText(customCell(row, customColIdx(sd, "Customer")));
+        }
+        return "";
+      }
+      /* Visible rows for a custom list page: the same search + filter
+         as the generic page (seedVisibleRows), then the page's sort,
+         then the view's load limit. */
+      function customRows(dbKey, sd, view) {
+        var rows = seedVisibleRows(dbKey, sd);
+        var defs = CUSTOM_SORT_DEFS[dbKey];
+        if (defs && defs.length) {
+          var key = CUSTOM_SORT[dbKey] || defs[0].key;
+          var def = null;
+          for (var i = 0; i < defs.length; i++) if (defs[i].key === key) def = defs[i];
+          if (!def) def = defs[0];
+          rows = customSortRows(rows, function (row) { return customSortValue(dbKey, def.key, sd, row); }, def.dir || 1);
+        }
+        return applyViewLimit(rows, view);
+      }
+      function customPageHead(dbKey) {
+        var parts = dbKey.split(":");
+        var sub = findSub(parts[0], parts[1]);
+        var label = sub ? sub.label : parts[1];
+        var icon = sub && ICONS[sub.icon] ? ICONS[sub.icon] : ICONS.table;
+        return '<div class="page-head"><span class="page-icon">' + icon + '</span><div><h1>' + esc(label) + "</h1>" +
+          (sub && sub.desc ? '<p class="page-sub">' + esc(sub.desc) + "</p>" : "") + "</div></div>";
+      }
+      /* The shell every custom page renders into: the view tabs, the
+         page head, and the same sticky toolbar (search, Filter,
+         Properties, + Column, Counts, + New record) as the generic
+         page, then the entity-scope note, the sort picker when the page
+         has one, and the body. */
+      function customPageHtml(dbKey, sd, rows, bodyHtml) {
+        var defs = CUSTOM_SORT_DEFS[dbKey];
+        var sortHtml = "";
+        if (defs && defs.length) {
+          var cur = CUSTOM_SORT[dbKey] || defs[0].key;
+          sortHtml = '<div style="display:flex;justify-content:flex-end;margin:10px 0"><label style="font-size:12.5px;color:#5a6068">Sort <select id="customSortSel" aria-label="Sort records">' +
+            defs.map(function (d) { return '<option value="' + d.key + '"' + (d.key === cur ? " selected" : "") + ">" + esc(d.label) + "</option>"; }).join("") +
+            "</select></label></div>";
+        }
+        var scopeNote = sd ? entityScopeNote(dbKey, sd, rows) : "";
+        var scopeHtml = scopeNote ? '<div class="result-note"><p>' + scopeNote + "</p></div>" : "";
+        return viewBar(null) + customPageHead(dbKey) +
+          '<div class="viewbar-sticky">' + seedToolbarHtml(dbKey, rows.length, sd ? sd.rows.length : 0) + "</div>" +
+          scopeHtml + sortHtml + bodyHtml;
+      }
+      /* The standard seed-page bindings (search, filter, + New record,
+         row open/edit/delete, relation chips) plus the sort picker and
+         the expense-report journal-entry links. With no seed db (MBP
+         orders on an install without the private bundle) the empty
+         {rows, cols} stand-in keeps the bindings from dereferencing
+         null; there are no rows to open. */
+      function customBind(dbKey, sd, view) {
+        bindSeedPageEvents(dbKey, sd || { rows: [], cols: [] }, view);
+        var sel = $("customSortSel");
+        if (sel) sel.addEventListener("change", function () { CUSTOM_SORT[dbKey] = sel.value; renderPage(); });
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-custom-je]"), function (el) {
+          el.addEventListener("click", function () { openSeedRecord("accounting", "journal-entries", el.getAttribute("data-custom-je")); });
+        });
+      }
+      /* Empty body for a custom page: the "No records yet" placeholder
+         when the database itself is empty, the "No records match"
+         empty state when a search or filter hid every row. */
+      function customEmptyBody(dbKey, sd) {
+        if (sd && sd.rows.length === 0) {
+          var parts = dbKey.split(":");
+          var sub = findSub(parts[0], parts[1]);
+          return '<div class="placeholder-box"><span class="ph-ic">' + (ICONS[(sub && sub.icon) || "table"] || ICONS.table) + '</span><h2>No records yet</h2>' +
+            "<p>" + esc(sub ? sub.label : dbKey) + " is empty. Add the first record with + New record, or shape it first with + Column.</p></div>";
+        }
+        return '<div class="empty-state"><p><strong>No records match.</strong></p><p>Try a different search or filter.</p></div>';
+      }
+      /* A stat card in the MBP dashboard's shape (bordered box, big
+         number, small label and sub-line). */
+      function customStatCard(label, big, sub) {
+        return '<div style="flex:1;min-width:180px;border:1px solid var(--line,#d8dee3);border-radius:10px;padding:14px 16px">' +
+          '<div style="font-size:12px;color:#5a6068">' + esc(label) + '</div>' +
+          '<div style="font-size:28px;font-weight:700;margin:4px 0">' + esc(big) + '</div>' +
+          '<div style="font-size:12px;color:#5a6068">' + esc(sub) + "</div></div>";
+      }
+      /* ---- Pipeline analytics (CRM): charts, not a table of monthly
+         rows. The current month's row is computed live from the Deals
+         list, the same override the generic table applied, so the page
+         agrees with the pipeline. */
+      function pipelineAnalyticsData(sd, rows, live) {
+        var openIdx = customColIdx(sd, "Open deals");
+        var valIdx = customColIdx(sd, "Pipeline value");
+        var winIdx = customColIdx(sd, "Win rate");
+        var cur = currentMonthLabel();
+        var months = rows.map(function (row) {
+          var m = { label: customCell(row, 0), open: customNum(customCell(row, openIdx)), value: customNum(customCell(row, valIdx)), winRate: customCell(row, winIdx) };
+          if (live && customCell(row, 0) === cur) {
+            m.open = live.open; m.value = live.value;
+            if (live.winRate != null) m.winRate = live.winRate;
+          }
+          return m;
+        });
+        var winNums = months.map(function (m) { return customNum(m.winRate); }).filter(function (n) { return n > 0; });
+        var avgWin = winNums.length ? Math.round(winNums.reduce(function (a, b) { return a + b; }, 0) / winNums.length) : 0;
+        return { months: months, latest: months[0] || null, avgWinRate: avgWin, monthCount: months.length };
+      }
+      function pipelineAnalyticsHtml(data) {
+        var maxVal = 0;
+        data.months.forEach(function (m) { if (m.value > maxVal) maxVal = m.value; });
+        /* Charts read oldest to newest, left to right; the detail table
+           below keeps the seed order, newest first. */
+        var chrono = data.months.slice().reverse();
+        var bars = chrono.map(function (m) {
+          var h = maxVal ? Math.max(4, Math.round((m.value / maxVal) * 100)) : 0;
+          return '<div style="flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:6px">' +
+            '<div style="font-size:11.5px;color:#5a6068;white-space:nowrap">' + moneyFmt(m.value, "2") + '</div>' +
+            '<div style="width:100%;max-width:44px;height:120px;display:flex;align-items:flex-end;background:#f4f5f6;border-radius:6px 6px 0 0;overflow:hidden"><div style="width:100%;height:' + h + '%;background:#2e6b4f"></div></div>' +
+            '<div style="font-size:11.5px;color:#5a6068;text-align:center">' + esc(m.label) + "</div></div>";
+        }).join("");
+        var winBars = chrono.map(function (m) {
+          var pct = customNum(m.winRate);
+          return '<div style="display:flex;align-items:center;gap:10px;margin:6px 0"><div style="width:130px;font-size:12.5px;flex:none">' + esc(m.label) + '</div>' +
+            '<div style="flex:1;height:14px;background:#eef0f2;border-radius:7px;overflow:hidden"><div style="height:14px;width:' + pct + '%;background:#2e6b4f"></div></div>' +
+            '<div style="width:44px;text-align:right;font-size:12.5px;flex:none">' + esc(m.winRate) + "</div></div>";
+        }).join("");
+        var latest = data.latest;
+        var stats = latest ? '<div style="display:flex;gap:10px;flex-wrap:wrap;margin:0 0 14px">' +
+          customStatCard("Open deals", String(latest.open), latest.label) +
+          customStatCard("Pipeline value", moneyFmt(latest.value, "2"), latest.label) +
+          customStatCard("Win rate", latest.winRate, latest.label + " · " + data.avgWinRate + "% average across " + data.monthCount + " months") +
+          "</div>" : "";
+        var detail = '<div class="table-wrap"><table class="db report-table"><thead><tr><th>Snapshot</th><th>Open deals</th><th>Pipeline value</th><th>Win rate</th></tr></thead><tbody>' +
+          data.months.map(function (m) {
+            return '<tr><td data-lbl="Snapshot">' + esc(m.label) + '</td><td data-lbl="Open deals" class="num">' + m.open + '</td><td data-lbl="Pipeline value" class="num">' + moneyFmt(m.value, "2") + '</td><td data-lbl="Win rate" class="num">' + esc(m.winRate) + "</td></tr>";
+          }).join("") + "</tbody></table></div>";
+        return stats +
+          '<h3 style="margin:18px 0 8px;font-size:15px">Pipeline value by month</h3><div style="display:flex;gap:8px;align-items:stretch">' + bars + "</div>" +
+          '<h3 style="margin:18px 0 8px;font-size:15px">Win rate by month</h3>' + winBars +
+          '<h3 style="margin:18px 0 8px;font-size:15px">Monthly snapshots</h3>' + detail +
+          '<p class="result-note" style="margin-top:10px">The current month\u2019s row is computed live from the Deals list, so it agrees with the pipeline instead of the stored snapshot.</p>';
+      }
+      function renderPipelineAnalyticsPage() {
+        var dbKey = "crm:pipeline-analytics";
+        var sd = seedDb("crm", "pipeline-analytics");
+        if (!sd) { renderModuleOverview(); return; }
+        var view = activeView(dbKey);
+        var rows = seedVisibleRows(dbKey, sd);
+        var body = rows.length ? pipelineAnalyticsHtml(pipelineAnalyticsData(sd, rows, pipelineLiveStats())) : customEmptyBody(dbKey, sd);
+        $("pageInner").innerHTML = customPageHtml(dbKey, sd, rows, body);
+        customBind(dbKey, sd, view);
+      }
+      /* ---- Purchase orders (Purchasing): supplier, status, total, and
+         what has been received, with totals by status. */
+      function purchaseOrdersData(sd, rows) {
+        var supIdx = customColIdx(sd, "Supplier");
+        var totIdx = customColIdx(sd, "Total");
+        var stIdx = customColIdx(sd, "Status");
+        var dueIdx = customColIdx(sd, "Due date");
+        var byStatus = {};
+        var grand = 0;
+        var list = rows.map(function (row) {
+          var total = customNum(customCell(row, totIdx));
+          var status = customCell(row, stIdx);
+          grand += total;
+          byStatus[status] = byStatus[status] || { count: 0, total: 0 };
+          byStatus[status].count += 1; byStatus[status].total += total;
+          return { id: row[0], po: customCell(row, 0), supplier: cellText(customCell(row, supIdx)), supplierCell: customCell(row, supIdx), total: total, status: status, due: customCell(row, dueIdx) };
+        });
+        return { orders: list, byStatus: byStatus, grandTotal: grand, count: list.length };
+      }
+      function purchaseOrdersHtml(dbKey, data) {
+        var summary = '<div class="result-note"><strong>' + data.count + ' purchase order' + (data.count === 1 ? "" : "s") + ' · ' + moneyFmt(data.grandTotal, "2") + ' total.</strong> ' +
+          Object.keys(data.byStatus).map(function (s) { var b = data.byStatus[s]; return esc(s) + ": " + b.count + " (" + moneyFmt(b.total, "2") + ")"; }).join(" · ") + "</div>";
+        var rowsHtml = data.orders.map(function (o) {
+          var rel = parseRel(o.supplierCell);
+          var supHtml = rel && rel.sub ? subRelChip(rel.module, rel.key, rel.id) : esc(o.supplier || "No supplier");
+          return '<tr data-seed-open="' + o.id + '"><td data-lbl="PO"><span class="cell-title">' + esc(o.po) + '</span></td>' +
+            '<td data-lbl="Supplier">' + supHtml + '</td>' +
+            '<td data-lbl="Total" class="num">' + moneyFmt(o.total, "2") + '</td>' +
+            '<td data-lbl="Status">' + chipFor(null, o.status) + '</td>' +
+            '<td data-lbl="Due date">' + esc(o.due ? fmtDate(o.due) : "") + '</td>' +
+            '<td data-lbl="Received">' + (o.status === "Received" ? "Received" : "Not yet") + '</td>' +
+            '<td class="row-actions">' + rowActionsHtml(o.id, true, dbKey) + "</td></tr>";
+        }).join("");
+        var totalRow = '<tr class="report-total"><td data-lbl="PO">Total</td><td data-lbl="Supplier"></td><td data-lbl="Total" class="num">' + moneyFmt(data.grandTotal, "2") + '</td><td data-lbl="Status"></td><td data-lbl="Due date"></td><td data-lbl="Received"></td><td></td></tr>';
+        return summary + '<div class="table-wrap"><table class="db report-table"><thead><tr><th>PO</th><th>Supplier</th><th>Total</th><th>Status</th><th>Due date</th><th>Received</th><th></th></tr></thead><tbody>' + rowsHtml + totalRow + "</tbody></table></div>";
+      }
+      function renderPurchaseOrdersPage() {
+        var dbKey = "purchasing:purchase-orders";
+        var sd = seedDb("purchasing", "purchase-orders");
+        if (!sd) { renderModuleOverview(); return; }
+        var view = activeView(dbKey);
+        var rows = customRows(dbKey, sd, view);
+        var body = rows.length ? purchaseOrdersHtml(dbKey, purchaseOrdersData(sd, rows)) : customEmptyBody(dbKey, sd);
+        $("pageInner").innerHTML = customPageHtml(dbKey, sd, rows, body);
+        customBind(dbKey, sd, view);
+      }
+      /* ---- Capacity planning (Reporting): a visual bar per person,
+         booked against capacity, so overload stands out. */
+      function capacityData(sd, rows) {
+        var list = rows.map(function (row) {
+          var booked = customNum(customCell(row, customColIdx(sd, "Booked")));
+          var capacity = customNum(customCell(row, customColIdx(sd, "Capacity")));
+          var load = customNum(customCell(row, customColIdx(sd, "Load")));
+          if (!load && capacity) load = Math.round((booked / capacity) * 100);
+          return { person: customCell(row, 0), booked: booked, capacity: capacity, load: load };
+        });
+        list.sort(function (a, b) { return b.load - a.load; });
+        var booked = 0, capacity = 0;
+        list.forEach(function (p) { booked += p.booked; capacity += p.capacity; });
+        var overloaded = list.filter(function (p) { return p.load >= 90; }).length;
+        return { people: list, booked: booked, capacity: capacity, avgLoad: capacity ? Math.round((booked / capacity) * 100) : 0, overloaded: overloaded };
+      }
+      function capacityHtml(data) {
+        var summary = '<div class="result-note"><strong>' + data.people.length + ' people · ' + data.booked + 'h booked of ' + data.capacity + 'h capacity · ' + data.avgLoad + '% loaded.</strong> ' +
+          (data.overloaded ? data.overloaded + " overloaded (90% or more)." : "Nobody is overloaded.") + "</div>";
+        var bars = data.people.map(function (p) {
+          var color = p.load >= 90 ? "#b3261e" : (p.load >= 75 ? "#b7791f" : "#2e6b4f");
+          var word = p.load >= 90 ? "Overloaded" : (p.load >= 75 ? "Busy" : "Has room");
+          var w = Math.min(100, p.load);
+          return '<div style="display:flex;align-items:center;gap:12px;margin:10px 0"><div style="width:220px;flex:none">' + personChip(p.person) + '</div>' +
+            '<div style="flex:1;height:16px;background:#eef0f2;border-radius:8px;overflow:hidden"><div style="height:16px;width:' + w + '%;background:' + color + '"></div></div>' +
+            '<div style="width:170px;flex:none;font-size:12.5px;text-align:right">' + p.booked + " / " + p.capacity + " hrs · " + p.load + "% · " + word + "</div></div>";
+        }).join("");
+        return summary + bars;
+      }
+      function renderCapacityPlanningPage() {
+        var dbKey = "reporting:capacity-planning";
+        var sd = seedDb("reporting", "capacity-planning");
+        if (!sd) { renderModuleOverview(); return; }
+        var view = activeView(dbKey);
+        var rows = seedVisibleRows(dbKey, sd);
+        var body = rows.length ? capacityHtml(capacityData(sd, rows)) : customEmptyBody(dbKey, sd);
+        $("pageInner").innerHTML = customPageHtml(dbKey, sd, rows, body);
+        customBind(dbKey, sd, view);
+      }
+      /* ---- AI insights (Reporting): cards that flag what matters, new
+         first, instead of a table of rows. */
+      function aiInsightsData(sd, rows) {
+        var list = rows.map(function (row) {
+          return { id: row[0], title: customCell(row, 0), area: customCell(row, customColIdx(sd, "Area")), detected: customCell(row, customColIdx(sd, "Detected")), status: customCell(row, customColIdx(sd, "Status")) };
+        });
+        list.sort(function (a, b) {
+          var sa = a.status === "New" ? 0 : 1, sb = b.status === "New" ? 0 : 1;
+          if (sa !== sb) return sa - sb;
+          return String(b.detected).localeCompare(String(a.detected));
+        });
+        var byArea = {};
+        list.forEach(function (i) { byArea[i.area] = (byArea[i.area] || 0) + 1; });
+        return { insights: list, newCount: list.filter(function (i) { return i.status === "New"; }).length, ackCount: list.filter(function (i) { return i.status === "Acknowledged"; }).length, byArea: byArea };
+      }
+      function aiInsightsHtml(data) {
+        var summary = '<div class="result-note"><strong>' + data.newCount + ' new · ' + data.ackCount + ' acknowledged.</strong> ' +
+          Object.keys(data.byArea).map(function (a) { return esc(a) + ": " + data.byArea[a]; }).join(" · ") + "</div>";
+        var cards = data.insights.map(function (i) {
+          return '<article class="insight-card" role="button" tabindex="0" data-seed-open="' + i.id + '" style="flex:1;min-width:260px;border:1px solid var(--line,#d8dee3);border-radius:10px;padding:14px 16px;cursor:pointer">' +
+            '<div style="font-size:14px;font-weight:600;margin-bottom:8px">' + esc(i.title) + "</div>" +
+            '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12.5px;color:#5a6068">' + chipFor(null, i.area) + chipFor(null, i.status) + "<span>" + esc(i.detected ? fmtDate(i.detected) : "") + "</span></div></article>";
+        }).join("");
+        return summary + '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px">' + cards + "</div>";
+      }
+      function renderAiInsightsPage() {
+        var dbKey = "reporting:ai-insights";
+        var sd = seedDb("reporting", "ai-insights");
+        if (!sd) { renderModuleOverview(); return; }
+        var view = activeView(dbKey);
+        var rows = seedVisibleRows(dbKey, sd);
+        var body = rows.length ? aiInsightsHtml(aiInsightsData(sd, rows)) : customEmptyBody(dbKey, sd);
+        $("pageInner").innerHTML = customPageHtml(dbKey, sd, rows, body);
+        customBind(dbKey, sd, view);
+      }
+      /* ---- Time tracking (Projects): a timesheet. Entries grouped by
+         day with a day total, then hours by person and by job. */
+      function timeTrackingData(sd, rows) {
+        var jobIdx = customColIdx(sd, "Job");
+        var personIdx = customColIdx(sd, "Person");
+        var hoursIdx = customColIdx(sd, "Hours");
+        var dateIdx = customColIdx(sd, "Date");
+        var notesIdx = customColIdx(sd, "Notes");
+        var groups = {};
+        var order = [];
+        var byPerson = {}, byJob = {};
+        var grand = 0;
+        rows.forEach(function (row) {
+          var date = customCell(row, dateIdx) || "No date";
+          var hours = customNum(customCell(row, hoursIdx));
+          var jobCell = customCell(row, jobIdx);
+          var job = cellText(jobCell) || "No job";
+          var entry = { id: row[0], title: customCell(row, 0), job: job, jobCell: jobCell, person: customCell(row, personIdx), hours: hours, date: date, notes: customCell(row, notesIdx) };
+          if (!groups[date]) { groups[date] = { date: date, entries: [], total: 0 }; order.push(date); }
+          groups[date].entries.push(entry);
+          groups[date].total = Math.round((groups[date].total + hours) * 100) / 100;
+          grand = Math.round((grand + hours) * 100) / 100;
+          byPerson[entry.person] = Math.round(((byPerson[entry.person] || 0) + hours) * 100) / 100;
+          byJob[job] = Math.round(((byJob[job] || 0) + hours) * 100) / 100;
+        });
+        order.sort(function (a, b) { return String(b).localeCompare(String(a)); });
+        return { days: order.map(function (d) { return groups[d]; }), grandTotal: grand, byPerson: byPerson, byJob: byJob, dayCount: order.length };
+      }
+      function timeTrackingHtml(data) {
+        var summary = '<div class="result-note"><strong>' + data.grandTotal + ' hours across ' + data.dayCount + ' day' + (data.dayCount === 1 ? "" : "s") + ".</strong></div>";
+        var daysHtml = data.days.map(function (day) {
+          var rowsHtml = day.entries.map(function (e) {
+            var rel = parseRel(e.jobCell);
+            var jobHtml = rel && rel.sub ? subRelChip(rel.module, rel.key, rel.id) : esc(e.job);
+            return '<tr data-seed-open="' + e.id + '"><td data-lbl="Entry"><span class="cell-title">' + esc(e.title) + '</span></td>' +
+              '<td data-lbl="Job">' + jobHtml + '</td><td data-lbl="Person">' + personChip(e.person) + '</td>' +
+              '<td data-lbl="Hours" class="num">' + e.hours + '</td><td data-lbl="Notes">' + esc(e.notes) + "</td></tr>";
+          }).join("");
+          var head = day.date === "No date" ? "No date" : fmtDate(day.date, "long");
+          return '<h3 style="margin:18px 0 8px;font-size:15px">' + esc(head) + " · " + day.total + "h</h3>" +
+            '<div class="table-wrap"><table class="db report-table"><thead><tr><th>Entry</th><th>Job</th><th>Person</th><th>Hours</th><th>Notes</th></tr></thead><tbody>' + rowsHtml + "</tbody></table></div>";
+        }).join("");
+        var personRows = Object.keys(data.byPerson).map(function (p) { return "<tr><td>" + personChip(p) + '</td><td class="num">' + data.byPerson[p] + "h</td></tr>"; }).join("");
+        var jobRows = Object.keys(data.byJob).map(function (j) { return "<tr><td>" + esc(j) + '</td><td class="num">' + data.byJob[j] + "h</td></tr>"; }).join("");
+        var totals = '<h3 style="margin:18px 0 8px;font-size:15px">Totals</h3><div style="display:flex;gap:16px;flex-wrap:wrap">' +
+          '<div class="table-wrap" style="flex:1;min-width:240px"><table class="db report-table"><thead><tr><th>Person</th><th>Hours</th></tr></thead><tbody>' + personRows + '<tr class="report-total"><td>Total</td><td class="num">' + data.grandTotal + "h</td></tr></tbody></table></div>" +
+          '<div class="table-wrap" style="flex:1;min-width:240px"><table class="db report-table"><thead><tr><th>Job</th><th>Hours</th></tr></thead><tbody>' + jobRows + '<tr class="report-total"><td>Total</td><td class="num">' + data.grandTotal + "h</td></tr></tbody></table></div></div>";
+        return summary + daysHtml + totals;
+      }
+      function renderTimeTrackingPage() {
+        var dbKey = "projects:time-tracking";
+        var sd = seedDb("projects", "time-tracking");
+        if (!sd) { renderModuleOverview(); return; }
+        var view = activeView(dbKey);
+        var rows = seedVisibleRows(dbKey, sd);
+        var body = rows.length ? timeTrackingHtml(timeTrackingData(sd, rows)) : customEmptyBody(dbKey, sd);
+        $("pageInner").innerHTML = customPageHtml(dbKey, sd, rows, body);
+        customBind(dbKey, sd, view);
+      }
+      /* ---- Shift scheduling (HR): a rota. Shifts grouped by team,
+         days across the top, the shift's hours in each day it covers.
+         The seed rows carry no per-person assignment, so the rota is
+         per shift; the Days value ("Weekdays", "Saturday",
+         "Mon, Wed, Fri") decides which day columns fill. */
+      function shiftSchedulingData(sd, rows) {
+        var teams = {};
+        var order = [];
+        rows.forEach(function (row) {
+          var team = customCell(row, customColIdx(sd, "Team")) || "No team";
+          var shift = { id: row[0], title: customCell(row, 0), team: team, time: customCell(row, customColIdx(sd, "Time")), days: customShiftDays(customCell(row, customColIdx(sd, "Days"))) };
+          if (!teams[team]) { teams[team] = []; order.push(team); }
+          teams[team].push(shift);
+        });
+        return { teams: order.map(function (t) { return { team: t, shifts: teams[t] }; }), shiftCount: rows.length };
+      }
+      function shiftSchedulingHtml(data) {
+        var summary = '<div class="result-note"><strong>' + data.shiftCount + ' shift' + (data.shiftCount === 1 ? "" : "s") + " across " + data.teams.length + " team" + (data.teams.length === 1 ? "" : "s") + ".</strong> Each cell shows the hours when that shift covers the day.</div>";
+        var head = "<tr><th>Shift</th>" + CUSTOM_WEEKDAYS.map(function (d) { return "<th>" + d + "</th>"; }).join("") + "</tr>";
+        var body = data.teams.map(function (g) {
+          var teamRow = '<tr><td colspan="8" style="background:var(--sidebar-hover);font-weight:600">' + esc(g.team) + "</td></tr>";
+          var shiftRows = g.shifts.map(function (s) {
+            var cells = CUSTOM_WEEKDAYS.map(function (_, i) {
+              return "<td>" + (s.days.indexOf(i) !== -1 ? esc(s.time) : "") + "</td>";
+            }).join("");
+            return '<tr data-seed-open="' + s.id + '"><td data-lbl="Shift"><span class="cell-title">' + esc(s.title) + "</span></td>" + cells + "</tr>";
+          }).join("");
+          return teamRow + shiftRows;
+        }).join("");
+        return summary + '<div class="table-wrap"><table class="db report-table"><thead>' + head + "</thead><tbody>" + body + "</tbody></table></div>";
+      }
+      function renderShiftSchedulingPage() {
+        var dbKey = "hr:shift-scheduling";
+        var sd = seedDb("hr", "shift-scheduling");
+        if (!sd) { renderModuleOverview(); return; }
+        var view = activeView(dbKey);
+        var rows = seedVisibleRows(dbKey, sd);
+        var body = rows.length ? shiftSchedulingHtml(shiftSchedulingData(sd, rows)) : customEmptyBody(dbKey, sd);
+        $("pageInner").innerHTML = customPageHtml(dbKey, sd, rows, body);
+        customBind(dbKey, sd, view);
+      }
+      /* ---- Expense reports (HR): who submitted it, the total, and its
+         approval state. The journal-entry cell links to the entry when
+         the report has posted (its id matches a journal entry row). */
+      function expenseReportsData(sd, rows) {
+        var byStatus = {};
+        var grand = 0;
+        var list = rows.map(function (row) {
+          var total = customNum(customCell(row, customColIdx(sd, "Total")));
+          var status = customCell(row, customColIdx(sd, "Status"));
+          grand = Math.round((grand + total) * 100) / 100;
+          byStatus[status] = byStatus[status] || { count: 0, total: 0 };
+          byStatus[status].count += 1; byStatus[status].total = Math.round((byStatus[status].total + total) * 100) / 100;
+          return { id: row[0], title: customCell(row, 0), employee: customCell(row, customColIdx(sd, "Employee")), manager: customCell(row, customColIdx(sd, "Manager")), approver: customCell(row, customColIdx(sd, "Finance approver")), status: status, total: total, submitted: customCell(row, customColIdx(sd, "Submitted")), je: customCell(row, customColIdx(sd, "Journal entry")) };
+        });
+        return { reports: list, byStatus: byStatus, grandTotal: grand, count: list.length };
+      }
+      function expenseReportsHtml(dbKey, data) {
+        var summary = '<div class="result-note"><strong>' + data.count + ' expense report' + (data.count === 1 ? "" : "s") + ' · ' + moneyFmt(data.grandTotal, "2") + ' total.</strong> ' +
+          Object.keys(data.byStatus).map(function (s) { var b = data.byStatus[s]; return esc(s) + ": " + b.count + " (" + moneyFmt(b.total, "2") + ")"; }).join(" · ") + "</div>";
+        var rowsHtml = data.reports.map(function (r) {
+          var jeHtml = "";
+          if (r.je) {
+            jeHtml = seedRow("accounting", "journal-entries", r.je)
+              ? '<button type="button" data-custom-je="' + esc(r.je) + '" style="background:none;border:0;padding:0;color:#2e6b4f;text-decoration:underline;cursor:pointer;font:inherit">' + esc(r.je) + "</button>"
+              : esc(r.je);
+          }
+          return '<tr data-seed-open="' + r.id + '"><td data-lbl="Expense report"><span class="cell-title">' + esc(r.title) + '</span></td>' +
+            '<td data-lbl="Employee">' + personChip(r.employee) + '</td>' +
+            '<td data-lbl="Manager">' + esc(r.manager) + '</td>' +
+            '<td data-lbl="Finance approver">' + esc(r.approver) + '</td>' +
+            '<td data-lbl="Status">' + chipFor(null, r.status) + '</td>' +
+            '<td data-lbl="Total" class="num">' + moneyFmt(r.total, "2") + '</td>' +
+            '<td data-lbl="Submitted">' + esc(r.submitted ? fmtDate(r.submitted) : "") + '</td>' +
+            '<td data-lbl="Journal entry">' + jeHtml + '</td>' +
+            '<td class="row-actions">' + rowActionsHtml(r.id, true, dbKey) + "</td></tr>";
+        }).join("");
+        var totalRow = '<tr class="report-total"><td data-lbl="Expense report">Total</td><td data-lbl="Employee"></td><td data-lbl="Manager"></td><td data-lbl="Finance approver"></td><td data-lbl="Status"></td><td data-lbl="Total" class="num">' + moneyFmt(data.grandTotal, "2") + '</td><td data-lbl="Submitted"></td><td data-lbl="Journal entry"></td><td></td></tr>';
+        return summary + '<div class="table-wrap"><table class="db report-table"><thead><tr><th>Expense report</th><th>Employee</th><th>Manager</th><th>Finance approver</th><th>Status</th><th>Total</th><th>Submitted</th><th>Journal entry</th><th></th></tr></thead><tbody>' + rowsHtml + totalRow + "</tbody></table></div>";
+      }
+      function renderExpenseReportsPage() {
+        var dbKey = "hr:expense-reports";
+        var sd = seedDb("hr", "expense-reports");
+        if (!sd) { renderModuleOverview(); return; }
+        var view = activeView(dbKey);
+        var rows = customRows(dbKey, sd, view);
+        var body = rows.length ? expenseReportsHtml(dbKey, expenseReportsData(sd, rows)) : customEmptyBody(dbKey, sd);
+        $("pageInner").innerHTML = customPageHtml(dbKey, sd, rows, body);
+        customBind(dbKey, sd, view);
+      }
+      /* ---- Pay stubs (HR): a pay run. Stubs grouped under their run,
+         each run with its gross, deductions, and net totals, and a row
+         click opens the stub record. */
+      function payStubsData(sd, rows) {
+        var runIdx = customColIdx(sd, "Pay run");
+        var empIdx = customColIdx(sd, "Employee");
+        var groups = {};
+        var order = [];
+        rows.forEach(function (row) {
+          var runCell = customCell(row, runIdx);
+          var runKey = runCell || "No pay run";
+          var stub = { id: row[0], title: customCell(row, 0), run: runKey, runLabel: cellText(runCell), employee: cellText(customCell(row, empIdx)), employeeCell: customCell(row, empIdx), period: customCell(row, customColIdx(sd, "Period")), hours: customCell(row, customColIdx(sd, "Hours")), gross: customNum(customCell(row, customColIdx(sd, "Gross"))), deductions: customNum(customCell(row, customColIdx(sd, "Deductions"))), net: customNum(customCell(row, customColIdx(sd, "Net"))), deductionDetail: customCell(row, customColIdx(sd, "Deduction detail")), status: customCell(row, customColIdx(sd, "Status")) };
+          if (!groups[runKey]) { groups[runKey] = { run: runKey, runLabel: stub.runLabel, runCell: runCell, stubs: [], gross: 0, deductions: 0, net: 0 }; order.push(runKey); }
+          groups[runKey].stubs.push(stub);
+          groups[runKey].gross = Math.round((groups[runKey].gross + stub.gross) * 100) / 100;
+          groups[runKey].deductions = Math.round((groups[runKey].deductions + stub.deductions) * 100) / 100;
+          groups[runKey].net = Math.round((groups[runKey].net + stub.net) * 100) / 100;
+        });
+        order.sort(function (a, b) { return String(groups[b].runLabel || b).localeCompare(String(groups[a].runLabel || a)); });
+        return { runs: order.map(function (k) { return groups[k]; }) };
+      }
+      function payStubsHtml(dbKey, data) {
+        return data.runs.map(function (g) {
+          var rel = parseRel(g.runCell);
+          var runHtml = rel && rel.sub ? subRelChip(rel.module, rel.key, rel.id) : esc(g.runLabel || g.run);
+          var rowsHtml = g.stubs.map(function (s) {
+            var erel = parseRel(s.employeeCell);
+            var empHtml = erel && erel.sub ? subRelChip(erel.module, erel.key, erel.id) : personChip(s.employee);
+            return '<tr data-seed-open="' + s.id + '"><td data-lbl="Employee">' + empHtml + '</td>' +
+              '<td data-lbl="Period">' + esc(s.period) + '</td>' +
+              '<td data-lbl="Hours" class="num">' + esc(s.hours) + '</td>' +
+              '<td data-lbl="Gross" class="num">' + moneyFmt(s.gross, "2") + '</td>' +
+              '<td data-lbl="Deductions" class="num">' + moneyFmt(s.deductions, "2") + '</td>' +
+              '<td data-lbl="Net" class="num"><strong>' + moneyFmt(s.net, "2") + '</strong></td>' +
+              '<td data-lbl="Deduction detail">' + esc(s.deductionDetail) + '</td>' +
+              '<td data-lbl="Status">' + chipFor(null, s.status) + '</td>' +
+              '<td class="row-actions">' + rowActionsHtml(s.id, true, dbKey) + "</td></tr>";
+          }).join("");
+          return '<h3 style="margin:18px 0 4px;font-size:15px">' + runHtml + ' <span style="font-weight:400;color:#5a6068;font-size:12.5px">' + g.stubs.length + ' stub' + (g.stubs.length === 1 ? "" : "s") + " · Gross " + moneyFmt(g.gross, "2") + " · Deductions " + moneyFmt(g.deductions, "2") + " · Net " + moneyFmt(g.net, "2") + "</span></h3>" +
+            '<div class="table-wrap"><table class="db report-table"><thead><tr><th>Employee</th><th>Period</th><th>Hours</th><th>Gross</th><th>Deductions</th><th>Net</th><th>Deduction detail</th><th>Status</th><th></th></tr></thead><tbody>' + rowsHtml + "</tbody></table></div>";
+        }).join("");
+      }
+      function renderPayStubsPage() {
+        var dbKey = "hr:pay-stubs";
+        var sd = seedDb("hr", "pay-stubs");
+        if (!sd) { renderModuleOverview(); return; }
+        var view = activeView(dbKey);
+        var rows = customRows(dbKey, sd, view);
+        var body = rows.length ? payStubsHtml(dbKey, payStubsData(sd, rows)) : customEmptyBody(dbKey, sd);
+        $("pageInner").innerHTML = customPageHtml(dbKey, sd, rows, body);
+        customBind(dbKey, sd, view);
+      }
+      /* ---- Marketing analytics: charts and numbers, not a table of
+         rows. Visitors and leads by channel as bars, with a detail
+         table and a totals row for the exact figures. */
+      function marketingAnalyticsData(sd, rows) {
+        var list = rows.map(function (row) {
+          return { channel: customCell(row, 0), visitors: customNum(customCell(row, customColIdx(sd, "Visitors"))), leads: customNum(customCell(row, customColIdx(sd, "Leads"))), conversion: customCell(row, customColIdx(sd, "Conversion")) };
+        });
+        var visitors = 0, leads = 0;
+        list.forEach(function (c) { visitors += c.visitors; leads += c.leads; });
+        return { channels: list, visitors: visitors, leads: leads, conversion: visitors ? (Math.round((leads / visitors) * 1000) / 10) + "%" : "—" };
+      }
+      function marketingAnalyticsHtml(data) {
+        var maxVisitors = 0, maxLeads = 0;
+        data.channels.forEach(function (c) { if (c.visitors > maxVisitors) maxVisitors = c.visitors; if (c.leads > maxLeads) maxLeads = c.leads; });
+        function bars(valueKey, max) {
+          return data.channels.map(function (c) {
+            var pct = max ? Math.round((c[valueKey] / max) * 100) : 0;
+            return '<div style="display:flex;align-items:center;gap:10px;margin:6px 0"><div style="width:130px;font-size:12.5px;flex:none">' + esc(c.channel) + '</div>' +
+              '<div style="flex:1;height:14px;background:#eef0f2;border-radius:7px;overflow:hidden"><div style="height:14px;width:' + pct + '%;background:#2e6b4f"></div></div>' +
+              '<div style="width:56px;text-align:right;font-size:12.5px;flex:none">' + c[valueKey].toLocaleString("en-US") + "</div></div>";
+          }).join("");
+        }
+        var stats = '<div style="display:flex;gap:10px;flex-wrap:wrap;margin:0 0 14px">' +
+          customStatCard("Visitors", data.visitors.toLocaleString("en-US"), data.channels.length + " channels") +
+          customStatCard("Leads", data.leads.toLocaleString("en-US"), "from those visitors") +
+          customStatCard("Overall conversion", data.conversion, "leads divided by visitors") +
+          "</div>";
+        var detail = '<div class="table-wrap"><table class="db report-table"><thead><tr><th>Channel</th><th>Visitors</th><th>Leads</th><th>Conversion</th></tr></thead><tbody>' +
+          data.channels.map(function (c) {
+            return '<tr><td data-lbl="Channel">' + esc(c.channel) + '</td><td data-lbl="Visitors" class="num">' + c.visitors.toLocaleString("en-US") + '</td><td data-lbl="Leads" class="num">' + c.leads.toLocaleString("en-US") + '</td><td data-lbl="Conversion" class="num">' + esc(c.conversion) + "</td></tr>";
+          }).join("") +
+          '<tr class="report-total"><td data-lbl="Channel">Total</td><td data-lbl="Visitors" class="num">' + data.visitors.toLocaleString("en-US") + '</td><td data-lbl="Leads" class="num">' + data.leads.toLocaleString("en-US") + '</td><td data-lbl="Conversion" class="num">' + data.conversion + "</td></tr></tbody></table></div>";
+        return stats +
+          '<h3 style="margin:18px 0 8px;font-size:15px">Visitors by channel</h3>' + bars("visitors", maxVisitors) +
+          '<h3 style="margin:18px 0 8px;font-size:15px">Leads by channel</h3>' + bars("leads", maxLeads) +
+          '<h3 style="margin:18px 0 8px;font-size:15px">By channel</h3>' + detail;
+      }
+      function renderMarketingAnalyticsPage() {
+        var dbKey = "marketing:marketing-analytics";
+        var sd = seedDb("marketing", "marketing-analytics");
+        if (!sd) { renderModuleOverview(); return; }
+        var view = activeView(dbKey);
+        var rows = seedVisibleRows(dbKey, sd);
+        var body = rows.length ? marketingAnalyticsHtml(marketingAnalyticsData(sd, rows)) : customEmptyBody(dbKey, sd);
+        $("pageInner").innerHTML = customPageHtml(dbKey, sd, rows, body);
+        customBind(dbKey, sd, view);
+      }
+      /* ---- MBP orders (private): the money list for the plan
+         business. Customer, plan, amount, and status with totals.
+         Columns are read by label (mbpColIdx / customColIdx), never by
+         position, the same rule the MBP dashboard uses. Sample orders
+         are not real sales: they list with the rest, but the revenue
+         total and the plans count leave them out, matching the sales
+         dashboard. With no private seed bundle there is no mbp:orders
+         database at all, so the page renders an empty state instead of
+         crashing. */
+      function mbpOrdersData(sd, rows) {
+        var typeIdx = customColIdx(sd, "Type");
+        if (typeIdx === -1) typeIdx = customColIdx(sd, "Kind");
+        var list = rows.map(function (row) {
+          var amount = customNum(customCell(row, customColIdx(sd, "Amount")));
+          var status = customCell(row, customColIdx(sd, "Status"));
+          var typeCell = customCell(row, typeIdx);
+          var isAi = typeCell ? /ai/i.test(typeCell) : amount === MBP_AI_ASSIST_PRICE;
+          return { id: row[0], title: mbpTitleCell("mbp:orders", row, ["Order", "Customer", "Plan"]), customer: mbpOrderCustomer(row), plan: customCell(row, customColIdx(sd, "Plan")), amount: amount, status: status, fulfill: customCell(row, customColIdx(sd, "Fulfillment status")), date: customCell(row, customColIdx(sd, "Order date")), sample: status === "Sample", ai: isAi };
+        });
+        var revenue = 0, plans = 0, aiCount = 0, aiRevenue = 0, samples = 0;
+        list.forEach(function (o) {
+          if (o.sample) { samples += 1; return; }
+          revenue += o.amount;
+          if (o.ai) { aiCount += 1; aiRevenue += o.amount; return; }
+          plans += 1;
+        });
+        return { orders: list, count: list.length, revenue: revenue, plans: plans, aiCount: aiCount, aiRevenue: aiRevenue, samples: samples };
+      }
+      function mbpOrdersHtml(dbKey, data) {
+        var summary = '<div class="result-note"><strong>' + data.count + ' order' + (data.count === 1 ? "" : "s") + ' · ' + moneyFmt(data.revenue, "2") + ' revenue · ' + data.plans + ' plan' + (data.plans === 1 ? "" : "s") + ' sold.</strong> ' +
+          (data.samples ? data.samples + " sample order" + (data.samples === 1 ? "" : "s") + " excluded from revenue. " : "") +
+          (data.aiCount ? data.aiCount + " AI-assisted design" + (data.aiCount === 1 ? "" : "s") + " (" + moneyFmt(data.aiRevenue, "2") + ") counted in revenue, not in plans sold." : "") + "</div>";
+        var rowsHtml = data.orders.map(function (o) {
+          return '<tr data-seed-open="' + o.id + '"><td data-lbl="Order"><span class="cell-title">' + esc(o.title) + '</span></td>' +
+            '<td data-lbl="Customer">' + esc(o.customer) + '</td>' +
+            '<td data-lbl="Plan">' + esc(o.plan) + '</td>' +
+            '<td data-lbl="Amount" class="num">' + moneyFmt(o.amount, "2") + '</td>' +
+            '<td data-lbl="Status">' + chipFor(null, o.status) + '</td>' +
+            '<td data-lbl="Fulfillment">' + esc(o.fulfill) + '</td>' +
+            '<td data-lbl="Order date">' + esc(o.date ? fmtDate(o.date) : "") + '</td>' +
+            '<td class="row-actions">' + rowActionsHtml(o.id, true, dbKey) + "</td></tr>";
+        }).join("");
+        var totalRow = '<tr class="report-total"><td data-lbl="Order">Total' + (data.samples ? " (excludes " + data.samples + " sample" + (data.samples === 1 ? "" : "s") + ")" : "") + '</td><td data-lbl="Customer"></td><td data-lbl="Plan"></td><td data-lbl="Amount" class="num">' + moneyFmt(data.revenue, "2") + '</td><td data-lbl="Status"></td><td data-lbl="Fulfillment"></td><td data-lbl="Order date"></td><td></td></tr>';
+        return summary + '<div class="table-wrap"><table class="db report-table"><thead><tr><th>Order</th><th>Customer</th><th>Plan</th><th>Amount</th><th>Status</th><th>Fulfillment</th><th>Order date</th><th></th></tr></thead><tbody>' + rowsHtml + totalRow + "</tbody></table></div>";
+      }
+      function renderMbpOrdersPage() {
+        if (!mbpGuard()) return;
+        var dbKey = "mbp:orders";
+        var sd = SEED[dbKey] || null;
+        var view = activeView(dbKey);
+        if (!sd) {
+          $("pageInner").innerHTML = viewBar(null) + customPageHead(dbKey) +
+            '<div class="placeholder-box"><span class="ph-ic">' + (ICONS.target || ICONS.table) + '</span><h2>No orders yet</h2><p>The Orders table is empty. The first real order will show up here as soon as it is added.</p></div>';
+          bindViewControls(dbKey);
+          return;
+        }
+        var rows = customRows(dbKey, sd, view);
+        var body = rows.length ? mbpOrdersHtml(dbKey, mbpOrdersData(sd, rows)) : customEmptyBody(dbKey, sd);
+        $("pageInner").innerHTML = customPageHtml(dbKey, sd, rows, body);
+        customBind(dbKey, sd, view);
+      }
       function renderSubPage() {
         var m = moduleById(state.module);
         var s = findSub(state.module, state.sub);
@@ -13181,6 +15238,11 @@ export function initCrmApp(data, session) {
         var dbKey = currentDbKey();
         if (state.module === "website" && state.sub === "website-editor") { renderWebsiteEditorList(); return; }
         if (state.module === "accounting" && ACCT_REPORTS[state.sub]) { renderAcctReport(state.sub); return; }
+        /* CUSTOM PAGES - ACCOUNTING (Dec 11, 2026): the 12 accounting lists
+           rebuilt as custom layouts (registers, grouped chart, statement,
+           budget grid, tax by period) instead of the generic Notion-style
+           table. The 9 report pages above stay on renderAcctReport. */
+        if (state.module === "accounting" && ACCT_CUSTOM_PAGES[state.sub]) { renderAcctCustomPage(state.sub); return; }
         if (dbKey === "databases:all-databases") { renderAllDatabases(); return; }
         /* MULTI-ENTITY (Part 3): the combined report is a computed page,
            not a database table. */
@@ -13208,6 +15270,20 @@ export function initCrmApp(data, session) {
            over mbp:orders and the quote-to-cash invoices, Entity 5 only. */
         if (dbKey === "mbp:sales-dashboard") { renderMbpDashboard(); return; }
         if (dbKey === "mbp:invoicing") { renderMbpInvoicing(); return; }
+        /* CUSTOM PAGES (Dec 11, 2026): the 10 pages below render a
+           custom format instead of the generic Notion-style table.
+           Their renderers live in the CUSTOM PAGES section just above
+           renderSubPage. */
+        if (dbKey === "crm:pipeline-analytics") { renderPipelineAnalyticsPage(); return; }
+        if (dbKey === "purchasing:purchase-orders") { renderPurchaseOrdersPage(); return; }
+        if (dbKey === "reporting:capacity-planning") { renderCapacityPlanningPage(); return; }
+        if (dbKey === "reporting:ai-insights") { renderAiInsightsPage(); return; }
+        if (dbKey === "projects:time-tracking") { renderTimeTrackingPage(); return; }
+        if (dbKey === "hr:shift-scheduling") { renderShiftSchedulingPage(); return; }
+        if (dbKey === "hr:expense-reports") { renderExpenseReportsPage(); return; }
+        if (dbKey === "hr:pay-stubs") { renderPayStubsPage(); return; }
+        if (dbKey === "marketing:marketing-analytics") { renderMarketingAnalyticsPage(); return; }
+        if (dbKey === "mbp:orders") { renderMbpOrdersPage(); return; }
         var sd = seedDb(state.module, state.sub);
         if (sd && dbKey === "users:language-and-accessibility") { renderLanguageSettings(sd); return; }
         if (sd && dbKey === "users:notifications") { renderNotificationsFeed(sd); return; }
@@ -13221,6 +15297,11 @@ export function initCrmApp(data, session) {
         if (dbKey === "website:wd-redirects") { renderWebsiteRedirects(); return; }
         if (dbKey === "users:roles-and-permissions") { renderRolePermissionsPage(); return; }
         if (dbKey === "hr:payroll") { renderPayrollPage(); return; }
+        /* CUSTOM PAGES — SALES (Dec 11, 2026): the 8 Sales / orders
+           pages render custom layouts (see the SALES CUSTOM PAGES
+           section just above renderSubPage); anything else falls
+           through to the generic views below. */
+        if (SALES_CUSTOM_PAGES[dbKey]) { renderSalesCustomPage(dbKey); return; }
         /* Website builder (module 15, builder B): the dashboard is a
            computed page, not a database table. */
         if (state.module === "website" && state.sub === "wb-dashboard") { renderWebsiteDashboard(); return; }
@@ -13768,7 +15849,7 @@ export function initCrmApp(data, session) {
           return '<optgroup label="' + esc(mod) + '">' + byModule[mod].map(function (db) { return '<option value="' + esc(db.dbKey) + '">' + esc(db.label) + "</option>"; }).join("") + "</optgroup>";
         }).join("");
         var selectedType = "text";
-        openModal("Add a column", "Name the column, then pick a type. Date columns can become calendar or timeline views, Status, Select and Multi-select columns can become board views, Files & media columns can become gallery views, and Place columns can become map views.",
+        openModal("Add a column", "Name the column, then pick a type. Date columns can become calendar or timeline views, Status, Select and Multi-select columns can become board views, Files & media columns can become gallery views, and Place and Text columns can become map views.",
           '<div class="m-field"><label for="mName">Column name</label><input id="mName" type="text" placeholder="e.g. Due date, Priority, Budget"></div>' +
           '<div class="m-field"><label for="mTypeSearch">Type</label><input id="mTypeSearch" type="text" placeholder="Search types" aria-label="Search types"></div>' +
           '<div class="type-grid" id="mTypeGrid">' + ADD_COL_TYPES.map(function (t) {
@@ -13823,7 +15904,7 @@ export function initCrmApp(data, session) {
             (type === "date" ? " A calendar or timeline view is now available in + Add view." : "") +
             ((type === "status" || type === "select" || type === "tags") ? " A board view is now available in + Add view." : "") +
             (type === "file" ? " A gallery view is now available in + Add view." : "") +
-            (type === "place" ? " A map view is now available in + Add view." : ""));
+            (type === "place" || type === "text" ? " A map view is now available in + Add view." : ""));
         }
       }
       function addColumnToDb(dbKey, name, type, opts, target) {
@@ -13869,12 +15950,21 @@ export function initCrmApp(data, session) {
         api.createView(dbKey, v);
         return v;
       }
+      /* MAP ADDRESS COLUMNS (Dec 11, 2026): a map view plots addresses
+         by geocoding the address text through Nominatim, so a Text
+         column holding addresses works as well as a Place column. A
+         user who types an address column name gets a text column by
+         default, so restricting the list to Place columns meant no map
+         view was ever offered. */
+      function mapAddressCols(schema) {
+        return schema.filter(function (c) { return c.type === "place" || c.type === "text"; });
+      }
       function addViewFlow(dbKey, anchorEl) {
         var schema = schemaFor(dbKey);
         var hasStatus = schema.some(function (c) { return GROUPABLE_TYPES.indexOf(c.type) !== -1; });
         var hasDate = schema.some(function (c) { return c.type === "date"; });
         var hasFile = schema.some(function (c) { return c.type === "file"; });
-        var hasPlace = schema.some(function (c) { return c.type === "place"; });
+        var hasMapCol = mapAddressCols(schema).length > 0;
         popHandlers.addTable = function () { newViewFlow(dbKey, "table"); };
         popHandlers.addBoardPick = function () { newViewFlow(dbKey, "board"); };
         popHandlers.addCalPick = function () { newViewFlow(dbKey, "calendar"); };
@@ -13891,8 +15981,8 @@ export function initCrmApp(data, session) {
           (hasFile ? "" : '<div class="pop-note">Add a Files & media column first to get a gallery.</div>') +
           '<button type="button" class="pop-item" data-pop="addTimelinePick"' + (hasDate ? "" : " disabled") + '>' + ICONS.list + ' Timeline view</button>' +
           (hasDate ? "" : '<div class="pop-note">Add a Date column first to get a timeline.</div>') +
-          '<button type="button" class="pop-item" data-pop="addMapPick"' + (hasPlace ? "" : " disabled") + '>' + ICONS.map + ' Map view</button>' +
-          (hasPlace ? "" : '<div class="pop-note">Add a Place column first to get a map.</div>'));
+          '<button type="button" class="pop-item" data-pop="addMapPick"' + (hasMapCol ? "" : " disabled") + '>' + ICONS.map + ' Map view</button>' +
+          (hasMapCol ? "" : '<div class="pop-note">Add a Place or Text column first to get a map.</div>'));
       }
       /* The view types Actus supports: every one of these renders in
          renderPage and renderSubPage, so the picker offers all six. */
@@ -13916,8 +16006,8 @@ export function initCrmApp(data, session) {
         var groupable = schema.filter(function (c) { return GROUPABLE_TYPES.indexOf(c.type) !== -1; });
         var dates = schema.filter(function (c) { return c.type === "date"; });
         var files = schema.filter(function (c) { return c.type === "file"; });
-        var places = schema.filter(function (c) { return c.type === "place"; });
-        var available = { table: true, board: groupable.length > 0, calendar: dates.length > 0, gallery: files.length > 0, timeline: dates.length > 0, map: places.length > 0 };
+        var addrCols = mapAddressCols(schema);
+        var available = { table: true, board: groupable.length > 0, calendar: dates.length > 0, gallery: files.length > 0, timeline: dates.length > 0, map: addrCols.length > 0 };
         var optHtml = function (cols, id, cur) { return cols.map(function (c) { return '<option value="' + c.id + '"' + (cur === c.id ? " selected" : "") + ">" + esc(c.label) + "</option>"; }).join(""); };
         var perType = "";
         if (type === "board") {
@@ -13933,9 +16023,9 @@ export function initCrmApp(data, session) {
               '<div class="m-field"><label class="check-line"><input type="checkbox" id="mViewWeekends" checked> Show weekends</label></div>'
             : '<p class="m-sub">Add a Date column first to get a calendar.</p>';
         } else if (type === "map") {
-          perType = places.length
-            ? '<div class="m-field"><label for="mViewPlace">Map by</label><select id="mViewPlace">' + optHtml(places) + "</select></div>"
-            : '<p class="m-sub">Add a Place column first to get a map.</p>';
+          perType = addrCols.length
+            ? '<div class="m-field"><label for="mViewPlace">Map by</label><select id="mViewPlace">' + optHtml(addrCols) + "</select></div>"
+            : '<p class="m-sub">Add a Place or Text column first to get a map.</p>';
         } else if (type === "gallery") {
           perType = files.length
             ? '<div class="m-field"><label for="mViewCover">Cover column</label><select id="mViewCover">' + optHtml(files) + "</select></div>"
@@ -13974,7 +16064,7 @@ export function initCrmApp(data, session) {
               settings.calView = $("mViewCalView").value;
               settings.showWeekends = $("mViewWeekends").checked;
             } else if (type === "map") {
-              if (!$("mViewPlace")) { toast("Add a Place column first."); return false; }
+              if (!$("mViewPlace")) { toast("Add a Place or Text column first."); return false; }
               colId = $("mViewPlace").value;
             } else if (type === "gallery") {
               if (!$("mViewCover")) { toast("Add a Files & media column first."); return false; }
@@ -14066,10 +16156,10 @@ export function initCrmApp(data, session) {
           "Save", function () { view.coverBy = $("mCol").value; api.updateView(dbKey, view.id, { coverBy: view.coverBy }); closeModal(); renderPage(); toast("View updated."); });
       }
       function mapSettingsFlow(dbKey, view) {
-        var places = schemaFor(dbKey).filter(function (c) { return c.type === "place"; });
-        if (!places.length) { toast("Add a Place column first."); return; }
-        var opts = places.map(function (c) { return '<option value="' + c.id + '"' + (view.addressBy === c.id ? " selected" : "") + ">" + esc(c.label) + "</option>"; }).join("");
-        openModal("Map settings", "Pick which Place column supplies the addresses to plot.",
+        var addrCols = mapAddressCols(schemaFor(dbKey));
+        if (!addrCols.length) { toast("Add a Place or Text column first."); return; }
+        var opts = addrCols.map(function (c) { return '<option value="' + c.id + '"' + (view.addressBy === c.id ? " selected" : "") + ">" + esc(c.label) + "</option>"; }).join("");
+        openModal("Map settings", "Pick which Place or Text column supplies the addresses to plot.",
           '<div class="m-field"><label for="mCol">Address column</label><select id="mCol">' + opts + "</select></div>",
           "Save", function () { view.addressBy = $("mCol").value; api.updateView(dbKey, view.id, { addressBy: view.addressBy }); closeModal(); renderPage(); toast("View updated."); });
       }
@@ -14164,7 +16254,7 @@ export function initCrmApp(data, session) {
         if (col.type === "date") html += '<div class="pop-sep"></div><button type="button" class="pop-item" data-pop="cmCal">' + ICONS.calendar + ' Create calendar view from this column</button>' +
           '<button type="button" class="pop-item" data-pop="cmTimeline">' + ICONS.list + ' Create timeline view from this column</button>';
         if (col.type === "file") html += '<div class="pop-sep"></div><button type="button" class="pop-item" data-pop="cmGallery">' + ICONS.image + ' Create gallery view from this column</button>';
-        if (col.type === "place") html += '<div class="pop-sep"></div><button type="button" class="pop-item" data-pop="cmMap">' + ICONS.map + ' Create map view from this column</button>';
+        if (col.type === "place" || col.type === "text") html += '<div class="pop-sep"></div><button type="button" class="pop-item" data-pop="cmMap">' + ICONS.map + ' Create map view from this column</button>';
         var isCustom = !!col.custom || (dbKey.indexOf("crm:") !== 0 && col.seedIdx >= 0 && false);
         if (col.computed) html += '<div class="pop-note">Computed live from jobs, time, expenses, and invoices. Not typed in, so it cannot be renamed or deleted.</div>';
         else html += '<div class="pop-sep"></div><button type="button" class="pop-item pop-danger" data-pop="cmDelete">Delete column</button>' +

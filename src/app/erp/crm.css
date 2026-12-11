@@ -1152,6 +1152,19 @@
 .acct-detail h3, .acct-editor h3 { margin: 18px 0 6px; }
 .acct-editor select, .acct-editor input { max-width: 100%; padding: 5px 6px; border: 1px solid var(--hatch-widget-border, #ddd); border-radius: 6px; background: var(--hatch-widget-surface, #fff); color: var(--hatch-widget-text, inherit); }
 .acct-editor input[type="number"] { width: 110px; }
+
+/* ---- Custom pages: Sales (Dec 11, 2026) ---- */
+.sales-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 12px 0; }
+.sales-stat { background: var(--card-bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.sales-stat-lbl { font-size: 12px; color: var(--text-soft); font-weight: 600; }
+.sales-stat-val { font-size: 18px; font-weight: 700; margin-top: 2px; }
+.sales-stat-sub { font-size: 12px; color: var(--text-soft); }
+.sales-sec { font-size: 14px; margin: 18px 0 8px; }
+.sales-sortable { cursor: pointer; white-space: nowrap; }
+.sales-sortable:hover { text-decoration: underline; }
+.sales-due { font-size: 12px; color: var(--text-soft); white-space: nowrap; }
+.sales-due-over { font-size: 12px; color: #b3261e; font-weight: 600; white-space: nowrap; }
+.sales-note { margin: 12px 0; }
       /* ---- Dashboards round: charts, layouts, My Day, reports, CSV ---- */
       .dash-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
       .dash-tab { padding: 7px 13px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--card-bg); color: var(--text-soft); font-weight: 600; }
@@ -1245,3 +1258,9 @@
 .auth-submit { width: 100%; min-height: 38px; justify-content: center; }
 .auth-note { color: var(--text-faint); font-size: 12.5px; margin: 16px 0 0; line-height: 1.5; }
 .auth-link { color: var(--accent); font-size: inherit; text-decoration: underline; text-underline-offset: 2px; padding: 0; }
+
+/* CUSTOM PAGES - ACCOUNTING (Dec 11, 2026) */
+table.db th.num, table.db td.num { text-align: right; }
+table.db tr.acct-group td { font-weight: 700; background: var(--card-bg); }
+table.db tr.acct-subtotal td { font-weight: 700; border-top: 1px solid var(--line); }
+.acct-cell-sub { display: block; font-size: 12px; color: var(--text-faint); }
