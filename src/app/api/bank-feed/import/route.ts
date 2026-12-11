@@ -83,6 +83,7 @@ export async function POST(request: Request) {
           matched_entry: null,
           matched_kind: null,
           dismissed_match: null,
+          posted_entry: null,
         } as FeedTxnRow)
       );
     }

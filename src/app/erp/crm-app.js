@@ -136,7 +136,7 @@ export function initCrmApp(data, session) {
         deleteDatabase: function (dbKey) { return apiCall("/api/databases/delete", { dbKey: dbKey }); },
         /* BANK FEEDS (f21/f24): statement import, accept/override, smart-match confirm/dismiss, rule management. */
         bankFeedImport: function (csvText, bankAccount) { return apiCall("/api/bank-feed/import", { csvText: csvText, bankAccount: bankAccount }); },
-        bankFeedAccept: function (id, accountId) { return apiCall("/api/bank-feed/accept", { id: id, accountId: accountId }); },
+        bankFeedAccept: function (id, accountId, entity) { return apiCall("/api/bank-feed/accept", { id: id, accountId: accountId, entity: entity || null }); },
         bankFeedMatch: function (id, entryId, kind) { return apiCall("/api/bank-feed/match", { id: id, entryId: entryId, kind: kind }); },
         bankFeedDismissMatch: function (id, entryId) { return apiCall("/api/bank-feed/dismiss-match", { id: id, entryId: entryId }); },
         bankFeedRuleAdd: function (keyword, accountId) { return apiCall("/api/bank-feed/rules", { action: "add", keyword: keyword, accountId: accountId }); },
@@ -1271,7 +1271,12 @@ export function initCrmApp(data, session) {
           var stNote = (stSession || stIntent)
             ? '<p class="result-note" style="margin:4px 0 0">Stripe can\'t reach this computer directly, so use Verify payment to confirm.</p>'
             : "";
-          return wrap('<button type="button" class="btn btn-primary" data-q2c-pay="1">Record payment</button><button type="button" class="btn" data-q2c-payfull="1">Mark paid</button><button type="button" class="btn" data-q2c-stripe="1">Collect payment with Stripe</button>' + stBtn) + stNote;
+          /* Downloadable invoice (Batch 4): the PDF route serves the
+             invoice as a file. Actus cannot email invoices yet: there is
+             no email provider in v1, so the note says to download the PDF
+             and send it to the customer yourself. */
+          return wrap('<button type="button" class="btn btn-primary" data-q2c-pay="1">Record payment</button><button type="button" class="btn" data-q2c-payfull="1">Mark paid</button><button type="button" class="btn" data-q2c-stripe="1">Collect payment with Stripe</button>' + stBtn + '<a class="btn" href="/api/invoices/' + esc(row[0]) + '/pdf" download>Download invoice (PDF)</a>') + stNote +
+            '<p class="result-note" style="margin:4px 0 0">Actus cannot email invoices yet. Download the PDF and send it to the customer yourself.</p>';
         }
         if (dbKey === APB_BILLS) {
           /* A bill pays down Accounts payable, so it can only be paid
@@ -1618,10 +1623,46 @@ export function initCrmApp(data, session) {
         h += '<div id="q2cWireBox"><p class="result-note">Loading wire options…</p></div></div>';
         return h;
       }
-      /* Stripe setup as the server sees it (stored keys plus any env
-         override): { configured, mode }, or null while unknown. Refreshed
-         every time an invoice panel opens. */
+      /* Stripe setup as the server sees it: GET /api/stripe/status, the
+         single source of truth (stored keys plus any env override). The
+         Settings page, the invoice panel, and the Connected apps Stripe
+         row all read it. Fetched once per app load and cached: the panel
+         used to re-fetch on every open, so a slow first check (a cold dev
+         server compiling the route) showed "Checking Stripe setup…" for
+         ~10s on invoice after invoice. The cache is cleared whenever a
+         Stripe setting is saved (see saveSeedCell/saveSeedCustomValue),
+         so entering keys in Settings takes effect on the next panel open. */
       var q2cStripeStatus = null;
+      function fetchStripeStatus() {
+        if (q2cStripeStatus) return Promise.resolve(q2cStripeStatus);
+        return fetch("/api/stripe/status").then(function (res) {
+          return res.json().catch(function () { return null; });
+        }).then(function (json) {
+          if (json && json.ok) { q2cStripeStatus = json; return json; }
+          q2cStripeStatus = { configured: false, mode: "test" };
+          return q2cStripeStatus;
+        }).catch(function () { return null; });
+      }
+      /* The Connected apps Stripe row, from the same status: "Not
+         connected" until a secret key is present for the active mode. */
+      function stripeStatusText(status) {
+        if (!status || !status.configured) return "Not connected";
+        return status.mode === "live" ? "Connected (Live mode)" : "Connected (Test mode)";
+      }
+      /* Connected apps refresh: the Stripe row reads the cached status
+         at render time, so the first visit paints the seeded text and
+         re-renders once the status arrives. Later visits paint the
+         cached value immediately. */
+      var connectedAppsStripeText = "Not connected";
+      function refreshConnectedAppsStripe() {
+        fetchStripeStatus().then(function (status) {
+          var t = stripeStatusText(status);
+          if (connectedAppsStripeText !== t) {
+            connectedAppsStripeText = t;
+            if (currentDbKey() === "integrations:connected-apps") renderPage();
+          }
+        });
+      }
       function q2cStripeNotSetupHtml() {
         return 'Stripe is not set up. <button type="button" class="btn" data-goto-sub="integrations:stripe-settings">Set up Stripe in Settings</button>';
       }
@@ -1633,30 +1674,19 @@ export function initCrmApp(data, session) {
       }
       function q2cRefreshStripeNote() {
         var note = $("q2cStripeNote");
-        /* The setup state is fetched once per app load and cached: the
-           panel used to re-fetch on every open, so a slow first check
-           (a cold dev server compiling the route) showed "Checking
-           Stripe setup…" for ~10s on invoice after invoice. The cache
-           is cleared whenever a Stripe setting is saved (see
-           saveSeedCell/saveSeedCustomValue), so entering keys in
-           Settings takes effect on the next panel open. */
         if (q2cStripeStatus) {
           if (note) note.innerHTML = q2cStripeNoteHtml(q2cStripeStatus);
           return;
         }
-        fetch("/api/stripe/publishable-key").then(function (res) {
-          if (!res.ok) {
-            q2cStripeStatus = { configured: false, mode: "test" };
-            if (note) note.innerHTML = q2cStripeNotSetupHtml();
-            return null;
+        fetchStripeStatus().then(function (status) {
+          if (!status) {
+            if (note) note.textContent = "Could not check Stripe setup. The Collect payment button will report the Stripe status when you use it.";
+            return;
           }
-          return res.json().then(function (json) {
-            q2cStripeStatus = { configured: true, mode: (json && json.mode) || "test" };
-            if (note) note.textContent = q2cStripeNoteHtml(q2cStripeStatus);
-          });
-        }).catch(function () {
-          q2cStripeStatus = null;
-          if (note) note.textContent = "Could not check Stripe setup. The Collect payment button will report the Stripe status when you use it.";
+          /* innerHTML, not textContent: the not-set-up note carries a
+             Settings button. The strings are app-generated, never user
+             input. */
+          if (note) note.innerHTML = q2cStripeNoteHtml(status);
         });
       }
       /* ---- Wire transfers (module 13, wire round) ----
@@ -1740,12 +1770,7 @@ export function initCrmApp(data, session) {
         var owedIdx = q2cColIdx(Q2C_INVOICES, "Amount owed");
         var owed = owedIdx >= 0 ? Number(invoiceRow[owedIdx + 1] || 0) : 0;
         if (owed <= 0) { toast("This invoice is already paid in full."); return; }
-        var check = q2cStripeStatus
-          ? Promise.resolve(q2cStripeStatus)
-          : fetch("/api/stripe/publishable-key").then(function (res) {
-              if (!res.ok) return { configured: false, mode: "test" };
-              return res.json().then(function (json) { return { configured: true, mode: (json && json.mode) || "test" }; });
-            }).catch(function () { return null; });
+        var check = q2cStripeStatus ? Promise.resolve(q2cStripeStatus) : fetchStripeStatus();
         check.then(function (status) {
           if (!status) { toast("Could not check Stripe setup. Try again."); return; }
           if (!status.configured) {
@@ -6901,6 +6926,12 @@ export function initCrmApp(data, session) {
           return '<tr data-seed-open="' + row[0] + '">' + schema.map(function (col) {
             var val = renderSeedCellForCol(sd, col, row);
             if (dbKey === "workflows:process-maps" && col.seedIdx === 1 && MAPS[row[0]]) val = String(mapTaskCount(MAPS[row[0]].current));
+            /* Connected apps (Batch 4): the Stripe row's status is live
+               state from /api/stripe/status, not the seeded "Not
+               connected" text, so the row agrees with the invoice panel
+               and Stripe settings. The override applies only while the
+               status has been fetched; before that the seeded text shows. */
+            if (dbKey === "integrations:connected-apps" && row[0] === "ca4" && col.label === "Status" && q2cStripeStatus) val = stripeStatusText(q2cStripeStatus);
             var cellInner = col.seedIdx === 0 ? '<span class="cell-title">' + val + "</span>" : choiceCellButton(dbKey, col.id, col.type, col.label, row[0], val);
             return '<td data-lbl="' + esc(col.label) + '"' + (col.seedIdx === 0 ? ' class="cell-main">' + cellInner : ">" + cellInner) + "</td>";
           }).join("") + '<td class="row-actions">' + rowActionsHtml(row[0], true, dbKey) + "</td></tr>";
@@ -8197,11 +8228,44 @@ export function initCrmApp(data, session) {
       function stKeyRow(id, label, applies, placeholder) {
         var saved = stSetting(id);
         var savedLine = saved
-          ? '<div class="result-note">Saved: <strong>' + esc(stMaskKey(saved)) + '</strong></div>'
-          : '<div class="result-note">Not set yet.</div>';
+          ? '<div class="result-note" id="st-saved-' + id + '">Saved: <strong>' + esc(stMaskKey(saved)) + '</strong></div>'
+          : '<div class="result-note" id="st-saved-' + id + '">Not set yet.</div>';
         return '<div class="setting-row"><div class="setting-label"><div class="setting-name">' + esc(label) + '</div><div class="setting-applies">' + esc(applies) + '</div>' + savedLine + '</div>' +
           '<span><input id="st-' + id + '" type="password" value="" placeholder="' + esc(placeholder) + '" autocomplete="off" aria-label="' + esc(label) + '" style="min-width:260px"> ' +
           '<button type="button" class="btn" data-show-key="st-' + id + '">Show</button></span></div>';
+      }
+      /* The status line and key rows read the same /api/stripe/status
+         the invoice panel reads (Batch 4): keys supplied through the
+         environment used to show "Not set yet" here while the panel said
+         "Stripe is set up in Test mode". The stored-only line above
+         paints first; this fetch corrects it, and marks env-supplied
+         keys as set via the environment (the value is never shown). */
+      function stRefreshFromStatus() {
+        fetchStripeStatus().then(function (status) {
+          if (!status) return;
+          var el = $("stStatus");
+          if (el) {
+            if (!status.configured) {
+              el.textContent = status.secretKeyWrongMode && status.secretKeyMode
+                ? "Not configured: the secret key is a " + status.secretKeyMode + " key but the mode is " + status.mode + ". Switch the mode, or paste the key for this mode."
+                : "Not configured: add a secret key to take Stripe payments.";
+            } else if (status.mode === "live") {
+              el.textContent = "Live mode ready: Stripe can charge real cards.";
+            } else {
+              el.textContent = "Test mode ready: Stripe can take test payments.";
+            }
+          }
+          var sources = { st2: status.publishableKey, st3: status.secretKey, st4: status.webhookSecret };
+          Object.keys(sources).forEach(function (id) {
+            var line = $("st-saved-" + id);
+            if (!line) return;
+            if (sources[id] === "env") line.textContent = "Set via environment.";
+          });
+          var pubWarn = $("stPubWarn");
+          if (pubWarn && status.publishableKeyWrongMode && status.publishableKeyMode) {
+            pubWarn.textContent = "The publishable key is a " + status.publishableKeyMode + " key but the mode is " + status.mode + ". Paste the matching publishable key.";
+          }
+        });
       }
       function renderStripeSettings(sd) {
         var mode = stSetting("st1") || "test";
@@ -8214,7 +8278,7 @@ export function initCrmApp(data, session) {
         var pubWarn = "";
         var pub = stSetting("st2");
         var pubMode = stKeyMode(pub);
-        if (pub && pubMode && pubMode !== mode) pubWarn = '<p class="result-note">The publishable key is a ' + pubMode + ' key but the mode is ' + mode + '. Paste the matching publishable key.</p>';
+        if (pub && pubMode && pubMode !== mode) pubWarn = '<p class="result-note" id="stPubWarn">The publishable key is a ' + pubMode + ' key but the mode is ' + mode + '. Paste the matching publishable key.</p>';
         $("pageInner").innerHTML =
           '<h2 class="page-title">Stripe settings</h2>' +
           '<p class="result-note" id="stStatus">' + esc(stStatusLine()) + '</p>' +
@@ -8253,6 +8317,7 @@ export function initCrmApp(data, session) {
           toast("Stripe settings saved.");
           renderPage();
         });
+        stRefreshFromStatus();
       }
       /* MCP tokens (website write tools): create, list, and revoke the
          per-connection tokens an outside AI uses to edit the website over
@@ -9268,9 +9333,10 @@ export function initCrmApp(data, session) {
          another account. Smart matching suggests a journal entry, invoice,
          or payment for each inbox transaction by amount, date proximity,
          and payee; confirming links them, dismissing remembers the wrong
-         suggestion so it never comes back for that transaction. Nothing
-         here posts to the ledger: inbox rows stay unposted, so the books
-         never move on import, accept, or match. */
+         suggestion so it never comes back for that transaction. Accepting
+         posts to the ledger (Batch 4): a balanced journal entry, dated
+         at the transaction date. Matching never posts: the matched record
+         is already in the books. */
       function feedCoaName(id) {
         var found = null;
         acctCoaForEntity().forEach(function (c) { if (c[0] === id) found = c[1]; });
@@ -9279,6 +9345,16 @@ export function initCrmApp(data, session) {
            chart so the name still resolves instead of showing the ID. */
         if (!found) acctCoa().forEach(function (c) { if (c[0] === id) found = c[1]; });
         return found || id;
+      }
+      /* The journal entry number an accepted transaction posted as, when
+         it posted one. The number rides on the row right after accept;
+         after a reload it resolves from the entry list. Rows accepted
+         before Batch 4 never posted, so they show no entry. */
+      function feedPostedLabel(txn) {
+        if (!txn || !txn.postedEntry) return "";
+        if (txn.postedEntryNumber) return txn.postedEntryNumber;
+        var e = acctEntryById()[txn.postedEntry];
+        return e ? e[1] : "";
       }
       function feedDateDiffDays(a, b) {
         var pa = String(a || "").split("-"), pb = String(b || "").split("-");
@@ -9394,7 +9470,7 @@ export function initCrmApp(data, session) {
         var filedRows = filed.map(function (t) {
           var filedAs = t.status === "Matched"
             ? "Matched: " + esc(feedMatchLabel(t.matchedKind, t.matchedEntry))
-            : esc(feedCoaName(t.accountId));
+            : esc(feedCoaName(t.accountId)) + (feedPostedLabel(t) ? " · Posted as " + esc(feedPostedLabel(t)) : "");
           return "<tr><td>" + esc(fmtDate(t.date)) + "</td><td>" + esc(t.payee) + "</td><td>" + esc(t.description) + "</td><td>" + acctMoney(t.amount) + "</td><td>" + filedAs + "</td><td>" + esc(t.status) + "</td></tr>";
         }).join("");
         var sfStatus = SIMPLEFIN.connected
@@ -9423,7 +9499,7 @@ export function initCrmApp(data, session) {
               : '<p><label class="acct-label">Plaid client_id <input type="text" id="plClientId" placeholder="Paste the client_id from the Plaid Keys page" aria-label="Plaid client_id" style="width:320px"></label></p><p><label class="acct-label">Sandbox secret <input type="password" id="plSecret" placeholder="Paste the Sandbox secret" aria-label="Plaid Sandbox secret" style="width:320px"></label> <button type="button" class="btn btn-primary" id="plSaveKeys">Save Plaid keys</button></p><p class="result-note" id="plNote">Get the keys at <a href="https://dashboard.plaid.com/developers/keys" target="_blank" rel="noreferrer">dashboard.plaid.com/developers/keys</a>. They are stored encrypted and never shown again. See docs/plaid.md for the full setup walkthrough.</p>') +
           '</div>';
         return plPanel + sfPanel +
-          '<p class="result-note">Or import a statement CSV instead; each row is suggested a category from your rules, or from how you categorized the same payee before. Imported rows stay unposted, so the books never move until you match them.</p>' +
+          '<p class="result-note">Or import a statement CSV instead; each row is suggested a category from your rules, or from how you categorized the same payee before. Accepting a transaction posts it to the ledger as a balanced journal entry, dated at the transaction date. Matching links it to a record already in the books instead, so nothing posts twice.</p>' +
           '<div class="toolbar"><label class="acct-label">Bank account <select id="feedBank" aria-label="Bank account">' + bankOpts + '</select></label>' +
           '<label class="acct-label">Import statement (CSV) <input type="file" id="feedCsv" accept=".csv,text/csv" aria-label="Import statement CSV"></label></div>' +
           '<p class="result-note">CSV columns: Date, Payee, Description, Amount. A parenthesised amount like (125.00) counts as a withdrawal.</p>' +
@@ -9590,11 +9666,14 @@ export function initCrmApp(data, session) {
             var sel = document.querySelector('[data-feed-acct="' + id + '"]');
             var acct = sel ? sel.value : "";
             if (!acct) { toast("Pick an account first: this transaction has no suggested category."); return; }
-            api.bankFeedAccept(id, acct).then(function (res) {
-              if (!res || !res.ok || !res.txn) { toast("Could not file that transaction."); return; }
+            api.bankFeedAccept(id, acct, state.activeEntity).then(function (res) {
+              if (!res || !res.ok || !res.txn) { toast((res && res.error) || "Could not file that transaction."); return; }
+              if (res.entryNumber) res.txn.postedEntryNumber = res.entryNumber;
               BANK_FEED.txns = BANK_FEED.txns.map(function (t) { return t.id === id ? res.txn : t; });
               renderPage();
-              toast("Filed under " + feedCoaName(acct) + ".");
+              toast(res.alreadyPosted
+                ? "Already filed under " + feedCoaName(acct) + (res.entryNumber ? " as " + res.entryNumber + "." : ".")
+                : "Filed under " + feedCoaName(acct) + " and posted to the ledger as " + res.entryNumber + ".");
             });
           });
         });
@@ -12405,19 +12484,12 @@ export function initCrmApp(data, session) {
         var note = $("bpicStripeNote");
         if (!note) return;
         if (q2cStripeStatus) { note.innerHTML = q2cStripeNoteHtml(q2cStripeStatus); return; }
-        fetch("/api/stripe/publishable-key").then(function (res) {
-          if (!res.ok) {
-            q2cStripeStatus = { configured: false, mode: "test" };
-            note.innerHTML = q2cStripeNotSetupHtml();
-            return null;
+        fetchStripeStatus().then(function (status) {
+          if (!status) {
+            note.textContent = "Could not check Stripe setup. The Collect payment button will report the Stripe status when you use it.";
+            return;
           }
-          return res.json().then(function (json) {
-            q2cStripeStatus = { configured: true, mode: (json && json.mode) || "test" };
-            note.textContent = q2cStripeNoteHtml(q2cStripeStatus);
-          });
-        }).catch(function () {
-          q2cStripeStatus = null;
-          note.textContent = "Could not check Stripe setup. The Collect payment button will report the Stripe status when you use it.";
+          note.innerHTML = q2cStripeNoteHtml(status);
         });
       }
       function bpicInvoiceAmountFor(deal, kind) {
@@ -12682,19 +12754,12 @@ export function initCrmApp(data, session) {
         var note = $("mbpStripeNote");
         if (!note) return;
         if (q2cStripeStatus) { note.innerHTML = q2cStripeNoteHtml(q2cStripeStatus); return; }
-        fetch("/api/stripe/publishable-key").then(function (res) {
-          if (!res.ok) {
-            q2cStripeStatus = { configured: false, mode: "test" };
-            note.innerHTML = q2cStripeNotSetupHtml();
-            return null;
+        fetchStripeStatus().then(function (status) {
+          if (!status) {
+            note.textContent = "Could not check Stripe setup. The Collect payment button will report the Stripe status when you use it.";
+            return;
           }
-          return res.json().then(function (json) {
-            q2cStripeStatus = { configured: true, mode: (json && json.mode) || "test" };
-            note.textContent = q2cStripeNoteHtml(q2cStripeStatus);
-          });
-        }).catch(function () {
-          q2cStripeStatus = null;
-          note.textContent = "Could not check Stripe setup. The Collect payment button will report the Stripe status when you use it.";
+          note.innerHTML = q2cStripeNoteHtml(status);
         });
       }
       function mbpInvoiceAmountFor(order, kind) {
@@ -12884,6 +12949,7 @@ export function initCrmApp(data, session) {
         openSeedRecord(state.module, state.sub, rowId);
       }
       function bindSeedPageEvents(dbKey, sd, view) {
+        if (dbKey === "integrations:connected-apps") refreshConnectedAppsStripe();
         bindViewControls(dbKey);
         bindCellPickers();
         bindBoardColumnDrag(dbKey, view);

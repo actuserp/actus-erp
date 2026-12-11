@@ -148,7 +148,7 @@ const accountsById = new Map([
   ],
 ]);
 
-test("plaid transaction mapping keeps Plaid amounts, names the merchant, and marks pending", () => {
+test("plaid transaction mapping negates Plaid amounts to the feed sign, names the merchant, and marks pending", () => {
   const mapped = mapPlaidTransactions(
     [
       {
@@ -185,7 +185,9 @@ test("plaid transaction mapping keeps Plaid amounts, names the merchant, and mar
   assert.equal(mapped[0].sourceId, "pl:txn-1");
   assert.equal(mapped[0].payee, "Whole Foods Market");
   assert.equal(mapped[0].description, "Whole Foods Market");
-  assert.equal(mapped[0].amount, 42.5);
+  // Plaid reports money out as positive; the feed stores money out as
+  // negative (seed rows, CSV, SimpleFIN), so the mapping negates.
+  assert.equal(mapped[0].amount, -42.5);
   assert.equal(mapped[0].pending, false);
   assert.equal(mapped[0].accountName, "Business checking");
   // No merchant name: the transaction name is the payee, and a
@@ -193,8 +195,9 @@ test("plaid transaction mapping keeps Plaid amounts, names the merchant, and mar
   assert.equal(mapped[1].payee, "AMAZON");
   assert.equal(mapped[1].description, "AMAZON (pending)");
   assert.equal(mapped[1].pending, true);
-  // A refund stays negative, like a SimpleFIN credit.
-  assert.equal(mapped[2].amount, -25);
+  // A Plaid refund (money in) arrives negative and maps to positive,
+  // like a SimpleFIN credit.
+  assert.equal(mapped[2].amount, 25);
   assert.equal(mapped[2].accountName, "Unknown account");
 });
 
@@ -635,7 +638,9 @@ liveTest("plaid sync imports, updates, removes, and never duplicates", async () 
     .all();
   assert.equal(inbox.length, 2, "txn-3 was removed, so two rows stay");
   assert.equal(inbox[0].source_id, "pl:txn-1");
-  assert.equal(inbox[0].amount, 45, "the modified row is updated in place");
+  // The modified Plaid row (amount 45, money out) is stored negated,
+  // the feed sign for money out.
+  assert.equal(inbox[0].amount, -45, "the modified row is updated in place");
   assert.equal(inbox[0].status, "Inbox", "imported rows stay unposted");
   assert.equal(inbox[1].source_id, "pl:txn-2");
   assert.match(inbox[1].description, /\(pending\)/, "pending stays marked");

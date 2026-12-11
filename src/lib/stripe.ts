@@ -119,6 +119,57 @@ export async function getMode(db?: ActusDb): Promise<StripeMode> {
   return (await resolveSettings(db)).mode;
 }
 
+export type StripeKeySource = "env" | "stored" | "none";
+
+/** Where each key comes from, without ever returning a key value. This
+ *  is the single source of truth for Stripe setup (Dec 11, 2026, Batch
+ *  4): the Settings page used to read only the stored cells, so keys
+ *  supplied through the environment showed "Not set yet" there while
+ *  the invoice panel, which reads the resolved settings, said "Stripe
+ *  is set up in Test mode". Every surface now reads this description:
+ *  configured is true only when a secret key is present for the active
+ *  mode, and each key says whether it came from the environment, the
+ *  stored settings, or nowhere. */
+export type StripeStatus = {
+  configured: boolean;
+  status: StripeConnectionStatus;
+  mode: StripeMode;
+  publishableKey: StripeKeySource;
+  secretKey: StripeKeySource;
+  webhookSecret: StripeKeySource;
+  /** The secret key's prefix disagrees with the active mode. */
+  secretKeyWrongMode: boolean;
+  /** The publishable key's prefix disagrees with the active mode. */
+  publishableKeyWrongMode: boolean;
+  /** Mode each key's prefix belongs to, or null when unknowable. The
+   *  mode is safe to report; the key value itself never leaves the
+   *  server. */
+  secretKeyMode: StripeMode | null;
+  publishableKeyMode: StripeMode | null;
+};
+
+export async function describeSettings(db?: ActusDb): Promise<StripeStatus> {
+  const stored = await readStoredSettings(db);
+  const env = (name: string): string => (process.env[name] || "").trim();
+  const source = (envValue: string, storedValue: string): StripeKeySource =>
+    envValue ? "env" : storedValue ? "stored" : "none";
+  const resolved = await resolveSettings(db);
+  const secretKm = keyMode(resolved.secretKey);
+  const pubKm = keyMode(resolved.publishableKey);
+  return {
+    configured: await isConfigured(resolved),
+    status: await getConnectionStatus(resolved),
+    mode: resolved.mode,
+    publishableKey: source(env("STRIPE_PUBLISHABLE_KEY"), stored.publishableKey),
+    secretKey: source(env("STRIPE_SECRET_KEY"), stored.secretKey),
+    webhookSecret: source(env("STRIPE_WEBHOOK_SECRET"), stored.webhookSecret),
+    secretKeyWrongMode: !!resolved.secretKey && secretKm !== null && secretKm !== resolved.mode,
+    publishableKeyWrongMode: !!resolved.publishableKey && pubKm !== null && pubKm !== resolved.mode,
+    secretKeyMode: secretKm,
+    publishableKeyMode: pubKm,
+  };
+}
+
 /** True only when a secret key is present for the active mode. A key whose
  *  prefix says it belongs to the other mode does NOT count: a live key
  *  pasted while the mode is test must not silently become usable. */

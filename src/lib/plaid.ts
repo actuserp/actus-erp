@@ -299,9 +299,14 @@ export type PlaidMappedTxn = {
 
 /** Map Plaid sync rows to feed rows, the same shape the SimpleFIN sync
  *  writes into the inbox. Plaid amounts are positive when money leaves
- *  the account, the same sign the feed already uses for SimpleFIN rows,
- *  so the amount passes through unchanged. The payee is the merchant
- *  name when Plaid knows it, else the transaction name. */
+ *  the account and negative when it enters (Plaid docs, "Data
+ *  Definitions"), the opposite of every other feed source: the seed
+ *  rows, the CSV import, and SimpleFIN all store money out as negative
+ *  and money in as positive ("Positive numbers indicate money being
+ *  deposited", SimpleFIN Protocol). The amount is negated here, in the
+ *  mapping layer, so every row in the inbox shares one sign and
+ *  accepting a Plaid row posts it the right way round. The payee is the
+ *  merchant name when Plaid knows it, else the transaction name. */
 export function mapPlaidTransactions(
   txns: PlaidSyncTransaction[],
   accountsById: Map<string, PlaidAccount>
@@ -316,7 +321,7 @@ export function mapPlaidTransactions(
       date: t.date,
       payee,
       description: t.pending ? payee + " (pending)" : payee,
-      amount: t.amount,
+      amount: -(typeof t.amount === "number" ? t.amount : Number(t.amount) || 0),
       pending: t.pending,
       accountName: account ? account.name : "Unknown account",
       accountId: t.accountId,

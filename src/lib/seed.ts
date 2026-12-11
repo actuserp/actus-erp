@@ -831,9 +831,13 @@ export async function seedDatabase(db: ActusDb): Promise<void> {
     // A statement-import inbox, not a live Plaid feed: this local-first app
     // has no API keys and no cloud connection. The rows stay Inbox
     // (unposted) on purpose, so the shipped accounting anchors never move:
-    // no journal entry is written for a feed transaction in v1. One
-    // Accepted row (bf0, BuildMart to Materials) is the learning source: a
-    // later BuildMart transaction (bf8) is suggested from it, not from a rule.
+    // accepting a row posts its journal entry (Batch 4), and these seeded
+    // rows have never been accepted. One Accepted row (bf0, BuildMart to
+    // Materials) is the learning source: a later BuildMart transaction
+    // (bf8) is suggested from it, not from a rule. bf0 was accepted
+    // before Batch 4, when accept was categorization-only, so it has no
+    // posted entry and is never posted retroactively; the accept route
+    // reports it as already filed with no entry.
     // Suggestions below are the precomputed values the rule engine
     // (src/lib/bank-feed.ts) produces for these rows; the engine cannot be
     // imported here because the seed script runs this file through Node's

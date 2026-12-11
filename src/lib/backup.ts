@@ -290,6 +290,7 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
       { name: "matched_entry", nullable: true },
       { name: "matched_kind", nullable: true },
       { name: "dismissed_match", nullable: true },
+      { name: "posted_entry", nullable: true },
       { name: "source_id", nullable: true },
       { name: "source", nullable: true },
       { name: "created_at" },

@@ -9,9 +9,13 @@
 // Modified rows update the inbox row in place; removed rows delete
 // the inbox row when it is still unposted (an Accepted row is already
 // in the ledger flow and is left alone). Nothing is posted to the
-// ledger here: imported rows stay unposted until the user accepts or
-// matches them. Rows are deduped on the Plaid transaction id, so a
-// second sync never imports the same transaction twice.
+// ledger here: imported rows stay unposted until the user accepts
+// them (accept posts the entry, Batch 4) or matches them. Rows are
+// deduped on the Plaid transaction id, so a second sync never
+// imports the same transaction twice. Plaid amounts arrive
+// sign-flipped against the feed convention (positive means money
+// out); mapPlaidTransactions negates them, so the inbox shows money
+// out as negative like every other source.
 
 import type { ActusDb } from "./db";
 import { getDb } from "./db";
@@ -154,6 +158,7 @@ export async function syncPlaidEntity(
               matched_entry: null,
               matched_kind: null,
               dismissed_match: null,
+              posted_entry: null,
             } as FeedTxnRow)
           );
         }

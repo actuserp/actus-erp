@@ -64,6 +64,10 @@ export type FeedTxnRow = {
   matched_entry: string | null;
   matched_kind: string | null;
   dismissed_match: string | null;
+  // Journal entry posted when the transaction was accepted (Batch 4,
+  // migration 0010). Null on inbox rows and on rows accepted before
+  // Batch 4, which were categorization-only and never posted.
+  posted_entry: string | null;
 };
 
 // The shape loadState returns for a feed transaction, so an imported or
@@ -85,6 +89,7 @@ export function feedTxnJson(r: FeedTxnRow): Record<string, unknown> {
     matchedEntry: r.matched_entry ?? null,
     matchedKind: r.matched_kind ?? null,
     dismissedMatch: r.dismissed_match ?? null,
+    postedEntry: r.posted_entry ?? null,
   };
 }
 

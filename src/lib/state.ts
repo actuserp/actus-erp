@@ -293,14 +293,27 @@ export async function loadState(db: ActusDb): Promise<Record<string, unknown>> {
 
   // Bank feed inbox (feature f21) and its categorization rules. Older
   // databases predate these tables, so a missing table yields an empty
-  // inbox instead of a failed boot payload.
+  // inbox instead of a failed boot payload. The posted_entry column is
+  // migration 0010 (Batch 4): an unmigrated database is read without it
+  // and reports every row unposted, so the inbox never vanishes there.
   let bankFeed: { txns: unknown[]; rules: unknown[] } = { txns: [], rules: [] };
+  const feedCols =
+    "id, bank_account, date, payee, description, amount, status, suggested_account, suggested_confidence, suggested_rule_id, suggested_source, account_id, matched_entry, matched_kind, dismissed_match, posted_entry";
   try {
-    const txnRows = (await db
-      .prepare(
-        "SELECT id, bank_account, date, payee, description, amount, status, suggested_account, suggested_confidence, suggested_rule_id, suggested_source, account_id, matched_entry, matched_kind, dismissed_match FROM bank_feed_txns ORDER BY date ASC, id ASC"
-      )
-      .all()) as Record<string, unknown>[];
+    let txnRows: Record<string, unknown>[];
+    try {
+      txnRows = (await db
+        .prepare(`SELECT ${feedCols} FROM bank_feed_txns ORDER BY date ASC, id ASC`)
+        .all()) as Record<string, unknown>[];
+    } catch {
+      // Unmigrated database: no posted_entry column yet. Read without
+      // it and report every row unposted.
+      txnRows = (await db
+        .prepare(
+          "SELECT id, bank_account, date, payee, description, amount, status, suggested_account, suggested_confidence, suggested_rule_id, suggested_source, account_id, matched_entry, matched_kind, dismissed_match FROM bank_feed_txns ORDER BY date ASC, id ASC"
+        )
+        .all()) as Record<string, unknown>[];
+    }
     const ruleRows = (await db
       .prepare("SELECT id, keyword, account_id, position FROM bank_feed_rules ORDER BY position ASC")
       .all()) as Record<string, unknown>[];
@@ -321,6 +334,7 @@ export async function loadState(db: ActusDb): Promise<Record<string, unknown>> {
         matchedEntry: r.matched_entry ?? null,
         matchedKind: r.matched_kind ?? null,
         dismissedMatch: r.dismissed_match ?? null,
+        postedEntry: r.posted_entry ?? null,
       })),
       rules: ruleRows.map((r) => ({ id: r.id, keyword: r.keyword, accountId: r.account_id, position: r.position })),
     };
