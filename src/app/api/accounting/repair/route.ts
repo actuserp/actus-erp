@@ -10,12 +10,18 @@
 // row, and it never touches any other table: on a healthy book it
 // inserts nothing and reports repaired 0.
 //
-// Dec 11, 2026 follow-up: the repair also re-homes the orphan books
+// Dec 11, 2026 second follow-up: the repair also re-homes the orphan books
 // to the Demo entity (or the active entity when there is none) and
 // rewrites the orphan lines' account ids to that entity's chart, so
 // the persisted books read under an entity the user can select. Only
 // orphan lines whose account id changes are rewritten; every other
-// line is untouched.
+// line is untouched. The carried opening balances go with the books:
+// a new entity's chart copy starts with zero openings, so the
+// persisted home chart takes the original entity's openings (matched
+// by code, only where the stored opening is still zero), or the
+// reports would drop to the journal lines alone once the entries
+// exist and the in-memory repair goes quiet. Idempotent: a second
+// call finds the openings already carried and writes nothing.
 import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import type { CoaRow, EntryRow, LineRow } from "@/lib/accounting";
@@ -56,7 +62,7 @@ export async function POST() {
     status: String(r[8] || ""),
     legalName: String(r[2] || ""),
   }));
-  const { entries: repairedEntries, lines: repairedLines, homeEntity } = repairBooks(entries, lines, sources, coa, {
+  const { entries: repairedEntries, lines: repairedLines, homeEntity, coa: repairedCoa } = repairBooks(entries, lines, sources, coa, {
     entities,
   });
   const missing = synthesizeMissingEntries(entries, lines, sources, coa, { entities });
@@ -73,6 +79,24 @@ export async function POST() {
       lineUpdates.push({ id: String(lines[i][0]), cells });
     }
   }
+  // Carry the original entity's opening balances into the home
+  // entity's chart, so the persisted books keep the trial balance and
+  // balance sheet anchors after the in-memory repair goes quiet. Only
+  // a stored opening that is still zero is written, so a second call
+  // writes nothing and an entity with books of its own is untouched.
+  const openingUpdates: { id: string; cells: unknown[] }[] = [];
+  if (homeEntity) {
+    const repairedById = new Map(repairedCoa.map((c) => [c[0], c]));
+    for (const c of coa) {
+      if (String(c[5] || "") !== homeEntity) continue;
+      const target = repairedById.get(c[0]);
+      if (!target || Number(target[4]) === Number(c[4])) continue;
+      if (Number(c[4]) !== 0) continue;
+      const cells = c.slice() as unknown[];
+      cells[4] = target[4];
+      openingUpdates.push({ id: String(c[0]), cells });
+    }
+  }
   await db.exec("BEGIN");
   try {
     for (const e of missing) {
@@ -81,6 +105,10 @@ export async function POST() {
     const updateLine = db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = 'accounting:journal-lines' AND id = ?");
     for (const u of lineUpdates) {
       await updateLine.run(JSON.stringify(u.cells), u.id);
+    }
+    const updateCoa = db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = 'accounting:chart-of-accounts' AND id = ?");
+    for (const u of openingUpdates) {
+      await updateCoa.run(JSON.stringify(u.cells), u.id);
     }
     await db.exec("COMMIT");
   } catch (err) {
@@ -97,6 +125,7 @@ export async function POST() {
     ids: missing.map((e) => e[0]),
     homeEntity: homeEntity || null,
     linesRehomed: lineUpdates.length,
+    openingsCarried: openingUpdates.length,
     entries: repairedEntries.length,
   });
 }

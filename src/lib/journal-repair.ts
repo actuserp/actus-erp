@@ -52,6 +52,26 @@
 //     and POST /api/accounting/repair persists the same rows so the
 //     journal-entries table shows them again.
 //
+// Dec 11, 2026 second follow-up: the 65ca2cd re-homing still did not
+// work on the live install, for three reasons the live-install test
+// did not catch. (1) The client trial balance and general ledger
+// iterate the RAW journal lines, not the repaired ones, so they read
+// $0 even though the repair works. (2) The client entry synthesis
+// reads its source documents one column too far right (it passes the
+// server's row indexes to a helper that adds one for the id column),
+// so only payroll contributes a date and every synthesized entry lands
+// on 2027-01-04, which no December 2026 report includes. (3) The test
+// fixture gave the Demo entity's chart copy Entity 1's opening
+// balances, but copyChartOfAccountsForEntity zeroes them, so the
+// trial balance and balance sheet anchors ($241,138.50 and $133,489)
+// are unreachable under the Demo entity unless the repair also
+// carries the original entity's opening balances into the home
+// entity's chart (matched by code). repairBooks now returns that
+// repaired chart, and POST /api/accounting/repair persists the carried
+// openings (only where the stored opening is still zero), so the
+// reports stay right after the repair is persisted and the in-memory
+// repair becomes a no-op.
+//
 // The client (crm-app.js) mirrors this in plain JS; keep the two in
 // sync and let tests/accounting-core.test.mjs be the tie-breaker.
 import { DEFAULT_ENTITY, entityOfCoa, type CoaRow, type EntryRow, type LineRow } from "./accounting";
@@ -330,29 +350,63 @@ export function entriesWithRepair(
   return [...entries, ...missing];
 }
 
+/** The chart the reports should read when orphan books are re-homed:
+ *  the home entity's accounts carry the original entity's opening
+ *  balances (matched by code), so the trial balance and balance sheet
+ *  read the re-homed books' anchors. A new entity's chart copy starts
+ *  with zero openings (see copyChartOfAccountsForEntity), so without
+ *  this the trial balance under the home entity is only the journal
+ *  lines ($135,618.50) instead of the anchors ($241,138.50). The
+ *  carried opening is added to the stored home opening, so an entity
+ *  with books of its own keeps them; when the stored opening already
+ *  equals the original (the repair was persisted), it is not added
+ *  again. Returns the same array when there is no re-homing to do. */
+export function repairCoaOpenings(coa: CoaRow[], originalEntity: string | null, homeEntity: string | null): CoaRow[] {
+  if (!originalEntity || !homeEntity || originalEntity === homeEntity) return coa;
+  const origByCode = new Map<string, number>();
+  for (const c of coa) {
+    if (entityOfCoa(c) !== originalEntity) continue;
+    if (!origByCode.has(c[2])) origByCode.set(c[2], Number(c[4]) || 0);
+  }
+  if (!origByCode.size) return coa;
+  return coa.map((c) => {
+    if (entityOfCoa(c) !== homeEntity) return c;
+    const orig = origByCode.get(c[2]);
+    if (orig == null || orig === 0) return c;
+    const stored = Number(c[4]) || 0;
+    if (stored === orig) return c;
+    return [c[0], c[1], c[2], c[3], stored + orig, c[5]];
+  });
+}
+
 /** The full in-memory repair: the entry list the reports should read
  *  plus the line list with orphan lines re-homed to the home entity's
- *  chart. On a healthy book both come back unchanged. Callers pass the
- *  returned lines (not the raw lines) to the report functions, so the
- *  repaired books read under an entity the user can select. */
+ *  chart, plus the chart with the original entity's opening balances
+ *  carried into the home entity's chart. On a healthy book all three
+ *  come back unchanged. Callers pass the returned lines and chart (not
+ *  the raw ones) to the report functions, so the repaired books read
+ *  under an entity the user can select. */
 export function repairBooks(
   entries: EntryRow[],
   lines: LineRow[],
   sources: EntrySource[],
   coa: CoaRow[],
   ctx?: RepairContext
-): { entries: EntryRow[]; lines: LineRow[]; homeEntity: string | null } {
+): { entries: EntryRow[]; lines: LineRow[]; homeEntity: string | null; originalEntity: string | null; coa: CoaRow[] } {
   const orphans = orphanEntryIds(entries, lines);
-  if (!orphans.length) return { entries, lines, homeEntity: null };
+  if (!orphans.length) return { entries, lines, homeEntity: null, originalEntity: null, coa };
   const repairedEntries = entriesWithRepair(entries, lines, sources, coa, ctx);
+  const originalEntity = orphanOriginalEntity(lines, orphans, coa);
   const homeEntity =
     ctx?.entities && ctx.entities.length
-      ? repairHomeEntity(
-          orphanOriginalEntity(lines, orphans, coa),
-          ctx.entities,
-          ctx.activeEntity || DEFAULT_ENTITY
-        )
+      ? repairHomeEntity(originalEntity, ctx.entities, ctx.activeEntity || DEFAULT_ENTITY)
       : null;
-  if (!homeEntity) return { entries: repairedEntries, lines, homeEntity: null };
-  return { entries: repairedEntries, lines: remapOrphanLines(lines, orphans, coa, homeEntity), homeEntity };
+  if (!homeEntity) return { entries: repairedEntries, lines, homeEntity: null, originalEntity, coa };
+  return {
+    entries: repairedEntries,
+    lines: remapOrphanLines(lines, orphans, coa, homeEntity),
+    homeEntity,
+    originalEntity,
+    coa: repairCoaOpenings(coa, originalEntity, homeEntity),
+  };
 }

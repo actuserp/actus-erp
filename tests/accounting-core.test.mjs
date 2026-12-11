@@ -47,6 +47,7 @@ const {
   orphanOriginalEntity,
   remapOrphanLines,
   repairBooks,
+  repairCoaOpenings,
   repairHomeEntity,
   synthesizeMissingEntries,
 } = await import("../src/lib/journal-repair.ts");
@@ -148,16 +149,22 @@ test("orphan lines are readable again through synthesized entries", () => {
 test("orphan books re-home to the Demo entity on the live install", () => {
   // The live install's condition (Dec 11, 2026): Entity 1 was deleted,
   // so it is not in the entity switcher; the Demo Company is Entity 8,
-  // created later with a chart copy whose ids are suffixed ("ac21-ent8").
-  // Every entry row is gone, all 63 lines survive and reference Entity
-  // 1's chart ids. The Batch 2 repair attributed the books to Entity 1
-  // and left the lines' account ids alone, so no selectable entity
-  // read anything. The repair must re-home the books to Entity 8 and
-  // translate the lines to Entity 8's chart, so the anchors read under
-  // an entity the user can select.
+  // created later with a chart copy whose ids are suffixed ("ac21-ent8")
+  // and whose opening balances are ZERO (copyChartOfAccountsForEntity
+  // zeroes them; a new entity starts empty). Every entry row is gone,
+  // all 63 lines survive and reference Entity 1's chart ids. The Batch 2
+  // repair attributed the books to Entity 1 and left the lines' account
+  // ids alone, so no selectable entity read anything. The 65ca2cd repair
+  // re-homed the books to Entity 8 and translated the lines, but its
+  // test fixture kept Entity 1's openings on the Entity 8 copies, so it
+  // never caught that the anchors are unreachable under a zero-opening
+  // chart. The repair must also carry the original entity's opening
+  // balances into the home entity's chart, so the anchors read under an
+  // entity the user can select.
   const liveCoa = [
     ...coa,
-    ...coa.map((c) => [c[0] + "-ent8", c[1], c[2], c[3], c[4], "Entity 8"]),
+    // The real chart copy: suffixed ids, ZERO openings.
+    ...coa.map((c) => [c[0] + "-ent8", c[1], c[2], c[3], 0, "Entity 8"]),
   ];
   const entities = [
     { tag: "Entity 2", status: "Active", legalName: "Business Process Improvement Consultant" },
@@ -173,7 +180,16 @@ test("orphan books re-home to the Demo entity on the live install", () => {
   assert.equal(repairHomeEntity("Entity 1", entities, "Entity 8"), "Entity 8");
   // When the original entity still exists it keeps its books.
   assert.equal(repairHomeEntity("Entity 1", [...entities, { tag: "Entity 1", status: "Demo", legalName: "Demo Company" }], "Entity 8"), "Entity 1");
-  const { entries: fixedEntries, lines: fixedLines, homeEntity } = repairBooks([], lines, sources, liveCoa, ctx);
+  // Without the carried openings the Demo chart reads only the journal
+  // lines, not the anchors: that is what the 65ca2cd build showed live.
+  const bare = repairBooks([], lines, sources, liveCoa, ctx);
+  assert.equal(bare.homeEntity, "Entity 8");
+  const bareMap = entriesById(bare.entries);
+  const bareTb = trialBalance(liveCoa, bare.lines, bareMap, "Entity 8");
+  assert.ok(close(bareTb.debits, 135618.5) && close(bareTb.credits, 135618.5), `bare live trial balance ${bareTb.debits} = ${bareTb.credits}`);
+  // With the repaired chart (openings carried) the anchors read under
+  // Entity 8, the entity the user can select.
+  const { entries: fixedEntries, lines: fixedLines, homeEntity, coa: fixedCoa } = repairBooks([], lines, sources, liveCoa, ctx);
   assert.equal(homeEntity, "Entity 8");
   // All 31 synthesized entries belong to Entity 8.
   assert.equal(fixedEntries.length, 31);
@@ -182,21 +198,26 @@ test("orphan books re-home to the Demo entity on the live install", () => {
   const ent8Ids = new Set(liveCoa.filter((c) => c[5] === "Entity 8").map((c) => c[0]));
   assert.equal(fixedLines.length, 63);
   for (const l of fixedLines) assert.ok(ent8Ids.has(l[3]), `line ${l[0]} still references ${l[3]}`);
+  // The home chart carries Entity 1's openings, matched by code.
+  for (const c of fixedCoa.filter((x) => x[5] === "Entity 8")) {
+    const orig = coa.find((o) => o[2] === c[2]);
+    assert.equal(c[4], orig ? orig[4] : 0, `Entity 8 ${c[1]} opening ${c[4]}`);
+  }
   // The anchors read under Entity 8, the entity the user can select.
   const map = entriesById(fixedEntries);
-  const tb = trialBalance(liveCoa, fixedLines, map, "Entity 8");
+  const tb = trialBalance(fixedCoa, fixedLines, map, "Entity 8");
   assert.ok(close(tb.debits, 241138.5) && close(tb.credits, 241138.5), `live trial balance ${tb.debits} = ${tb.credits}`);
   assert.ok(tb.balanced);
-  const dec = profitAndLoss(liveCoa, fixedLines, map, "2026-12", "Entity 8");
+  const dec = profitAndLoss(fixedCoa, fixedLines, map, "2026-12", "Entity 8");
   assert.ok(close(dec.incomeTotal, 75606), `live Dec income ${dec.incomeTotal}`);
   assert.ok(close(dec.expenseTotal, 2407), `live Dec expenses ${dec.expenseTotal}`);
   assert.ok(close(dec.net, 73199), `live Dec net ${dec.net}`);
-  const bs = balanceSheet(liveCoa, fixedLines, map, "2026-12", "Entity 8");
+  const bs = balanceSheet(fixedCoa, fixedLines, map, "2026-12", "Entity 8");
   assert.ok(close(bs.assetTotal, 133489), `live assets ${bs.assetTotal}`);
   assert.ok(close(bs.liabilityTotal, 11120), `live liabilities ${bs.liabilityTotal}`);
   assert.ok(close(bs.equityTotal, 122369), `live equity ${bs.equityTotal}`);
   assert.ok(bs.balanced);
-  const ytd = profitAndLoss(liveCoa, fixedLines, map, "2026", "Entity 8");
+  const ytd = profitAndLoss(fixedCoa, fixedLines, map, "2026", "Entity 8");
   assert.ok(close(ytd.net, 122869), `live 2026 YTD net ${ytd.net}`);
   // AP aging: the bills resolve through the repaired entries, which are
   // now Entity 8, so the open bills age under Entity 8.
@@ -207,7 +228,7 @@ test("orphan books re-home to the Demo entity on the live install", () => {
   // No other entity's books move: BPIC still reads $0 by design, and
   // the other entities read nothing from the re-homed books.
   for (const tag of ["Entity 2", "Entity 5", "Entity 6", "Entity 7"]) {
-    const other = trialBalance(liveCoa, fixedLines, map, tag);
+    const other = trialBalance(fixedCoa, fixedLines, map, tag);
     assert.ok(close(other.debits, 0) && close(other.credits, 0), `${tag} trial balance ${other.debits}`);
   }
   // The remap is a no-op when there is nothing orphaned, and it never
@@ -217,6 +238,31 @@ test("orphan books re-home to the Demo entity on the live install", () => {
   const je1Lines = mixed.filter((l) => l[2] === "je1");
   assert.ok(je1Lines.length > 0 && je1Lines.every((l) => ent8Ids.has(l[3])));
   assert.ok(mixed.filter((l) => l[2] !== "je1").every((l) => lines.some((o) => o[0] === l[0] && o[3] === l[3])));
+});
+
+test("repairCoaOpenings carries the original openings, once", () => {
+  // The live chart: Entity 1's rows plus Entity 8's zero-opening copy.
+  const liveCoa = [
+    ...coa,
+    ...coa.map((c) => [c[0] + "-ent8", c[1], c[2], c[3], 0, "Entity 8"]),
+  ];
+  const carried = repairCoaOpenings(liveCoa, "Entity 1", "Entity 8");
+  // Entity 8's accounts now hold Entity 1's openings, matched by code.
+  for (const c of carried.filter((x) => x[5] === "Entity 8")) {
+    const orig = coa.find((o) => o[2] === c[2]);
+    assert.equal(c[4], orig ? orig[4] : 0, `Entity 8 ${c[1]} opening ${c[4]}`);
+  }
+  // Entity 1's own rows and every other row are untouched.
+  assert.deepEqual(carried.filter((x) => x[5] === "Entity 1"), coa);
+  // Carrying again over an already-carried chart does not double-count:
+  // the persisted chart (openings already equal the original) comes back
+  // unchanged, so the repair stays idempotent after POST /api/accounting/repair.
+  assert.deepEqual(repairCoaOpenings(carried, "Entity 1", "Entity 8"), carried);
+  // No re-homing, no change: same entity, missing entities, or no original.
+  assert.equal(repairCoaOpenings(liveCoa, "Entity 8", "Entity 8"), liveCoa);
+  assert.equal(repairCoaOpenings(liveCoa, null, "Entity 8"), liveCoa);
+  assert.equal(repairCoaOpenings(liveCoa, "Entity 1", null), liveCoa);
+  assert.equal(repairCoaOpenings(liveCoa, "Entity 9", "Entity 8"), liveCoa);
 });
 
 test("AP aging totals the open vendor bills, even with a stale stored owed", () => {
@@ -269,6 +315,24 @@ test("client mirrors the repair, rolling periods, AP aging, and ad-hoc expenses"
   assert.ok(clientJs.includes("acctRepairBtn"), "repair button exists in the client");
   assert.ok(clientJs.includes("function expMaybePostAdhoc"), "ad-hoc expense posting exists in the client");
   assert.ok(clientJs.includes("expMaybePostAdhoc(row)"), "ad-hoc expense posting is wired to panel edits");
+  // Dec 11, 2026 second follow-up: the trial balance and general ledger
+  // iterated the raw lines, so they read $0 even though the repair
+  // works; the entry synthesis read its source documents one column too
+  // far right, so only payroll contributed a date; and the reports read
+  // the home entity's zero openings instead of the carried originals.
+  assert.ok(clientJs.includes("function acctCoaRepaired"), "carried openings exist in the client");
+  assert.ok(clientJs.includes("function acctReportCoaForEntity"), "report chart exists in the client");
+  assert.ok(clientJs.includes("acctLinesRepaired().forEach(function (l)"), "trial balance reads the repaired lines in the client");
+  assert.ok(clientJs.includes("acctLinesRepaired().filter(function (l)"), "general ledger reads the repaired lines in the client");
+  assert.ok(clientJs.includes('take("accounting", "invoices-and-payments", 11, 6)'), "invoice source indexes are column indexes in the client");
+  assert.ok(clientJs.includes('take("accounting", "payments", 5, 3)'), "payment source indexes are column indexes in the client");
+  assert.ok(clientJs.includes('take("accounting", "expenses-and-receipts", 8, 3)'), "expense source indexes are column indexes in the client");
+  assert.ok(clientJs.includes('take("accounting", "bill-payments", 5, 3)'), "bill-payment source indexes are column indexes in the client");
+  assert.ok(clientJs.includes('take("accounting", "bank-transactions", 7, 1)'), "bank-transaction source indexes are column indexes in the client");
+  assert.ok(clientJs.includes('take("hr", "payroll", 7, 4)'), "payroll source indexes are unchanged in the client");
+  assert.ok(!clientJs.includes('take("accounting", "invoices-and-payments", 12, 7)'), "the off-by-one invoice indexes are gone");
+  assert.ok(clientJs.includes("acctReportCoaForEntity().forEach(function (c)"), "P&L and balance sheet read the report chart in the client");
+  assert.ok(clientJs.includes("acctCoaRepaired().forEach(function (c)"), "account balances read the repaired chart in the client");
 });
 
 test("entity removal collects the books before deleting the headers", () => {

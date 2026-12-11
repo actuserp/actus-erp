@@ -66,22 +66,25 @@ export async function GET(req: Request) {
   // Reports read the repaired books: on a healthy book this is the
   // stored list unchanged, so the anchors cannot move. The repair
   // re-homes orphan books to the Demo entity (or the active entity
-  // when there is none) and translates the orphan lines' account ids
-  // to that entity's chart, so the books read under an entity the user
-  // can select. The report functions below take the repaired lines.
+  // when there is none), translates the orphan lines' account ids to
+  // that entity's chart, and carries the original entity's opening
+  // balances into the home entity's chart (a new entity's chart copy
+  // starts with zero openings, so without the carry the trial balance
+  // and balance sheet read only the journal lines). The report
+  // functions below take the repaired lines and the repaired chart.
   const entityRows = (await rows(db, "users:entities")) as unknown[][];
   const entities: RepairEntity[] = entityRows.map((r) => ({
     tag: String(r[1] || ""),
     status: String(r[8] || ""),
     legalName: String(r[2] || ""),
   }));
-  const { entries: repairedEntries, lines: repairedLines } = repairBooks(entries, lines, sources, coa, {
+  const { entries: repairedEntries, lines: repairedLines, coa: repairedCoa } = repairBooks(entries, lines, sources, coa, {
     entities,
     activeEntity: entity,
   });
   const repaired = synthesizeMissingEntries(entries, lines, sources, coa, { entities, activeEntity: entity });
   const entriesById = new Map(repairedEntries.map((e) => [e[0], e]));
-  const entityCoa = coaForEntity(coa, entity);
+  const entityCoa = coaForEntity(repairedCoa, entity);
   const entityEntries = repairedEntries.filter((e) => entityOfEntry(e) === entity);
   const totals = entryTotals(repairedLines);
   const balances = entityCoa.map((c) => ({
@@ -90,7 +93,7 @@ export async function GET(req: Request) {
     code: c[2],
     type: c[3],
     opening: c[4],
-    balance: accountBalance(coa, repairedLines, entriesById, c[0], entity),
+    balance: accountBalance(repairedCoa, repairedLines, entriesById, c[0], entity),
   }));
   const bankTx = (await rows(db, "accounting:bank-transactions")) as unknown[][];
   const bankAccounts = (await rows(db, "accounting:bank-accounts")) as unknown[][];
@@ -121,7 +124,7 @@ export async function GET(req: Request) {
       // A non-JSON value is not a mapping.
     }
   }
-  const cashId = coaForEntity(coa, entity).find((c) => c[2] === "1000")?.[0] || "";
+  const cashId = coaForEntity(repairedCoa, entity).find((c) => c[2] === "1000")?.[0] || "";
   const bankMappings: Record<string, string> = {};
   for (const b of entityBankAccounts) {
     bankMappings[String(b[0])] = savedMapping.get(String(b[0])) || cashId;
@@ -129,10 +132,10 @@ export async function GET(req: Request) {
   return jsonResponse({
     period,
     entity,
-    trialBalance: trialBalance(coa, repairedLines, entriesById, entity),
-    profitAndLoss: profitAndLoss(coa, repairedLines, entriesById, period, entity),
-    balanceSheet: balanceSheet(coa, repairedLines, entriesById, period, entity),
-    cashFlow: cashFlow(coa, repairedLines, entriesById, period, entity),
+    trialBalance: trialBalance(repairedCoa, repairedLines, entriesById, entity),
+    profitAndLoss: profitAndLoss(repairedCoa, repairedLines, entriesById, period, entity),
+    balanceSheet: balanceSheet(repairedCoa, repairedLines, entriesById, period, entity),
+    cashFlow: cashFlow(repairedCoa, repairedLines, entriesById, period, entity),
     accounts: balances,
     entries: entityEntries.map((e) => ({
       id: e[0],

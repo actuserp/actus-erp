@@ -8611,6 +8611,50 @@ export function initCrmApp(data, session) {
           return l;
         });
       }
+      /* The chart the reports should read: when orphan books are
+         re-homed, the home entity's accounts carry the original
+         entity's opening balances (matched by code), so the trial
+         balance and balance sheet read the re-homed books' anchors. A
+         new entity's chart copy starts with zero openings, so without
+         this the trial balance under the home entity is only the
+         journal lines. The carried opening is added to the stored home
+         opening, so an entity with books of its own keeps them; when
+         the stored opening already equals the original (the repair was
+         persisted), it is not added again. The chart table itself keeps
+         showing the stored rows; only the reports read this chart.
+         Mirrors repairCoaOpenings in src/lib/journal-repair.ts. */
+      function acctCoaRepaired() {
+        var known = {};
+        acctEntries().forEach(function (e) { known[e[0]] = true; });
+        var orphanIds = [];
+        acctLines().forEach(function (l) { if (!known[l[2]] && orphanIds.indexOf(l[2]) === -1) orphanIds.push(l[2]); });
+        if (!orphanIds.length) return acctCoa();
+        var home = acctRepairHomeEntity(orphanIds);
+        if (!home) return acctCoa();
+        var coaEntity = {};
+        acctCoa().forEach(function (c) { coaEntity[c[0]] = c[5] == null || c[5] === "" ? "Entity 1" : String(c[5]); });
+        var original = "Entity 1";
+        acctLines().some(function (l) {
+          if (orphanIds.indexOf(l[2]) === -1) return false;
+          if (coaEntity[l[3]]) { original = coaEntity[l[3]]; return true; }
+          return false;
+        });
+        if (original === home) return acctCoa();
+        var origByCode = {};
+        acctCoa().forEach(function (c) {
+          if (acctEntityOfCoa(c) !== original) return;
+          if (origByCode[c[2]] == null) origByCode[c[2]] = Number(c[4]) || 0;
+        });
+        return acctCoa().map(function (c) {
+          if (acctEntityOfCoa(c) !== home) return c;
+          var orig = origByCode[c[2]];
+          if (orig == null || orig === 0) return c;
+          var stored = Number(c[4]) || 0;
+          if (stored === orig) return c;
+          return [c[0], c[1], c[2], c[3], stored + orig, c[5]];
+        });
+      }
+      function acctReportCoaForEntity() { return acctCoaRepaired().filter(function (c) { return acctEntityOfCoa(c) === state.activeEntity; }); }
       function acctSynthEntries() {
         var known = {};
         acctEntries().forEach(function (e) { known[e[0]] = true; });
@@ -8626,11 +8670,17 @@ export function initCrmApp(data, session) {
             if (id && /^\d{4}-\d{2}-\d{2}$/.test(d)) sources.push({ entryId: id, date: d });
           });
         };
-        take("accounting", "invoices-and-payments", 12, 7);
-        take("accounting", "payments", 6, 4);
-        take("accounting", "expenses-and-receipts", 9, 4);
-        take("accounting", "bill-payments", 6, 4);
-        take("accounting", "bank-transactions", 8, 2);
+        /* Column indexes in the tables below (the helper adds one for
+           the row id in column 0): Journal entry and its date. The
+           server's collectEntrySources uses row indexes, one higher;
+           passing those here read the wrong cells, so only payroll
+           contributed a date and every synthesized entry landed on
+           2027-01-04, which no December 2026 report includes. */
+        take("accounting", "invoices-and-payments", 11, 6);
+        take("accounting", "payments", 5, 3);
+        take("accounting", "expenses-and-receipts", 8, 3);
+        take("accounting", "bill-payments", 5, 3);
+        take("accounting", "bank-transactions", 7, 1);
         take("hr", "payroll", 7, 4); // cell indexes: Journal entry is cells[7], Pay date cells[4]
         var coaEntity = {};
         acctCoa().forEach(function (c) { coaEntity[c[0]] = c[5] == null || c[5] === "" ? "Entity 1" : String(c[5]); });
@@ -8720,14 +8770,14 @@ export function initCrmApp(data, session) {
       }
       function acctBalance(accountId, through) {
         var row = null;
-        acctCoa().forEach(function (c) { if (c[0] === accountId) row = c; });
+        acctCoaRepaired().forEach(function (c) { if (c[0] === accountId) row = c; });
         if (!row) return 0;
         var opening = Number(row[4]) || 0, m = acctMovement(accountId, null, through);
         return (row[3] === "Asset" || row[3] === "Expense") ? opening + m : opening - m;
       }
       function acctPL(period) {
         var income = [], expenses = [], year = /^\d{4}$/.test(period);
-        acctCoaForEntity().forEach(function (c) {
+        acctReportCoaForEntity().forEach(function (c) {
           var m = acctMovement(c[0], period);
           if (c[3] === "Income") { var a = -m + (year ? Number(c[4]) || 0 : 0); if (a !== 0) income.push({ id: c[0], label: c[1], amount: a }); }
           else if (c[3] === "Expense") { var b = m + (year ? Number(c[4]) || 0 : 0); if (b !== 0) expenses.push({ id: c[0], label: c[1], amount: b }); }
@@ -8738,13 +8788,13 @@ export function initCrmApp(data, session) {
       }
       function acctBS(period) {
         var assets = [], liab = [], equity = [], ytdNet = 0;
-        acctCoaForEntity().forEach(function (c) {
+        acctReportCoaForEntity().forEach(function (c) {
           var bal = acctBalance(c[0], period);
           if (c[3] === "Asset") assets.push({ id: c[0], label: c[1], amount: bal });
           else if (c[3] === "Liability") liab.push({ id: c[0], label: c[1], amount: bal });
           else if (c[3] === "Equity") equity.push({ id: c[0], label: c[1], amount: bal, code: c[2] });
         });
-        acctCoaForEntity().forEach(function (c) {
+        acctReportCoaForEntity().forEach(function (c) {
           var m = acctMovement(c[0], null, period);
           if (c[3] === "Income") ytdNet += (Number(c[4]) || 0) - m;
           else if (c[3] === "Expense") ytdNet -= (Number(c[4]) || 0) + m;
@@ -8844,7 +8894,7 @@ export function initCrmApp(data, session) {
         /* MULTI-ENTITY (Part 3): the picker lists the active entity's
            accounts only; a stale selection from the other entity falls
            back to that entity's first account. */
-        var visibleCoa = acctCoaForEntity();
+        var visibleCoa = acctReportCoaForEntity();
         if (!visibleCoa.length) return "<p>No chart of accounts for this entity yet.</p>";
         if (!visibleCoa.some(function (c) { return c[0] === ACCT.glAccount; })) ACCT.glAccount = visibleCoa[0][0];
         var opts = visibleCoa.map(function (c) {
@@ -8856,7 +8906,7 @@ export function initCrmApp(data, session) {
         var byId = acctEntryById(), opening = Number(row[4]) || 0;
         var debitNormal = row[3] === "Asset" || row[3] === "Expense";
         var run = opening, lines = [];
-        acctLines().filter(function (l) {
+        acctLinesRepaired().filter(function (l) {
           if (l[3] !== ACCT.glAccount) return false;
           var e = byId[l[2]];
           return !!e && acctEntityOfEntry(e) === state.activeEntity;
@@ -8888,17 +8938,21 @@ export function initCrmApp(data, session) {
       function acctTBHtml() {
         var byId = acctEntryById();
         var totals = {};
-        acctCoaForEntity().forEach(function (c) {
+        acctReportCoaForEntity().forEach(function (c) {
           var debitNormal = c[3] === "Asset" || c[3] === "Expense";
           totals[c[0]] = { debit: debitNormal ? (Number(c[4]) || 0) : 0, credit: debitNormal ? 0 : (Number(c[4]) || 0) };
         });
-        acctLines().forEach(function (l) {
+        /* The repaired lines, not the raw ones: the raw lines reference
+           the deleted Entity 1's chart ids, which are not keys in the
+           active entity's totals, so every line was skipped and the
+           trial balance read $0 even though the repair works. */
+        acctLinesRepaired().forEach(function (l) {
           var t = totals[l[3]]; if (!t) return;
           var e = byId[l[2]]; if (!e || acctEntityOfEntry(e) !== state.activeEntity) return;
           t.debit += Number(l[4]) || 0; t.credit += Number(l[5]) || 0;
         });
         var drTotal = 0, crTotal = 0;
-        var rowsHtml = acctCoaForEntity().map(function (c) {
+        var rowsHtml = acctReportCoaForEntity().map(function (c) {
           var t = totals[c[0]] || { debit: 0, credit: 0 };
           drTotal += t.debit; crTotal += t.credit;
           return "<tr><td>" + esc(c[1]) + "</td><td>" + esc(String(c[2] || "")) + "</td><td>" + esc(c[3]) + "</td><td>" + (t.debit ? acctMoney(t.debit) : "—") + "</td><td>" + (t.credit ? acctMoney(t.credit) : "—") + "</td></tr>";
@@ -8968,7 +9022,7 @@ export function initCrmApp(data, session) {
         var through = acctPeriodOpeningThrough(period);
         var total = 0;
         var cashIds = acctCashIds();
-        acctCoaForEntity().forEach(function (c) {
+        acctReportCoaForEntity().forEach(function (c) {
           if (cashIds.indexOf(c[0]) === -1) return;
           total += through ? acctBalance(c[0], through) : 0;
         });
