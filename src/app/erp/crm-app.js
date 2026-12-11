@@ -311,6 +311,17 @@ export function initCrmApp(data, session) {
           if (parsed.name) bits.push(String(parsed.name));
           return bits.length ? bits.join(": ") : "Schema (JSON)";
         }
+        /* A Fields cell holds a JSON list of field definitions (or an
+           object with a fields array): show the field labels, not the
+           raw document. */
+        if (label === "Fields") {
+          var list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.fields) ? parsed.fields : null);
+          if (list) {
+            var labels = list.map(function (f) { return f && (f.label || f.colId || f.id); }).filter(Boolean);
+            if (labels.length) { var joined = labels.join(" · "); return joined.length > 160 ? joined.slice(0, 157) + "…" : joined; }
+          }
+          return "Fields (JSON)";
+        }
         var content = parsed && parsed.content;
         if (Array.isArray(content)) {
           /* An empty page has no text nodes: show its title instead of
@@ -476,6 +487,16 @@ export function initCrmApp(data, session) {
         if (isAutoType(col.type)) return '<span class="p-val-static">' + esc(autoValue(dbKey, col, rowId) || "—") + "</span>";
         if (col.custom) return seedCustomPanelControl(dbKey, col, row);
         var cell = row[col.seedIdx + 1];
+        /* Journal entries and accounts are stored as bare IDs (je5, ac21):
+           show the entry number and the account name instead of the ID.
+           These are system-set links, so they render read-only. */
+        if ((dbKey === "accounting:invoices-and-payments" && col.label === "Journal entry") ||
+            (dbKey === "accounting:journal-lines" && (col.label === "Entry" || col.label === "Account"))) {
+          var idName = null;
+          if (col.label === "Account") { var ca2 = acctCoa().filter(function (c) { return c[0] === cell; })[0]; if (ca2) idName = ca2[1]; }
+          else { var je2 = acctEntryById()[cell]; if (je2) idName = je2[1]; }
+          if (idName) return '<span class="p-val-static">' + esc(idName) + "</span>";
+        }
         if (col.seedIdx === 0) return longTextControl(cellText(cell), col, 0);
         if (col.type === "status" || col.type === "select") {
           var opts = distinctSeedValues(sd, col.seedIdx);
@@ -488,7 +509,8 @@ export function initCrmApp(data, session) {
         }
         if (col.type === "tags") return '<input data-seed-f="' + col.seedIdx + '" value="' + esc(cell == null ? "" : String(cell)) + '" placeholder="Tag one, tag two" aria-label="' + esc(col.label) + '">';
         if (col.type === "date") return '<input data-seed-f="' + col.seedIdx + '" type="date" value="' + esc(cell || "") + '" aria-label="' + esc(col.label) + '">';
-        if (col.type === "money" || col.type === "number") return '<input data-seed-f="' + col.seedIdx + '" type="number" value="' + esc(cell == null ? "" : cell) + '" aria-label="' + esc(col.label) + '">';
+        if (col.type === "money") return '<input data-seed-f="' + col.seedIdx + '" data-money="1" type="text" inputmode="decimal" value="' + esc(cell == null || cell === "" ? "" : moneyFmt(cell, "2")) + '" aria-label="' + esc(col.label) + '">';
+        if (col.type === "number") return '<input data-seed-f="' + col.seedIdx + '" type="number" value="' + esc(cell == null ? "" : cell) + '" aria-label="' + esc(col.label) + '">';
         /* Base checkbox column (onboarding task Done, rank 20): a real
            checkbox in the record panel, saved through the cell route. */
         if (col.type === "checkbox") return '<input type="checkbox" data-seed-f-check="' + col.seedIdx + '"' + (cell === true || cell === "true" ? " checked" : "") + ' aria-label="' + esc(col.label) + '">';
@@ -550,7 +572,9 @@ export function initCrmApp(data, session) {
         Array.prototype.forEach.call($("panelBody").querySelectorAll("[data-seed-f]"), function (el) {
           el.addEventListener("change", function () {
             var idx = Number(el.getAttribute("data-seed-f"));
-            var val = el.type === "number" ? (el.value === "" ? "" : Number(el.value)) : el.value;
+            var val;
+            if (el.getAttribute("data-money") === "1") { val = Number(String(el.value).replace(/[^0-9.\-]/g, "")) || 0; el.value = money(val); }
+            else val = el.type === "number" ? (el.value === "" ? "" : Number(el.value)) : el.value;
             row[idx + 1] = val;
             api.saveSeedCell(dbKey, rowId, idx, val);
             /* Hiring (rank 19): typing an email that already applied
@@ -4468,6 +4492,13 @@ export function initCrmApp(data, session) {
            passed while they are still open. */
         var derived = q2cDerivedStatusFor(col.dbKey, row, col);
         if (derived != null) cell = derived;
+        /* Journal lines store the entry and account as bare IDs (je1,
+           ac21): show the entry number and the account name instead. */
+        if (col.dbKey === "accounting:journal-lines") {
+          var jlLabel = sd.cols[col.seedIdx][0];
+          if (jlLabel === "Entry") { var je = acctEntryById()[cell]; if (je) cell = je[1]; }
+          else if (jlLabel === "Account") { var ca = acctCoa().filter(function (c) { return c[0] === cell; })[0]; if (ca) cell = ca[1]; }
+        }
         return renderSeedCell(sd.cols[col.seedIdx], cell, rowIsDone(sd, row));
       }
       function renderSeedCustomCell(sd, col, row) {
@@ -4534,7 +4565,7 @@ export function initCrmApp(data, session) {
           return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
         });
       }
-      function money(n) { return "$" + Number(n || 0).toLocaleString("en-US"); }
+      function money(n) { return moneyFmt(n, "2"); }
       function initials(name) {
         return name.replace(/^(Dr\.)\s+/, "").split(/\s+/).slice(0, 2).map(function (w) { return w[0]; }).join("").toUpperCase();
       }
@@ -6433,7 +6464,10 @@ export function initCrmApp(data, session) {
       function rowIsDone(sd, row) {
         for (var i = 0; i < sd.cols.length; i++) {
           var t = sd.cols[i][1];
-          if (t === "chip" && isDoneValue(row[i + 1])) return true;
+          /* A plain-text status column counts too: Training Progress is
+             untyped, so "Complete" there never marked the row done and
+             the due date kept showing overdue. */
+          if ((t === "chip" || t === undefined) && isDoneValue(row[i + 1])) return true;
         }
         return false;
       }
@@ -8722,6 +8756,10 @@ export function initCrmApp(data, session) {
       function feedCoaName(id) {
         var found = null;
         acctCoaForEntity().forEach(function (c) { if (c[0] === id) found = c[1]; });
+        /* A suggestion can name an account from another entity's chart
+           (the rules were seeded under Entity 1): fall back to the full
+           chart so the name still resolves instead of showing the ID. */
+        if (!found) acctCoa().forEach(function (c) { if (c[0] === id) found = c[1]; });
         return found || id;
       }
       function feedDateDiffDays(a, b) {
@@ -8854,8 +8892,8 @@ export function initCrmApp(data, session) {
           ? (PLAID.lastError ? "Connected, but the last sync failed: " + PLAID.lastError : "Connected" + (PLAID.lastSyncAt ? " · last synced " + fmtDate(String(PLAID.lastSyncAt).slice(0, 10)) : " · never synced yet"))
           : PLAID.configured ? "Keys saved, no bank connected yet" : "Not set up";
         var plAccounts = (PLAID.accounts || []).map(function (a) {
-          var bal = a.balanceCurrent === null || a.balanceCurrent === undefined ? "balance unknown" : acctMoney(a.balanceCurrent) + (a.currency ? " " + a.currency : "");
-          return esc(a.name) + (a.mask ? " ····" + esc(a.mask) : "") + " · " + esc(bal);
+          var bal = a.balanceCurrent === null || a.balanceCurrent === undefined ? "balance unknown" : acctMoney(a.balanceCurrent) + (a.currency ? " " + esc(a.currency) : "");
+          return esc(a.name) + (a.mask ? " ····" + esc(a.mask) : "") + " · " + bal;
         }).join("<br>");
         var plPanel = '<div class="rel-section"><h3>Plaid bank feed</h3><p>Status: <strong>' + esc(plStatus) + '</strong>' + (PLAID.institution ? " · " + esc(PLAID.institution) : "") + '</p>' +
           '<p class="result-note">Plaid connects your bank account directly: Actus pulls balances and transactions into the inbox below, with the same suggestions as a CSV import. You bring your own Plaid account and keys; the Sandbox is free for testing. Actus never sees your bank login, and your keys and bank token are stored encrypted. Sandbox only for now; Production comes after the Plaid production application.</p>' +
@@ -10017,7 +10055,7 @@ export function initCrmApp(data, session) {
         if (!VERSION || !VERSION.version) return "v0.1.0 · dev build";
         var date = "";
         if (VERSION.buildDate) {
-          date = new Date(VERSION.buildDate + "T00:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+          date = new Date(VERSION.buildDate + "T00:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
         }
         return "v" + VERSION.version + (date ? " · " + date : "") + (VERSION.commit ? " · " + VERSION.commit : "");
       }
@@ -10316,7 +10354,7 @@ export function initCrmApp(data, session) {
           '<p><button type="button" class="btn" data-goto-sub="integrations:stripe-settings">Stripe settings</button> <span class="result-note">Test or live mode and the Stripe keys for invoice payments.</span></p></section>' +
           '<section><h2 class="section-title">Local app</h2>' +
           '<p>Version: <strong>' + esc(versionString()) + '</strong></p>' +
-          '<p class="result-note">Actus runs on this computer. Its data lives in the local SQLite database and is never sent anywhere. Reseeding restores the sample data.</p></section>' +
+          '<p class="result-note">Actus runs on this computer. Its data lives in the Postgres database and is never sent anywhere.</p></section>' +
           '<section><h2 class="section-title">Account</h2>' +
           '<p><button type="button" class="btn" id="settingsAccountBtn">Open the Account page</button> <span class="result-note">Who you are signed in as, and which entities you can access.</span></p></section>' +
           pwSectionHtml +
@@ -10688,7 +10726,7 @@ export function initCrmApp(data, session) {
           ? '<p class="result-note">Demo entities in this workspace: ' + demoEnts.map(function (r) { return esc(r[1] + " · " + r[2]); }).join("; ") + '.</p>'
           : '<p class="result-note">No demo entities yet. The agency and restaurant demos ship pre-loaded after a reseed; load one here to make a second copy.</p>';
         var demoSection = '<section><h2 class="section-title">Demo accounts</h2>' +
-          '<p class="result-note">Load a vertical demo into a fresh demo entity, with its own zero-opening chart of accounts and its module preset. It never touches Entity 1 or Entity 2, and it refuses an entity that already has data.</p>' +
+          '<p class="result-note">Load a vertical demo into a fresh demo entity, with its own zero-opening chart of accounts and its module preset. It refuses an entity that already has data.</p>' +
           demoList +
           '<p><button type="button" class="btn" data-demo-load="agency">Load agency demo</button> ' +
           '<button type="button" class="btn" data-demo-load="restaurants">Load restaurant demo</button></p></section>';
@@ -10945,8 +10983,8 @@ export function initCrmApp(data, session) {
           '<section><h2 class="section-title">What Actus is</h2>' +
           '<p>Actus is an open-source ERP for small businesses, built in the open over 100 days starting January 2027. This build is the local app with sample data: everything runs on this computer, and nothing leaves it.</p></section>' +
           '<section><h2 class="section-title">Finding your way around</h2>' +
-          '<p>Hover the left rail to see the modules. Pick one to see its pages in the second sidebar. <strong>Library</strong> opens the SOP library and knowledge base, with Meetings nested under it, and <strong>My Tasks</strong> opens My Day: the tasks, follow-ups, and meetings for the person signed in locally.</p>' +
-          '<p>BPIC is Entity 2: switch entities in the top bar to see its databases, with Research nested under them. Under Entity 1 there is no BPIC group and no Research tab.</p>' +
+          '<p>Hover the left rail to see the modules. Pick one to see its pages in the second sidebar. <strong>Library</strong> opens Meetings, and <strong>My Tasks</strong> opens My Day: the tasks, follow-ups, and meetings for the person signed in locally.</p>' +
+          '<p>BPIC is Entity 2: switch entities in the top bar to see its databases, with Research nested under them.</p>' +
           '<p>Settings, Help and What\u2019s new live in the account menu: click the initials circle at the bottom left of the sidebar.</p>' +
           '<p>An admin can switch modules on and off from Settings, Modules. A module that is off leaves the sidebar, but its data stays in the database.</p>' +
           '<p>On the Account page, the Customization tab hides individual sidebar tabs for the signed-in user in the active entity, on top of the module switches.</p>' +
@@ -10954,7 +10992,7 @@ export function initCrmApp(data, session) {
           '<section><h2 class="section-title">Entities</h2>' +
           '<p>One database can hold several legal entities. The entity switcher in the top bar picks the entity new records belong to; the Account page shows which entities the signed-in user can access.</p></section>' +
           '<section><h2 class="section-title">Your data</h2>' +
-          '<p>Records live in the local SQLite database. Deleting a record deletes it for good: there is no trash to recover it from. Reseeding restores the sample data, and wipes anything added since the last seed.</p></section>' +
+          '<p>Records live in the Postgres database. Deleting a record deletes it for good: there is no trash to recover it from.</p></section>' +
           '<section><h2 class="section-title">Getting support</h2>' +
           '<p>There is no support channel yet. Actus is still in its local-first build phase; support arrives with the hosted service after the 100-day build.</p></section>' +
           '</div>';
@@ -10965,12 +11003,12 @@ export function initCrmApp(data, session) {
           '<div class="settings-list">' +
           '<section><h2 class="section-title">v0.1.0 · December 7, 2026</h2>' +
           '<ul>' +
-          '<li><strong>Multi-entity, v1.</strong> Two entities (My Business LLC and Business Process Improvement Consultant), one database, per-entity charts of accounts, and a combined P&amp;L and balance sheet.</li>' +
+          '<li><strong>Multi-entity, v1.</strong> Two entities (Demo Company and Business Process Improvement Consultant), one database, per-entity charts of accounts, and a combined P&amp;L and balance sheet.</li>' +
           '<li><strong>Dashboards round.</strong> A saved-search chart builder, a Leadership dashboard, My Day, CSV export and import, and rebuilt Reports.</li>' +
           '<li><strong>Native accounting (module 8).</strong> Chart of accounts, journal entries, general ledger, P&amp;L, balance sheet, cash flow, bank reconciliation, and automatic posting of invoices, payments, and expenses.</li>' +
           '<li><strong>Quote to cash.</strong> Quote to order to invoice to paid, for service businesses, with manual mark-paid for now.</li>' +
           '<li><strong>Admin Modules tab.</strong> An admin can switch any of the 100 modules on and off from Settings, Modules. A module that is off leaves the sidebar and All databases; its data stays in the database and comes back when the module is switched on.</li>' +
-          '<li><strong>Sidebar consolidation.</strong> The sidebar has 12 top-level modules and no scrollbar: Settings, Help and What\u2019s new moved into the account menu under the initials circle at the bottom left, the entity switcher lives in the top bar only, BPIC appears only while Entity 2 is active (with Research nested under it), and Meetings nests under Library.</li>' +
+          '<li><strong>Sidebar consolidation.</strong> The sidebar has 14 top-level modules and no scrollbar: Settings, Help and What\u2019s new moved into the account menu under the initials circle at the bottom left, the entity switcher lives in the top bar only, BPIC appears only while Entity 2 is active (with Research nested under it), and Meetings nests under Library.</li>' +
           '<li><strong>Sidebar customization.</strong> The Account page has a Customization tab: every sidebar tab and sub-tab can be switched off for the signed-in user in the active entity, so the sidebar shows only what that user needs there. It hides on top of the Modules tab and never reveals a module that is off globally.</li>' +
           '<li><strong>View as (admin preview).</strong> From the Roles and permissions page or the Account Customization tab, an admin can preview the whole app as any other user, to check role and customization changes. The admin stays signed in; a banner reads "Viewing as …" with an Exit view button, and the preview is read-only.</li>' +
           '</ul></section>' +

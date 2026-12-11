@@ -35,9 +35,19 @@ try {
   }
 }
 
+/* The build date is a calendar date in the builder's local time, not UTC:
+   a build made on Dec 10 in the evening in New York is a Dec 10 build,
+   even though it is already Dec 11 in UTC. The version pill renders it
+   in the viewer's local time for the same reason. */
+function localDateString() {
+  const d = new Date();
+  const pad = (x) => String(x).padStart(2, "0");
+  return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+}
+
 const out = {
   version: pkg.version || "0.1.0",
-  buildDate: new Date().toISOString().slice(0, 10),
+  buildDate: localDateString(),
   commit,
 };
 

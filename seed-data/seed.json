@@ -592,35 +592,35 @@
         "@co:co5",
         "Bronze",
         "210",
-        "2025"
+        "2022"
       ],
       [
         "ly5",
         "@co:co3",
         "Silver",
         "1,426",
-        "2328"
+        "2026"
       ],
       [
         "ly6",
         "@co:co4",
         "Bronze",
         "576",
-        "1822"
+        "2026"
       ],
       [
         "ly7",
         "@co:co6",
         "Gold",
         "2,613",
-        "2630"
+        "2021"
       ],
       [
         "ly8",
         "@co:co7",
         "Silver",
         "158",
-        "1519"
+        "2025"
       ]
     ]
   },
@@ -2820,28 +2820,28 @@
         "JPY, Japanese yen",
         "Business checking",
         "¥3,840,000",
-        "1"
+        "0.0064"
       ],
       [
         "mc6",
         "AUD, Australian dollar",
         "Supplier payments",
         "A$6,120",
-        "1"
+        "0.65"
       ],
       [
         "mc7",
         "CHF, Swiss franc",
         "Export sales",
         "CHF 1,540",
-        "1"
+        "1.14"
       ],
       [
         "mc8",
         "SEK, Swedish krona",
         "Ad spend card",
         "kr 8,900",
-        "1"
+        "0.095"
       ]
     ]
   },
@@ -3890,28 +3890,28 @@
         "Champ Kind",
         "32 hrs",
         "40 hrs",
-        "88%"
+        "80%"
       ],
       [
         "cap6",
         "Dan Taylor",
         "38 hrs",
         "40 hrs",
-        "80%"
+        "95%"
       ],
       [
         "cap7",
         "Lloyd Christmas",
         "27 hrs",
         "40 hrs",
-        "95%"
+        "68%"
       ],
       [
         "cap8",
         "Harry Dunne",
         "35 hrs",
         "40 hrs",
-        "68%"
+        "88%"
       ]
     ]
   },
@@ -7300,28 +7300,28 @@
         "fm5",
         "lobby-refresh-after.jpg",
         "Image",
-        "4.2 MB",
+        "6.8 MB",
         "Jobs"
       ],
       [
         "fm6",
         "install-guide-v2.pdf",
         "PDF",
-        "182 MB",
+        "94 MB",
         "Marketing"
       ],
       [
         "fm7",
         "team-photo-december.jpg",
         "Image",
-        "0.8 MB",
+        "2.1 MB",
         "Sales"
       ],
       [
         "fm8",
         "price-list-2026.pdf",
         "PDF",
-        "12.4 MB",
+        "27.3 MB",
         "Brand"
       ]
     ]
@@ -7613,28 +7613,28 @@
         "bk5",
         "Nightly backup",
         "Local drive B",
-        "1.8 GB",
+        "1.9 GB",
         "2026-12-05"
       ],
       [
         "bk6",
         "Weekly archive",
         "External drive",
-        "9.6 GB",
+        "9.8 GB",
         "2026-12-06"
       ],
       [
         "bk7",
         "Monthly archive",
         "Local drive B",
-        "1.7 GB",
+        "1.6 GB",
         "2026-12-07"
       ],
       [
         "bk8",
         "Pre update snapshot",
         "External drive",
-        "9.9 GB",
+        "10.2 GB",
         "2026-12-08"
       ]
     ]
@@ -7839,28 +7839,28 @@
         "vn5",
         "Supplier call recap",
         "@dl:d3",
-        "1:42",
+        "2:24",
         "Processing"
       ],
       [
         "vn6",
         "Measure notes, lobby",
         "@dl:d2",
-        "3:05",
+        "1:15",
         "Yes"
       ],
       [
         "vn7",
         "Client call recap",
         "@dl:d1",
-        "0:58",
+        "4:02",
         "Processing"
       ],
       [
         "vn8",
         "Workshop idea, folding desk",
         "@dl:d8",
-        "2:11",
+        "0:47",
         "Yes"
       ]
     ]
@@ -17613,7 +17613,7 @@
       ],
       [
         "wf-m1",
-        "queen-vertical-open.jpg",
+        "queen-vertical-open.svg",
         "queen-vertical-open.svg",
         "Rooms",
         "Queen vertical wall bed open with bedding",
@@ -17624,7 +17624,7 @@
       ],
       [
         "wf-m2",
-        "workshop-bench.jpg",
+        "workshop-bench.svg",
         "workshop-bench.svg",
         "Workshop",
         "Workbench with clamps and a half-built cabinet",
@@ -17635,7 +17635,7 @@
       ],
       [
         "wf-m3",
-        "showroom-evening.jpg",
+        "showroom-evening.svg",
         "showroom-evening.svg",
         "Rooms",
         "Showroom in the evening with a folded bed",
@@ -17646,7 +17646,7 @@
       ],
       [
         "wf-m4",
-        "install-team.jpg",
+        "install-team.svg",
         "install-team.svg",
         "Team",
         "Install team carrying a cabinet up the stairs",
