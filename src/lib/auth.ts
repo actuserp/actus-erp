@@ -376,6 +376,25 @@ export async function getSessionUser(request: Request, setCookies?: string[]): P
   };
 }
 
+/**
+ * The signed-in user for a server component render, or null. Reads
+ * the request cookies through next/headers and validates them the
+ * same way getSessionUser does for route handlers. The next/headers
+ * import is dynamic so this module stays importable from plain Node
+ * (tests import it without a request scope). A signed-out caller
+ * gets null, never an error.
+ */
+export async function getSessionUserFromHeaders(): Promise<SessionUser | null> {
+  try {
+    const { headers } = await import("next/headers");
+    const h = await headers();
+    const req = new Request("http://localhost/", { headers: Object.fromEntries(h.entries()) });
+    return getSessionUser(req);
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Audit (delegates to src/lib/audit.ts logAudit)
 //

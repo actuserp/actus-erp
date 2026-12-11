@@ -1,7 +1,10 @@
 // Page visibility API (Dec 10, 2026, constraint feature).
 //
 // GET: with ?item=<key> it answers whether the caller may see that
-// page ({ item, visible }). Without an item it returns the full
+// page ({ item, visible }). With ?items=<a,b,c> it answers the same
+// for several pages at once ({ items: { a: true, b: false } }), so the
+// app shell and the account menu can hide hidden pages with one
+// request instead of one per page. Without an item it returns the full
 // matrix for the settings page, admin only: every governed item with
 // its rows, plus the roles and users to set them against.
 // POST: one visibility row, admin only. Body:
@@ -33,6 +36,21 @@ export async function GET(request: Request) {
     if (!isGovernedItem(item)) return authJson({ error: "Unknown page: " + item }, 400);
     const visible = await isItemVisible(db, session.defaultEntity, item, session.role, session.userId);
     return authJson({ item, visible });
+  }
+  const itemsParam = url.searchParams.get("items") ?? "";
+  if (itemsParam !== "") {
+    const keys = itemsParam
+      .split(",")
+      .map((k) => k.trim())
+      .filter((k) => k !== "");
+    for (const k of keys) {
+      if (!isGovernedItem(k)) return authJson({ error: "Unknown page: " + k }, 400);
+    }
+    const out: Record<string, boolean> = {};
+    for (const k of keys) {
+      out[k] = await isItemVisible(db, session.defaultEntity, k, session.role, session.userId);
+    }
+    return authJson({ items: out });
   }
   if (session.role !== "Admin") return authJson({ error: "Admin only" }, 403);
   const items = await Promise.all(

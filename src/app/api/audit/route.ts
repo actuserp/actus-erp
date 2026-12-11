@@ -1,5 +1,6 @@
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
+import { isItemVisible } from "@/lib/visibility";
 import { logAuditExported } from "@/lib/audit";
 import { auditEntriesToCsv, auditFilterOptions, listAuditEntries, type AuditFilters } from "@/lib/audit-view";
 
@@ -17,6 +18,9 @@ export async function GET(request: Request) {
   if (!session) return authJson({ error: "Not signed in" }, 401);
   if (session.role !== "Admin") return authJson({ error: "Admin only" }, 403);
   const db = getDb();
+  if (!(await isItemVisible(db, session.defaultEntity, "audit", session.role, session.userId))) {
+    return authJson({ error: "The audit log is not visible for your role." }, 403);
+  }
   const url = new URL(request.url);
   const filters: AuditFilters = {
     actor: url.searchParams.get("actor") || undefined,

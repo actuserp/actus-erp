@@ -1,8 +1,10 @@
-// Visibility settings page (Dec 10, 2026, constraint feature).
+// Visibility settings page (Dec 10, 2026, constraint feature;
+// expanded Dec 11, 2026, Batch 3: AI, Usage, Backups, Audit log, and
+// System health are governed too, so the owner can hide any standalone
+// page per role or per user, not just Constraints).
 // Admin only. The owner decides which standalone pages each role
 // and each user may see. One toggle per role and per user, per
-// governed page; the Constraints tab is the first governed item and
-// other pages can use the same mechanism later.
+// governed page.
 //
 // Rules, shown on the page so the owner can see them while setting:
 //   - No setting means visible. A new page, role, or user is never
@@ -14,6 +16,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import StandaloneShell from "@/components/StandaloneShell";
 
 type VisibilityRow = { itemKey: string; subjectType: "role" | "user"; subjectId: string; visible: boolean };
 type GovernedItem = { key: string; label: string; description: string; rows: VisibilityRow[] };
@@ -99,13 +102,10 @@ export default function VisibilitySettingsPage() {
   );
 
   return (
+    <StandaloneShell active="visibility">
     <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
       <h1>Visibility settings</h1>
-      <p>
-        Who may see which pages. Only the owner changes this. <a href="/erp">Back to the app</a> ·{" "}
-        <a href="/constraints">Constraints</a> · <a href="/ai">AI</a> · <a href="/usage">Usage</a> ·{" "}
-        <a href="/backup">Backups</a> · <a href="/audit">Audit log</a> · <a href="/health">System health</a>
-      </p>
+      <p>Who may see which pages. Only the owner changes this.</p>
       <p>
         A page with no setting is visible to everyone. A setting for one user wins over the setting
         for their role, so you can hide a page for a role and still show it to one person in that
@@ -193,5 +193,6 @@ export default function VisibilitySettingsPage() {
           </section>
         ))}
     </main>
+    </StandaloneShell>
   );
 }

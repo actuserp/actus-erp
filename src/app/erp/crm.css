@@ -844,13 +844,23 @@
       .m-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
       .seed-toolbar-note { font-size: 12.5px; color: var(--text-faint); margin-top: 10px; }
 
+      /* Toast (Batch 3, Dec 11, 2026): bottom-right, clear of the page
+         title, breadcrumbs, and search box at the top. Clicking it
+         dismisses it at once, so it never sits over content waiting
+         out its timer. */
       .toast {
-        position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 16px);
-        background: var(--text); color: var(--bg); padding: 9px 16px; border-radius: 8px;
+        position: fixed; right: 18px; bottom: 18px; transform: translateY(16px);
+        background: var(--text); color: var(--bg); padding: 9px 8px 9px 16px; border-radius: 8px;
         font-size: 13.5px; opacity: 0; pointer-events: none; transition: all 0.2s ease; z-index: 60;
-        max-width: 90vw; text-align: center;
+        max-width: min(480px, 90vw); text-align: left;
+        display: flex; align-items: center; gap: 10px; cursor: pointer;
       }
-      .toast.show { opacity: 1; transform: translate(-50%, 0); }
+      .toast.show { opacity: 1; transform: translateY(0); pointer-events: auto; }
+      .toast-close {
+        flex: 0 0 auto; border: none; background: transparent; color: inherit;
+        font-size: 16px; line-height: 1; padding: 2px 6px; border-radius: 5px; cursor: pointer;
+      }
+      .toast-close:hover { opacity: 0.65; }
 
       @media (prefers-reduced-motion: reduce) {
         .panel, .scrim, .toast, .sidebar, .main { transition: none; }
@@ -908,9 +918,21 @@
 
       /* ---------- Count/sum footer, row actions, grouping ---------- */
       .table-footer { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; padding: 10px 12px; margin-top: -1px; font-size: 13px; color: var(--text-soft); border: 1px solid var(--line); border-radius: 0 0 8px 8px; background: var(--card-bg); }
+      .table-footer > span { min-width: 0; overflow-wrap: break-word; }
       .tf-count { font-weight: 600; color: var(--text); }
       .tf-sums { font-variant-numeric: tabular-nums; }
       .row-actions { white-space: nowrap; text-align: right; }
+      /* The Edit/Delete column stays reachable on a table wider than
+         the viewport (Batch 3, Dec 11, 2026): it pins to the right
+         edge of the scrolling table instead of sitting past the
+         horizontal scrollbar at the bottom of a tall table. The header
+         cell pins on both axes (it is already sticky at the top).
+         Desktop only: on mobile the table becomes stacked cards. */
+      @media (min-width: 761px) {
+        table.db th.th-add { position: sticky; right: 0; box-shadow: -1px 0 0 var(--line); }
+        table.db td.row-actions { position: sticky; right: 0; z-index: 1; background: var(--card-bg); box-shadow: -1px 0 0 var(--line); }
+        table.db tbody tr:hover td.row-actions { background: var(--card-hover); }
+      }
       .row-act { font-size: 12px; font-weight: 600; color: var(--accent); padding: 2px 6px; border-radius: 5px; }
       .row-act:hover { background: var(--accent-soft); }
       .row-act-del { color: var(--danger); }

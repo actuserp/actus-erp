@@ -7,6 +7,7 @@
 // at all.
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
+import { isItemVisible } from "@/lib/visibility";
 import {
   aiTableError,
   getApiKeyPublic,
@@ -25,6 +26,9 @@ export async function GET(request: Request) {
   if (session.role !== "Admin") return authJson({ error: "Admin only" }, 403);
   const entity = resolveEntity(session, new URL(request.url).searchParams.get("entity"));
   const db = getDb();
+  if (!(await isItemVisible(db, session.defaultEntity, "ai", session.role, session.userId))) {
+    return authJson({ error: "AI is not visible for your role." }, 403);
+  }
   try {
     return authJson({ settings: await getSettings(db, entity), entity });
   } catch (err) {
@@ -44,6 +48,9 @@ export async function PUT(request: Request) {
   }
   const entity = resolveEntity(session, typeof body.entity === "string" ? body.entity : null);
   const db = getDb();
+  if (!(await isItemVisible(db, session.defaultEntity, "ai", session.role, session.userId))) {
+    return authJson({ error: "AI is not visible for your role." }, 403);
+  }
   try {
     // A referenced key must exist and belong to this company.
     for (const field of ["defaultApiKeyId", "chatbotApiKeyId"] as const) {

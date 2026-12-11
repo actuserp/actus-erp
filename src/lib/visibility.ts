@@ -1,10 +1,13 @@
-// Page visibility settings (Dec 10, 2026, constraint feature).
+// Page visibility settings (Dec 10, 2026, constraint feature;
+// expanded Dec 11, 2026, Batch 3: AI, Usage, Backups, Audit log, and
+// System health are governed too, so the owner can hide any standalone
+// page per role or per user, not just Constraints).
 //
 // Which standalone pages a role or a user may see, as set by the
 // owner. The data lives in the page_visibility table (migration
 // 0007), one row per page per role or user, so a reseed never wipes
 // it and other pages can use the same mechanism later. The
-// Constraints tab is the first governed item.
+// Constraints tab was the first governed item.
 //
 // Rules, in order:
 //   1. An explicit user row wins over a role row, so the owner can
@@ -40,6 +43,32 @@ export const GOVERNED_ITEMS: GovernedItem[] = [
     label: "Constraints",
     description:
       "The Constraints tab in the dashboards section: the supply or demand verdict, the bottleneck stage, and the chat that prescribes fixes.",
+  },
+  {
+    key: "ai",
+    label: "AI",
+    description:
+      "The AI section: the skills the business writes, the MCP connection details, the connected AI providers and keys, and the chatbot.",
+  },
+  {
+    key: "usage",
+    label: "Usage",
+    description: "The Usage tab: the hosted plan reference and the meters that will appear there.",
+  },
+  {
+    key: "backup",
+    label: "Backups",
+    description: "The Backups page: download the whole install as one file, or restore one.",
+  },
+  {
+    key: "audit",
+    label: "Audit log",
+    description: "The Audit log page: every record change, newest first, with search and filters.",
+  },
+  {
+    key: "health",
+    label: "System health",
+    description: "The System health page: one row per check, pass or fail, plus one line of detail.",
   },
 ];
 

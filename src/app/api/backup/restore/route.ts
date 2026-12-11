@@ -1,6 +1,7 @@
 import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import { authJson, getSessionUser } from "@/lib/auth";
+import { isItemVisible } from "@/lib/visibility";
 import { logBackupRestored } from "@/lib/audit";
 import {
   backupCounts,
@@ -45,6 +46,10 @@ export async function POST(request: Request) {
   const session = await getSessionUser(request);
   if (!session) return authJson({ error: "Not signed in" }, 401);
   if (session.role !== "Admin") return authJson({ error: "Admin only" }, 403);
+  const db = getDb();
+  if (!(await isItemVisible(db, session.defaultEntity, "backup", session.role, session.userId))) {
+    return authJson({ error: "Backups are not visible for your role." }, 403);
+  }
   const body = (await request.json()) as {
     backup?: unknown;
     passphrase?: unknown;
@@ -69,7 +74,6 @@ export async function POST(request: Request) {
   if (!checked.ok) {
     return jsonResponse({ error: "This file is not a valid Actus backup", errors: checked.errors }, 400);
   }
-  const db = getDb();
   const current = await currentCounts(db);
   const incoming = backupCounts(checked.data);
   const warnings = restoreWarnings(current, incoming);

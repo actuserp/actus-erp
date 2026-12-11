@@ -164,10 +164,10 @@ export default function CrmApp({ initialData }: { initialData: Record<string, un
           </nav>
 
           {/* The sidebar foot is rendered by crm-app.js into #sideBottom:
-              Library (with Meetings nested under it), My Tasks, and the
-              account button (initials circle, opening the account menu
-              with Account, Settings, Help and What's new).
-              See renderSideBottom. */}
+              Library (with Meetings nested under it), Meetings, My Tasks,
+              and the account button (initials circle, opening the account
+              menu with Account, Settings, Help, What's new, and the
+              standalone pages). See renderSideBottom. */}
           <div className="side-foot">
             <div id="sideBottom"></div>
           </div>
@@ -261,7 +261,12 @@ export default function CrmApp({ initialData }: { initialData: Record<string, un
         </div>
       </div>
 
-      <div className="toast" id="toast" role="status"></div>
+      <div className="toast" id="toast" role="status">
+        <span id="toastText"></span>
+        <button type="button" className="toast-close" id="toastClose" aria-label="Dismiss notification">
+          ×
+        </button>
+      </div>
     </>
   );
 }

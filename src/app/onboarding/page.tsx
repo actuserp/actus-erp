@@ -15,12 +15,15 @@ import {
   modulesOffForEntity,
 } from "@/lib/company-onboarding";
 import Wizard, { type WizardInitial } from "./Wizard";
+import StandaloneShell from "@/components/StandaloneShell";
 import "./onboarding.css";
 
 export const dynamic = "force-dynamic";
 
 // First-run setup lives outside the ERP shell: a fresh install redirects
 // here from /erp, and Settings > Company setup links back here to resume.
+// The standalone sidebar still shows (Batch 3: every page has one); its
+// /erp links send a fresh install back here until setup completes.
 export default async function OnboardingPage() {
   const status = await getOnboardingStatus();
   const db = getDb();
@@ -40,5 +43,9 @@ export default async function OnboardingPage() {
     user: ONBOARDING_USER,
     workingEntity: WORKING_ENTITY,
   };
-  return <Wizard initial={initial} />;
+  return (
+    <StandaloneShell active="onboarding">
+      <Wizard initial={initial} />
+    </StandaloneShell>
+  );
 }

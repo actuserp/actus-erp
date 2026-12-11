@@ -1,5 +1,7 @@
+import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
 import { runHealthChecks } from "@/lib/health";
+import { isItemVisible } from "@/lib/visibility";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -17,6 +19,10 @@ export async function GET(request: Request) {
   const session = await getSessionUser(request);
   if (!session) return authJson({ error: "Not signed in" }, 401);
   if (session.role !== "Admin") return authJson({ error: "Admin only" }, 403);
+  const db = getDb();
+  if (!(await isItemVisible(db, session.defaultEntity, "health", session.role, session.userId))) {
+    return authJson({ error: "System health is not visible for your role." }, 403);
+  }
   const report = await runHealthChecks();
   return authJson(report);
 }

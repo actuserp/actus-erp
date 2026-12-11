@@ -12,7 +12,16 @@
 // The mode comes from the ACTUS_HOSTED server environment variable
 // (see src/lib/deployment.ts). The page is force-dynamic so the
 // variable is read per request, not baked in at build time.
+// Visibility (Dec 11, 2026, Batch 3): the page itself enforces the
+// setting, because it has no data route of its own to gate. A
+// signed-in user the setting hides sees a plain note instead of the
+// page; a signed-out caller still sees it, since nothing here is
+// business data.
 import { isHostedDeployment } from "@/lib/deployment";
+import { getSessionUserFromHeaders } from "@/lib/auth";
+import { getDb } from "@/lib/db";
+import { isItemVisible } from "@/lib/visibility";
+import StandaloneShell from "@/components/StandaloneShell";
 
 export const dynamic = "force-dynamic";
 
@@ -68,22 +77,26 @@ const TIERS: { name: string; price: string; included: string }[] = [
   },
 ];
 
-function NavLinks() {
-  return (
-    <p>
-      <a href="/erp">Back to the app</a> · <a href="/backup">Backups</a> ·{" "}
-      <a href="/audit">Audit log</a> · <a href="/health">System health</a> · <a href="/ai">AI</a> ·{" "}
-      <a href="/constraints">Constraints</a>
-    </p>
-  );
-}
-
-export default function UsagePage() {
+export default async function UsagePage() {
   const hosted = isHostedDeployment();
+  const session = await getSessionUserFromHeaders();
+  const hidden = session
+    ? !(await isItemVisible(getDb(), session.defaultEntity, "usage", session.role, session.userId))
+    : false;
+  if (hidden) {
+    return (
+      <StandaloneShell active="usage">
+        <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
+          <h1>Usage</h1>
+          <p>Usage is not visible for your role.</p>
+        </main>
+      </StandaloneShell>
+    );
+  }
   return (
+    <StandaloneShell active="usage">
     <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
       <h1>Usage</h1>
-      <NavLinks />
       {hosted ? (
         <>
           <h2>Transparent usage is coming soon</h2>
@@ -144,5 +157,6 @@ export default function UsagePage() {
         </>
       )}
     </main>
+    </StandaloneShell>
   );
 }

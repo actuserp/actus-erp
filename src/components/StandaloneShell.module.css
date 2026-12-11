@@ -1,0 +1,105 @@
+/* Standalone shell (Dec 11, 2026, Batch 3): the left sidebar for the
+   eight standalone pages. Light theme, matching the standalone pages'
+   inline styles. On narrow screens the sidebar becomes a top strip
+   with wrapping links instead of a fixed rail. */
+.shell {
+  display: flex;
+  min-height: 100vh;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: #111827;
+  background: #ffffff;
+}
+.sidebar {
+  width: 232px;
+  flex: 0 0 232px;
+  box-sizing: border-box;
+  border-right: 1px solid #e5e7eb;
+  background: #f9fafb;
+  padding: 16px 12px 24px;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+}
+.brand {
+  display: block;
+  font-size: 20px;
+  font-weight: 700;
+  color: #111827;
+  text-decoration: none;
+  padding: 2px 8px 10px;
+}
+.back {
+  display: block;
+  font-size: 13px;
+  color: #4b5563;
+  text-decoration: none;
+  padding: 0 8px 12px;
+}
+.back:hover {
+  color: #111827;
+  text-decoration: underline;
+}
+.nav {
+  margin-bottom: 16px;
+}
+.sectionTitle {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #6b7280;
+  padding: 0 8px 6px;
+}
+.link {
+  display: block;
+  font-size: 14px;
+  color: #1f2937;
+  text-decoration: none;
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+.link:hover {
+  background: #eef2f7;
+}
+.active {
+  background: #e5e7eb;
+  font-weight: 600;
+}
+.content {
+  flex: 1;
+  min-width: 0;
+}
+@media (max-width: 760px) {
+  .shell {
+    flex-direction: column;
+  }
+  .sidebar {
+    width: auto;
+    flex: none;
+    position: static;
+    height: auto;
+    border-right: none;
+    border-bottom: 1px solid #e5e7eb;
+    padding: 10px 12px;
+    overflow-y: visible;
+  }
+  .nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    align-items: center;
+    margin-bottom: 6px;
+  }
+  .sectionTitle {
+    width: 100%;
+    padding-bottom: 2px;
+  }
+  .link {
+    padding: 5px 8px;
+  }
+  .back {
+    display: inline-block;
+    padding-bottom: 8px;
+  }
+}

@@ -8,6 +8,7 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useState } from "react";
+import StandaloneShell from "@/components/StandaloneShell";
 
 type HealthCheck = { id: string; label: string; status: "pass" | "fail"; detail: string };
 type HealthReport = { ok: boolean; checkedAt: string; checks: HealthCheck[] };
@@ -48,9 +49,7 @@ function HealthInner() {
       <h1>System health</h1>
       <p>
         One row per check: pass or fail, plus one line of detail. This page only reports; it never
-        migrates, seeds, or repairs anything. <a href="/erp">Back to the app</a> ·{" "}
-        <a href="/backup">Backups</a> · <a href="/audit">Audit log</a> · <a href="/usage">Usage</a> ·{" "}
-        <a href="/ai">AI</a> · <a href="/constraints">Constraints</a>
+        migrates, seeds, or repairs anything.
       </p>
       <p>
         <button onClick={recheck} disabled={checking}>
@@ -110,8 +109,10 @@ function HealthInner() {
 
 export default function HealthPage() {
   return (
-    <Suspense>
-      <HealthInner />
-    </Suspense>
+    <StandaloneShell active="health">
+      <Suspense>
+        <HealthInner />
+      </Suspense>
+    </StandaloneShell>
   );
 }

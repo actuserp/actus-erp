@@ -53,13 +53,20 @@ function jsonOf(text) {
 }
 
 // --- Admin pages render (they gate on the client via the API) ------------
-for (const page of ["/health", "/audit", "/backup", "/usage", "/ai", "/constraints", "/settings/visibility"]) {
+// Every standalone page shows the left sidebar (Batch 3): the shell is
+// server-rendered, so the sidebar links are in the HTML.
+for (const page of ["/health", "/audit", "/backup", "/usage", "/ai", "/constraints", "/settings/visibility", "/onboarding"]) {
   const { status, text } = await get(page);
   check(`page ${page} renders`, status === 200 && text.includes("<html"), `HTTP ${status}`);
+  check(
+    `page ${page} shows the sidebar`,
+    status === 200 && text.includes("Back to the app") && text.includes("/erp#/accounting"),
+    `HTTP ${status}`
+  );
 }
 
 // --- Admin APIs answer 401 without a session ------------------------------
-for (const api of ["/api/health", "/api/backup", "/api/audit", "/api/ai/skills", "/api/ai/keys", "/api/ai/settings", "/api/ai/tasks", "/api/constraints", "/api/visibility", "/api/csv/history", "/api/csv?dbKey=projects:tasks", "/api/website/tokens"]) {
+for (const api of ["/api/health", "/api/backup", "/api/audit", "/api/ai/skills", "/api/ai/keys", "/api/ai/settings", "/api/ai/tasks", "/api/constraints", "/api/visibility", "/api/visibility?items=ai,usage,backup,audit,health,constraints", "/api/csv/history", "/api/csv?dbKey=projects:tasks", "/api/website/tokens"]) {
   const { status, text } = await get(api);
   const body = jsonOf(text);
   check(`GET ${api} is gated (401)`, status === 401 && body?.error === "Not signed in", `HTTP ${status}`);

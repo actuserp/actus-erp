@@ -20,6 +20,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import StandaloneShell from "@/components/StandaloneShell";
 
 type Skill = {
   id: string;
@@ -383,14 +384,12 @@ export default function AiPage() {
   const linkByTask = new Map(links.map((l) => [l.taskId, l]));
 
   return (
+    <StandaloneShell active="ai">
     <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
       <h1>AI</h1>
       <p>
         Connect the AI the business uses, write the skills that tell it how each workflow task is done, and chat
-        with it about the business. The AI answers only from the information in this ERP.{" "}
-        <a href="/erp">Back to the app</a> · <a href="/usage">Usage</a> · <a href="/backup">Backups</a> ·{" "}
-        <a href="/audit">Audit log</a> · <a href="/health">System health</a> ·{" "}
-        <a href="/constraints">Constraints</a>
+        with it about the business. The AI answers only from the information in this ERP.
       </p>
       {loadError ? (
         <p style={{ background: "#fef2f2", border: "1px solid #fecaca", padding: "0.75rem", borderRadius: 8 }}>
@@ -947,5 +946,6 @@ export default function AiPage() {
         </section>
       ) : null}
     </main>
+    </StandaloneShell>
   );
 }

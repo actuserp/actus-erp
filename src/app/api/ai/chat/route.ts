@@ -7,6 +7,7 @@
 // provider call and never appears in the response.
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
+import { isItemVisible } from "@/lib/visibility";
 import {
   aiProvider,
   aiTableError,
@@ -35,6 +36,9 @@ export async function POST(request: Request) {
   const message = typeof body.message === "string" ? body.message.trim() : "";
   if (!message) return authJson({ error: "Ask something first." }, 400);
   const db = getDb();
+  if (!(await isItemVisible(db, session.defaultEntity, "ai", session.role, session.userId))) {
+    return authJson({ error: "AI is not visible for your role." }, 403);
+  }
   try {
     const settings = await getSettings(db, entity);
     const keyId =

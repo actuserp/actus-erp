@@ -285,10 +285,10 @@ test("visibility: roles and users fall back when the seed databases are missing"
   assert.deepEqual(await listVisibilityUsers(db), []);
 });
 
-test("visibility: Constraints is the first governed item", () => {
+test("visibility: six pages are governed, Constraints first (Batch 3)", () => {
   assert.deepEqual(
     GOVERNED_ITEMS.map((g) => g.key),
-    ["constraints"]
+    ["constraints", "ai", "usage", "backup", "audit", "health"]
   );
 });
 
@@ -331,7 +331,10 @@ test("source: the Constraint finder tab in the dashboards section opens /constra
   const src = fs.readFileSync(path.join(root, "src", "app", "erp", "crm-app.js"), "utf8");
   assert.ok(src.includes('dbKey === "reporting:constraint-finder"'), "renderSubPage has no constraint-finder case");
   assert.ok(src.includes('window.location.href = "/constraints"'), "the tab does not navigate to /constraints");
-  assert.ok(src.includes("/api/visibility?item=constraints"), "the app never fetches the tab visibility");
+  assert.ok(
+    src.includes("/api/visibility?items=ai,usage,backup,audit,health,constraints"),
+    "the app never fetches the batch tab visibility"
+  );
   assert.ok(src.includes("CONSTRAINTS_VISIBLE"), "the sidebar filter has no visibility flag");
 });
 

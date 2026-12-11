@@ -6,6 +6,7 @@
 // routes). Keys never appear in any response here.
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
+import { isItemVisible } from "@/lib/visibility";
 import {
   aiTableError,
   createSkill,
@@ -22,6 +23,9 @@ export async function GET(request: Request) {
   if (!session) return authJson({ error: "Not signed in" }, 401);
   const entity = resolveEntity(session, new URL(request.url).searchParams.get("entity"));
   const db = getDb();
+  if (!(await isItemVisible(db, session.defaultEntity, "ai", session.role, session.userId))) {
+    return authJson({ error: "AI is not visible for your role." }, 403);
+  }
   try {
     return authJson({ skills: await listSkills(db, entity), entity });
   } catch (err) {
@@ -42,6 +46,9 @@ export async function POST(request: Request) {
   const name = typeof body.name === "string" ? body.name : "";
   if (!name.trim()) return authJson({ error: "A skill needs a name." }, 400);
   const db = getDb();
+  if (!(await isItemVisible(db, session.defaultEntity, "ai", session.role, session.userId))) {
+    return authJson({ error: "AI is not visible for your role." }, 403);
+  }
   try {
     const skill = await createSkill(
       db,

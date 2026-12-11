@@ -28,19 +28,27 @@ export function initCrmApp(data, session) {
          yet): the old localStorage/first-Admin fallback below still
          applies, so the app stays usable in that case. */
       var AUTH_SESSION = session || null;
-      /* CONSTRAINTS VISIBILITY (Dec 10, 2026): whether the signed-in
-         user may see the Constraints tab. Fetched once from
-         GET /api/visibility?item=constraints; true until the answer
-         arrives, because the default is visible to all and the page
-         itself enforces the setting server-side. When the answer says
-         hidden, the sidebar re-renders without the tab. A failed
-         fetch keeps the default: the tab stays, and the page decides. */
+      /* STANDALONE VISIBILITY (Dec 10, 2026, Constraints; Dec 11,
+         2026, Batch 3, all six governed pages): whether the signed-in
+         user may see each standalone page. Fetched once from
+         GET /api/visibility?items=...; true until the answer arrives,
+         because the default is visible to all and each page enforces
+         its setting server-side too. The account menu reads this map
+         when it opens, so a hidden page leaves the menu; the
+         Constraints tab also leaves the sidebar, which needs a
+         re-render when the answer says hidden. A failed fetch keeps
+         the default: everything stays, and the pages decide. */
+      var STANDALONE_VISIBLE = { ai: true, usage: true, backup: true, audit: true, health: true, constraints: true };
       var CONSTRAINTS_VISIBLE = true;
       try {
-        fetch("/api/visibility?item=constraints")
+        fetch("/api/visibility?items=ai,usage,backup,audit,health,constraints")
           .then(function (res) { return res.json().catch(function () { return {}; }); })
           .then(function (json) {
-            if (json && json.visible === false && CONSTRAINTS_VISIBLE) {
+            if (!json || typeof json.items !== "object" || !json.items) return;
+            Object.keys(STANDALONE_VISIBLE).forEach(function (k) {
+              if (json.items[k] === false) STANDALONE_VISIBLE[k] = false;
+            });
+            if (STANDALONE_VISIBLE.constraints === false && CONSTRAINTS_VISIBLE) {
               CONSTRAINTS_VISIBLE = false;
               renderPage();
             }
@@ -3024,7 +3032,19 @@ export function initCrmApp(data, session) {
         Array.prototype.forEach.call(host.querySelectorAll("[data-entity-pick]"), function (el) {
           el.addEventListener("click", function () {
             ENTITY_MENU_OPEN = "";
-            state.activeEntity = el.getAttribute("data-entity-pick");
+            var picked = el.getAttribute("data-entity-pick");
+            state.activeEntity = picked;
+            /* Leaving a workspace (Batch 3): a BPIC or MBP page only
+               exists under its home entity, so picking another entity
+               while one is open would snap straight back on the next
+               render. Land on the CRM home instead, in the picked
+               entity; the renderPage guard falls back further if CRM
+               itself is switched off. */
+            var home = workspaceEntityFor(state.module);
+            if (home && picked !== home) {
+              state.page = null; state.module = "crm"; state.selected = "crm"; state.sub = null; state.db = "deals";
+              state.mapId = null; state.workflowId = null; state.websitePageId = null;
+            }
             renderPage();
             var cur = entityList().filter(function (e) { return e.tag === state.activeEntity; })[0];
             toast("Now working in " + state.activeEntity + (cur ? " (" + cur.legalName + ")" : "") + ". New records default to it.");
@@ -4693,8 +4713,23 @@ export function initCrmApp(data, session) {
         var o = OWNERS[ownerIdx] || OWNERS[0];
         return '<span class="person" title="' + esc(o.name) + '"><span class="avatar" style="background:' + o.color + '">' + initials(o.name) + '</span><span class="person-name">' + esc(o.name) + "</span></span>";
       }
+      /* Toast (Batch 3, Dec 11, 2026): bottom-right, never over the
+         page title, breadcrumbs, or search box. Clicking it (or its
+         close button) dismisses it at once; otherwise it dismisses
+         itself after 2.4s. The old bottom-center toast sat under the
+         pointer-events:none rule, so a click did nothing, and a toast
+         re-fired on every save stayed on screen. */
+      function hideToast() {
+        var t = $("toast");
+        clearTimeout(t._h);
+        t.classList.remove("show");
+      }
       function toast(msg) {
-        var t = $("toast"); t.textContent = msg; t.classList.add("show");
+        var t = $("toast");
+        var m = $("toastText");
+        if (m) m.textContent = msg;
+        else t.textContent = msg;
+        t.classList.add("show");
         clearTimeout(t._h); t._h = setTimeout(function () { t.classList.remove("show"); }, 2400);
       }
       function db() { var d = DBS[state.db]; d.id = state.db; return d; }
@@ -4956,7 +4991,12 @@ export function initCrmApp(data, session) {
          the pages under each module, DBS for the CRM page labels), so it
          stays in sync with the sidebar structure instead of a hardcoded
          copy. User-added databases join SUBPAGES at load and appear here
-         like any other page. */
+         like any other page. The virtual groups (BPIC with Research
+         nested under it, MBP) join the same way: before Batch 3 they
+         were absent from these toggles entirely, so a user could not
+         hide a BPIC or Research tab here. A virtual group with no pages
+         (a public install has no BPIC/MBP pages) is left out, so the
+         counts on the tab stay honest. */
       function customizationList() {
         var groups = MODULES.map(function (m) {
           var subs = (SUBPAGES[m.id] || []).map(function (s) {
@@ -4965,10 +5005,20 @@ export function initCrmApp(data, session) {
           });
           return { moduleId: m.id, label: m.label, key: "module:" + m.id, subs: subs };
         });
+        ["bpic", "research", "mbp"].forEach(function (mid) {
+          var subs = (SUBPAGES[mid] || []).map(function (s) {
+            var label = s.db && DBS[s.db] ? DBS[s.db].label : s.label;
+            return { key: customizationSubKey(mid, s), label: label, globalOn: subpageVisible(s) };
+          });
+          if (!subs.length) return;
+          var m = moduleById(mid);
+          groups.push({ moduleId: mid, label: m ? m.label : mid, key: "module:" + mid, subs: subs });
+        });
         return {
           groups: groups,
           bottom: [
             { key: "side:library", label: "Library" },
+            { key: "side:meetings", label: "Meetings" },
             { key: "side:mytasks", label: "My Tasks" }
           ]
         };
@@ -5162,19 +5212,36 @@ export function initCrmApp(data, session) {
         /* CUSTOMIZATION (f71): a module the user hid for this entity
            leaves the rail even when its pages are on globally. */
         if (!sidebarTabVisible("module:" + m.id)) return false;
-        /* SIDEBAR CONSOLIDATION: BPIC and its nested Research pages exist
-           only while Entity 2 (BPIC) is the active entity; under Entity 1
-           there is no BPIC group and no Research. A hidden BPIC page
-           reached by bookmark or Back is caught by the guard in
-           renderPage, which falls back to the first page that is on.
-           BPIC WORKSPACE SWITCH (Stream B): the group also leaves the
-           rail while the BPIC switch in Settings, Modules is off. */
-        if (m.id === "bpic" || m.id === "research") return state.activeEntity === "Entity 2" && canAccessEntity("Entity 2") && researchModuleEnabled("bpic");
-        /* MBP WORKSPACE: the MBP group exists only while Entity 5
-           (Murphy Bed Plans) is the active entity, and while the MBP
+        /* WORKSPACE ENTITY (Batch 3, Dec 11, 2026): BPIC and MBP are
+           workspaces that belong to one entity (Entity 2 / Entity 5).
+           Opening one from any entity switches the active entity to
+           its home entity first, so the workspace pages show their own
+           records instead of an empty, entity-filtered list. The rail
+           button shows whenever the user can access the home entity,
+           not only while it is already active: before this, the BPIC
+           databases had no sidebar page unless Entity 2 happened to
+           be active, and were reachable only through My Day. */
+        if (m.id === "bpic" || m.id === "research") return canAccessEntity("Entity 2") && researchModuleEnabled("bpic");
+        /* MBP WORKSPACE: the MBP group shows whenever the user can
+           access Entity 5 (Murphy Bed Plans), and while the MBP
            switch in Settings, Modules is on. */
-        if (m.id === "mbp") return state.activeEntity === "Entity 5" && canAccessEntity("Entity 5") && researchModuleEnabled("mbp");
+        if (m.id === "mbp") return canAccessEntity("Entity 5") && researchModuleEnabled("mbp");
         return subList(m.id).length > 0;
+      }
+      /* The home entity for a workspace module, or null for the regular
+         modules. Called before a workspace opens (renderPage, and the
+         rail tap on mobile, which renders the sidebar without a page
+         render) so the entity switch happens exactly once per
+         navigation, not on every render. */
+      function workspaceEntityFor(moduleId) {
+        if (moduleId === "bpic" || moduleId === "research") return "Entity 2";
+        if (moduleId === "mbp") return "Entity 5";
+        return null;
+      }
+      function ensureWorkspaceEntity(moduleId) {
+        var home = workspaceEntityFor(moduleId);
+        if (!home || state.activeEntity === home || !canAccessEntity(home)) return;
+        state.activeEntity = home;
       }
       /* Which second-sidebar group is on screen. A page's real module
          (state.module) is not always its group: Research pages belong to
@@ -5250,10 +5317,12 @@ export function initCrmApp(data, session) {
            second sidebar. A module with every page switched off leaves the
            rail; its data stays in the database (see the Admin Modules tab).
            SIDEBAR CONSOLIDATION: BPIC is not a standing rail tab. It
-           appears here, after the 12 modules, only while Entity 2 is the
-           active entity (BPIC is Entity 2 in the top-bar switcher, which
-           is the only way to reach its databases); under Entity 1 there
-           is no BPIC group and no Research tab. */
+           appears here, after the 12 modules, whenever the user can
+           access Entity 2 (BPIC is Entity 2 in the top-bar switcher);
+           opening it switches the active entity to Entity 2, so its
+           databases show their own records from any entity. The same
+           holds for MBP and Entity 5. Under an entity with no access
+           to either, there is no BPIC group and no Research tab. */
         var group = sidebarGroupFor();
         $("moduleNav").innerHTML = MODULES.filter(moduleVisible).map(function (m) {
           var isActive = !state.page && group !== "bpic" && group !== "mbp" && group !== "library" && state.selected === m.id;
@@ -5271,7 +5340,8 @@ export function initCrmApp(data, session) {
         renderSubSidebar();
       }
       /* The bottom of the sidebar, Notion-style: Library (with Meetings
-         nested under it), My Tasks, and the account button. Rendered here
+         nested under it), Meetings (its own button since Batch 3, Dec 11,
+         2026), My Tasks, and the account button. Rendered here
          (not in React) so it can show the current user, and so it
          re-renders with the rest of the sidebar on every page change.
          SIDEBAR CONSOLIDATION: the entity switcher lives in the top bar
@@ -5296,12 +5366,18 @@ export function initCrmApp(data, session) {
             '<span class="ic">' + smallIcon(icon) + '</span><span class="lbl">' + esc(label) + "</span></button>";
         }
         host.innerHTML =
-          (sidebarTabVisible("side:library") ? item("library", "folder", "Library", "Meetings, recordings, and transcripts", sidebarGroupFor() === "library") : "") +
+          (sidebarTabVisible("side:library") ? item("library", "folder", "Library", "Meetings, recordings, and transcripts", sidebarGroupFor() === "library" && state.module !== "meetings") : "") +
+          /* MEETINGS (Batch 3, Dec 11, 2026): Meetings had no sidebar
+             button of its own, only the Library group that contains
+             it. The button opens the meetings group directly; it shows
+             only while the Meetings module (m97) is on. */
+          (sidebarTabVisible("side:meetings") && researchModuleEnabled("m97") ? item("meetings", "mic", "Meetings", "Meeting notes, recordings, and transcripts", state.module === "meetings") : "") +
           (sidebarTabVisible("side:mytasks") ? item("mytasks", "checksq", "My Tasks", "Your tasks for today (My Day)") : "") +
           '<div class="side-sep" aria-hidden="true"></div>' +
           /* The account button is a circle with the person's initials,
              first and last (RB for Ron Burgundy). Clicking it opens the
-             account menu (Account, Settings, Help, What's new) instead
+             account menu (Account, Settings, Help, What's new, and the
+             standalone pages) instead
              of navigating straight to the Account page. The account item
              is never hidden by Customization, so the page the toggles
              live on is always reachable. */
@@ -5310,7 +5386,12 @@ export function initCrmApp(data, session) {
       }
       /* ChatGPT-style account menu under the bottom-left account button:
          the Account page itself, plus Settings, Help and What's new,
-         which moved off the sidebar into this menu. */
+         which moved off the sidebar into this menu. The standalone
+         pages (Usage, AI, Constraints, Backups, Audit log, System
+         health, Visibility settings) navigate away to their own pages.
+         A governed page the visibility setting hides leaves the menu
+         (STANDALONE_VISIBLE, fetched once at boot; the default is
+         visible until the answer arrives). */
       function openAccountMenu(anchorEl) {
         var user = currentUserName();
         popHandlers.acctGo = function (b) { openUtilityPage(b.getAttribute("data-page")); };
@@ -5323,6 +5404,15 @@ export function initCrmApp(data, session) {
            same reason: the Constraint finder tab in the dashboards
            section opens it instead of a database table. */
         popHandlers.acctConstraints = function () { window.location.href = "/constraints"; };
+        /* Backups, Audit log, System health, and Visibility settings
+           are standalone pages too (Batch 3, Dec 11, 2026): before
+           this they were reachable only from the /constraints page's
+           top nav. Visibility settings is never governed, so it is
+           always in the menu. */
+        popHandlers.acctBackup = function () { window.location.href = "/backup"; };
+        popHandlers.acctAudit = function () { window.location.href = "/audit"; };
+        popHandlers.acctHealth = function () { window.location.href = "/health"; };
+        popHandlers.acctVisibility = function () { window.location.href = "/settings/visibility"; };
         popHandlers.acctSignOut = function () { signOut(); };
         openPopover(anchorEl,
           '<div class="pop-title">' + esc(user) + '</div>' +
@@ -5330,9 +5420,13 @@ export function initCrmApp(data, session) {
           '<button type="button" class="pop-item" data-pop="acctGo" data-page="settings">Settings</button>' +
           '<button type="button" class="pop-item" data-pop="acctGo" data-page="help">Help</button>' +
           '<button type="button" class="pop-item" data-pop="acctGo" data-page="whats-new">What\u2019s new</button>' +
-          '<button type="button" class="pop-item" data-pop="acctUsage">Usage</button>' +
-          '<button type="button" class="pop-item" data-pop="acctAi">AI</button>' +
-          '<button type="button" class="pop-item" data-pop="acctConstraints">Constraints</button>' +
+          (STANDALONE_VISIBLE.usage ? '<button type="button" class="pop-item" data-pop="acctUsage">Usage</button>' : "") +
+          (STANDALONE_VISIBLE.ai ? '<button type="button" class="pop-item" data-pop="acctAi">AI</button>' : "") +
+          (STANDALONE_VISIBLE.constraints ? '<button type="button" class="pop-item" data-pop="acctConstraints">Constraints</button>' : "") +
+          (STANDALONE_VISIBLE.backup ? '<button type="button" class="pop-item" data-pop="acctBackup">Backups</button>' : "") +
+          (STANDALONE_VISIBLE.audit ? '<button type="button" class="pop-item" data-pop="acctAudit">Audit log</button>' : "") +
+          (STANDALONE_VISIBLE.health ? '<button type="button" class="pop-item" data-pop="acctHealth">System health</button>' : "") +
+          '<button type="button" class="pop-item" data-pop="acctVisibility">Visibility settings</button>' +
           '<button type="button" class="pop-item" data-pop="acctSignOut">Sign out</button>');
       }
 
@@ -5521,6 +5615,13 @@ export function initCrmApp(data, session) {
         if (btn) btn.addEventListener("click", function () { exitPreview(); });
       }
       function renderPage() {
+        /* A workspace page (BPIC, Research, MBP) opens in its home
+           entity: see ensureWorkspaceEntity above. A utility page
+           (Account, Settings, Help, What's new) leaves state.module
+           stale, so the switch only runs when no utility page is open:
+           otherwise switching entity from the Account page would snap
+           straight back to the workspace's home entity. */
+        if (!state.page) ensureWorkspaceEntity(state.module);
         /* WEBSITE EDITOR (V1): the Puck editor is a separate React root
            mounted into #pageInner. Leaving the editor unmounts it, so no
            stale editor (and no stale Puck store) survives navigation. */
@@ -6762,7 +6863,13 @@ export function initCrmApp(data, session) {
             (s.count == null ? "" : '<span class="count">' + s.count + '</span>') +
             '<span class="sr-chev" aria-hidden="true">›</span></button>';
         }).join("");
+        /* Module overview title (Batch 3, Dec 11, 2026): the page used
+           to open straight on the counts strip, with no title at all
+           (the module name only lived in the breadcrumb). Same
+           page-head shape as the report and utility pages. */
         $("pageInner").innerHTML =
+          '<div class="page-head"><span class="page-icon">' + smallIcon(m.icon) + '</span><div><h1>' + esc(m.label) + '</h1>' +
+          (m.desc ? '<p class="page-sub">' + esc(m.desc) + '</p>' : '') + '</div></div>' +
           '<div class="summary-strip"><div class="stat"><div class="stat-num">' + subs.length + '</div><div class="stat-lbl">sub-pages and databases planned</div></div>' +
           '<div class="stat"><div class="stat-num">' + subs.reduce(function (t, x) { return t + (x.count || 0); }, 0) + '</div><div class="stat-lbl">sample records across these pages</div></div></div>' +
           '<div class="sub-list">' + rows + "</div>" +
@@ -13927,6 +14034,11 @@ export function initCrmApp(data, session) {
       $("moduleNav").addEventListener("click", function (e) {
         var b = e.target.closest("[data-module]"); if (!b) return;
         var id = b.getAttribute("data-module");
+        /* A workspace rail tap switches to its home entity first, so
+           the second sidebar counts its own records, not the active
+           entity's (the mobile branch renders the sidebar without a
+           page render, so renderPage's switch does not run here). */
+        ensureWorkspaceEntity(id);
         if (window.innerWidth <= 760) {
           /* Mobile two-step: tap a module to see its pages in the second sidebar. */
           state.page = null;
@@ -13967,6 +14079,16 @@ export function initCrmApp(data, session) {
              library is no longer opened from here: it lives under
              Processes, and opening it from there keeps the Processes
              sidebar on screen. */
+          state.notFound = null; state.page = null; PROPS_OPEN = {};
+          state.module = "meetings"; state.selected = "library"; state.sub = "meetings"; state.mapId = null; state.workflowId = null; state.websitePageId = null;
+          state.query = ""; state.groupFilter = "all";
+          closeSidebarMobile(); renderPage();
+          snapRailCollapsed();
+          return;
+        }
+        if (key === "meetings") {
+          /* MEETINGS (Batch 3): the sidebar Meetings button opens the
+             same meetings group as Library, without the extra click. */
           state.notFound = null; state.page = null; PROPS_OPEN = {};
           state.module = "meetings"; state.selected = "library"; state.sub = "meetings"; state.mapId = null; state.workflowId = null; state.websitePageId = null;
           state.query = ""; state.groupFilter = "all";
@@ -14048,6 +14170,9 @@ export function initCrmApp(data, session) {
       });
       $("panelClose").addEventListener("click", closePanel);
       $("panelBack").addEventListener("click", goPanelBack);
+      /* The toast dismisses on click (itself or the close button). */
+      var toastEl = $("toast");
+      if (toastEl) toastEl.addEventListener("click", hideToast);
       /* PAGE BACK (Stream 3): the top-bar Back button returns to the
          previous view in one click. Bound once at boot; renderPage
          enables it whenever the stack is non-empty. */

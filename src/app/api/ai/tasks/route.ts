@@ -6,6 +6,7 @@
 // not a credential.
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
+import { isItemVisible } from "@/lib/visibility";
 import {
   aiTableError,
   listTaskLinks,
@@ -24,6 +25,9 @@ export async function GET(request: Request) {
   if (!session) return authJson({ error: "Not signed in" }, 401);
   const entity = resolveEntity(session, new URL(request.url).searchParams.get("entity"));
   const db = getDb();
+  if (!(await isItemVisible(db, session.defaultEntity, "ai", session.role, session.userId))) {
+    return authJson({ error: "AI is not visible for your role." }, 403);
+  }
   try {
     return authJson({
       tasks: await listWorkflowTasks(db),
@@ -48,6 +52,9 @@ export async function POST(request: Request) {
   const taskId = typeof body.taskId === "string" ? body.taskId : "";
   if (!taskId) return authJson({ error: "Pick a task first." }, 400);
   const db = getDb();
+  if (!(await isItemVisible(db, session.defaultEntity, "ai", session.role, session.userId))) {
+    return authJson({ error: "AI is not visible for your role." }, 403);
+  }
   try {
     const link = await setTaskLink(
       db,
@@ -71,6 +78,9 @@ export async function DELETE(request: Request) {
   const taskId = params.get("taskId") ?? "";
   if (!taskId) return authJson({ error: "Pick a task first." }, 400);
   const db = getDb();
+  if (!(await isItemVisible(db, session.defaultEntity, "ai", session.role, session.userId))) {
+    return authJson({ error: "AI is not visible for your role." }, 403);
+  }
   try {
     const removed = await removeTaskLink(db, entity, taskId);
     if (!removed) return authJson({ error: "That task has no AI link." }, 404);

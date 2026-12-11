@@ -19,6 +19,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import StandaloneShell from "@/components/StandaloneShell";
 
 type Signal = { id: string; label: string; side: "supply" | "demand"; detail: string; weight: number; count: number };
 type FunnelStage = { stage: string; label: string; measured: string; detail: string; health: "good" | "weak" | "unknown" };
@@ -128,14 +129,12 @@ export default function ConstraintsPage() {
   }, [draft, sending, analysis, messages]);
 
   return (
+    <StandaloneShell active="constraints">
     <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
       <h1>Constraints</h1>
       <p>
         The one constraint holding the business back, named from live data. At its core the business
-        is either supply constrained or demand constrained, never both at the same time.{" "}
-        <a href="/erp">Back to the app</a> · <a href="/ai">AI</a> · <a href="/usage">Usage</a> ·{" "}
-        <a href="/backup">Backups</a> · <a href="/audit">Audit log</a> · <a href="/health">System health</a> ·{" "}
-        <a href="/settings/visibility">Visibility settings</a>
+        is either supply constrained or demand constrained, never both at the same time.
       </p>
       <p>
         <button onClick={load} disabled={loading}>
@@ -238,5 +237,6 @@ export default function ConstraintsPage() {
         </>
       )}
     </main>
+    </StandaloneShell>
   );
 }

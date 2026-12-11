@@ -1,6 +1,7 @@
 import { getDb } from "@/lib/db";
 import { localToday } from "@/lib/crm-server";
 import { authJson, getSessionUser } from "@/lib/auth";
+import { isItemVisible } from "@/lib/visibility";
 import { logBackupDownloaded } from "@/lib/audit";
 import {
   backupCounts,
@@ -30,6 +31,9 @@ export async function GET(request: Request) {
   if (!session) return authJson({ error: "Not signed in" }, 401);
   if (session.role !== "Admin") return authJson({ error: "Admin only" }, 403);
   const db = getDb();
+  if (!(await isItemVisible(db, session.defaultEntity, "backup", session.role, session.userId))) {
+    return authJson({ error: "Backups are not visible for your role." }, 403);
+  }
   const backup = await exportBackup(db);
   const name = "actus-backup-" + localToday() + ".json";
   await logBackupDownloaded(db, session.name, false, backupCounts(backup));
@@ -45,6 +49,10 @@ export async function POST(request: Request) {
   const session = await getSessionUser(request);
   if (!session) return authJson({ error: "Not signed in" }, 401);
   if (session.role !== "Admin") return authJson({ error: "Admin only" }, 403);
+  const db = getDb();
+  if (!(await isItemVisible(db, session.defaultEntity, "backup", session.role, session.userId))) {
+    return authJson({ error: "Backups are not visible for your role." }, 403);
+  }
   let body: { passphrase?: unknown };
   try {
     body = (await request.json()) as { passphrase?: unknown };
@@ -56,7 +64,6 @@ export async function POST(request: Request) {
     const problem = validateBackupPassphrase(passphrase);
     if (problem) return authJson({ error: problem }, 400);
   }
-  const db = getDb();
   const backup = await exportBackup(db);
   const counts = backupCounts(backup);
   if (passphrase === "") {

@@ -107,11 +107,10 @@ test("Usage is reachable from the app: the account menu has a Usage item that go
   assert.ok(crmAppSrc.includes(">Usage</button>"), "missing Usage button in the account menu");
 });
 
-test("Usage page is cross-linked from the admin pages and covered by the HTTP smoke list", () => {
-  for (const file of ["src/app/health/page.tsx", "src/app/backup/page.tsx", "src/app/audit/page.tsx"]) {
-    const src = fs.readFileSync(path.join(root, file), "utf8");
-    assert.ok(src.includes('href="/usage"'), `${file} must link to /usage`);
-  }
+test("Usage is linked from the standalone shell and covered by the HTTP smoke list", () => {
+  // Batch 3: the per-page cross-link rows are gone; the shell is the nav now.
+  const shellSrc = fs.readFileSync(path.join(root, "src/components/StandaloneShell.tsx"), "utf8");
+  assert.ok(shellSrc.includes('href: "/usage"'), "the standalone shell must link to /usage");
   assert.ok(smokeSrc.includes('"/usage"'), "check-smoke.mjs must render /usage");
 });
 

@@ -20,6 +20,7 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useState } from "react";
+import StandaloneShell from "@/components/StandaloneShell";
 
 type BackupCounts = {
   databases: number;
@@ -223,9 +224,7 @@ function BackupInner() {
         Download the whole install as one JSON file, or restore one. A backup holds every data
         table, including a private install's extra entities and workspaces. It does not hold
         encrypted credentials (social and bank connections), short-lived tokens, or the seeded
-        marker. <a href="/erp">Back to the app</a> · <a href="/audit">Audit log</a> ·{" "}
-        <a href="/health">System health</a> · <a href="/usage">Usage</a> · <a href="/ai">AI</a> ·{" "}
-        <a href="/constraints">Constraints</a>
+        marker.
       </p>
 
       <h2>Download a backup</h2>
@@ -392,8 +391,10 @@ function BackupInner() {
 
 export default function BackupPage() {
   return (
-    <Suspense>
-      <BackupInner />
-    </Suspense>
+    <StandaloneShell active="backup">
+      <Suspense>
+        <BackupInner />
+      </Suspense>
+    </StandaloneShell>
   );
 }
