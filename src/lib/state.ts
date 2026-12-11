@@ -9,6 +9,8 @@ import path from "node:path";
 import { readSeedJson, seedDataDir } from "./seed";
 import { computeCombinedReports } from "./entity-reports";
 import type { CoaRow, EntityInfo, JournalLine } from "./entity-reports";
+import { collectEntrySources, repairBooks, type RepairEntity } from "./journal-repair";
+import type { CoaRow as AcctCoaRow, EntryRow as AcctEntryRow, LineRow as AcctLineRow } from "./accounting";
 import { loadDashboards, loadSavedSearches } from "./saved-search";
 
 function readJson<T>(name: string): T {
@@ -247,6 +249,16 @@ export async function loadState(db: ActusDb): Promise<Record<string, unknown>> {
   // positions resolve from the labels, not hardcoded indexes. Missing
   // accounting data (an older database) yields an empty report, never a
   // failed boot payload.
+  //
+  // Dec 11, 2026 third follow-up: this used to read the RAW chart and
+  // RAW lines, so an install whose journal entries were lost read $0
+  // for every entity even when the native reports (which run the
+  // journal repair) held the anchors: the orphan lines reference the
+  // deleted Entity 1's chart ids, which map to an entity with no
+  // report column, so every line was skipped. The combined report now
+  // reads the REPAIRED books (repairBooks): the lines re-homed to the
+  // home entity's chart, the home chart synthesized when its copy was
+  // never created, and the original openings carried into it.
   let entityReports: ReturnType<typeof computeCombinedReports> | null = null;
   try {
     const coaDb = seed["accounting:chart-of-accounts"];
@@ -256,7 +268,30 @@ export async function loadState(db: ActusDb): Promise<Record<string, unknown>> {
       const coaIdx = (label: string) => (coaDb.cols as [string, string?][]).findIndex((c) => c[0] === label);
       const lineIdx = (label: string) => (linesDb.cols as [string, string?][]).findIndex((c) => c[0] === label);
       const entIdx = (label: string) => (entDb.cols as [string, string?][]).findIndex((c) => c[0] === label);
-      const coa: CoaRow[] = (coaDb.rows as unknown[][]).map((r) => ({
+      const rawCoa = coaDb.rows as unknown[][];
+      const rawLines = linesDb.rows as unknown[][];
+      const rawEntries = (seed["accounting:journal-entries"]?.rows as unknown[][]) || [];
+      const repairEntities: RepairEntity[] = (entDb.rows as unknown[][]).map((r) => ({
+        id: String(r[0] || ""),
+        tag: String(r[entIdx("Entity") + 1] ?? ""),
+        status: String(r[entIdx("Status") + 1] ?? ""),
+        legalName: String(r[entIdx("Legal name") + 1] ?? ""),
+      }));
+      const repaired = repairBooks(
+        rawEntries as unknown as AcctEntryRow[],
+        rawLines as unknown as AcctLineRow[],
+        collectEntrySources({
+          invoices: seed["accounting:invoices-and-payments"]?.rows as unknown[][],
+          payments: seed["accounting:payments"]?.rows as unknown[][],
+          expenses: seed["accounting:expenses-and-receipts"]?.rows as unknown[][],
+          billPayments: seed["accounting:bill-payments"]?.rows as unknown[][],
+          bankTransactions: seed["accounting:bank-transactions"]?.rows as unknown[][],
+          payRuns: seed["hr:payroll"]?.rows as unknown[][],
+        }),
+        rawCoa as unknown as AcctCoaRow[],
+        { entities: repairEntities }
+      );
+      const coa: CoaRow[] = (repaired.coa as unknown[][]).map((r) => ({
         id: String(r[0]),
         name: String(r[coaIdx("Account") + 1] ?? ""),
         code: String(r[coaIdx("Code") + 1] ?? ""),
@@ -264,7 +299,7 @@ export async function loadState(db: ActusDb): Promise<Record<string, unknown>> {
         balance: typeof r[coaIdx("Balance") + 1] === "number" ? (r[coaIdx("Balance") + 1] as number) : 0,
         entity: String(r[coaIdx("Entity") + 1] ?? ""),
       }));
-      const lines: JournalLine[] = (linesDb.rows as unknown[][]).map((r) => ({
+      const lines: JournalLine[] = (repaired.lines as unknown[][]).map((r) => ({
         id: String(r[0]),
         entry: String(r[lineIdx("Entry") + 1] ?? ""),
         account: String(r[lineIdx("Account") + 1] ?? ""),

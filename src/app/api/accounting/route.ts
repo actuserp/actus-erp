@@ -74,11 +74,12 @@ export async function GET(req: Request) {
   // functions below take the repaired lines and the repaired chart.
   const entityRows = (await rows(db, "users:entities")) as unknown[][];
   const entities: RepairEntity[] = entityRows.map((r) => ({
+    id: String(r[0] || ""),
     tag: String(r[1] || ""),
     status: String(r[8] || ""),
     legalName: String(r[2] || ""),
   }));
-  const { entries: repairedEntries, lines: repairedLines, coa: repairedCoa } = repairBooks(entries, lines, sources, coa, {
+  const { entries: repairedEntries, lines: repairedLines, coa: repairedCoa, homeCoaRowsAdded } = repairBooks(entries, lines, sources, coa, {
     entities,
     activeEntity: entity,
   });
@@ -160,6 +161,7 @@ export async function GET(req: Request) {
     })),
     bankMappings,
     repairedEntries: repaired.map((e) => ({ id: e[0], number: e[1], date: e[2] })),
+    homeCoaRowsAdded,
     // Lines whose entry was missing and is now read through a repaired
     // entry. Zero on a healthy book.
     orphanLines: (() => {

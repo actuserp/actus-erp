@@ -41,16 +41,22 @@ const {
   periodLabel,
 } = await import("../src/lib/accounting.ts");
 const {
+  accountCodeFromLineLabel,
+  accountLabelFromLineLabel,
   collectEntrySources,
   entriesWithRepair,
+  entryDisplayNumberFromLines,
+  entryOrderNumber,
   orphanEntryIds,
   orphanOriginalEntity,
   remapOrphanLines,
   repairBooks,
   repairCoaOpenings,
+  repairHomeCoa,
   repairHomeEntity,
   synthesizeMissingEntries,
 } = await import("../src/lib/journal-repair.ts");
+const { computeCombinedReports } = await import("../src/lib/entity-reports.ts");
 
 const coa = seed["accounting:chart-of-accounts"].rows;
 const entries = seed["accounting:journal-entries"].rows;
@@ -333,6 +339,191 @@ test("client mirrors the repair, rolling periods, AP aging, and ad-hoc expenses"
   assert.ok(!clientJs.includes('take("accounting", "invoices-and-payments", 12, 7)'), "the off-by-one invoice indexes are gone");
   assert.ok(clientJs.includes("acctReportCoaForEntity().forEach(function (c)"), "P&L and balance sheet read the report chart in the client");
   assert.ok(clientJs.includes("acctCoaRepaired().forEach(function (c)"), "account balances read the repaired chart in the client");
+  // Dec 11, 2026 third follow-up: the home chart copy can be missing
+  // entirely, so the client synthesizes its rows in memory; entry
+  // numbers and line labels are parsed from the label's trailing
+  // segments, not the JE-number prefix; and the line remap reads the
+  // repaired chart (with the synthesized rows) instead of the raw one.
+  assert.ok(clientJs.includes("function acctCoaRepaired"), "home chart repair exists in the client");
+  assert.ok(clientJs.includes("var repairedCoa = acctCoaRepaired();"), "line remap reads the repaired chart in the client");
+  assert.ok(clientJs.includes("displayOf"), "entry display numbers exist in the client");
+  assert.ok(clientJs.includes("orderOf"), "entry order numbers exist in the client");
+  assert.ok(clientJs.includes("/ - \\d{4} (.+)$/"), "label account name is parsed from the trailing segment in the client");
+  assert.ok(clientJs.includes("/ - (\\d{4}) .+$/"), "label account code is parsed from the trailing segment in the client");
+  assert.ok(!clientJs.includes("/^JE-\\d+ - \\d{4} (.+)$/"), "the JE-prefix-anchored label regex is gone");
+  assert.ok(clientJs.includes("homeCoaRowsAdded") || clientJs.includes("synthesized"), "synthesized home chart rows are named in the client");
+});
+
+test("repairHomeCoa synthesizes the home chart when its copy was never created", () => {
+  // Dec 11, 2026 third follow-up: the live install reads $0 on every
+  // native report even though the ec75ad7 repair works in the fixture,
+  // because the fixture builds the Demo chart copy and the live install
+  // never created it. With no home chart rows the reports iterate an
+  // empty chart, the line remap has no home accounts, and the trial
+  // balance, P&L, and balance sheet all read $0. The repair now builds
+  // the missing home rows in memory from the original chart (openings
+  // included), so the anchors hold without the copy.
+  const liveCoaNoHome = [...coa]; // Entity 1's rows only: no Entity 8 copy at all.
+  const entities = [
+    { id: "ent2", tag: "Entity 2", status: "Active", legalName: "Business Process Improvement Consultant" },
+    { id: "ent5", tag: "Entity 5", status: "Active", legalName: "Murphy Bed Plans" },
+    { id: "ent6", tag: "Entity 6", status: "Active", legalName: "Actus ERP" },
+    { id: "ent7", tag: "Entity 7", status: "Active", legalName: "Brendan Steele Paddle Company" },
+    { id: "ent8", tag: "Entity 8", status: "Demo", legalName: "Demo Company" },
+  ];
+  const ctx = { entities, activeEntity: "Entity 8" };
+  const { coa: fixedCoa, added } = repairHomeCoa(liveCoaNoHome, "Entity 1", "Entity 8", "ent8");
+  assert.equal(added, 36);
+  const ent8 = fixedCoa.filter((c) => c[5] === "Entity 8");
+  assert.equal(ent8.length, 36);
+  // Synthesized ids follow the copy convention from the base account id.
+  assert.ok(ent8.some((c) => c[0] === "ac21-ent8"), "Rent expense copy is ac21-ent8");
+  assert.ok(!ent8.some((c) => c[0].includes("-ent2-")), "no doubled entity suffix");
+  // The synthesized rows carry Entity 1's openings, matched by code.
+  for (const c of ent8) {
+    const orig = coa.find((o) => o[2] === c[2]);
+    assert.equal(c[4], orig ? orig[4] : 0, `Entity 8 ${c[1]} opening ${c[4]}`);
+  }
+  // The full repair reads the anchors with no home copy at all.
+  const { entries: fixedEntries, lines: fixedLines, homeEntity, homeCoaRowsAdded } = repairBooks([], lines, sources, liveCoaNoHome, ctx);
+  assert.equal(homeEntity, "Entity 8");
+  assert.equal(homeCoaRowsAdded, 36);
+  assert.equal(fixedEntries.length, 31);
+  const ent8Ids = new Set(ent8.map((c) => c[0]));
+  assert.equal(fixedLines.length, 63);
+  for (const l of fixedLines) assert.ok(ent8Ids.has(l[3]), `line ${l[0]} still references ${l[3]}`);
+  const map = entriesById(fixedEntries);
+  const tb = trialBalance(fixedCoa, fixedLines, map, "Entity 8");
+  assert.ok(close(tb.debits, 241138.5) && close(tb.credits, 241138.5), `no-copy trial balance ${tb.debits} = ${tb.credits}`);
+  const dec = profitAndLoss(fixedCoa, fixedLines, map, "2026-12", "Entity 8");
+  assert.ok(close(dec.net, 73199), `no-copy Dec net ${dec.net}`);
+  const bs = balanceSheet(fixedCoa, fixedLines, map, "2026-12", "Entity 8");
+  assert.ok(bs.balanced && close(bs.assetTotal, 133489), `no-copy assets ${bs.assetTotal}`);
+  // A whole home chart is untouched: no rows synthesized, no openings moved.
+  const whole = [...coa, ...coa.map((c) => [c[0] + "-ent8", c[1], c[2], c[3], 0, "Entity 8"])];
+  assert.deepEqual(repairHomeCoa(whole, "Entity 1", "Entity 8", "ent8").coa, repairCoaOpenings(whole, "Entity 1", "Entity 8"));
+  assert.equal(repairHomeCoa(whole, "Entity 1", "Entity 8", "ent8").added, 0);
+});
+
+test("repairHomeCoa falls back to a surviving copy when the original chart is gone", () => {
+  // The original Entity 1 chart rows are gone too (only the other
+  // entities' zero-opening copies survive). The home chart is still
+  // built, from the fullest surviving copy, so the lines remap and the
+  // December P&L reads; the openings are unrecoverable from the
+  // database in this state, so the trial balance reads the journal
+  // lines alone instead of the anchors. That is the books, not $0.
+  const copies = ["ent2", "ent5", "ent6", "ent7"].flatMap((suffix, i) =>
+    coa.map((c) => [c[0] + "-" + suffix, c[1], c[2], c[3], 0, ["Entity 2", "Entity 5", "Entity 6", "Entity 7"][i]])
+  );
+  const entities = [
+    { id: "ent2", tag: "Entity 2", status: "Active", legalName: "Business Process Improvement Consultant" },
+    { id: "ent5", tag: "Entity 5", status: "Active", legalName: "Murphy Bed Plans" },
+    { id: "ent6", tag: "Entity 6", status: "Active", legalName: "Actus ERP" },
+    { id: "ent7", tag: "Entity 7", status: "Active", legalName: "Brendan Steele Paddle Company" },
+    { id: "ent8", tag: "Entity 8", status: "Demo", legalName: "Demo Company" },
+  ];
+  const { entries: fixedEntries, lines: fixedLines, coa: fixedCoa, homeCoaRowsAdded } = repairBooks(
+    [], lines, sources, copies, { entities, activeEntity: "Entity 8" }
+  );
+  assert.equal(homeCoaRowsAdded, 36);
+  const ent8Ids = new Set(fixedCoa.filter((c) => c[5] === "Entity 8").map((c) => c[0]));
+  assert.equal(ent8Ids.size, 36);
+  assert.ok(ent8Ids.has("ac21-ent8"), "synthesized id strips the template copy suffix");
+  for (const l of fixedLines) assert.ok(ent8Ids.has(l[3]), `line ${l[0]} still references ${l[3]}`);
+  const map = entriesById(fixedEntries);
+  const tb = trialBalance(fixedCoa, fixedLines, map, "Entity 8");
+  assert.ok(close(tb.debits, 135618.5) && close(tb.credits, 135618.5), `lines-only trial balance ${tb.debits}`);
+  const dec = profitAndLoss(fixedCoa, fixedLines, map, "2026-12", "Entity 8");
+  assert.ok(close(dec.net, 73199), `lines-only Dec net ${dec.net}`);
+});
+
+test("year-prefixed entry numbers keep their numbers, dates, and labels", () => {
+  // Dec 11, 2026 third follow-up: a "JE-2026-001 - 5200 Rent expense"
+  // label collapsed every synthesized entry number to JE-2026 under
+  // /^JE-(\d+)/, which also broke the nearest-date fallback (Dec net
+  // read $74,449 instead of $73,199) and the label fallback (the
+  // /^JE-\d+ - / anchor never matched). Numbers and labels are now
+  // parsed from the label's trailing segments.
+  assert.equal(entryDisplayNumberFromLines(lines, "je1"), "JE-1042");
+  assert.equal(entryOrderNumber("JE-1042"), 1042);
+  assert.equal(entryOrderNumber("JE-2026-001"), 1);
+  assert.equal(accountLabelFromLineLabel("JE-1042 - 5200 Rent expense"), "Rent expense");
+  assert.equal(accountLabelFromLineLabel("JE-2026-001 - 5200 Rent expense"), "Rent expense");
+  assert.equal(accountCodeFromLineLabel("JE-1042 - 5200 Rent expense"), "5200");
+  assert.equal(accountCodeFromLineLabel("JE-2026-001 - 5200 Rent expense"), "5200");
+  // Relabelled lines (chronological JE-2026-001 numbering) read the
+  // same anchors: numbers stay distinct, dates stay in their months,
+  // and the remap still lands every line on the home chart.
+  const rank = new Map(
+    entries.map((e) => [e[0], Number(String(e[1]).replace(/^JE-/, ""))]).sort((a, b) => a[1] - b[1]).map(([id], i) => [id, String(i + 1).padStart(3, "0")])
+  );
+  const relabelled = lines.map((l) => {
+    const m = String(l[1]).match(/^JE-\d+ - (\d{4} .+)$/);
+    return m ? [l[0], "JE-2026-" + rank.get(l[2]) + " - " + m[1], l[2], l[3], l[4], l[5], l[6]] : l;
+  });
+  const liveCoa = [
+    ...coa,
+    ...coa.map((c) => [c[0] + "-ent8", c[1], c[2], c[3], 0, "Entity 8"]),
+  ];
+  const entities = [
+    { id: "ent2", tag: "Entity 2", status: "Active", legalName: "Business Process Improvement Consultant" },
+    { id: "ent8", tag: "Entity 8", status: "Demo", legalName: "Demo Company" },
+  ];
+  const fixed = synthesizeMissingEntries([], relabelled, sources, liveCoa, { entities, activeEntity: "Entity 8" });
+  assert.equal(fixed.length, 31);
+  assert.equal(fixed.find((e) => e[0] === "je1")[1], "JE-2026-006");
+  assert.ok(new Set(fixed.map((e) => e[1])).size === 31, "entry numbers stay distinct");
+  const repaired = repairBooks([], relabelled, sources, liveCoa, { entities, activeEntity: "Entity 8" });
+  const map = entriesById(repaired.entries);
+  const dec = profitAndLoss(repaired.coa, repaired.lines, map, "2026-12", "Entity 8");
+  assert.ok(close(dec.incomeTotal, 75606), `relabelled Dec income ${dec.incomeTotal}`);
+  assert.ok(close(dec.expenseTotal, 2407), `relabelled Dec expenses ${dec.expenseTotal}`);
+  assert.ok(close(dec.net, 73199), `relabelled Dec net ${dec.net}`);
+  const tb = trialBalance(repaired.coa, repaired.lines, map, "Entity 8");
+  assert.ok(close(tb.debits, 241138.5) && close(tb.credits, 241138.5));
+});
+
+test("combined report reads the repaired books, not the raw lines", () => {
+  // Dec 11, 2026 third follow-up: src/lib/state.ts computed the
+  // combined P&L and balance sheet from the raw chart and raw lines,
+  // so the orphan lines (which reference the deleted Entity 1's chart
+  // ids) mapped to an entity with no report column and every entity
+  // read $0, even in the fixture where the native reports hold the
+  // anchors. The combined report now reads repairBooks' output.
+  const liveCoa = [...coa]; // No Entity 8 copy: the live shape.
+  const entities = [
+    { id: "ent2", tag: "Entity 2", status: "Active", legalName: "Business Process Improvement Consultant" },
+    { id: "ent5", tag: "Entity 5", status: "Active", legalName: "Murphy Bed Plans" },
+    { id: "ent6", tag: "Entity 6", status: "Active", legalName: "Actus ERP" },
+    { id: "ent7", tag: "Entity 7", status: "Active", legalName: "Brendan Steele Paddle Company" },
+    { id: "ent8", tag: "Entity 8", status: "Demo", legalName: "Demo Company" },
+  ];
+  const entInfo = entities.map((e) => ({ tag: e.tag, legalName: e.legalName, currency: "USD", fiscalYearEnd: "December 31", invoicePrefix: "" }));
+  const toCoa = (rows) => rows.map((r) => ({ id: String(r[0]), name: String(r[1]), code: String(r[2]), type: String(r[3]), balance: Number(r[4]) || 0, entity: String(r[5]) }));
+  const toLines = (rows) => rows.map((r) => ({ id: String(r[0]), entry: String(r[2]), account: String(r[3]), debit: Number(r[4]) || 0, credit: Number(r[5]) || 0 }));
+  // Raw inputs: every entity reads $0, as live showed.
+  const raw = computeCombinedReports(toCoa(liveCoa), toLines(lines), entInfo);
+  assert.equal(raw.profitAndLoss["Entity 8"].net, 0);
+  assert.equal(raw.balanceSheet["Entity 8"].assets, 0);
+  assert.equal(raw.profitAndLoss.total.net, 0);
+  // Repaired inputs: the Demo column ties to the intact books' combined
+  // report (its all-time convention: every line, including the January
+  // 2027-dated ones, so its net is the all-time $102,146.50, not the
+  // December year-to-date $122,869 the native P&L reads).
+  const repaired = repairBooks([], lines, sources, liveCoa, { entities, activeEntity: "Entity 8" });
+  const fixed = computeCombinedReports(toCoa(repaired.coa), toLines(repaired.lines), entInfo);
+  assert.equal(fixed.unmappedLines, 0);
+  assert.ok(close(fixed.profitAndLoss["Entity 8"].net, 102146.5), `combined Demo net ${fixed.profitAndLoss["Entity 8"].net}`);
+  assert.ok(close(fixed.balanceSheet["Entity 8"].assets, 121776.5), `combined Demo assets ${fixed.balanceSheet["Entity 8"].assets}`);
+  assert.ok(close(fixed.profitAndLoss.total.net, 102146.5));
+  assert.ok(fixed.balanceSheet["Entity 8"].balanced);
+  // The intact books' combined report reads the same figures: the
+  // repair restores the combined report, it does not invent it.
+  const intact = computeCombinedReports(toCoa(coa), toLines(lines), [
+    { tag: "Entity 1", legalName: "Demo Company", currency: "USD", fiscalYearEnd: "December 31", invoicePrefix: "DEMO-" },
+  ]);
+  assert.ok(close(intact.profitAndLoss["Entity 1"].net, 102146.5));
+  assert.ok(close(intact.balanceSheet["Entity 1"].assets, 121776.5));
 });
 
 test("entity removal collects the books before deleting the headers", () => {

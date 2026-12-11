@@ -8821,8 +8821,12 @@ export function initCrmApp(data, session) {
         if (!orphanIds.length) return acctLines();
         var home = acctRepairHomeEntity(orphanIds);
         if (!home) return acctLines();
+        /* The home chart, including rows the repair synthesized when
+           the home copy was never created: the remap has no home
+           accounts to translate to without them. */
+        var repairedCoa = acctCoaRepaired();
         var homeByCode = {}, homeByLabel = {}, homeIds = {};
-        acctCoa().forEach(function (c) {
+        repairedCoa.forEach(function (c) {
           var tag = c[5] == null || c[5] === "" ? "Entity 1" : String(c[5]);
           if (tag !== home) return;
           homeIds[c[0]] = true;
@@ -8836,9 +8840,19 @@ export function initCrmApp(data, session) {
           if (homeIds[l[3]]) return l;
           var byCode = homeByCode[codeById[l[3]]];
           if (byCode) return [l[0], l[1], l[2], byCode, l[4], l[5], l[6]];
-          var m = String(l[1] || "").match(/^JE-\d+ - \d{4} (.+)$/);
-          var byLabel = m ? homeByLabel[m[1]] : undefined;
+          /* The account name, then the account code, from the line
+             label's trailing " - CODE Name" segment: the label's
+             JE-number prefix is not trusted (a "JE-2026-001 - ..."
+             label has no plain JE-number to anchor on). The name beats
+             the code: 13 receivable lines carry a stale 1200 for an
+             1100 account. */
+          var label = String(l[1] || "");
+          var lm = label.match(/ - \d{4} (.+)$/);
+          var byLabel = lm ? homeByLabel[lm[1]] : undefined;
           if (byLabel) return [l[0], l[1], l[2], byLabel, l[4], l[5], l[6]];
+          var cm = label.match(/ - (\d{4}) .+$/);
+          var byLabelCode = cm ? homeByCode[cm[1]] : undefined;
+          if (byLabelCode) return [l[0], l[1], l[2], byLabelCode, l[4], l[5], l[6]];
           return l;
         });
       }
@@ -8853,7 +8867,18 @@ export function initCrmApp(data, session) {
          the stored opening already equals the original (the repair was
          persisted), it is not added again. The chart table itself keeps
          showing the stored rows; only the reports read this chart.
-         Mirrors repairCoaOpenings in src/lib/journal-repair.ts. */
+         Dec 11, 2026 third follow-up: when the home entity's chart
+         copy was never created at all, there is no home chart to carry
+         openings into, so every report iterates an empty chart and
+         reads $0. The missing home rows are synthesized here, in
+         memory, from the original entity's chart when it survives
+         (openings included, so the anchors hold), else from the
+         fullest surviving chart copy of any other entity (code, name,
+         and type, zero openings). Synthesized rows take the copy
+         convention's id (template id plus the home entity's row id)
+         and the home tag, so POST /api/accounting/repair can persist
+         them verbatim. Mirrors repairHomeCoa in
+         src/lib/journal-repair.ts. */
       function acctCoaRepaired() {
         var known = {};
         acctEntries().forEach(function (e) { known[e[0]] = true; });
@@ -8876,7 +8901,7 @@ export function initCrmApp(data, session) {
           if (acctEntityOfCoa(c) !== original) return;
           if (origByCode[c[2]] == null) origByCode[c[2]] = Number(c[4]) || 0;
         });
-        return acctCoa().map(function (c) {
+        var carried = acctCoa().map(function (c) {
           if (acctEntityOfCoa(c) !== home) return c;
           var orig = origByCode[c[2]];
           if (orig == null || orig === 0) return c;
@@ -8884,6 +8909,36 @@ export function initCrmApp(data, session) {
           if (stored === orig) return c;
           return [c[0], c[1], c[2], c[3], stored + orig, c[5]];
         });
+        var homeCodes = {};
+        carried.forEach(function (c) { if (acctEntityOfCoa(c) === home) homeCodes[c[2]] = true; });
+        var template = carried.filter(function (c) { return acctEntityOfCoa(c) === original; });
+        if (!template.length) {
+          var byEntity = {}, best = [];
+          carried.forEach(function (c) {
+            var tag = acctEntityOfCoa(c);
+            if (tag === home) return;
+            byEntity[tag] = byEntity[tag] || [];
+            byEntity[tag].push(c);
+            if (byEntity[tag].length > best.length) best = byEntity[tag];
+          });
+          template = best;
+        }
+        if (!template.length) return carried;
+        var homeRow = null;
+        entityList().forEach(function (e) { if (e.tag === home) homeRow = e; });
+        var suffix = homeRow ? homeRow.id : home;
+        var added = [];
+        template.forEach(function (t) {
+          if (homeCodes[t[2]]) return;
+          /* The copy convention builds from the BASE account id: when
+             the template is itself a copy ("ac21-ent2"), strip its
+             entity suffix first, so the new row reads "ac21-ent8"
+             instead of "ac21-ent2-ent8". */
+          var baseId = String(t[0]).replace(/-ent\d+$/, "");
+          added.push([baseId + "-" + suffix, t[1], t[2], t[3], Number(t[4]) || 0, home]);
+          homeCodes[t[2]] = true;
+        });
+        return added.length ? carried.concat(added) : carried;
       }
       function acctReportCoaForEntity() { return acctCoaRepaired().filter(function (c) { return acctEntityOfCoa(c) === state.activeEntity; }); }
       function acctSynthEntries() {
@@ -8915,25 +8970,37 @@ export function initCrmApp(data, session) {
         take("hr", "payroll", 7, 4); // cell indexes: Journal entry is cells[7], Pay date cells[4]
         var coaEntity = {};
         acctCoa().forEach(function (c) { coaEntity[c[0]] = c[5] == null || c[5] === "" ? "Entity 1" : String(c[5]); });
+        /* Entry numbers: the DISPLAY number is the full "JE-..." prefix
+           up to the " - " separator ("JE-1042", or "JE-2026-001" for a
+           year-prefixed label), and the ORDER key is its last numeric
+           segment (1042, or 1), which is what the nearest-dated-entry
+           fallback orders on. Reading /^JE-(\d+)/ collapsed every
+           JE-2026-001 label to JE-2026, so all synthesized entries
+           shared one number and one nearest date. Mirrors
+           entryDisplayNumberFromLines / entryOrderNumber in
+           src/lib/journal-repair.ts. */
+        var displayOf = function (label) { var m = String(label || "").match(/^JE-([\d-]+)/); return m ? "JE-" + m[1] : null; };
+        var orderOf = function (display) { if (!display) return null; var parts = display.split("-").filter(function (x) { return x !== ""; }); var n = Number(parts[parts.length - 1]); return isFinite(n) ? n : null; };
         var maxNum = 0;
-        acctEntries().forEach(function (e) { var m = String(e[1] || "").match(/^JE-(\d+)$/); if (m) maxNum = Math.max(maxNum, Number(m[1])); });
-        acctLines().forEach(function (l) { var m = String(l[1] || "").match(/^JE-(\d+)/); if (m) maxNum = Math.max(maxNum, Number(m[1])); });
+        acctEntries().forEach(function (e) { var n = orderOf(String(e[1] || "")); if (n != null) maxNum = Math.max(maxNum, n); });
+        acctLines().forEach(function (l) { var n = orderOf(displayOf(l[1])); if (n != null) maxNum = Math.max(maxNum, n); });
         /* Dates the repair can anchor on: stored entries plus the
            source-document dates above. Entry numbers run chronologically,
            so an entry no document names takes the date of the nearest
            dated entry by JE number, which lands in the right month. */
         var anchors = [];
-        acctEntries().forEach(function (e) { var m = String(e[1] || "").match(/^JE-(\d+)$/); if (m && e[2]) anchors.push({ number: Number(m[1]), date: e[2] }); });
+        acctEntries().forEach(function (e) { var n = orderOf(String(e[1] || "")); if (n != null && e[2]) anchors.push({ number: n, date: e[2] }); });
         var numbers = {};
         orphanIds.forEach(function (id) {
-          var n = null;
-          acctLines().forEach(function (l) { if (l[2] === id && !n) { var m = String(l[1] || "").match(/^JE-(\d+)/); if (m) n = Number(m[1]); } });
-          if (n == null) { maxNum += 1; n = maxNum; }
-          numbers[id] = n;
+          var display = null, n = null;
+          acctLines().forEach(function (l) { if (l[2] === id && !display) { display = displayOf(l[1]); if (display) n = orderOf(display); } });
+          if (display == null) { maxNum += 1; n = maxNum; display = "JE-" + n; }
+          else if (n == null) { maxNum += 1; n = maxNum; }
+          numbers[id] = { display: display, order: n };
         });
         orphanIds.forEach(function (id) {
           var dates = sources.filter(function (s) { return s.entryId === id; }).map(function (s) { return s.date; }).sort();
-          if (dates[0]) anchors.push({ number: numbers[id], date: dates[0] });
+          if (dates[0]) anchors.push({ number: numbers[id].order, date: dates[0] });
         });
         var nearestDate = function (number) {
           var best = null;
@@ -8944,7 +9011,7 @@ export function initCrmApp(data, session) {
         var home = acctRepairHomeEntity(orphanIds);
         orphanIds.sort().forEach(function (id) {
           var entryLines = acctLines().filter(function (l) { return l[2] === id; });
-          var number = "JE-" + numbers[id];
+          var number = numbers[id].display;
           var dates = sources.filter(function (s) { return s.entryId === id; }).map(function (s) { return s.date; }).sort();
           var entity = "";
           entryLines.forEach(function (l) { if (!entity && coaEntity[l[3]]) entity = coaEntity[l[3]]; });
@@ -8953,7 +9020,7 @@ export function initCrmApp(data, session) {
              select. */
           if (home) entity = home;
           var memo = "Repaired entry " + number + (entryLines[0] && entryLines[0][6] ? ": " + entryLines[0][6] : "");
-          out.push([id, number, dates[0] || nearestDate(numbers[id]), memo, entity || "Entity 1"]);
+          out.push([id, number, dates[0] || nearestDate(numbers[id].order), memo, entity || "Entity 1"]);
         });
         return out;
       }

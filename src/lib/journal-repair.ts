@@ -72,8 +72,34 @@
 // reports stay right after the repair is persisted and the in-memory
 // repair becomes a no-op.
 //
-// The client (crm-app.js) mirrors this in plain JS; keep the two in
-// sync and let tests/accounting-core.test.mjs be the tie-breaker.
+// Dec 11, 2026 third follow-up: the 65ca2cd re-homing and the ec75ad7
+// repair both still read $0 on the live install (51831d8), for two
+// further causes the live-install test did not catch, proven by running
+// the actual client code against simulated live installs (see
+// tests/accounting-core.test.mjs). (1) The repair assumes the home
+// entity's chart copy exists: when it does not, every client report
+// iterates an empty chart and reads $0, and the remap has no home
+// accounts to translate the lines to. The fix-2 fixture built the
+// Demo chart copy with zero openings, but nothing ever verified live
+// that the copy exists; the live install's Demo entity was added after
+// the books were orphaned, and its chart copy is missing. The repair
+// now SYNTHESIZES the missing home chart rows in memory (from the
+// original entity's chart when it survives, else from the fullest
+// surviving chart copy) and the repair route persists them, so the
+// reports read under the home entity whether or not its chart copy
+// was ever created. (2) The combined P&L and balance sheet never used
+// the repair at all: src/lib/state.ts computed it from the raw chart
+// and raw lines, so the lines (which reference the deleted Entity 1's
+// chart ids) mapped to an entity with no report column and every
+// entity read $0 even in the fixture where the native reports hold.
+// state.ts now runs repairBooks first. (3) The line-label parsing
+// assumed the seed's "JE-1042 - ..." numbering: a "JE-2026-001 - ..."
+// label collapses every synthesized entry number to JE-2026 and
+// breaks the label fallback, so entry numbers and the label account
+// are now parsed from the label's trailing segments instead of its
+// JE-number prefix. The client (crm-app.js) mirrors all three; keep
+// the two in sync and let tests/accounting-core.test.mjs be the
+// tie-breaker.
 import { DEFAULT_ENTITY, entityOfCoa, type CoaRow, type EntryRow, type LineRow } from "./accounting";
 
 /** One source document that names a journal entry and carries its date. */
@@ -93,8 +119,10 @@ export type EntrySourceTables = {
 };
 
 /** One entity row (users:entities): tag is "Entity N", status is
- *  "Active" or "Demo", legalName is the business name. */
-export type RepairEntity = { tag: string; status: string; legalName?: string };
+ *  "Active" or "Demo", legalName is the business name. id is the entity
+ *  row id ("ent8"), used to build synthesized chart-copy ids the same
+ *  way copyChartOfAccountsForEntity does ("ac21-ent8"). */
+export type RepairEntity = { tag: string; status: string; legalName?: string; id?: string };
 
 /** Extra context for the repair. Without it the repair behaves as in
  *  Batch 2 (entries keep the original entity, lines are not remapped),
@@ -175,24 +203,47 @@ export function orphanOriginalEntity(lines: LineRow[], orphanIds: string[], coa:
   return DEFAULT_ENTITY;
 }
 
-function entryNumberFromLines(lines: LineRow[], entryId: string): string | null {
+/** The entry number as the lines' labels print it: the full "JE-..."
+ *  prefix up to the " - " separator, so "JE-1042 - ..." gives
+ *  "JE-1042" and "JE-2026-001 - ..." gives "JE-2026-001". The old
+ *  /^JE-(\d+)/ read stopped at the first dash, so every JE-2026-001
+ *  label collapsed to JE-2026 and every synthesized entry shared one
+ *  number. */
+export function entryDisplayNumberFromLines(lines: LineRow[], entryId: string): string | null {
   for (const l of lines) {
     if (l[2] !== entryId) continue;
-    const m = /^JE-(\d+)/.exec(String(l[1] || ""));
+    const m = /^JE-([\d-]+)/.exec(String(l[1] || ""));
     if (m) return "JE-" + m[1];
   }
   return null;
 }
 
-function maxEntryNumber(entries: EntryRow[], lines: LineRow[]): number {
+/** The ordering key for an entry number: the last numeric segment, so
+ *  JE-1042 orders as 1042 and JE-2026-001 orders as 1. Entry numbers
+ *  run chronologically within one numbering scheme, which is what the
+ *  nearest-dated-entry fallback needs; the display number above is
+ *  what the entry is called. */
+export function entryOrderNumber(displayNumber: string | null): number | null {
+  if (!displayNumber) return null;
+  const parts = displayNumber.split("-").filter(Boolean);
+  const last = parts[parts.length - 1];
+  const n = parseInt(last, 10);
+  return Number.isFinite(n) ? n : null;
+}
+
+function entryNumberFromLines(lines: LineRow[], entryId: string): string | null {
+  return entryDisplayNumberFromLines(lines, entryId);
+}
+
+function maxEntryOrder(entries: EntryRow[], lines: LineRow[]): number {
   let max = 0;
   for (const e of entries) {
-    const m = /^JE-(\d+)$/.exec(String(e[1] || ""));
-    if (m) max = Math.max(max, parseInt(m[1], 10));
+    const n = entryOrderNumber(String(e[1] || ""));
+    if (n != null) max = Math.max(max, n);
   }
   for (const l of lines) {
-    const m = /^JE-(\d+)/.exec(String(l[1] || ""));
-    if (m) max = Math.max(max, parseInt(m[1], 10));
+    const n = entryOrderNumber(entryDisplayNumberFromLines(lines, String(l[2] || "")));
+    if (n != null) max = Math.max(max, n);
   }
   return max;
 }
@@ -236,20 +287,21 @@ export function synthesizeMissingEntries(
   // all-time reports.
   const datedAnchors: { number: number; date: string }[] = [];
   for (const e of entries) {
-    const m = /^JE-(\d+)$/.exec(String(e[1] || ""));
-    if (m && e[2]) datedAnchors.push({ number: parseInt(m[1], 10), date: e[2] });
+    const n = entryOrderNumber(String(e[1] || ""));
+    if (n != null && e[2]) datedAnchors.push({ number: n, date: e[2] });
   }
-  let nextNumber = maxEntryNumber(entries, lines);
-  const numbers = new Map<string, number>();
+  let nextOrder = maxEntryOrder(entries, lines);
+  const numbers = new Map<string, { display: string; order: number }>();
   for (const id of orphans) {
-    const n = entryNumberFromLines(lines, id);
-    numbers.set(id, n ? parseInt(n.slice(3), 10) : ++nextNumber);
+    const display = entryNumberFromLines(lines, id);
+    const order = display ? entryOrderNumber(display) : null;
+    numbers.set(id, { display: display || "JE-" + (nextOrder + 1), order: order ?? ++nextOrder });
   }
   for (const id of orphans) {
     const dates = (datesByEntry.get(id) || []).sort();
     if (dates[0]) {
       const n = numbers.get(id)!;
-      datedAnchors.push({ number: n, date: dates[0] });
+      datedAnchors.push({ number: n.order, date: dates[0] });
     }
   }
   const nearestDate = (number: number): string => {
@@ -262,9 +314,9 @@ export function synthesizeMissingEntries(
   const out: EntryRow[] = [];
   for (const id of [...orphans].sort()) {
     const entryLines = lines.filter((l) => l[2] === id);
-    const number = "JE-" + numbers.get(id)!;
+    const { display: number, order } = numbers.get(id)!;
     const dates = (datesByEntry.get(id) || []).sort();
-    const date = dates[0] || nearestDate(numbers.get(id)!);
+    const date = dates[0] || nearestDate(order);
     let entity = "";
     for (const l of entryLines) {
       const tag = coaEntity.get(l[3]);
@@ -287,11 +339,25 @@ export function synthesizeMissingEntries(
 }
 
 /** Account label from a journal-line label ("JE-1042 - 5200 Rent
- *  expense" -> "Rent expense"). The label's code is not used: 13
- *  receivable lines carry a stale 1200 for an 1100 account, but the
- *  name always matches the chart label. */
+ *  expense" -> "Rent expense", and the same for a "JE-2026-001 - ..."
+ *  label). The label's code is not used here: 13 receivable lines
+ *  carry a stale 1200 for an 1100 account, but the name always matches
+ *  the chart label. Parsed from the label's trailing " - CODE Name"
+ *  segment, not from its JE-number prefix, so a year-prefixed entry
+ *  number ("JE-2026-001") does not break the match. */
 export function accountLabelFromLineLabel(label: string): string | null {
-  const m = /^JE-\d+ - \d{4} (.+)$/.exec(String(label || ""));
+  const m = / - \d{4} (.+)$/.exec(String(label || ""));
+  return m ? m[1] : null;
+}
+
+/** Account code from a journal-line label ("JE-1042 - 5200 Rent
+ *  expense" -> "5200", and the same for a "JE-2026-001 - ..." label).
+ *  The code in the label is trusted for the remap fallback only: the
+ *  chart is the authority for the name, and the 13 receivable lines
+ *  carry a stale 1200 code for an 1100 account, so a code match that
+ *  disagrees with the name match loses to the name. */
+export function accountCodeFromLineLabel(label: string): string | null {
+  const m = / - (\d{4}) .+$/.exec(String(label || ""));
   return m ? m[1] : null;
 }
 
@@ -299,10 +365,13 @@ export function accountLabelFromLineLabel(label: string): string | null {
  *  the reports (which iterate the home entity's chart and match lines
  *  by account id) read them. A line whose account is already in the
  *  home entity's chart is untouched. Otherwise the account is found by
- *  code in the full chart, or by the account name in the line label.
- *  Non-orphan lines are never touched: a healthy line keeps its own
- *  account, so no other entity's books can leak into the home entity.
- *  Returns the same array when nothing is orphaned. */
+ *  code in the full chart, or by the account name in the line label,
+ *  or by the account code in the line label. The name beats the label
+ *  code: 13 receivable lines carry a stale 1200 code for an 1100
+ *  account, so a code match that disagrees with the name match must
+ *  lose to the name. Non-orphan lines are never touched: a healthy line
+ *  keeps its own account, so no other entity's books can leak into the
+ *  home entity. Returns the same array when nothing is orphaned. */
 export function remapOrphanLines(
   lines: LineRow[],
   orphanIds: string[],
@@ -331,6 +400,9 @@ export function remapOrphanLines(
     const label = accountLabelFromLineLabel(l[1]);
     const byLabel = label ? homeByLabel.get(label) : undefined;
     if (byLabel) return [l[0], l[1], l[2], byLabel, l[4], l[5], l[6]];
+    const labelCode = accountCodeFromLineLabel(l[1]);
+    const byLabelCode = labelCode ? homeByCode.get(labelCode) : undefined;
+    if (byLabelCode) return [l[0], l[1], l[2], byLabelCode, l[4], l[5], l[6]];
     return l;
   });
 }
@@ -379,6 +451,69 @@ export function repairCoaOpenings(coa: CoaRow[], originalEntity: string | null, 
   });
 }
 
+/** The home entity's chart with its missing rows synthesized in memory.
+ *  The earlier repairs assumed the home entity's chart copy exists:
+ *  when it does not, every report iterates an empty chart and reads $0
+ *  even though the lines and the opening balances are all present, and
+ *  the line remap has no home accounts to translate to. A home chart
+ *  row is missing when the home entity has no row with that account
+ *  code (a wholly missing copy is the common case; a partially copied
+ *  chart is the same shape). Missing rows are built from a template:
+ *  the original entity's chart rows when they survive (they carry the
+ *  opening balances, so the anchors hold), else the fullest surviving
+ *  chart copy of any other entity (code, name, and type, with zero
+ *  openings: the trial balance then reads the journal lines alone and
+ *  the balance sheet is partial, which is still the books instead of
+ *  $0). Synthesized rows take the copy convention's id
+ *  ("ac21-ent8": the template row id plus the home entity's row id,
+ *  or the home tag when the row id is unknown) and the home tag, so
+ *  the repair route can persist them verbatim. Existing home rows are
+ *  never changed here: repairCoaOpenings carries their openings
+ *  separately. Returns { coa, added }: the chart to read, and how many
+ *  rows were synthesized (0 when the home chart was already whole). */
+export function repairHomeCoa(
+  coa: CoaRow[],
+  originalEntity: string | null,
+  homeEntity: string | null,
+  homeRowId?: string | null
+): { coa: CoaRow[]; added: number } {
+  if (!originalEntity || !homeEntity || originalEntity === homeEntity) return { coa, added: 0 };
+  const carried = repairCoaOpenings(coa, originalEntity, homeEntity);
+  const homeCodes = new Set<string>();
+  for (const c of carried) if (entityOfCoa(c) === homeEntity) homeCodes.add(c[2]);
+  // Template: the original entity's rows first (they carry openings);
+  // otherwise the fullest surviving chart copy of any other entity.
+  let template: CoaRow[] = carried.filter((c) => entityOfCoa(c) === originalEntity);
+  if (!template.length) {
+    const byEntity = new Map<string, CoaRow[]>();
+    for (const c of carried) {
+      const tag = entityOfCoa(c);
+      if (tag === homeEntity) continue;
+      const arr = byEntity.get(tag) || [];
+      arr.push(c);
+      byEntity.set(tag, arr);
+    }
+    for (const rows of byEntity.values()) {
+      if (rows.length > template.length) template = rows;
+    }
+  }
+  if (!template.length) return { coa: carried, added: 0 };
+  const suffix = homeRowId || homeEntity;
+  const added: CoaRow[] = [];
+  for (const t of template) {
+    if (homeCodes.has(t[2])) continue;
+    // The synthesized id follows the copy convention from the BASE
+    // account id: when the template is itself a copy ("ac21-ent2"),
+    // strip its entity suffix first, so the new row reads "ac21-ent8"
+    // instead of "ac21-ent2-ent8".
+    const baseId = t[0].replace(/-ent\d+$/, "");
+    added.push([baseId + "-" + suffix, t[1], t[2], t[3], Number(t[4]) || 0, homeEntity]);
+    homeCodes.add(t[2]);
+  }
+  if (!added.length) return { coa: carried, added: 0 };
+  return { coa: [...carried, ...added], added: added.length };
+}
+
 /** The full in-memory repair: the entry list the reports should read
  *  plus the line list with orphan lines re-homed to the home entity's
  *  chart, plus the chart with the original entity's opening balances
@@ -392,21 +527,30 @@ export function repairBooks(
   sources: EntrySource[],
   coa: CoaRow[],
   ctx?: RepairContext
-): { entries: EntryRow[]; lines: LineRow[]; homeEntity: string | null; originalEntity: string | null; coa: CoaRow[] } {
+): { entries: EntryRow[]; lines: LineRow[]; homeEntity: string | null; originalEntity: string | null; coa: CoaRow[]; homeCoaRowsAdded: number } {
   const orphans = orphanEntryIds(entries, lines);
-  if (!orphans.length) return { entries, lines, homeEntity: null, originalEntity: null, coa };
+  if (!orphans.length) return { entries, lines, homeEntity: null, originalEntity: null, coa, homeCoaRowsAdded: 0 };
   const repairedEntries = entriesWithRepair(entries, lines, sources, coa, ctx);
   const originalEntity = orphanOriginalEntity(lines, orphans, coa);
   const homeEntity =
     ctx?.entities && ctx.entities.length
       ? repairHomeEntity(originalEntity, ctx.entities, ctx.activeEntity || DEFAULT_ENTITY)
       : null;
-  if (!homeEntity) return { entries: repairedEntries, lines, homeEntity: null, originalEntity, coa };
+  if (!homeEntity) return { entries: repairedEntries, lines, homeEntity: null, originalEntity, coa, homeCoaRowsAdded: 0 };
+  // The home chart first: the remap below translates the orphan lines
+  // into the home entity's chart, which only works when the home chart
+  // rows exist. When the home copy was never created, repairHomeCoa
+  // synthesizes the missing rows from the original chart (or the
+  // fullest surviving copy), so the remap and the reports have a chart
+  // to read at all.
+  const homeRowId = ctx?.entities?.find((e) => e.tag === homeEntity)?.id || null;
+  const { coa: repairedCoa, added: homeCoaRowsAdded } = repairHomeCoa(coa, originalEntity, homeEntity, homeRowId);
   return {
     entries: repairedEntries,
-    lines: remapOrphanLines(lines, orphans, coa, homeEntity),
+    lines: remapOrphanLines(lines, orphans, repairedCoa, homeEntity),
     homeEntity,
     originalEntity,
-    coa: repairCoaOpenings(coa, originalEntity, homeEntity),
+    coa: repairedCoa,
+    homeCoaRowsAdded,
   };
 }

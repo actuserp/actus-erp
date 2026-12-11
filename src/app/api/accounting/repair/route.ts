@@ -10,18 +10,14 @@
 // row, and it never touches any other table: on a healthy book it
 // inserts nothing and reports repaired 0.
 //
-// Dec 11, 2026 second follow-up: the repair also re-homes the orphan books
-// to the Demo entity (or the active entity when there is none) and
-// rewrites the orphan lines' account ids to that entity's chart, so
-// the persisted books read under an entity the user can select. Only
-// orphan lines whose account id changes are rewritten; every other
-// line is untouched. The carried opening balances go with the books:
-// a new entity's chart copy starts with zero openings, so the
-// persisted home chart takes the original entity's openings (matched
-// by code, only where the stored opening is still zero), or the
-// reports would drop to the journal lines alone once the entries
-// exist and the in-memory repair goes quiet. Idempotent: a second
-// call finds the openings already carried and writes nothing.
+// Dec 11, 2026 third follow-up: the repair also re-creates the home
+// entity's chart copy when it was never created: the in-memory repair
+// synthesizes the missing rows, and this route persists them, so the
+// chart table itself is whole again and the books read without the
+// in-memory repair. Only chart rows whose id does not exist yet are
+// inserted, so a second call writes nothing. The remap below reads
+// the REPAIRED chart (not the raw one), so orphan lines can be
+// re-homed onto synthesized rows too.
 import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import type { CoaRow, EntryRow, LineRow } from "@/lib/accounting";
@@ -58,19 +54,27 @@ export async function POST() {
   });
   const entityRows = (await rows(db, "users:entities")) as unknown[][];
   const entities: RepairEntity[] = entityRows.map((r) => ({
+    id: String(r[0] || ""),
     tag: String(r[1] || ""),
     status: String(r[8] || ""),
     legalName: String(r[2] || ""),
   }));
-  const { entries: repairedEntries, lines: repairedLines, homeEntity, coa: repairedCoa } = repairBooks(entries, lines, sources, coa, {
+  const {
+    entries: repairedEntries,
+    lines: repairedLines,
+    homeEntity,
+    coa: repairedCoa,
+    homeCoaRowsAdded,
+  } = repairBooks(entries, lines, sources, coa, {
     entities,
   });
   const missing = synthesizeMissingEntries(entries, lines, sources, coa, { entities });
   // Re-home the orphan lines' account ids in the database, so the
-  // persisted books read without the in-memory repair. Only orphan
-  // lines whose account id actually changes are rewritten.
+  // persisted books read without the in-memory repair. The remap reads
+  // the repaired chart, so lines can land on synthesized home rows too.
+  // Only orphan lines whose account id actually changes are rewritten.
   const orphans = orphanEntryIds(entries, lines);
-  const remapped = homeEntity ? remapOrphanLines(lines, orphans, coa, homeEntity) : lines;
+  const remapped = homeEntity ? remapOrphanLines(lines, orphans, repairedCoa, homeEntity) : lines;
   const lineUpdates: { id: string; cells: unknown[] }[] = [];
   for (let i = 0; i < lines.length; i++) {
     if (remapped[i][3] !== lines[i][3]) {
@@ -97,10 +101,23 @@ export async function POST() {
       openingUpdates.push({ id: String(c[0]), cells });
     }
   }
+  // Chart rows the in-memory repair synthesized for the home entity:
+  // insert the ones that do not exist yet, so the home chart copy is
+  // whole in the database too. The synthesized rows already carry the
+  // original openings (or zero, when the template was a surviving
+  // copy), so the opening-carry updates below only touch rows that
+  // already existed.
+  const storedCoaIds = new Set(coa.map((c) => c[0]));
+  const chartRowsToInsert = homeEntity
+    ? repairedCoa.filter((c) => String(c[5] || "") === homeEntity && !storedCoaIds.has(c[0]))
+    : [];
   await db.exec("BEGIN");
   try {
     for (const e of missing) {
       await insertSeedRow(db, "accounting:journal-entries", e[0], [e[0], e[1], e[2], e[3], e[4]]);
+    }
+    for (const c of chartRowsToInsert) {
+      await insertSeedRow(db, "accounting:chart-of-accounts", c[0], [c[0], c[1], c[2], c[3], c[4], c[5]]);
     }
     const updateLine = db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = 'accounting:journal-lines' AND id = ?");
     for (const u of lineUpdates) {
@@ -126,6 +143,8 @@ export async function POST() {
     homeEntity: homeEntity || null,
     linesRehomed: lineUpdates.length,
     openingsCarried: openingUpdates.length,
+    chartRowsAdded: chartRowsToInsert.length,
+    homeCoaRowsAdded,
     entries: repairedEntries.length,
   });
 }
