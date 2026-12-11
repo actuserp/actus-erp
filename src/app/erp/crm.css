@@ -903,6 +903,11 @@
         .table-wrap { border: none; }
         table.db, table.db tbody, table.db tr, table.db td { display: block; width: 100%; }
         table.db thead { display: none; }
+        /* Grouped tables: the repeated per-group header hides on mobile
+           like the top header does; the per-group "+ New …" row stays,
+           without the stacked-card label line (it has no column label). */
+        table.db tr.group-colhead { display: none; }
+        table.db tr.group-new td::before { display: none; }
         table.db tbody tr {
           border: 1px solid var(--line-strong); border-radius: 10px;
           padding: 10px 12px; margin-bottom: 10px; background: var(--card-bg);
@@ -940,6 +945,13 @@
       .group-head td { background: var(--card-hover); font-size: 13px; cursor: pointer; }
       .group-caret { color: var(--text-faint); }
       .group-count { color: var(--text-faint); font-size: 12px; }
+      /* Grouped tables, Notion-style: the column header repeats inside
+         every group and scrolls with it, so it is not sticky like the
+         single top header; each group ends with its own "+ New …" row. */
+      .group-colhead th { position: static; }
+      .group-new td { background: var(--card-bg); }
+      .group-new-btn { border: none; background: none; color: var(--text-faint); font-size: 13px; padding: 2px 4px; cursor: pointer; text-align: left; }
+      .group-new-btn:hover { color: var(--text); }
       .btn-small { font-size: 12.5px; padding: 4px 9px; min-height: 28px; }
 
       /* ---------- Gallery, Timeline, Map views ---------- */

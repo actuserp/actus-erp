@@ -4078,6 +4078,20 @@ export function initCrmApp(data, session) {
         var s = findSub(p[0], p[1]);
         return s ? s.label : dbKey;
       }
+      /* Singular label for a grouped table's per-group "+ New …" row:
+         the CRM kind ("deal"), else the table's first (title) column
+         label ("Issue", "Task", "Project"). A generic first column
+         ("Title", "Name") falls back to the plain "record" the toolbar
+         already uses. */
+      function newRecordLabel(dbKey) {
+        if (isCrm(dbKey)) { var d = DBS[dbKey.split(":")[1]]; return d ? d.kind.toLowerCase() : "record"; }
+        var schema = schemaFor(dbKey);
+        if (schema.length) {
+          var lbl = String(schema[0].label || "").trim();
+          if (lbl && lbl.toLowerCase() !== "title" && lbl.toLowerCase() !== "name") return lbl.toLowerCase();
+        }
+        return "record";
+      }
       /* Cap the rows a view shows when it has a load limit. */
       function applyViewLimit(rows, view) {
         var lim = Number(viewSettings(view).loadLimit);
@@ -6559,7 +6573,7 @@ export function initCrmApp(data, session) {
         $("modalSave").classList.add("btn-danger");
         setTimeout(function () { $("modalSave").classList.remove("btn-danger"); }, 0);
       }
-      function addSeedRecord(dbKey) {
+      function addSeedRecord(dbKey, preset) {
         api.createSeedRow(dbKey).then(function (res) {
           if (!res || !res.ok || !res.id) { toast("Could not add a record."); return; }
           var parts = dbKey.split(":");
@@ -6573,6 +6587,15 @@ export function initCrmApp(data, session) {
             res.cells[entIdx + 1] = state.activeEntity;
             api.saveSeedCell(dbKey, res.id, entIdx, state.activeEntity);
           }
+          /* GROUPED NEW ROW: a record added from one group's "+ New …"
+             row starts in that group: its group-column value is preset
+             (persistCellValue writes it to memory and the server, for
+             plain and custom columns alike). The "(No value)" group
+             presets nothing. */
+          if (preset && preset.colId && preset.value && preset.value !== "(No value)") {
+            var gCol = colById(dbKey, preset.colId);
+            if (gCol) persistCellValue(dbKey, gCol, res.id, preset.value);
+          }
           (META[dbKey] = META[dbKey] || {})[res.id] = { createdAt: TODAY, createdBy: "Ron Burgundy", updatedAt: TODAY, updatedBy: "Ron Burgundy" };
           renderPage();
           /* A new workflow opens in the full-page builder, not the
@@ -6583,10 +6606,39 @@ export function initCrmApp(data, session) {
         });
       }
 
+      /* A grouped table's per-group "+ New …" row: the new record starts
+         in that group, so its group-column value is preset (a tag group
+         presets the one tag; the "(No value)" group presets nothing).
+         With no group column the plain toolbar behavior runs instead. */
+      function addGroupedRecord(dbKey, groupValue) {
+        var av = activeView(dbKey);
+        var gCol = av ? colById(dbKey, av.groupBy) : null;
+        if (!gCol || !groupValue || groupValue === "(No value)") {
+          if (isCrm(dbKey)) addRecord(); else addSeedRecord(dbKey);
+          return;
+        }
+        if (isCrm(dbKey)) addRecord({ colId: gCol.id, value: groupValue });
+        else addSeedRecord(dbKey, { colId: gCol.id, value: groupValue });
+      }
+
+      /* Group-head label, Notion-style: just the value as a small pill
+         (or a person chip for a Person column), never "Column: value".
+         A group with no value gets plain "No value" text, not a pill:
+         a pill would imply a real value, and an empty pill is a bare dot
+         (same rule as boardGroupHead). */
+      function groupHeadLabel(gCol, g) {
+        if (g === "(No value)") return '<span class="rel-empty">No value</span>';
+        if (gCol.type === "person") return personChip(g);
+        if (gCol.type === "select" || gCol.type === "status" || gCol.type === "tags") return chipFor(null, g, optColor(gCol.options, g));
+        return esc(g);
+      }
       /* Table grouping, Notion-style: collapsible sections, one per value
          of the view's group column. A record with several tags appears under
-         each of its tags. */
-      function groupedTableBody(dbKey, view, items, valueFn, rowHtmlFn, colCount) {
+         each of its tags. Each group carries its own column-header row
+         (headHtml, the table's <th> cells) and its own "+ New …" row at
+         the bottom; when grouped there is no single top header, so the
+         callers omit the <thead> and pass the header cells in. */
+      function groupedTableBody(dbKey, view, items, valueFn, rowHtmlFn, colCount, headHtml, newLabel) {
         var gCol = colById(dbKey, view.groupBy);
         if (!gCol) return null;
         var groups = [];
@@ -6602,9 +6654,11 @@ export function initCrmApp(data, session) {
         var key = dbKey + ":" + view.id;
         return groups.map(function (g) {
           var collapsed = !!GROUP_COLLAPSED[key + ":" + g];
-          var head = '<tr class="group-head" data-group-toggle="' + esc(key + ":" + g) + '"><td colspan="' + colCount + '"><span class="group-caret">' + (collapsed ? "▸" : "▾") + "</span> " + esc(gCol.label) + ": <strong>" + esc(g) + '</strong> <span class="group-count">' + byGroup[g].length + "</span></td></tr>";
+          var head = '<tr class="group-head" data-group-toggle="' + esc(key + ":" + g) + '"><td colspan="' + colCount + '"><span class="group-caret">' + (collapsed ? "▸" : "▾") + "</span> " + groupHeadLabel(gCol, g) + "</td></tr>";
           if (collapsed) return head;
-          return head + byGroup[g].map(rowHtmlFn).join("");
+          var headRow = headHtml ? '<tr class="group-colhead">' + headHtml + "</tr>" : "";
+          var newRow = '<tr class="group-new"><td colspan="' + colCount + '"><button type="button" class="group-new-btn" data-group-new="' + esc(g) + '">+ New ' + esc(newLabel || "record") + "</button></td></tr>";
+          return head + headRow + byGroup[g].map(rowHtmlFn).join("") + newRow;
         }).join("");
       }
 
@@ -6685,10 +6739,10 @@ export function initCrmApp(data, session) {
             return '<td data-lbl="' + esc(c.lbl) + '"' + (c.main ? ' class="cell-main"' : "") + ">" + choiceCellButton(dbKey, c.id, c.type, c.lbl, r.id, c.get(r)) + "</td>";
           }).join("") + '<td class="row-actions">' + rowActionsHtml(r.id, false) + "</td></tr>";
         };
-        var grouped = av.groupBy ? groupedTableBody(currentDbKey(), av, rows, function (r, col) { return recordValueForCol(currentDbKey(), r, col); }, rowHtml, cols.length + 2) : null;
+        var grouped = av.groupBy ? groupedTableBody(currentDbKey(), av, rows, function (r, col) { return recordValueForCol(currentDbKey(), r, col); }, rowHtml, cols.length + 2, head, newRecordLabel(currentDbKey())) : null;
         var body = grouped !== null ? grouped : rows.map(rowHtml).join("");
         var groupNote = grouped !== null ? '<p class="result-note" style="margin:0 0 10px">Table grouped by <strong>' + esc((colById(currentDbKey(), av.groupBy) || {}).label || "") + '</strong>. Change the grouping from this view\u2019s ▾ menu.</p>' : "";
-        return groupNote + '<div class="table-wrap"><table class="db' + (cg ? " db-resized" : "") + '"' + (cg ? ' style="width:' + cg.total + 'px"' : "") + ">" + (cg ? cg.html : "") + "<thead><tr>" + head + "</tr></thead><tbody>" + body + "</tbody></table></div>" +
+        return groupNote + '<div class="table-wrap"><table class="db' + (cg ? " db-resized" : "") + '"' + (cg ? ' style="width:' + cg.total + 'px"' : "") + ">" + (cg ? cg.html : "") + (grouped !== null ? "" : "<thead><tr>" + head + "</tr></thead>") + "<tbody>" + body + "</tbody></table></div>" +
           /* The footer total counts only entity-visible records: the old
              d.records.length counted rows the active entity cannot see,
              so the footer read one more than the table showed. */
@@ -6995,10 +7049,10 @@ export function initCrmApp(data, session) {
             return '<td data-lbl="' + esc(col.label) + '"' + (col.seedIdx === 0 ? ' class="cell-main">' + cellInner : ">" + cellInner) + "</td>";
           }).join("") + '<td class="row-actions">' + rowActionsHtml(row[0], true, dbKey) + "</td></tr>";
         };
-        var grouped = av.groupBy ? groupedTableBody(dbKey, av, rows, function (row, col) { return seedValueForCol(row, col); }, rowHtml, schema.length + 2) : null;
+        var grouped = av.groupBy ? groupedTableBody(dbKey, av, rows, function (row, col) { return seedValueForCol(row, col); }, rowHtml, schema.length + 2, head, newRecordLabel(dbKey)) : null;
         var tbody = grouped !== null ? grouped : rows.map(rowHtml).join("");
         var groupNote = grouped !== null ? '<p class="result-note" style="margin:0 0 10px">Table grouped by <strong>' + esc((colById(dbKey, av.groupBy) || {}).label || "") + '</strong>. Change the grouping from this view\u2019s ▾ menu.</p>' : "";
-        return groupNote + '<div class="table-wrap"><table class="db' + (cg ? " db-resized" : "") + '"' + (cg ? ' style="width:' + cg.total + 'px"' : "") + ">" + (cg ? cg.html : "") + "<thead><tr>" + head + "</tr></thead><tbody>" + tbody + "</tbody></table></div>" +
+        return groupNote + '<div class="table-wrap"><table class="db' + (cg ? " db-resized" : "") + '"' + (cg ? ' style="width:' + cg.total + 'px"' : "") + ">" + (cg ? cg.html : "") + (grouped !== null ? "" : "<thead><tr>" + head + "</tr></thead>") + "<tbody>" + tbody + "</tbody></table></div>" +
           /* The footer total counts only entity-visible rows: the old
              sd.rows.length counted rows the active entity cannot see,
              so the footer read more than the table showed. */
@@ -13976,6 +14030,22 @@ export function initCrmApp(data, session) {
           (HIDDEN_COLS[dbKey] = HIDDEN_COLS[dbKey] || []).push(colId); api.setColumnHidden(dbKey, colId, true); renderPage(); toast("Column \u201C" + col.label + "\u201D hidden. Bring it back from Properties.");
         };
         popHandlers.cmBoard = function () { var v = createView(dbKey, "board", colId); renderPage(); toast("Board view \u201C" + v.name + "\u201D added, grouped by \u201C" + col.label + "\u201D."); };
+        /* Group by this column: the same effect as the view menu's
+           "Group by" with this column pre-selected. On a table view it
+           groups the current view in place; anywhere else (the menu can
+           also open from a board's table fallback) it adds a table view
+           grouped by this column instead of regrouping the board. */
+        popHandlers.cmGroup = function () {
+          var av = activeView(dbKey);
+          if (av && av.type === "table") {
+            av.groupBy = colId;
+            api.updateView(dbKey, av.id, { groupBy: colId });
+            renderPage(); toast("Table grouped by \u201C" + col.label + "\u201D.");
+          } else {
+            var v = createView(dbKey, "table", colId, null, { groupBy: colId });
+            renderPage(); toast("Table view \u201C" + v.name + "\u201D added, grouped by \u201C" + col.label + "\u201D.");
+          }
+        };
         popHandlers.cmCal = function () { var v = createView(dbKey, "calendar", colId); renderPage(); toast("Calendar view \u201C" + v.name + "\u201D added, using \u201C" + col.label + "\u201D."); };
         popHandlers.cmTimeline = function () { var v = createView(dbKey, "timeline", colId, null, { endBy: colId }); renderPage(); toast("Timeline view \u201C" + v.name + "\u201D added, using \u201C" + col.label + "\u201D."); };
         popHandlers.cmGallery = function () { var v = createView(dbKey, "gallery", colId); renderPage(); toast("Gallery view \u201C" + v.name + "\u201D added, using \u201C" + col.label + "\u201D as the cover."); };
@@ -13987,7 +14057,8 @@ export function initCrmApp(data, session) {
            and would corrupt the table if it ever ran on one. */
         var html = (col.computed ? "" : '<button type="button" class="pop-item" data-pop="cmRename">Rename column</button>') +
           '<button type="button" class="pop-item" data-pop="cmFilter">Filter by this column</button>' +
-          '<button type="button" class="pop-item" data-pop="cmHide">Hide column</button>';
+          '<button type="button" class="pop-item" data-pop="cmHide">Hide column</button>' +
+          (GROUPABLE_TYPES.indexOf(col.type) !== -1 ? '<button type="button" class="pop-item" data-pop="cmGroup">Group by this column</button>' : "");
         if (GROUPABLE_TYPES.indexOf(col.type) !== -1) html += '<div class="pop-sep"></div><button type="button" class="pop-item" data-pop="cmBoard">' + ICONS.board + ' Create board view from this column</button>';
         if (col.type === "date") html += '<div class="pop-sep"></div><button type="button" class="pop-item" data-pop="cmCal">' + ICONS.calendar + ' Create calendar view from this column</button>' +
           '<button type="button" class="pop-item" data-pop="cmTimeline">' + ICONS.list + ' Create timeline view from this column</button>';
@@ -14067,6 +14138,12 @@ export function initCrmApp(data, session) {
             var k = el.getAttribute("data-group-toggle");
             GROUP_COLLAPSED[k] = !GROUP_COLLAPSED[k];
             renderPage();
+          });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-group-new]"), function (el) {
+          el.addEventListener("click", function (e) {
+            e.stopPropagation();
+            addGroupedRecord(dbKey, el.getAttribute("data-group-new"));
           });
         });
         var fb = $("filterBtn"); if (fb) fb.addEventListener("click", function () { FILTER_OPEN[dbKey] = !FILTER_OPEN[dbKey]; renderPage(); });
@@ -14246,7 +14323,7 @@ export function initCrmApp(data, session) {
         state.calWeekAnchor = isoOf(y, m, 1);
         renderPage();
       }
-      function addRecord() {
+      function addRecord(preset) {
         var d = db();
         var id = "r" + Date.now();
         var base = { id: id, name: "Untitled " + d.kind.toLowerCase(), owner: 0 };
@@ -14260,6 +14337,14 @@ export function initCrmApp(data, session) {
         if (d.id === "deals") { base.company = ""; base.companyId = null; base.contact = ""; base.contactId = null; base.value = 0; base.project = ""; }
         if (d.id === "contacts") { base.company = ""; base.companyId = null; base.role = ""; base.email = ""; }
         if (d.id === "companies") { base.industry = ""; base.since = "2026"; }
+        /* GROUPED NEW ROW: a record added from one group's "+ New …" row
+           starts in that group. The owner column stores an index, not a
+           name, so a Person group maps its name back to the index. */
+        if (preset && preset.colId && preset.value && preset.value !== "(No value)") {
+          if (preset.colId === "owner") {
+            for (var oi = 0; oi < OWNERS.length; oi++) if (OWNERS[oi].name === preset.value) { base.owner = oi; break; }
+          } else base[preset.colId] = preset.value;
+        }
         d.records.unshift(base);
         (META["crm:" + d.id] = META["crm:" + d.id] || {})[id] = { createdAt: TODAY, createdBy: OWNERS[base.owner].name, updatedAt: TODAY, updatedBy: OWNERS[base.owner].name };
         /* A new lead is assigned by the round-robin rule; apply the owner
