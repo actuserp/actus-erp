@@ -515,7 +515,7 @@ liveTest("live: a column hidden from a Viewer is blanked by GET /api/seed-rows a
   await setColumnAccess(db, "test:colheaders", "c1", { viewRoles: ["Admin"] });
   const { GET } = await import("../src/app/api/seed-rows/route.ts");
   const viewerRes = await GET(new Request("http://localhost/api/seed-rows?dbKey=test:colheaders&asUser=Sam%20Viewer"));
-  assert.equal(viewerRes.status, 200, await viewerRes.text());
+  assert.equal(viewerRes.status, 200);
   const viewer = await viewerRes.json();
   assert.equal(viewer.rows[0][1], "Alpha", "the title stays visible");
   assert.equal(viewer.rows[0][2], "", "the hidden column value must be blanked for the Viewer");
@@ -536,7 +536,7 @@ liveTest("live: a read-only column rejects a write via the API, an editable one 
       })
     );
   const denied = await post("Sam Viewer", 99);
-  assert.equal(denied.status, 403, await denied.text());
+  assert.equal(denied.status, 403);
   assert.match((await denied.json()).error, /read-only/);
   const row = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?").get("test:colheaders", "r1");
   assert.equal(JSON.parse(row.cells)[3], 42, "the denied write must not land");
@@ -611,7 +611,7 @@ liveTest("live: GET /api/state strips a hidden CRM value for a Viewer and keeps 
   await setColumnAccess(db, "crm:deals", "value", { viewRoles: ["Admin"] });
   const { GET } = await import("../src/app/api/state/route.ts");
   const viewerRes = await GET(new Request("http://localhost/api/state?asUser=Sam%20Viewer"));
-  assert.equal(viewerRes.status, 200, await viewerRes.text());
+  assert.equal(viewerRes.status, 200);
   const viewer = await viewerRes.json();
   assert.equal(viewer.dbs.deals.records[0].name, "Deal Two", "the record itself is still returned");
   assert.equal("value" in viewer.dbs.deals.records[0], false, "the hidden value must not be in the payload");

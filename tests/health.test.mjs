@@ -509,8 +509,8 @@ if (live) {
   process.env.DATABASE_URL = scratchUrl;
   await applyMigrations(scratchUrl, (msg) => console.log("health: " + msg));
   // applyMigrations runs the files but does not record them; record
-  // all five filenames the way scripts/db-migrate.mjs does on a
-  // Supabase Postgres, where all five apply. (On a plain Postgres
+  // every migration filename the way scripts/db-migrate.mjs does on a
+  // Supabase Postgres, where all of them apply. (On a plain Postgres
   // 0003 is skipped by applyMigrations for lack of a storage schema,
   // so the 0003 row here is a fixture for the check's history-reading
   // logic, not proof that 0003 applied.)
@@ -521,7 +521,7 @@ if (live) {
     await recorder.query(
       "CREATE TABLE IF NOT EXISTS schema_migrations (filename TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())"
     );
-    for (const f of ["0001_initial_schema.sql", "0002_login_attempts.sql", "0003_storage.sql", "0004_import_history.sql", "0005_audit_details.sql", "0006_ai_section.sql", "0007_constraint_visibility.sql", "0008_proposal_signing.sql", "0009_plaid.sql", "0010_bank_feed_posting.sql"]) {
+    for (const f of ["0001_initial_schema.sql", "0002_login_attempts.sql", "0003_storage.sql", "0004_import_history.sql", "0005_audit_details.sql", "0006_ai_section.sql", "0007_constraint_visibility.sql", "0008_proposal_signing.sql", "0009_plaid.sql", "0010_bank_feed_posting.sql", "0011_column_access_and_order.sql"]) {
       await recorder.query("INSERT INTO schema_migrations (filename) VALUES ($1) ON CONFLICT DO NOTHING", [f]);
     }
   } finally {
