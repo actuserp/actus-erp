@@ -49,11 +49,15 @@ const {
   entryOrderNumber,
   orphanEntryIds,
   orphanOriginalEntity,
+  rehomeEntries,
+  remapLinesForEntries,
   remapOrphanLines,
   repairBooks,
   repairCoaOpenings,
   repairHomeCoa,
   repairHomeEntity,
+  strandedEntryIds,
+  strandedOriginalEntities,
   synthesizeMissingEntries,
 } = await import("../src/lib/journal-repair.ts");
 const { computeCombinedReports } = await import("../src/lib/entity-reports.ts");
@@ -246,6 +250,259 @@ test("orphan books re-home to the Demo entity on the live install", () => {
   assert.ok(mixed.filter((l) => l[2] !== "je1").every((l) => lines.some((o) => o[0] === l[0] && o[3] === l[3])));
 });
 
+test("intact books re-home to the Demo entity when their entity was deleted", () => {
+  // Dec 11, 2026 fourth follow-up: the live install's actual state,
+  // proven by a read-only diagnostic against the live database. 31
+  // INTACT journal entries and 63 lines, zero orphans, all tagged to
+  // Entity 1, which was deleted. The Demo Company is Entity 8, created
+  // later with a chart copy whose ids are suffixed ("ac21-ent8") and
+  // whose opening balances are ZERO. Every repair so far only triggers
+  // on orphan lines, so none of them did anything and the Demo reports
+  // read $0. The repair must also re-home intact books whose entity is
+  // gone: the entries are retagged to Demo, their lines' account ids
+  // are translated to the Demo chart, and Entity 1's opening balances
+  // are carried into the Demo chart, so the anchors read under an
+  // entity the user can select.
+  const liveCoa = [
+    ...coa,
+    // The real chart copy: suffixed ids, ZERO openings.
+    ...coa.map((c) => [c[0] + "-ent8", c[1], c[2], c[3], 0, "Entity 8"]),
+  ];
+  const entities = [
+    { id: "ent2", tag: "Entity 2", status: "Active", legalName: "Business Process Improvement Consultant" },
+    { id: "ent5", tag: "Entity 5", status: "Active", legalName: "Murphy Bed Plans" },
+    { id: "ent6", tag: "Entity 6", status: "Active", legalName: "Actus ERP" },
+    { id: "ent7", tag: "Entity 7", status: "Active", legalName: "Brendan Steele Paddle Company" },
+    { id: "ent8", tag: "Entity 8", status: "Demo", legalName: "Demo Company" },
+  ];
+  const ctx = { entities, activeEntity: "Entity 8" };
+  // No orphans: every line has its entry. That is the whole point: the
+  // orphan-only repair is a no-op on this book.
+  assert.deepEqual(orphanEntryIds(entries, lines), []);
+  assert.deepEqual(synthesizeMissingEntries(entries, lines, sources, liveCoa, ctx), []);
+  assert.equal(repairBooks(entries, lines, sources, liveCoa, { entities: [...entities, { tag: "Entity 1", status: "Demo", legalName: "Demo Company" }], activeEntity: "Entity 8" }).homeEntity, null);
+  // But all 31 entries are stranded: their entity is gone.
+  const stranded = strandedEntryIds(entries, entities);
+  assert.equal(stranded.length, 31);
+  assert.deepEqual(strandedOriginalEntities(entries, stranded), ["Entity 1"]);
+  // Without an entities list nothing is stranded (Batch 2 behaviour).
+  assert.deepEqual(strandedEntryIds(entries, []), []);
+  assert.deepEqual(strandedEntryIds(entries), []);
+  // The repair re-homes the intact books to Demo.
+  const { entries: fixedEntries, lines: fixedLines, homeEntity, originalEntity, coa: fixedCoa, strandedIds, entryHomes } = repairBooks(entries, lines, sources, liveCoa, ctx);
+  assert.equal(homeEntity, "Entity 8");
+  assert.equal(originalEntity, "Entity 1");
+  assert.equal(strandedIds.length, 31);
+  assert.equal(Object.keys(entryHomes).length, 31);
+  for (const id of strandedIds) assert.equal(entryHomes[id], "Entity 8");
+  // All 31 entries are retagged to Entity 8: same ids, numbers, and
+  // dates as the stored ones (no synthesis, no duplicates, no renumber).
+  assert.equal(fixedEntries.length, 31);
+  for (const e of fixedEntries) assert.equal(e[4], "Entity 8");
+  assert.deepEqual(fixedEntries.map((e) => e[0]).sort(), entries.map((e) => e[0]).sort());
+  assert.deepEqual(fixedEntries.map((e) => e[1]).sort(), entries.map((e) => e[1]).sort());
+  assert.deepEqual(fixedEntries.map((e) => e[2]).sort(), entries.map((e) => e[2]).sort());
+  // All 63 lines now reference Entity 8's chart, so the reports read them.
+  const ent8Ids = new Set(liveCoa.filter((c) => c[5] === "Entity 8").map((c) => c[0]));
+  assert.equal(fixedLines.length, 63);
+  for (const l of fixedLines) assert.ok(ent8Ids.has(l[3]), `line ${l[0]} still references ${l[3]}`);
+  // The home chart carries Entity 1's openings, matched by code.
+  for (const c of fixedCoa.filter((x) => x[5] === "Entity 8")) {
+    const orig = coa.find((o) => o[2] === c[2]);
+    assert.equal(c[4], orig ? orig[4] : 0, `Entity 8 ${c[1]} opening ${c[4]}`);
+  }
+  // The anchors read under Entity 8, the entity the user can select.
+  const map = entriesById(fixedEntries);
+  const tb = trialBalance(fixedCoa, fixedLines, map, "Entity 8");
+  assert.ok(close(tb.debits, 241138.5) && close(tb.credits, 241138.5), `intact live trial balance ${tb.debits} = ${tb.credits}`);
+  assert.ok(tb.balanced);
+  const dec = profitAndLoss(fixedCoa, fixedLines, map, "2026-12", "Entity 8");
+  assert.ok(close(dec.incomeTotal, 75606), `intact live Dec income ${dec.incomeTotal}`);
+  assert.ok(close(dec.expenseTotal, 2407), `intact live Dec expenses ${dec.expenseTotal}`);
+  assert.ok(close(dec.net, 73199), `intact live Dec net ${dec.net}`);
+  const bs = balanceSheet(fixedCoa, fixedLines, map, "2026-12", "Entity 8");
+  assert.ok(close(bs.assetTotal, 133489), `intact live assets ${bs.assetTotal}`);
+  assert.ok(close(bs.liabilityTotal, 11120), `intact live liabilities ${bs.liabilityTotal}`);
+  assert.ok(close(bs.equityTotal, 122369), `intact live equity ${bs.equityTotal}`);
+  assert.ok(bs.balanced);
+  const ytd = profitAndLoss(fixedCoa, fixedLines, map, "2026", "Entity 8");
+  assert.ok(close(ytd.net, 122869), `intact live 2026 YTD net ${ytd.net}`);
+  // AP aging: the bills resolve through the re-homed entries, which are
+  // now Entity 8, so the open bills age under Entity 8.
+  const { bills, payments } = seedBills();
+  const aged = apAging(bills.map((b) => ({ ...b, entity: "Entity 8" })), payments, "2026-12-10", "Entity 8");
+  assert.equal(aged.billCount, 5);
+  assert.ok(close(aged.grand, 8450), `intact live AP aging grand ${aged.grand}`);
+  // Combined report: the Demo column ties to the intact books' combined
+  // report (all-time convention: net $102,146.50, assets $121,776.50).
+  const entInfo = entities.map((e) => ({ tag: e.tag, legalName: e.legalName, currency: "USD", fiscalYearEnd: "December 31", invoicePrefix: "" }));
+  const toCoa = (rows) => rows.map((r) => ({ id: String(r[0]), name: String(r[1]), code: String(r[2]), type: String(r[3]), balance: Number(r[4]) || 0, entity: String(r[5]) }));
+  const toLines = (rows) => rows.map((r) => ({ id: String(r[0]), entry: String(r[2]), account: String(r[3]), debit: Number(r[4]) || 0, credit: Number(r[5]) || 0 }));
+  const fixed = computeCombinedReports(toCoa(fixedCoa), toLines(fixedLines), entInfo);
+  assert.equal(fixed.unmappedLines, 0);
+  assert.ok(close(fixed.profitAndLoss["Entity 8"].net, 102146.5), `intact combined Demo net ${fixed.profitAndLoss["Entity 8"].net}`);
+  assert.ok(close(fixed.balanceSheet["Entity 8"].assets, 121776.5), `intact combined Demo assets ${fixed.balanceSheet["Entity 8"].assets}`);
+  assert.ok(fixed.balanceSheet["Entity 8"].balanced);
+  // No other entity's books move: the other entities read $0.
+  for (const tag of ["Entity 2", "Entity 5", "Entity 6", "Entity 7"]) {
+    const other = trialBalance(fixedCoa, fixedLines, map, tag);
+    assert.ok(close(other.debits, 0) && close(other.credits, 0), `${tag} trial balance ${other.debits}`);
+  }
+  // Idempotent: running the repair on the repaired books changes
+  // nothing the second time (the retagged entries belong to a live
+  // entity, so nothing is stranded any more).
+  const again = repairBooks(fixedEntries, fixedLines, sources, fixedCoa, ctx);
+  assert.equal(again.homeEntity, null);
+  assert.equal(again.originalEntity, null);
+  assert.deepEqual(again.entries, fixedEntries);
+  assert.deepEqual(again.lines, fixedLines);
+  assert.deepEqual(again.coa, fixedCoa);
+  assert.deepEqual(again.strandedIds, []);
+  assert.deepEqual(again.entryHomes, {});
+  // A book whose entity still exists is never re-homed, even when its
+  // lines reference another entity's chart ids.
+  const healthy = repairBooks(entries, lines, sources, liveCoa, { entities: [...entities, { tag: "Entity 1", status: "Demo", legalName: "Demo Company" }], activeEntity: "Entity 8" });
+  assert.equal(healthy.homeEntity, null);
+  assert.deepEqual(healthy.entries, entries);
+  assert.deepEqual(healthy.lines, lines);
+  assert.deepEqual(healthy.coa, liveCoa);
+  // The general remap and retag are no-ops on an empty map.
+  assert.equal(remapLinesForEntries(lines, {}, liveCoa), lines);
+  assert.equal(rehomeEntries(entries, {}), entries);
+  // The orphan remap still only touches the entry ids it is given.
+  const mixed = remapOrphanLines(lines, ["je1"], liveCoa, "Entity 8");
+  const je1Lines = mixed.filter((l) => l[2] === "je1");
+  assert.ok(je1Lines.length > 0 && je1Lines.every((l) => ent8Ids.has(l[3])));
+  assert.ok(mixed.filter((l) => l[2] !== "je1").every((l) => lines.some((o) => o[0] === l[0] && o[3] === l[3])));
+});
+
+// Extract the client repair functions from crm-app.js and run them
+// against a simulated live install. Source assertions cannot catch a
+// client mirror that diverges from the server repair: fix 3 passed its
+// tests and failed live for exactly that reason. These are the actual
+// client functions, not a reimplementation: each is sliced out of the
+// client source by brace matching and evaluated with stubbed seedDb,
+// entityList, and state, so the client repair is exercised the way the
+// browser exercises it.
+function clientRepairFunctions(source, seedDb, entityList, state) {
+  const names = [
+    "acctEntityOfCoa", "acctEntityOfEntry",
+    "acctCoa", "acctEntries", "acctLines",
+    "acctHomeEntityFor", "acctStrandedEntries", "acctStrandedEntryCount",
+    "acctEntriesRepaired", "acctRepairHomeEntity",
+    "acctLinesRepaired", "acctCoaRepaired", "acctReportCoaForEntity",
+    "acctSynthEntries", "acctOrphanLineCount", "acctEntryById",
+  ];
+  const parts = [];
+  for (const name of names) {
+    const start = source.indexOf("function " + name + "(");
+    assert.ok(start >= 0, `client function ${name} is missing`);
+    const brace = source.indexOf("{", start);
+    let depth = 0;
+    let i = brace;
+    for (; i < source.length; i++) {
+      const ch = source[i];
+      if (ch === "{") depth += 1;
+      else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+    }
+    assert.ok(depth === 0, `client function ${name} has unbalanced braces`);
+    parts.push(source.slice(start, i + 1));
+  }
+  const src = parts.join("\n") + "\nreturn { " + names.join(", ") + " };";
+  return new Function("seedDb", "entityList", "state", src)(seedDb, entityList, state);
+}
+
+test("client repair functions re-home the intact live books", () => {
+  // Dec 11, 2026 fourth follow-up: the live install's shape, proven by
+  // a read-only diagnostic. 31 intact entries and 63 lines tagged to
+  // deleted Entity 1, the Demo chart copy with zero openings, Demo
+  // active. The client trial balance computes from these functions, not
+  // from the server API, so the anchors must hold here too.
+  const liveCoa = [
+    ...coa,
+    ...coa.map((c) => [c[0] + "-ent8", c[1], c[2], c[3], 0, "Entity 8"]),
+  ];
+  const entities = [
+    { id: "ent2", tag: "Entity 2", status: "Active", legalName: "Business Process Improvement Consultant" },
+    { id: "ent5", tag: "Entity 5", status: "Active", legalName: "Murphy Bed Plans" },
+    { id: "ent6", tag: "Entity 6", status: "Active", legalName: "Actus ERP" },
+    { id: "ent7", tag: "Entity 7", status: "Active", legalName: "Brendan Steele Paddle Company" },
+    { id: "ent8", tag: "Entity 8", status: "Demo", legalName: "Demo Company" },
+  ];
+  const seedRows = {
+    "accounting:chart-of-accounts": liveCoa,
+    "accounting:journal-entries": entries,
+    "accounting:journal-lines": lines,
+    "accounting:invoices-and-payments": seed["accounting:invoices-and-payments"].rows,
+    "accounting:payments": seed["accounting:payments"].rows,
+    "accounting:expenses-and-receipts": seed["accounting:expenses-and-receipts"].rows,
+    "accounting:bill-payments": seed["accounting:bill-payments"].rows,
+    "accounting:bank-transactions": seed["accounting:bank-transactions"].rows,
+    "hr:payroll": seed["hr:payroll"].rows,
+  };
+  const seedDb = (moduleId, key) => {
+    const rows = seedRows[moduleId + ":" + key];
+    return rows ? { rows } : null;
+  };
+  const client = clientRepairFunctions(clientJs, seedDb, () => entities, { activeEntity: "Entity 8" });
+  // No orphans, 31 stranded entries.
+  assert.equal(client.acctOrphanLineCount(), 0);
+  assert.equal(client.acctStrandedEntryCount(), 31);
+  // The entries the reports read: all 31 retagged to Entity 8.
+  const byId = client.acctEntryById();
+  assert.equal(Object.keys(byId).length, 31);
+  for (const e of Object.values(byId)) assert.equal(e[4], "Entity 8");
+  // The journal-entries page would show 31 rows under Demo: the
+  // re-homed entries carry the Demo tag, which is what the page's
+  // entity filter reads.
+  const visible = client.acctEntriesRepaired().filter((e) => e[4] === "Entity 8");
+  assert.equal(visible.length, 31);
+  // All 63 lines reference Entity 8's chart.
+  const repairedLines = client.acctLinesRepaired();
+  const ent8Ids = new Set(liveCoa.filter((c) => c[5] === "Entity 8").map((c) => c[0]));
+  assert.equal(repairedLines.length, 63);
+  for (const l of repairedLines) assert.ok(ent8Ids.has(l[3]), `client line ${l[0]} still references ${l[3]}`);
+  // The report chart carries Entity 1's openings into Entity 8.
+  const reportCoa = client.acctReportCoaForEntity();
+  assert.equal(reportCoa.length, 36);
+  for (const c of reportCoa) {
+    const orig = coa.find((o) => o[2] === c[2]);
+    assert.equal(c[4], orig ? orig[4] : 0, `client Entity 8 ${c[1]} opening ${c[4]}`);
+  }
+  // The anchors read through the client's repaired books, using the
+  // server's report functions as the arithmetic.
+  const map = entriesById(Object.values(byId));
+  const tb = trialBalance(client.acctCoaRepaired(), repairedLines, map, "Entity 8");
+  assert.ok(close(tb.debits, 241138.5) && close(tb.credits, 241138.5), `client trial balance ${tb.debits} = ${tb.credits}`);
+  const dec = profitAndLoss(client.acctCoaRepaired(), repairedLines, map, "2026-12", "Entity 8");
+  assert.ok(close(dec.net, 73199), `client Dec net ${dec.net}`);
+  const bs = balanceSheet(client.acctCoaRepaired(), repairedLines, map, "2026-12", "Entity 8");
+  assert.ok(bs.balanced && close(bs.assetTotal, 133489), `client assets ${bs.assetTotal}`);
+  // The orphan path still works through the client: with the entries
+  // deleted, the synthesized entries re-home to Demo and the anchors
+  // hold.
+  const orphanSeedDb = (moduleId, key) => {
+    const rows = key === "journal-entries" ? [] : seedRows[moduleId + ":" + key];
+    return rows ? { rows } : null;
+  };
+  const orphanClient = clientRepairFunctions(clientJs, orphanSeedDb, () => entities, { activeEntity: "Entity 8" });
+  assert.equal(orphanClient.acctOrphanLineCount(), 63);
+  assert.equal(orphanClient.acctStrandedEntryCount(), 0);
+  const orphanById = orphanClient.acctEntryById();
+  assert.equal(Object.keys(orphanById).length, 31);
+  for (const e of Object.values(orphanById)) assert.equal(e[4], "Entity 8");
+  const orphanLines = orphanClient.acctLinesRepaired();
+  for (const l of orphanLines) assert.ok(ent8Ids.has(l[3]), `orphan client line ${l[0]} still references ${l[3]}`);
+  const orphanMap = entriesById(Object.values(orphanById));
+  const orphanTb = trialBalance(orphanClient.acctCoaRepaired(), orphanLines, orphanMap, "Entity 8");
+  assert.ok(close(orphanTb.debits, 241138.5) && close(orphanTb.credits, 241138.5), `orphan client trial balance ${orphanTb.debits}`);
+  const orphanDec = profitAndLoss(orphanClient.acctCoaRepaired(), orphanLines, orphanMap, "2026-12", "Entity 8");
+  assert.ok(close(orphanDec.net, 73199), `orphan client Dec net ${orphanDec.net}`);
+});
+
 test("repairCoaOpenings carries the original openings, once", () => {
   // The live chart: Entity 1's rows plus Entity 8's zero-opening copy.
   const liveCoa = [
@@ -352,6 +609,22 @@ test("client mirrors the repair, rolling periods, AP aging, and ad-hoc expenses"
   assert.ok(clientJs.includes("/ - (\\d{4}) .+$/"), "label account code is parsed from the trailing segment in the client");
   assert.ok(!clientJs.includes("/^JE-\\d+ - \\d{4} (.+)$/"), "the JE-prefix-anchored label regex is gone");
   assert.ok(clientJs.includes("homeCoaRowsAdded") || clientJs.includes("synthesized"), "synthesized home chart rows are named in the client");
+  // Dec 11, 2026 fourth follow-up: the live install's books are INTACT
+  // (31 entries, 63 lines, zero orphans), all tagged to deleted Entity 1.
+  // The client must also re-home intact books whose entity is gone:
+  // stranded entries are retagged to their home entity, their lines are
+  // translated to the home chart, and the home chart carries the
+  // original openings. The repair button must show for stranded books
+  // too, or the user can never persist the move.
+  assert.ok(clientJs.includes("function acctHomeEntityFor"), "home-entity helper exists in the client");
+  assert.ok(clientJs.includes("function acctStrandedEntries"), "stranded entries exist in the client");
+  assert.ok(clientJs.includes("function acctStrandedEntryCount"), "stranded entry count exists in the client");
+  assert.ok(clientJs.includes("function acctEntriesRepaired"), "re-homed entries exist in the client");
+  assert.ok(clientJs.includes("acctEntriesRepaired().forEach(function (e) { m[e[0]] = e; })"), "entry lookup reads the re-homed entries in the client");
+  assert.ok(clientJs.includes("var stranded = acctStrandedEntries();"), "line remap and chart repair read the stranded entries in the client");
+  assert.ok(clientJs.includes("acctStrandedEntryCount()"), "repair button gate reads the stranded entry count in the client");
+  assert.ok(clientJs.includes("entriesRehomed"), "repair button reports the re-homed entries in the client");
+  assert.ok(clientJs.includes("to a deleted entity"), "repair button names the deleted entity in the client");
 });
 
 test("repairHomeCoa synthesizes the home chart when its copy was never created", () => {

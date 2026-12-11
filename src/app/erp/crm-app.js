@@ -8839,6 +8839,55 @@ export function initCrmApp(data, session) {
          entity when it still exists, the Demo entity when it was
          deleted, else the active entity. Mirrors repairHomeEntity in
          src/lib/journal-repair.ts. */
+      /* The home entity for books whose original entity is `original`:
+         the original when it still exists, the Demo entity when it was
+         deleted, else an entity whose name says Demo, else the active
+         entity. Mirrors repairHomeEntity in src/lib/journal-repair.ts. */
+      function acctHomeEntityFor(original) {
+        var entities = entityList();
+        if (!entities.length) return null;
+        var i;
+        for (i = 0; i < entities.length; i++) if (entities[i].tag === original) return original;
+        for (i = 0; i < entities.length; i++) if (entities[i].status === "Demo") return entities[i].tag;
+        for (i = 0; i < entities.length; i++) if (/demo/i.test(entities[i].legalName || "")) return entities[i].tag;
+        return state.activeEntity;
+      }
+      /* Entries whose entity is gone (Dec 11, 2026 fourth follow-up):
+         the entry's entity tag is not among the live entities, so no
+         view can select them and every report filtered to a live entity
+         reads $0 even though the entries (and their lines) are intact.
+         The live install holds 31 intact entries tagged to deleted
+         Entity 1. Mirrors strandedEntryIds in src/lib/journal-repair.ts. */
+      function acctStrandedEntries() {
+        var live = {};
+        entityList().forEach(function (e) { live[e.tag] = true; });
+        return acctEntries().filter(function (e) { return !live[acctEntityOfEntry(e)]; });
+      }
+      function acctStrandedEntryCount() { return acctStrandedEntries().length; }
+      /* The entries the reports should read: stranded entries retagged
+         to the home entity of their own entity, so the reports (which
+         match lines to entries and check the entry's entity against the
+         active entity) read them, and vendor bills resolve through them
+         to the home entity in AP aging. Stored entries always win; an
+         entry already under a live entity is returned unchanged.
+         Mirrors rehomeEntries in src/lib/journal-repair.ts. */
+      function acctEntriesRepaired() {
+        var stranded = acctStrandedEntries();
+        if (!stranded.length) return acctEntries();
+        var strandedIds = {};
+        stranded.forEach(function (e) { strandedIds[e[0]] = true; });
+        var homeByOriginal = {};
+        stranded.forEach(function (e) {
+          var orig = acctEntityOfEntry(e);
+          if (homeByOriginal[orig] == null) homeByOriginal[orig] = acctHomeEntityFor(orig);
+        });
+        return acctEntries().map(function (e) {
+          if (!strandedIds[e[0]]) return e;
+          var home = homeByOriginal[acctEntityOfEntry(e)];
+          if (!home || home === acctEntityOfEntry(e)) return e;
+          return [e[0], e[1], e[2], e[3], home];
+        });
+      }
       function acctRepairHomeEntity(orphanIds) {
         var entities = entityList();
         if (!entities.length) return null;
@@ -8850,49 +8899,73 @@ export function initCrmApp(data, session) {
           if (coaEntity[l[3]]) { original = coaEntity[l[3]]; return true; }
           return false;
         });
-        var i;
-        for (i = 0; i < entities.length; i++) if (entities[i].tag === original) return original;
-        for (i = 0; i < entities.length; i++) if (entities[i].status === "Demo") return entities[i].tag;
-        for (i = 0; i < entities.length; i++) if (/demo/i.test(entities[i].legalName || "")) return entities[i].tag;
-        return state.activeEntity;
+        return acctHomeEntityFor(original);
       }
-      /* The journal lines the reports should read: orphan lines have
-         their account ids translated to the home entity's chart, so
-         the reports (which match lines to the active entity's chart by
-         account id) read them. The lines reference Entity 1's chart
-         ids (ac21) while each live entity's chart copy has suffixed
-         ids (ac21-ent8). A line whose account is already in the home
-         entity's chart is untouched, and non-orphan lines are never
-         touched. The label's account name is the fallback; the label's
-         code is not trusted (13 receivable lines carry a stale 1200
-         for an 1100 account). Mirrors remapOrphanLines in
+      /* The journal lines the reports should read: orphan lines and
+         lines of stranded entries (intact entries whose entity is
+         gone) have their account ids translated to their entry's home
+         entity's chart, so the reports (which match lines to the active
+         entity's chart by account id) read them. The lines reference
+         Entity 1's chart ids (ac21) while each live entity's chart copy
+         has suffixed ids (ac21-ent8). A line whose account is already
+         in its entry's home chart is untouched, and lines of live
+         entries are never touched. The label's account name is the
+         fallback; the label's code is not trusted (13 receivable lines
+         carry a stale 1200 for an 1100 account). Dec 11, 2026 fourth
+         follow-up: the live install's lines are intact (their entries
+         exist), so the orphan-only remap returned them unchanged and
+         the reports read $0. Mirrors remapLinesForEntries in
          src/lib/journal-repair.ts. */
       function acctLinesRepaired() {
         var known = {};
         acctEntries().forEach(function (e) { known[e[0]] = true; });
         var orphanIds = [];
         acctLines().forEach(function (l) { if (!known[l[2]] && orphanIds.indexOf(l[2]) === -1) orphanIds.push(l[2]); });
-        if (!orphanIds.length) return acctLines();
-        var home = acctRepairHomeEntity(orphanIds);
-        if (!home) return acctLines();
+        var stranded = acctStrandedEntries();
+        if (!orphanIds.length && !stranded.length) return acctLines();
+        /* Target home entity per entry id: orphans take the orphan
+           books' home, a stranded entry takes the home of its own
+           entity. */
+        var targetHome = {};
+        if (orphanIds.length) {
+          var orphanHome = acctRepairHomeEntity(orphanIds);
+          if (orphanHome) orphanIds.forEach(function (id) { targetHome[id] = orphanHome; });
+        }
+        var homeByOriginal = {};
+        stranded.forEach(function (e) {
+          var orig = acctEntityOfEntry(e);
+          if (homeByOriginal[orig] == null) homeByOriginal[orig] = acctHomeEntityFor(orig);
+          if (homeByOriginal[orig]) targetHome[e[0]] = homeByOriginal[orig];
+        });
+        if (!Object.keys(targetHome).length) return acctLines();
         /* The home chart, including rows the repair synthesized when
            the home copy was never created: the remap has no home
-           accounts to translate to without them. */
+           accounts to translate to without them. Chart maps are built
+           per home entity, since different original entities can
+           re-home to different entities. */
         var repairedCoa = acctCoaRepaired();
-        var homeByCode = {}, homeByLabel = {}, homeIds = {};
-        repairedCoa.forEach(function (c) {
-          var tag = c[5] == null || c[5] === "" ? "Entity 1" : String(c[5]);
-          if (tag !== home) return;
-          homeIds[c[0]] = true;
-          if (homeByCode[c[2]] == null) homeByCode[c[2]] = c[0];
-          if (homeByLabel[c[1]] == null) homeByLabel[c[1]] = c[0];
-        });
+        var mapsByHome = {};
+        var mapsFor = function (homeTag) {
+          if (mapsByHome[homeTag]) return mapsByHome[homeTag];
+          var m = { byCode: {}, byLabel: {}, ids: {} };
+          repairedCoa.forEach(function (c) {
+            var tag = c[5] == null || c[5] === "" ? "Entity 1" : String(c[5]);
+            if (tag !== homeTag) return;
+            m.ids[c[0]] = true;
+            if (m.byCode[c[2]] == null) m.byCode[c[2]] = c[0];
+            if (m.byLabel[c[1]] == null) m.byLabel[c[1]] = c[0];
+          });
+          mapsByHome[homeTag] = m;
+          return m;
+        };
         var codeById = {};
         acctCoa().forEach(function (c) { if (codeById[c[0]] == null) codeById[c[0]] = c[2]; });
         return acctLines().map(function (l) {
-          if (orphanIds.indexOf(l[2]) === -1) return l;
-          if (homeIds[l[3]]) return l;
-          var byCode = homeByCode[codeById[l[3]]];
+          var homeTag = targetHome[l[2]];
+          if (!homeTag) return l;
+          var maps = mapsFor(homeTag);
+          if (maps.ids[l[3]]) return l;
+          var byCode = maps.byCode[codeById[l[3]]];
           if (byCode) return [l[0], l[1], l[2], byCode, l[4], l[5], l[6]];
           /* The account name, then the account code, from the line
              label's trailing " - CODE Name" segment: the label's
@@ -8902,25 +8975,25 @@ export function initCrmApp(data, session) {
              1100 account. */
           var label = String(l[1] || "");
           var lm = label.match(/ - \d{4} (.+)$/);
-          var byLabel = lm ? homeByLabel[lm[1]] : undefined;
+          var byLabel = lm ? maps.byLabel[lm[1]] : undefined;
           if (byLabel) return [l[0], l[1], l[2], byLabel, l[4], l[5], l[6]];
           var cm = label.match(/ - (\d{4}) .+$/);
-          var byLabelCode = cm ? homeByCode[cm[1]] : undefined;
+          var byLabelCode = cm ? maps.byCode[cm[1]] : undefined;
           if (byLabelCode) return [l[0], l[1], l[2], byLabelCode, l[4], l[5], l[6]];
           return l;
         });
       }
-      /* The chart the reports should read: when orphan books are
-         re-homed, the home entity's accounts carry the original
-         entity's opening balances (matched by code), so the trial
-         balance and balance sheet read the re-homed books' anchors. A
-         new entity's chart copy starts with zero openings, so without
-         this the trial balance under the home entity is only the
-         journal lines. The carried opening is added to the stored home
-         opening, so an entity with books of its own keeps them; when
-         the stored opening already equals the original (the repair was
-         persisted), it is not added again. The chart table itself keeps
-         showing the stored rows; only the reports read this chart.
+      /* The chart the reports should read: when orphan or stranded
+         books are re-homed, the home entity's accounts carry the
+         original entity's opening balances (matched by code), so the
+         trial balance and balance sheet read the re-homed books'
+         anchors. A new entity's chart copy starts with zero openings,
+         so without this the trial balance under the home entity is only
+         the journal lines. The carried opening is added to the stored
+         home opening, so an entity with books of its own keeps them;
+         when the stored opening already equals the original (the repair
+         was persisted), it is not added again. The chart table itself
+         keeps showing the stored rows; only the reports read this chart.
          Dec 11, 2026 third follow-up: when the home entity's chart
          copy was never created at all, there is no home chart to carry
          openings into, so every report iterates an empty chart and
@@ -8931,68 +9004,88 @@ export function initCrmApp(data, session) {
          and type, zero openings). Synthesized rows take the copy
          convention's id (template id plus the home entity's row id)
          and the home tag, so POST /api/accounting/repair can persist
-         them verbatim. Mirrors repairHomeCoa in
-         src/lib/journal-repair.ts. */
+         them verbatim. Dec 11, 2026 fourth follow-up: the live
+         install's books are intact, so the orphan-only path below
+         returned the raw chart and the Demo copy kept its zero
+         openings. Stranded books carry their openings the same way.
+         Mirrors repairHomeCoa in src/lib/journal-repair.ts. */
       function acctCoaRepaired() {
         var known = {};
         acctEntries().forEach(function (e) { known[e[0]] = true; });
         var orphanIds = [];
         acctLines().forEach(function (l) { if (!known[l[2]] && orphanIds.indexOf(l[2]) === -1) orphanIds.push(l[2]); });
-        if (!orphanIds.length) return acctCoa();
-        var home = acctRepairHomeEntity(orphanIds);
-        if (!home) return acctCoa();
-        var coaEntity = {};
-        acctCoa().forEach(function (c) { coaEntity[c[0]] = c[5] == null || c[5] === "" ? "Entity 1" : String(c[5]); });
-        var original = "Entity 1";
-        acctLines().some(function (l) {
-          if (orphanIds.indexOf(l[2]) === -1) return false;
-          if (coaEntity[l[3]]) { original = coaEntity[l[3]]; return true; }
-          return false;
-        });
-        if (original === home) return acctCoa();
-        var origByCode = {};
-        acctCoa().forEach(function (c) {
-          if (acctEntityOfCoa(c) !== original) return;
-          if (origByCode[c[2]] == null) origByCode[c[2]] = Number(c[4]) || 0;
-        });
-        var carried = acctCoa().map(function (c) {
-          if (acctEntityOfCoa(c) !== home) return c;
-          var orig = origByCode[c[2]];
-          if (orig == null || orig === 0) return c;
-          var stored = Number(c[4]) || 0;
-          if (stored === orig) return c;
-          return [c[0], c[1], c[2], c[3], stored + orig, c[5]];
-        });
-        var homeCodes = {};
-        carried.forEach(function (c) { if (acctEntityOfCoa(c) === home) homeCodes[c[2]] = true; });
-        var template = carried.filter(function (c) { return acctEntityOfCoa(c) === original; });
-        if (!template.length) {
-          var byEntity = {}, best = [];
-          carried.forEach(function (c) {
-            var tag = acctEntityOfCoa(c);
-            if (tag === home) return;
-            byEntity[tag] = byEntity[tag] || [];
-            byEntity[tag].push(c);
-            if (byEntity[tag].length > best.length) best = byEntity[tag];
+        var stranded = acctStrandedEntries();
+        if (!orphanIds.length && !stranded.length) return acctCoa();
+        /* Original entities of the books to re-home, in order: the
+           stranded entries' entities first, then the orphan books'
+           chart entity. */
+        var originals = [];
+        var pushOrig = function (tag) { if (tag && originals.indexOf(tag) === -1) originals.push(tag); };
+        stranded.forEach(function (e) { pushOrig(acctEntityOfEntry(e)); });
+        if (orphanIds.length) {
+          var coaEntity = {};
+          acctCoa().forEach(function (c) { coaEntity[c[0]] = c[5] == null || c[5] === "" ? "Entity 1" : String(c[5]); });
+          var original = "Entity 1";
+          acctLines().some(function (l) {
+            if (orphanIds.indexOf(l[2]) === -1) return false;
+            if (coaEntity[l[3]]) { original = coaEntity[l[3]]; return true; }
+            return false;
           });
-          template = best;
+          pushOrig(original);
         }
-        if (!template.length) return carried;
-        var homeRow = null;
-        entityList().forEach(function (e) { if (e.tag === home) homeRow = e; });
-        var suffix = homeRow ? homeRow.id : home;
-        var added = [];
-        template.forEach(function (t) {
-          if (homeCodes[t[2]]) return;
-          /* The copy convention builds from the BASE account id: when
-             the template is itself a copy ("ac21-ent2"), strip its
-             entity suffix first, so the new row reads "ac21-ent8"
-             instead of "ac21-ent2-ent8". */
-          var baseId = String(t[0]).replace(/-ent\d+$/, "");
-          added.push([baseId + "-" + suffix, t[1], t[2], t[3], Number(t[4]) || 0, home]);
-          homeCodes[t[2]] = true;
+        var carryFor = function (chart, orig, home) {
+          if (orig === home) return chart;
+          var origByCode = {};
+          chart.forEach(function (c) {
+            if (acctEntityOfCoa(c) !== orig) return;
+            if (origByCode[c[2]] == null) origByCode[c[2]] = Number(c[4]) || 0;
+          });
+          var carried = chart.map(function (c) {
+            if (acctEntityOfCoa(c) !== home) return c;
+            var o = origByCode[c[2]];
+            if (o == null || o === 0) return c;
+            var stored = Number(c[4]) || 0;
+            if (stored === o) return c;
+            return [c[0], c[1], c[2], c[3], stored + o, c[5]];
+          });
+          var homeCodes = {};
+          carried.forEach(function (c) { if (acctEntityOfCoa(c) === home) homeCodes[c[2]] = true; });
+          var template = carried.filter(function (c) { return acctEntityOfCoa(c) === orig; });
+          if (!template.length) {
+            var byEntity = {}, best = [];
+            carried.forEach(function (c) {
+              var tag = acctEntityOfCoa(c);
+              if (tag === home) return;
+              byEntity[tag] = byEntity[tag] || [];
+              byEntity[tag].push(c);
+              if (byEntity[tag].length > best.length) best = byEntity[tag];
+            });
+            template = best;
+          }
+          if (!template.length) return carried;
+          var homeRow = null;
+          entityList().forEach(function (e) { if (e.tag === home) homeRow = e; });
+          var suffix = homeRow ? homeRow.id : home;
+          var added = [];
+          template.forEach(function (t) {
+            if (homeCodes[t[2]]) return;
+            /* The copy convention builds from the BASE account id: when
+               the template is itself a copy ("ac21-ent2"), strip its
+               entity suffix first, so the new row reads "ac21-ent8"
+               instead of "ac21-ent2-ent8". */
+            var baseId = String(t[0]).replace(/-ent\d+$/, "");
+            added.push([baseId + "-" + suffix, t[1], t[2], t[3], Number(t[4]) || 0, home]);
+            homeCodes[t[2]] = true;
+          });
+          return added.length ? carried.concat(added) : carried;
+        };
+        var result = acctCoa();
+        originals.forEach(function (orig) {
+          var home = acctHomeEntityFor(orig);
+          if (!home) return;
+          result = carryFor(result, orig, home);
         });
-        return added.length ? carried.concat(added) : carried;
+        return result;
       }
       function acctReportCoaForEntity() { return acctCoaRepaired().filter(function (c) { return acctEntityOfCoa(c) === state.activeEntity; }); }
       function acctSynthEntries() {
@@ -9085,7 +9178,11 @@ export function initCrmApp(data, session) {
         acctLines().forEach(function (l) { if (!known[l[2]]) n += 1; });
         return n;
       }
-      function acctEntryById() { var m = {}; acctEntries().forEach(function (e) { m[e[0]] = e; }); acctSynthEntries().forEach(function (e) { if (!m[e[0]]) m[e[0]] = e; }); return m; }
+      /* The entries the reports read: stored entries, with stranded
+         entries retagged to their home entity (see
+         acctEntriesRepaired), plus synthesized rows for orphan lines.
+         Stored entries always win. */
+      function acctEntryById() { var m = {}; acctEntriesRepaired().forEach(function (e) { m[e[0]] = e; }); acctSynthEntries().forEach(function (e) { if (!m[e[0]]) m[e[0]] = e; }); return m; }
       function acctInPeriod(date, period) {
         if (!date) return false;
         if (/^\d{4}-\d{2}$/.test(period)) return String(date).slice(0, 7) === period;
@@ -9202,15 +9299,19 @@ export function initCrmApp(data, session) {
         else if (kind === "bank-reconciliation") body = acctRecHtml();
         else if (kind === "bank-feeds") body = acctFeedHtml();
         else if (kind === "ap-aging") body = apbAgingHtml();
-        /* Orphan journal lines (Batch 2): the reports below already read
+        /* Orphan journal lines and stranded entries (Batch 2, Dec 11,
+           2026 fourth follow-up): the reports below already read
            through the repaired entries, so the figures are right; the
-           button persists the missing entry rows so the journal-entries
-           table shows them again. */
+           button persists the repair, so the journal-entries table
+           shows the books under an entity the user can select. */
         var orphanLines = acctOrphanLineCount();
-        if (orphanLines) {
-          head += '<p class="acct-bad">' + orphanLines + " journal line" + (orphanLines === 1 ? "" : "s") +
-            " point at missing journal entries. The reports below use repaired dates from the linked invoices, payments, and bills. " +
-            '<button type="button" class="btn btn-small" id="acctRepairBtn">Repair missing journal entries</button></p>';
+        var strandedEntries = acctStrandedEntryCount();
+        if (orphanLines || strandedEntries) {
+          var repairNote = "";
+          if (orphanLines) repairNote += orphanLines + " journal line" + (orphanLines === 1 ? "" : "s") + " point at missing journal entries. The reports below use repaired dates from the linked invoices, payments, and bills. ";
+          if (strandedEntries) repairNote += strandedEntries + " journal " + (strandedEntries === 1 ? "entry belongs" : "entries belong") + " to a deleted entity. The reports below read them under the Demo entity. ";
+          head += '<p class="acct-bad">' + repairNote +
+            '<button type="button" class="btn btn-small" id="acctRepairBtn">Repair journal entries</button></p>';
         }
         $("pageInner").innerHTML = viewBar(null) + head + body;
         if (kind === "bank-feeds") bindAcctFeed();
@@ -9218,7 +9319,10 @@ export function initCrmApp(data, session) {
         if (rb) rb.addEventListener("click", function () {
           rb.disabled = true;
           fetch("/api/accounting/repair", { method: "POST" }).then(function (res) { return res.json(); }).then(function (json) {
-            toast(json && json.repaired ? ("Repaired " + json.repaired + " missing journal entries.") : "No missing journal entries to repair.");
+            var msg = [];
+            if (json && json.repaired) msg.push("Repaired " + json.repaired + " missing journal entries.");
+            if (json && json.entriesRehomed) msg.push("Re-homed " + json.entriesRehomed + " journal entries to " + (json.homeEntity || "the Demo entity") + ".");
+            toast(msg.length ? msg.join(" ") : "No journal entries to repair.");
             window.location.reload();
           }).catch(function () { toast("Could not repair the journal entries."); rb.disabled = false; });
         });

@@ -18,13 +18,22 @@
 // inserted, so a second call writes nothing. The remap below reads
 // the REPAIRED chart (not the raw one), so orphan lines can be
 // re-homed onto synthesized rows too.
+//
+// Dec 11, 2026 fourth follow-up: the live install's books are INTACT
+// (31 entries, 63 lines, zero orphans), all tagged to deleted Entity 1.
+// The orphan-only repair above inserted nothing and rewrote no lines,
+// so the Demo reports and the journal-entries table kept reading $0
+// and 0. This route now also RETAGS the stranded entries to their home
+// entity and remaps their lines to the home chart, so the persisted
+// books read under an entity the user can select. Only entries whose
+// entity actually changes are rewritten, so a second call writes
+// nothing.
 import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
-import type { CoaRow, EntryRow, LineRow } from "@/lib/accounting";
+import { entityOfEntry, type CoaRow, type EntryRow, type LineRow } from "@/lib/accounting";
 import {
   collectEntrySources,
-  orphanEntryIds,
-  remapOrphanLines,
+  remapLinesForEntries,
   repairBooks,
   synthesizeMissingEntries,
   type RepairEntity,
@@ -65,16 +74,21 @@ export async function POST() {
     homeEntity,
     coa: repairedCoa,
     homeCoaRowsAdded,
+    strandedIds,
+    entryHomes,
   } = repairBooks(entries, lines, sources, coa, {
     entities,
   });
   const missing = synthesizeMissingEntries(entries, lines, sources, coa, { entities });
-  // Re-home the orphan lines' account ids in the database, so the
-  // persisted books read without the in-memory repair. The remap reads
-  // the repaired chart, so lines can land on synthesized home rows too.
-  // Only orphan lines whose account id actually changes are rewritten.
-  const orphans = orphanEntryIds(entries, lines);
-  const remapped = homeEntity ? remapOrphanLines(lines, orphans, repairedCoa, homeEntity) : lines;
+  // Re-home the orphan and stranded lines' account ids in the database,
+  // so the persisted books read without the in-memory repair. The remap
+  // reads the repaired chart, so lines can land on synthesized home rows
+  // too. Only lines whose account id actually changes are rewritten.
+  // Dec 11, 2026 fourth follow-up: the live install's lines are intact
+  // (their entries exist), so the orphan-only remap below rewrote
+  // nothing. The map covers stranded entries too, so their lines move
+  // to the home chart as well.
+  const remapped = remapLinesForEntries(lines, entryHomes, repairedCoa);
   const lineUpdates: { id: string; cells: unknown[] }[] = [];
   for (let i = 0; i < lines.length; i++) {
     if (remapped[i][3] !== lines[i][3]) {
@@ -82,6 +96,20 @@ export async function POST() {
       cells[3] = remapped[i][3];
       lineUpdates.push({ id: String(lines[i][0]), cells });
     }
+  }
+  // Retag the stranded entries to their home entity, so the
+  // journal-entries table shows them under an entity the user can
+  // select (the live install's 31 intact entries read 0 under Demo
+  // because they are tagged to deleted Entity 1). Only entries whose
+  // entity actually changes are rewritten, so a second call writes
+  // nothing: a retagged entry belongs to a live entity.
+  const entryUpdates: { id: string; cells: unknown[] }[] = [];
+  for (const e of entries) {
+    const home = entryHomes[e[0]];
+    if (!home || entityOfEntry(e) === home) continue;
+    const cells = e.slice() as unknown[];
+    cells[4] = home;
+    entryUpdates.push({ id: String(e[0]), cells });
   }
   // Carry the original entity's opening balances into the home
   // entity's chart, so the persisted books keep the trial balance and
@@ -119,6 +147,10 @@ export async function POST() {
     for (const c of chartRowsToInsert) {
       await insertSeedRow(db, "accounting:chart-of-accounts", c[0], [c[0], c[1], c[2], c[3], c[4], c[5]]);
     }
+    const updateEntry = db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = 'accounting:journal-entries' AND id = ?");
+    for (const u of entryUpdates) {
+      await updateEntry.run(JSON.stringify(u.cells), u.id);
+    }
     const updateLine = db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = 'accounting:journal-lines' AND id = ?");
     for (const u of lineUpdates) {
       await updateLine.run(JSON.stringify(u.cells), u.id);
@@ -141,6 +173,8 @@ export async function POST() {
     repaired: missing.length,
     ids: missing.map((e) => e[0]),
     homeEntity: homeEntity || null,
+    entriesRehomed: entryUpdates.length,
+    strandedIds,
     linesRehomed: lineUpdates.length,
     openingsCarried: openingUpdates.length,
     chartRowsAdded: chartRowsToInsert.length,

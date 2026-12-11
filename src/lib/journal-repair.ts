@@ -100,7 +100,25 @@
 // JE-number prefix. The client (crm-app.js) mirrors all three; keep
 // the two in sync and let tests/accounting-core.test.mjs be the
 // tie-breaker.
-import { DEFAULT_ENTITY, entityOfCoa, type CoaRow, type EntryRow, type LineRow } from "./accounting";
+//
+// Dec 11, 2026 fourth follow-up: the a49bdd3 build still read $0 on
+// the live install, and a read-only diagnostic against the live
+// database proved why: the data is HEALTHY. 31 journal entries and 63
+// lines, all matched, zero orphans, zero lines pointing at a missing
+// chart account, lines balanced at $135,618.50, Entity 1's chart
+// present (36 rows). The books belong to Entity 1, which was deleted,
+// so the Demo-filtered reports and the journal-entries page read $0
+// and 0. Every repair so far only triggers on ORPHAN lines (lines with
+// no matching entry): there are none, so the repair did nothing and
+// the intact Entity 1 books never got re-homed. The repair now also
+// re-homes INTACT books whose entity is gone (see strandedEntryIds):
+// the entries are retagged to the home entity, their lines' account
+// ids are translated to the home chart, and the original chart's
+// opening balances are carried into the home chart, exactly as for
+// orphan books. A book whose entity still exists is never touched.
+// The client (crm-app.js) mirrors this; keep the two in sync and let
+// tests/accounting-core.test.mjs be the tie-breaker.
+import { DEFAULT_ENTITY, entityOfCoa, entityOfEntry, type CoaRow, type EntryRow, type LineRow } from "./accounting";
 
 /** One source document that names a journal entry and carries its date. */
 export type EntrySource = { entryId: string; date: string; entity?: string };
@@ -169,6 +187,53 @@ export function orphanEntryIds(entries: EntryRow[], lines: LineRow[]): string[] 
     if (!known.has(l[2]) && !orphans.includes(l[2])) orphans.push(l[2]);
   }
   return orphans;
+}
+
+/** Entry ids whose entity is gone: the entry's entity tag is not among
+ *  the live entities, so no view can select them and every report
+ *  filtered to a live entity reads $0 even though the entries (and
+ *  their lines) are intact. Dec 11, 2026 fourth follow-up: the live
+ *  install holds 31 intact entries and 63 lines, zero orphans, all
+ *  tagged to deleted Entity 1. Every repair so far only triggers on
+ *  orphan lines, so none of them did anything. Without an entities
+ *  list there is nothing to compare against, so no entry is stranded
+ *  (the Batch 2 behaviour) and existing callers keep working. */
+export function strandedEntryIds(entries: EntryRow[], entities: RepairEntity[]): string[] {
+  if (!entities || !entities.length) return [];
+  const live = new Set(entities.map((e) => e.tag));
+  const out: string[] = [];
+  for (const e of entries) {
+    if (!live.has(entityOfEntry(e)) && !out.includes(e[0])) out.push(e[0]);
+  }
+  return out;
+}
+
+/** The distinct original entities of the stranded entries, in
+ *  first-seen order. In the live case there is exactly one: Entity 1. */
+export function strandedOriginalEntities(entries: EntryRow[], strandedIds: string[]): string[] {
+  const strandedSet = new Set(strandedIds);
+  const out: string[] = [];
+  for (const e of entries) {
+    if (!strandedSet.has(e[0])) continue;
+    const tag = entityOfEntry(e);
+    if (tag && !out.includes(tag)) out.push(tag);
+  }
+  return out;
+}
+
+/** Retag entries to their home entity, per the entry-id -> home map
+ *  (orphans take the orphan books' home, a stranded entry takes the
+ *  home of its own entity). An entry already under its home, and any
+ *  entry not in the map, is returned unchanged. Idempotent: a retagged
+ *  entry's entity is a live entity, so a second run finds it no
+ *  longer stranded and leaves it alone. */
+export function rehomeEntries(entries: EntryRow[], entryHomes: Record<string, string>): EntryRow[] {
+  if (!Object.keys(entryHomes).length) return entries;
+  return entries.map((e) => {
+    const home = entryHomes[e[0]];
+    if (!home || entityOfEntry(e) === home) return e;
+    return [e[0], e[1], e[2], e[3], home];
+  });
 }
 
 /** The entity the orphan books belong under. When the lines' original
@@ -361,6 +426,64 @@ export function accountCodeFromLineLabel(label: string): string | null {
   return m ? m[1] : null;
 }
 
+/** Translate lines' account ids to their entry's home entity's chart,
+ *  for the entry ids in the given map (entry id -> home entity tag).
+ *  A line whose account is already in its entry's home chart is
+ *  untouched. Otherwise the account is found by code in the full
+ *  chart, or by the account name in the line label, or by the account
+ *  code in the line label. The name beats the label code: 13
+ *  receivable lines carry a stale 1200 code for an 1100 account, so a
+ *  code match that disagrees with the name match must lose to the
+ *  name. Lines whose entry is not in the map are never touched: a
+ *  healthy line keeps its own account, so no other entity's books can
+ *  leak into the home entity. Returns the same array when the map is
+ *  empty. Dec 11, 2026 fourth follow-up: the map covers orphan entry
+ *  ids AND stranded entry ids (intact entries whose entity is gone),
+ *  so the live install's intact lines are translated to the Demo
+ *  chart too. */
+export function remapLinesForEntries(
+  lines: LineRow[],
+  entryHomes: Record<string, string>,
+  coa: CoaRow[]
+): LineRow[] {
+  const ids = Object.keys(entryHomes);
+  if (!ids.length) return lines;
+  // Per-home chart maps, built lazily: a home entity's accounts by
+  // code, by label, and by id.
+  const maps = new Map<string, { byCode: Map<string, string>; byLabel: Map<string, string>; ids: Set<string> }>();
+  const mapFor = (home: string) => {
+    let m = maps.get(home);
+    if (m) return m;
+    m = { byCode: new Map<string, string>(), byLabel: new Map<string, string>(), ids: new Set<string>() };
+    for (const c of coa) {
+      if (entityOfCoa(c) !== home) continue;
+      m.ids.add(c[0]);
+      if (!m.byCode.has(c[2])) m.byCode.set(c[2], c[0]);
+      if (!m.byLabel.has(c[1])) m.byLabel.set(c[1], c[0]);
+    }
+    maps.set(home, m);
+    return m;
+  };
+  const codeById = new Map<string, string>();
+  for (const c of coa) if (!codeById.has(c[0])) codeById.set(c[0], c[2]);
+  return lines.map((l) => {
+    const home = entryHomes[l[2]];
+    if (!home) return l;
+    const m = mapFor(home);
+    if (m.ids.has(l[3])) return l;
+    const code = codeById.get(l[3]);
+    const byCode = code ? m.byCode.get(code) : undefined;
+    if (byCode) return [l[0], l[1], l[2], byCode, l[4], l[5], l[6]];
+    const label = accountLabelFromLineLabel(l[1]);
+    const byLabel = label ? m.byLabel.get(label) : undefined;
+    if (byLabel) return [l[0], l[1], l[2], byLabel, l[4], l[5], l[6]];
+    const labelCode = accountCodeFromLineLabel(l[1]);
+    const byLabelCode = labelCode ? m.byCode.get(labelCode) : undefined;
+    if (byLabelCode) return [l[0], l[1], l[2], byLabelCode, l[4], l[5], l[6]];
+    return l;
+  });
+}
+
 /** Translate orphan lines' account ids to the home entity's chart, so
  *  the reports (which iterate the home entity's chart and match lines
  *  by account id) read them. A line whose account is already in the
@@ -379,32 +502,9 @@ export function remapOrphanLines(
   homeEntity: string
 ): LineRow[] {
   if (!orphanIds.length) return lines;
-  const orphanSet = new Set(orphanIds);
-  const homeByCode = new Map<string, string>();
-  const homeByLabel = new Map<string, string>();
-  const homeIds = new Set<string>();
-  for (const c of coa) {
-    if (entityOfCoa(c) !== homeEntity) continue;
-    homeIds.add(c[0]);
-    if (!homeByCode.has(c[2])) homeByCode.set(c[2], c[0]);
-    if (!homeByLabel.has(c[1])) homeByLabel.set(c[1], c[0]);
-  }
-  const codeById = new Map<string, string>();
-  for (const c of coa) if (!codeById.has(c[0])) codeById.set(c[0], c[2]);
-  return lines.map((l) => {
-    if (!orphanSet.has(l[2])) return l;
-    if (homeIds.has(l[3])) return l;
-    const code = codeById.get(l[3]);
-    const byCode = code ? homeByCode.get(code) : undefined;
-    if (byCode) return [l[0], l[1], l[2], byCode, l[4], l[5], l[6]];
-    const label = accountLabelFromLineLabel(l[1]);
-    const byLabel = label ? homeByLabel.get(label) : undefined;
-    if (byLabel) return [l[0], l[1], l[2], byLabel, l[4], l[5], l[6]];
-    const labelCode = accountCodeFromLineLabel(l[1]);
-    const byLabelCode = labelCode ? homeByCode.get(labelCode) : undefined;
-    if (byLabelCode) return [l[0], l[1], l[2], byLabelCode, l[4], l[5], l[6]];
-    return l;
-  });
+  const entryHomes: Record<string, string> = {};
+  for (const id of orphanIds) entryHomes[id] = homeEntity;
+  return remapLinesForEntries(lines, entryHomes, coa);
 }
 
 /** The entry list the reports should read: the stored entries plus the
@@ -520,37 +620,91 @@ export function repairHomeCoa(
  *  carried into the home entity's chart. On a healthy book all three
  *  come back unchanged. Callers pass the returned lines and chart (not
  *  the raw ones) to the report functions, so the repaired books read
- *  under an entity the user can select. */
+ *  under an entity the user can select.
+ *
+ *  Dec 11, 2026 fourth follow-up: the repair also re-homes INTACT
+ *  books whose entity is gone (stranded entries, see
+ *  strandedEntryIds). The live install holds 31 intact entries and 63
+ *  lines, zero orphans, all tagged to deleted Entity 1: every earlier
+ *  repair returned early on "no orphans" and did nothing, so the Demo
+ *  reports read $0. A stranded entry is retagged to the home entity
+ *  of its own entity, its lines' account ids are translated to the
+ *  home chart, and the original chart's opening balances are carried
+ *  into the home chart, exactly as for orphan books. A book whose
+ *  entity still exists is never touched. Idempotent: a retagged entry
+ *  belongs to a live entity, so a second run finds nothing stranded
+ *  and returns the books unchanged. */
 export function repairBooks(
   entries: EntryRow[],
   lines: LineRow[],
   sources: EntrySource[],
   coa: CoaRow[],
   ctx?: RepairContext
-): { entries: EntryRow[]; lines: LineRow[]; homeEntity: string | null; originalEntity: string | null; coa: CoaRow[]; homeCoaRowsAdded: number } {
+): { entries: EntryRow[]; lines: LineRow[]; homeEntity: string | null; originalEntity: string | null; coa: CoaRow[]; homeCoaRowsAdded: number; strandedIds: string[]; entryHomes: Record<string, string> } {
   const orphans = orphanEntryIds(entries, lines);
-  if (!orphans.length) return { entries, lines, homeEntity: null, originalEntity: null, coa, homeCoaRowsAdded: 0 };
-  const repairedEntries = entriesWithRepair(entries, lines, sources, coa, ctx);
-  const originalEntity = orphanOriginalEntity(lines, orphans, coa);
-  const homeEntity =
-    ctx?.entities && ctx.entities.length
-      ? repairHomeEntity(originalEntity, ctx.entities, ctx.activeEntity || DEFAULT_ENTITY)
-      : null;
-  if (!homeEntity) return { entries: repairedEntries, lines, homeEntity: null, originalEntity, coa, homeCoaRowsAdded: 0 };
-  // The home chart first: the remap below translates the orphan lines
-  // into the home entity's chart, which only works when the home chart
-  // rows exist. When the home copy was never created, repairHomeCoa
-  // synthesizes the missing rows from the original chart (or the
-  // fullest surviving copy), so the remap and the reports have a chart
-  // to read at all.
-  const homeRowId = ctx?.entities?.find((e) => e.tag === homeEntity)?.id || null;
-  const { coa: repairedCoa, added: homeCoaRowsAdded } = repairHomeCoa(coa, originalEntity, homeEntity, homeRowId);
+  const stranded = ctx?.entities && ctx.entities.length ? strandedEntryIds(entries, ctx.entities) : [];
+  if (!orphans.length && !stranded.length) {
+    return { entries, lines, homeEntity: null, originalEntity: null, coa, homeCoaRowsAdded: 0, strandedIds: [], entryHomes: {} };
+  }
+  // The original entities of the books to re-home, in order: the
+  // stranded entries' entities first (they carry it in the entry row),
+  // then the orphan books' chart entity. In the live case there is
+  // exactly one: Entity 1, deleted, whose 31 intact entries and 63
+  // lines survive.
+  const originalEntities: string[] = [];
+  const pushOrig = (tag: string) => {
+    if (tag && !originalEntities.includes(tag)) originalEntities.push(tag);
+  };
+  for (const tag of strandedOriginalEntities(entries, stranded)) pushOrig(tag);
+  if (orphans.length) pushOrig(orphanOriginalEntity(lines, orphans, coa));
+  const homeFor = (orig: string): string | null => {
+    if (!ctx?.entities || !ctx.entities.length) return null;
+    return repairHomeEntity(orig, ctx.entities, ctx.activeEntity || DEFAULT_ENTITY);
+  };
+  // The entry-id -> home-entity map the line remap and the persist
+  // route read: orphans take the orphan books' home, a stranded entry
+  // takes the home of its own entity.
+  const entryHomes: Record<string, string> = {};
+  if (orphans.length) {
+    const home = homeFor(orphanOriginalEntity(lines, orphans, coa));
+    if (home) for (const id of orphans) entryHomes[id] = home;
+  }
+  for (const id of stranded) {
+    const e = entries.find((x) => x[0] === id);
+    if (!e) continue;
+    const home = homeFor(entityOfEntry(e));
+    if (home) entryHomes[id] = home;
+  }
+  // Synthesize the missing entries for orphan lines (attributed to
+  // their home entity by the existing ctx logic), then retag the
+  // stranded entries to their home entity. Stored entries always win:
+  // a synthesized row is only added when its id is missing.
+  let repairedEntries = entriesWithRepair(entries, lines, sources, coa, ctx);
+  repairedEntries = rehomeEntries(repairedEntries, entryHomes);
+  // Chart: for each original entity, carry its openings into its home
+  // chart and synthesize missing home rows. A home that already has a
+  // whole chart (the live Demo copy) gets openings only; a missing
+  // copy is built from the original chart (or the fullest surviving
+  // copy), so the remap and the reports have a chart to read at all.
+  let repairedCoa = coa;
+  let homeCoaRowsAdded = 0;
+  for (const orig of originalEntities) {
+    const home = homeFor(orig);
+    if (!home) continue;
+    const homeRowId = ctx?.entities?.find((e) => e.tag === home)?.id || null;
+    const r = repairHomeCoa(repairedCoa, orig, home, homeRowId);
+    repairedCoa = r.coa;
+    homeCoaRowsAdded += r.added;
+  }
+  const homeEntity = originalEntities.length ? homeFor(originalEntities[0]) : null;
   return {
     entries: repairedEntries,
-    lines: remapOrphanLines(lines, orphans, repairedCoa, homeEntity),
+    lines: remapLinesForEntries(lines, entryHomes, repairedCoa),
     homeEntity,
-    originalEntity,
+    originalEntity: originalEntities[0] || null,
     coa: repairedCoa,
     homeCoaRowsAdded,
+    strandedIds: stranded,
+    entryHomes,
   };
 }
