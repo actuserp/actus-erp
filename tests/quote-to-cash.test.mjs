@@ -107,17 +107,22 @@ test.after(async () => {
 const liveTest = live ? test : test.skip;
 
 liveTest("the seeded master is a real customer, vendor, and product master", async () => {
+  // Counts are the public seed plus the two Demo verticals, which
+  // seedDatabase appends: agency adds 4 companies, 6 contacts, 3 quotes,
+  // 3 jobs; restaurants adds 5 companies, 5 contacts, 4 suppliers,
+  // 6 products, 2 quotes, 2 jobs. Neither vertical adds quote lines,
+  // invoices, invoice lines, or vendor bills.
   const result = await chain.checkQuoteToCashChain(liveDb);
-  assert.equal(result.counts.companies, 26, "seeded companies");
-  assert.equal(result.counts.contacts, 76, "seeded contacts");
-  assert.equal(result.counts.suppliers, 8, "seeded suppliers");
-  assert.equal(result.counts.products, 8, "seeded products");
-  assert.equal(result.counts.quotes, 9, "seeded quotes");
+  assert.equal(result.counts.companies, 35, "seeded companies");
+  assert.equal(result.counts.contacts, 87, "seeded contacts");
+  assert.equal(result.counts.suppliers, 12, "seeded suppliers");
+  assert.equal(result.counts.products, 14, "seeded products");
+  assert.equal(result.counts.quotes, 14, "seeded quotes");
   assert.equal(result.counts.quoteLines, 22, "seeded quote lines");
   assert.equal(result.counts.invoices, 6, "seeded invoices");
   assert.equal(result.counts.invoiceLines, 16, "seeded invoice lines");
   assert.equal(result.counts.vendorBills, 6, "seeded vendor bills");
-  assert.equal(result.counts.jobs, 6, "seeded jobs");
+  assert.equal(result.counts.jobs, 11, "seeded jobs");
 });
 
 liveTest("the quote-to-cash chain links end to end on the seeded install", async () => {

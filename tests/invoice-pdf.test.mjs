@@ -9,6 +9,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { register } from "node:module";
 
@@ -135,12 +136,29 @@ liveTest("the invoice PDF renders a valid PDF with the invoice number and totals
   assert.equal(String.fromCharCode(...bytes.slice(1, 4)), "PDF");
   const doc = await PDFDocument.load(bytes);
   assert.equal(doc.getPageCount(), 1);
-  // pdf-lib writes text as literal strings in the content stream; the
-  // invoice number, customer, and owed total must be in the bytes.
-  const text = Buffer.from(bytes).toString("latin1");
-  assert.ok(text.includes("INV-2214"), "the PDF never names the invoice number");
-  assert.ok(text.includes("Initech"), "the PDF never names the customer");
-  assert.ok(text.includes("9,196.00"), "the PDF never shows the amount owed");
+  // pdf-lib Flate-compresses the content streams and writes text as hex
+  // strings, so the plain text is not in the raw bytes: inflate every
+  // stream, decode the <hex> strings, and search the decoded text.
+  const raw = Buffer.from(bytes).toString("latin1");
+  let text = "";
+  const streamRe = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let m;
+  while ((m = streamRe.exec(raw))) {
+    try {
+      text += zlib.inflateSync(Buffer.from(m[1], "latin1")).toString("latin1");
+    } catch {
+      // Not a Flate stream; the text we want is only in content streams.
+    }
+  }
+  const decoded = text.replace(/<([0-9A-Fa-f\s]+)>/g, (_, hex) => {
+    const clean = hex.replace(/\s+/g, "");
+    let out = "";
+    for (let i = 0; i + 1 < clean.length; i += 2) out += String.fromCharCode(parseInt(clean.slice(i, i + 2), 16));
+    return out;
+  });
+  assert.ok(decoded.includes("INV-2214"), "the PDF never names the invoice number");
+  assert.ok(decoded.includes("Initech"), "the PDF never names the customer");
+  assert.ok(decoded.includes("9,196.00"), "the PDF never shows the amount owed");
 });
 
 liveTest("GET /api/invoices/:id/pdf is session-gated and 404s on an unknown invoice", async () => {
