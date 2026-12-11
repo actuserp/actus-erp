@@ -15,6 +15,14 @@
 // the books read again with no write. POST /api/accounting/repair
 // persists the same rows. A healthy book is untouched: the synthesis
 // returns [] when nothing is orphaned.
+//
+// Dec 11, 2026 follow-up: the Batch 2 repair attributed the orphan
+// books to Entity 1, which was deleted and is not selectable, and the
+// lines referenced Entity 1's chart ids, which no live entity's chart
+// carries. The reports below now use repairBooks, which re-homes the
+// orphan books to the Demo entity (or the active entity when there is
+// none) and translates the orphan lines' account ids to that entity's
+// chart, so the books read under an entity the user can select.
 import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import {
@@ -29,7 +37,7 @@ import {
   trialBalance,
 } from "@/lib/accounting";
 import type { CoaRow, EntryRow, LineRow } from "@/lib/accounting";
-import { collectEntrySources, entriesWithRepair, synthesizeMissingEntries } from "@/lib/journal-repair";
+import { collectEntrySources, repairBooks, synthesizeMissingEntries, type RepairEntity } from "@/lib/journal-repair";
 
 export const dynamic = "force-dynamic";
 
@@ -55,21 +63,34 @@ export async function GET(req: Request) {
     bankTransactions: await rows(db, "accounting:bank-transactions"),
     payRuns: await rows(db, "hr:payroll"),
   });
-  // Reports read the repaired entries: on a healthy book this is the
-  // stored list unchanged, so the anchors cannot move.
-  const repairedEntries = entriesWithRepair(entries, lines, sources, coa);
-  const repaired = synthesizeMissingEntries(entries, lines, sources, coa);
+  // Reports read the repaired books: on a healthy book this is the
+  // stored list unchanged, so the anchors cannot move. The repair
+  // re-homes orphan books to the Demo entity (or the active entity
+  // when there is none) and translates the orphan lines' account ids
+  // to that entity's chart, so the books read under an entity the user
+  // can select. The report functions below take the repaired lines.
+  const entityRows = (await rows(db, "users:entities")) as unknown[][];
+  const entities: RepairEntity[] = entityRows.map((r) => ({
+    tag: String(r[1] || ""),
+    status: String(r[8] || ""),
+    legalName: String(r[2] || ""),
+  }));
+  const { entries: repairedEntries, lines: repairedLines } = repairBooks(entries, lines, sources, coa, {
+    entities,
+    activeEntity: entity,
+  });
+  const repaired = synthesizeMissingEntries(entries, lines, sources, coa, { entities, activeEntity: entity });
   const entriesById = new Map(repairedEntries.map((e) => [e[0], e]));
   const entityCoa = coaForEntity(coa, entity);
   const entityEntries = repairedEntries.filter((e) => entityOfEntry(e) === entity);
-  const totals = entryTotals(lines);
+  const totals = entryTotals(repairedLines);
   const balances = entityCoa.map((c) => ({
     id: c[0],
     label: c[1],
     code: c[2],
     type: c[3],
     opening: c[4],
-    balance: accountBalance(coa, lines, entriesById, c[0], entity),
+    balance: accountBalance(coa, repairedLines, entriesById, c[0], entity),
   }));
   const bankTx = (await rows(db, "accounting:bank-transactions")) as unknown[][];
   const bankAccounts = (await rows(db, "accounting:bank-accounts")) as unknown[][];
@@ -108,10 +129,10 @@ export async function GET(req: Request) {
   return jsonResponse({
     period,
     entity,
-    trialBalance: trialBalance(coa, lines, entriesById, entity),
-    profitAndLoss: profitAndLoss(coa, lines, entriesById, period, entity),
-    balanceSheet: balanceSheet(coa, lines, entriesById, period, entity),
-    cashFlow: cashFlow(coa, lines, entriesById, period, entity),
+    trialBalance: trialBalance(coa, repairedLines, entriesById, entity),
+    profitAndLoss: profitAndLoss(coa, repairedLines, entriesById, period, entity),
+    balanceSheet: balanceSheet(coa, repairedLines, entriesById, period, entity),
+    cashFlow: cashFlow(coa, repairedLines, entriesById, period, entity),
     accounts: balances,
     entries: entityEntries.map((e) => ({
       id: e[0],
@@ -140,7 +161,7 @@ export async function GET(req: Request) {
     // entry. Zero on a healthy book.
     orphanLines: (() => {
       const repairedIds = new Set(repaired.map((e) => e[0]));
-      return lines.filter((l) => repairedIds.has(l[2])).length;
+      return repairedLines.filter((l) => repairedIds.has(l[2])).length;
     })(),
   });
 }

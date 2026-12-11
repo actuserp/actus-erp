@@ -9,10 +9,24 @@
 // second call repairs nothing. It never changes or deletes an existing
 // row, and it never touches any other table: on a healthy book it
 // inserts nothing and reports repaired 0.
+//
+// Dec 11, 2026 follow-up: the repair also re-homes the orphan books
+// to the Demo entity (or the active entity when there is none) and
+// rewrites the orphan lines' account ids to that entity's chart, so
+// the persisted books read under an entity the user can select. Only
+// orphan lines whose account id changes are rewritten; every other
+// line is untouched.
 import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import type { CoaRow, EntryRow, LineRow } from "@/lib/accounting";
-import { collectEntrySources, synthesizeMissingEntries } from "@/lib/journal-repair";
+import {
+  collectEntrySources,
+  orphanEntryIds,
+  remapOrphanLines,
+  repairBooks,
+  synthesizeMissingEntries,
+  type RepairEntity,
+} from "@/lib/journal-repair";
 import { insertSeedRow } from "@/lib/automation/store";
 
 export const dynamic = "force-dynamic";
@@ -36,11 +50,37 @@ export async function POST() {
     bankTransactions: await rows(db, "accounting:bank-transactions"),
     payRuns: await rows(db, "hr:payroll"),
   });
-  const missing = synthesizeMissingEntries(entries, lines, sources, coa);
+  const entityRows = (await rows(db, "users:entities")) as unknown[][];
+  const entities: RepairEntity[] = entityRows.map((r) => ({
+    tag: String(r[1] || ""),
+    status: String(r[8] || ""),
+    legalName: String(r[2] || ""),
+  }));
+  const { entries: repairedEntries, lines: repairedLines, homeEntity } = repairBooks(entries, lines, sources, coa, {
+    entities,
+  });
+  const missing = synthesizeMissingEntries(entries, lines, sources, coa, { entities });
+  // Re-home the orphan lines' account ids in the database, so the
+  // persisted books read without the in-memory repair. Only orphan
+  // lines whose account id actually changes are rewritten.
+  const orphans = orphanEntryIds(entries, lines);
+  const remapped = homeEntity ? remapOrphanLines(lines, orphans, coa, homeEntity) : lines;
+  const lineUpdates: { id: string; cells: unknown[] }[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (remapped[i][3] !== lines[i][3]) {
+      const cells = lines[i].slice() as unknown[];
+      cells[3] = remapped[i][3];
+      lineUpdates.push({ id: String(lines[i][0]), cells });
+    }
+  }
   await db.exec("BEGIN");
   try {
     for (const e of missing) {
       await insertSeedRow(db, "accounting:journal-entries", e[0], [e[0], e[1], e[2], e[3], e[4]]);
+    }
+    const updateLine = db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = 'accounting:journal-lines' AND id = ?");
+    for (const u of lineUpdates) {
+      await updateLine.run(JSON.stringify(u.cells), u.id);
     }
     await db.exec("COMMIT");
   } catch (err) {
@@ -51,5 +91,12 @@ export async function POST() {
     }
     throw err;
   }
-  return jsonResponse({ ok: true, repaired: missing.length, ids: missing.map((e) => e[0]) });
+  return jsonResponse({
+    ok: true,
+    repaired: missing.length,
+    ids: missing.map((e) => e[0]),
+    homeEntity: homeEntity || null,
+    linesRehomed: lineUpdates.length,
+    entries: repairedEntries.length,
+  });
 }

@@ -8545,8 +8545,72 @@ export function initCrmApp(data, session) {
          for its number, the source document that names it for its date,
          and the chart account its lines touch for its entity. Stored
          entries always win; synthesis adds nothing on a healthy book.
-         Mirrors synthesizeMissingEntries in src/lib/journal-repair.ts;
-         keep the two in sync. */
+         Dec 11, 2026 follow-up: the books are re-homed to a live
+         entity (see acctRepairHomeEntity) instead of Entity 1, which
+         was deleted and is not in the entity switcher, so no view
+         could select them. Mirrors synthesizeMissingEntries in
+         src/lib/journal-repair.ts; keep the two in sync.
+         The home entity the orphan books belong under: the original
+         entity when it still exists, the Demo entity when it was
+         deleted, else the active entity. Mirrors repairHomeEntity in
+         src/lib/journal-repair.ts. */
+      function acctRepairHomeEntity(orphanIds) {
+        var entities = entityList();
+        if (!entities.length) return null;
+        var coaEntity = {};
+        acctCoa().forEach(function (c) { coaEntity[c[0]] = c[5] == null || c[5] === "" ? "Entity 1" : String(c[5]); });
+        var original = "Entity 1";
+        acctLines().some(function (l) {
+          if (orphanIds.indexOf(l[2]) === -1) return false;
+          if (coaEntity[l[3]]) { original = coaEntity[l[3]]; return true; }
+          return false;
+        });
+        var i;
+        for (i = 0; i < entities.length; i++) if (entities[i].tag === original) return original;
+        for (i = 0; i < entities.length; i++) if (entities[i].status === "Demo") return entities[i].tag;
+        for (i = 0; i < entities.length; i++) if (/demo/i.test(entities[i].legalName || "")) return entities[i].tag;
+        return state.activeEntity;
+      }
+      /* The journal lines the reports should read: orphan lines have
+         their account ids translated to the home entity's chart, so
+         the reports (which match lines to the active entity's chart by
+         account id) read them. The lines reference Entity 1's chart
+         ids (ac21) while each live entity's chart copy has suffixed
+         ids (ac21-ent8). A line whose account is already in the home
+         entity's chart is untouched, and non-orphan lines are never
+         touched. The label's account name is the fallback; the label's
+         code is not trusted (13 receivable lines carry a stale 1200
+         for an 1100 account). Mirrors remapOrphanLines in
+         src/lib/journal-repair.ts. */
+      function acctLinesRepaired() {
+        var known = {};
+        acctEntries().forEach(function (e) { known[e[0]] = true; });
+        var orphanIds = [];
+        acctLines().forEach(function (l) { if (!known[l[2]] && orphanIds.indexOf(l[2]) === -1) orphanIds.push(l[2]); });
+        if (!orphanIds.length) return acctLines();
+        var home = acctRepairHomeEntity(orphanIds);
+        if (!home) return acctLines();
+        var homeByCode = {}, homeByLabel = {}, homeIds = {};
+        acctCoa().forEach(function (c) {
+          var tag = c[5] == null || c[5] === "" ? "Entity 1" : String(c[5]);
+          if (tag !== home) return;
+          homeIds[c[0]] = true;
+          if (homeByCode[c[2]] == null) homeByCode[c[2]] = c[0];
+          if (homeByLabel[c[1]] == null) homeByLabel[c[1]] = c[0];
+        });
+        var codeById = {};
+        acctCoa().forEach(function (c) { if (codeById[c[0]] == null) codeById[c[0]] = c[2]; });
+        return acctLines().map(function (l) {
+          if (orphanIds.indexOf(l[2]) === -1) return l;
+          if (homeIds[l[3]]) return l;
+          var byCode = homeByCode[codeById[l[3]]];
+          if (byCode) return [l[0], l[1], l[2], byCode, l[4], l[5], l[6]];
+          var m = String(l[1] || "").match(/^JE-\d+ - \d{4} (.+)$/);
+          var byLabel = m ? homeByLabel[m[1]] : undefined;
+          if (byLabel) return [l[0], l[1], l[2], byLabel, l[4], l[5], l[6]];
+          return l;
+        });
+      }
       function acctSynthEntries() {
         var known = {};
         acctEntries().forEach(function (e) { known[e[0]] = true; });
@@ -8596,12 +8660,17 @@ export function initCrmApp(data, session) {
           return best ? best.date : "";
         };
         var out = [];
+        var home = acctRepairHomeEntity(orphanIds);
         orphanIds.sort().forEach(function (id) {
           var entryLines = acctLines().filter(function (l) { return l[2] === id; });
           var number = "JE-" + numbers[id];
           var dates = sources.filter(function (s) { return s.entryId === id; }).map(function (s) { return s.date; }).sort();
           var entity = "";
           entryLines.forEach(function (l) { if (!entity && coaEntity[l[3]]) entity = coaEntity[l[3]]; });
+          /* Re-home: when the original entity is gone, the books belong
+             under the home entity, not under a deleted tag no view can
+             select. */
+          if (home) entity = home;
           var memo = "Repaired entry " + number + (entryLines[0] && entryLines[0][6] ? ": " + entryLines[0][6] : "");
           out.push([id, number, dates[0] || nearestDate(numbers[id]), memo, entity || "Entity 1"]);
         });
@@ -8631,7 +8700,7 @@ export function initCrmApp(data, session) {
       }
       function acctEntryTotals() {
         var t = {};
-        acctLines().forEach(function (l) {
+        acctLinesRepaired().forEach(function (l) {
           var e = t[l[2]] || { debit: 0, credit: 0 };
           e.debit += Number(l[4]) || 0; e.credit += Number(l[5]) || 0; t[l[2]] = e;
         });
@@ -8639,7 +8708,7 @@ export function initCrmApp(data, session) {
       }
       function acctMovement(accountId, period, through) {
         var byId = acctEntryById(), net = 0;
-        acctLines().forEach(function (l) {
+        acctLinesRepaired().forEach(function (l) {
           if (l[3] !== accountId) return;
           var e = byId[l[2]]; if (!e) return;
           if (acctEntityOfEntry(e) !== state.activeEntity) return;
@@ -8696,8 +8765,8 @@ export function initCrmApp(data, session) {
         var byId = acctEntryById(), typeById = {}, out = { operatingIn: 0, operatingOut: 0, financingIn: 0, financingOut: 0, otherIn: 0, otherOut: 0 };
         acctCoa().forEach(function (c) { typeById[c[0]] = c[3]; });
         var byEntry = {};
-        acctLines().forEach(function (l) { (byEntry[l[2]] = byEntry[l[2]] || []).push(l); });
-        acctLines().forEach(function (l) {
+        acctLinesRepaired().forEach(function (l) { (byEntry[l[2]] = byEntry[l[2]] || []).push(l); });
+        acctLinesRepaired().forEach(function (l) {
           if (acctCashIds().indexOf(l[3]) === -1) return;
           var e = byId[l[2]]; if (!e || !acctInPeriod(e[2], period)) return;
           if (acctEntityOfEntry(e) !== state.activeEntity) return;

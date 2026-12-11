@@ -7,6 +7,15 @@
 // report periods roll past December 2026. Pure-function tests run
 // without a database; the client mirror in crm-app.js is covered by
 // source assertions (the client is a browser file, not importable).
+//
+// Dec 11, 2026 follow-up: the Batch 2 repair attributed the orphan
+// books to Entity 1, which was deleted and is not in the entity
+// switcher, so no view could select them and every entity still read
+// $0. The repair now re-homes the books to the Demo entity and
+// translates the orphan lines' account ids to that entity's chart.
+// The live-install test below reproduces that condition: entries
+// deleted, lines orphaned, active entity is not the lines' original
+// entity, and asserts the anchors read under the Demo entity.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -35,6 +44,10 @@ const {
   collectEntrySources,
   entriesWithRepair,
   orphanEntryIds,
+  orphanOriginalEntity,
+  remapOrphanLines,
+  repairBooks,
+  repairHomeEntity,
   synthesizeMissingEntries,
 } = await import("../src/lib/journal-repair.ts");
 
@@ -132,6 +145,80 @@ test("orphan lines are readable again through synthesized entries", () => {
   assert.ok(close(ytd.net, 122869));
 });
 
+test("orphan books re-home to the Demo entity on the live install", () => {
+  // The live install's condition (Dec 11, 2026): Entity 1 was deleted,
+  // so it is not in the entity switcher; the Demo Company is Entity 8,
+  // created later with a chart copy whose ids are suffixed ("ac21-ent8").
+  // Every entry row is gone, all 63 lines survive and reference Entity
+  // 1's chart ids. The Batch 2 repair attributed the books to Entity 1
+  // and left the lines' account ids alone, so no selectable entity
+  // read anything. The repair must re-home the books to Entity 8 and
+  // translate the lines to Entity 8's chart, so the anchors read under
+  // an entity the user can select.
+  const liveCoa = [
+    ...coa,
+    ...coa.map((c) => [c[0] + "-ent8", c[1], c[2], c[3], c[4], "Entity 8"]),
+  ];
+  const entities = [
+    { tag: "Entity 2", status: "Active", legalName: "Business Process Improvement Consultant" },
+    { tag: "Entity 5", status: "Active", legalName: "Murphy Bed Plans" },
+    { tag: "Entity 6", status: "Active", legalName: "Actus ERP" },
+    { tag: "Entity 7", status: "Active", legalName: "Brendan Steele Paddle Company" },
+    { tag: "Entity 8", status: "Demo", legalName: "Demo Company" },
+  ];
+  const ctx = { entities, activeEntity: "Entity 8" };
+  // The lines' original entity is Entity 1, which no longer exists,
+  // so the home entity is the Demo entity.
+  assert.equal(orphanOriginalEntity(lines, orphanEntryIds([], lines), liveCoa), "Entity 1");
+  assert.equal(repairHomeEntity("Entity 1", entities, "Entity 8"), "Entity 8");
+  // When the original entity still exists it keeps its books.
+  assert.equal(repairHomeEntity("Entity 1", [...entities, { tag: "Entity 1", status: "Demo", legalName: "Demo Company" }], "Entity 8"), "Entity 1");
+  const { entries: fixedEntries, lines: fixedLines, homeEntity } = repairBooks([], lines, sources, liveCoa, ctx);
+  assert.equal(homeEntity, "Entity 8");
+  // All 31 synthesized entries belong to Entity 8.
+  assert.equal(fixedEntries.length, 31);
+  for (const e of fixedEntries) assert.equal(e[4], "Entity 8");
+  // All 63 lines now reference Entity 8's chart, so the reports read them.
+  const ent8Ids = new Set(liveCoa.filter((c) => c[5] === "Entity 8").map((c) => c[0]));
+  assert.equal(fixedLines.length, 63);
+  for (const l of fixedLines) assert.ok(ent8Ids.has(l[3]), `line ${l[0]} still references ${l[3]}`);
+  // The anchors read under Entity 8, the entity the user can select.
+  const map = entriesById(fixedEntries);
+  const tb = trialBalance(liveCoa, fixedLines, map, "Entity 8");
+  assert.ok(close(tb.debits, 241138.5) && close(tb.credits, 241138.5), `live trial balance ${tb.debits} = ${tb.credits}`);
+  assert.ok(tb.balanced);
+  const dec = profitAndLoss(liveCoa, fixedLines, map, "2026-12", "Entity 8");
+  assert.ok(close(dec.incomeTotal, 75606), `live Dec income ${dec.incomeTotal}`);
+  assert.ok(close(dec.expenseTotal, 2407), `live Dec expenses ${dec.expenseTotal}`);
+  assert.ok(close(dec.net, 73199), `live Dec net ${dec.net}`);
+  const bs = balanceSheet(liveCoa, fixedLines, map, "2026-12", "Entity 8");
+  assert.ok(close(bs.assetTotal, 133489), `live assets ${bs.assetTotal}`);
+  assert.ok(close(bs.liabilityTotal, 11120), `live liabilities ${bs.liabilityTotal}`);
+  assert.ok(close(bs.equityTotal, 122369), `live equity ${bs.equityTotal}`);
+  assert.ok(bs.balanced);
+  const ytd = profitAndLoss(liveCoa, fixedLines, map, "2026", "Entity 8");
+  assert.ok(close(ytd.net, 122869), `live 2026 YTD net ${ytd.net}`);
+  // AP aging: the bills resolve through the repaired entries, which are
+  // now Entity 8, so the open bills age under Entity 8.
+  const { bills, payments } = seedBills();
+  const aged = apAging(bills.map((b) => ({ ...b, entity: "Entity 8" })), payments, "2026-12-10", "Entity 8");
+  assert.equal(aged.billCount, 5);
+  assert.ok(close(aged.grand, 8450), `live AP aging grand ${aged.grand}`);
+  // No other entity's books move: BPIC still reads $0 by design, and
+  // the other entities read nothing from the re-homed books.
+  for (const tag of ["Entity 2", "Entity 5", "Entity 6", "Entity 7"]) {
+    const other = trialBalance(liveCoa, fixedLines, map, tag);
+    assert.ok(close(other.debits, 0) && close(other.credits, 0), `${tag} trial balance ${other.debits}`);
+  }
+  // The remap is a no-op when there is nothing orphaned, and it never
+  // touches a line whose entry still exists.
+  assert.equal(remapOrphanLines(lines, [], liveCoa, "Entity 8"), lines);
+  const mixed = remapOrphanLines(lines, ["je1"], liveCoa, "Entity 8");
+  const je1Lines = mixed.filter((l) => l[2] === "je1");
+  assert.ok(je1Lines.length > 0 && je1Lines.every((l) => ent8Ids.has(l[3])));
+  assert.ok(mixed.filter((l) => l[2] !== "je1").every((l) => lines.some((o) => o[0] === l[0] && o[3] === l[3])));
+});
+
 test("AP aging totals the open vendor bills, even with a stale stored owed", () => {
   const { bills, payments } = seedBills();
   const aged = apAging(bills, payments, "2026-12-10", "Entity 1");
@@ -176,6 +263,9 @@ test("client mirrors the repair, rolling periods, AP aging, and ad-hoc expenses"
   assert.ok(!clientJs.includes("var ACCT_PERIODS ="), "hardcoded ACCT_PERIODS list is gone");
   assert.ok(clientJs.includes("function acctPeriods()"), "rolling periods exist in the client");
   assert.ok(clientJs.includes("function acctSynthEntries()"), "entry synthesis exists in the client");
+  assert.ok(clientJs.includes("function acctRepairHomeEntity"), "re-homing exists in the client");
+  assert.ok(clientJs.includes("function acctLinesRepaired"), "line remapping exists in the client");
+  assert.ok(clientJs.includes("acctLinesRepaired()"), "report functions read the repaired lines in the client");
   assert.ok(clientJs.includes("acctRepairBtn"), "repair button exists in the client");
   assert.ok(clientJs.includes("function expMaybePostAdhoc"), "ad-hoc expense posting exists in the client");
   assert.ok(clientJs.includes("expMaybePostAdhoc(row)"), "ad-hoc expense posting is wired to panel edits");
