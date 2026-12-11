@@ -6,6 +6,15 @@
 // Entity 1, matching the client's default state. Every report, the
 // account list, the entry list, and the bank rows are filtered to that
 // entity, the same way the client filters its views.
+//
+// Orphan journal lines (Dec 10, 2026, Batch 2): the live install lost
+// its journal-entry rows while the lines survived, so a plain join
+// reads $0. The reports below read the entries with the repair from
+// src/lib/journal-repair.ts applied in memory: a line whose entry is
+// missing is dated from the source document that names the entry, so
+// the books read again with no write. POST /api/accounting/repair
+// persists the same rows. A healthy book is untouched: the synthesis
+// returns [] when nothing is orphaned.
 import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import {
@@ -20,6 +29,7 @@ import {
   trialBalance,
 } from "@/lib/accounting";
 import type { CoaRow, EntryRow, LineRow } from "@/lib/accounting";
+import { collectEntrySources, entriesWithRepair, synthesizeMissingEntries } from "@/lib/journal-repair";
 
 export const dynamic = "force-dynamic";
 
@@ -37,9 +47,21 @@ export async function GET(req: Request) {
   const coa = (await rows(db, "accounting:chart-of-accounts")) as unknown as CoaRow[];
   const entries = (await rows(db, "accounting:journal-entries")) as unknown as EntryRow[];
   const lines = (await rows(db, "accounting:journal-lines")) as unknown as LineRow[];
-  const entriesById = new Map(entries.map((e) => [e[0], e]));
+  const sources = collectEntrySources({
+    invoices: await rows(db, "accounting:invoices-and-payments"),
+    payments: await rows(db, "accounting:payments"),
+    expenses: await rows(db, "accounting:expenses-and-receipts"),
+    billPayments: await rows(db, "accounting:bill-payments"),
+    bankTransactions: await rows(db, "accounting:bank-transactions"),
+    payRuns: await rows(db, "hr:payroll"),
+  });
+  // Reports read the repaired entries: on a healthy book this is the
+  // stored list unchanged, so the anchors cannot move.
+  const repairedEntries = entriesWithRepair(entries, lines, sources, coa);
+  const repaired = synthesizeMissingEntries(entries, lines, sources, coa);
+  const entriesById = new Map(repairedEntries.map((e) => [e[0], e]));
   const entityCoa = coaForEntity(coa, entity);
-  const entityEntries = entries.filter((e) => entityOfEntry(e) === entity);
+  const entityEntries = repairedEntries.filter((e) => entityOfEntry(e) === entity);
   const totals = entryTotals(lines);
   const balances = entityCoa.map((c) => ({
     id: c[0],
@@ -60,6 +82,29 @@ export async function GET(req: Request) {
   });
   const entityBankNames = new Set(entityBankAccounts.map((b) => b[1]));
   const entityBankTx = bankTx.filter((b) => entityBankNames.has(b[3]));
+  // Per-bank-account chart mapping (Batch 2): the CoA account id saved
+  // for each bank account in custom_values (col "coaAccount"), chosen
+  // in the reconciliation view. Falls back to the entity's Business
+  // checking account (code 1000) for an unmapped account, so the sample
+  // BPIC operating account links to Business checking until the user
+  // picks otherwise. The old name-keyed constant is gone.
+  const mappingRows = (await db
+    .prepare("SELECT row_id, value FROM custom_values WHERE db_key = 'accounting:bank-accounts' AND col_id = 'coaAccount'")
+    .all()) as { row_id: string; value: string }[];
+  const savedMapping = new Map<string, string>();
+  for (const r of mappingRows) {
+    try {
+      const v = JSON.parse(r.value);
+      if (typeof v === "string" && v) savedMapping.set(r.row_id, v);
+    } catch {
+      // A non-JSON value is not a mapping.
+    }
+  }
+  const cashId = coaForEntity(coa, entity).find((c) => c[2] === "1000")?.[0] || "";
+  const bankMappings: Record<string, string> = {};
+  for (const b of entityBankAccounts) {
+    bankMappings[String(b[0])] = savedMapping.get(String(b[0])) || cashId;
+  }
   return jsonResponse({
     period,
     entity,
@@ -89,5 +134,13 @@ export async function GET(req: Request) {
       status: b[7],
       entry: b[8] || null,
     })),
+    bankMappings,
+    repairedEntries: repaired.map((e) => ({ id: e[0], number: e[1], date: e[2] })),
+    // Lines whose entry was missing and is now read through a repaired
+    // entry. Zero on a healthy book.
+    orphanLines: (() => {
+      const repairedIds = new Set(repaired.map((e) => e[0]));
+      return lines.filter((l) => repairedIds.has(l[2])).length;
+    })(),
   });
 }

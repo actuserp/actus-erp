@@ -1057,6 +1057,7 @@ export function initCrmApp(data, session) {
           return;
         }
         if (dbKey === APB_BILLS) { apbRecomputeBill(row[0]); apbMaybePostBill(row); }
+        if (dbKey === "accounting:expenses-and-receipts") expMaybePostAdhoc(row);
       }
       function q2cSeedRowDeleted(dbKey, row) {
         if (!row) return;
@@ -2051,10 +2052,12 @@ export function initCrmApp(data, session) {
         var jeIdx = q2cColIdx(APB_BILLS, "Journal entry");
         var jeId = jeIdx >= 0 ? String(billRow[jeIdx + 1] || "") : "";
         if (!jeId) return state.activeEntity;
-        var je = seedRow("accounting", "journal-entries", jeId);
+        /* The repaired entry (Batch 2) carries the entity when the stored
+           entry row is missing, so a bill is never dropped from aging
+           just because its entry was lost. */
+        var je = acctEntryById()[jeId];
         if (!je) return state.activeEntity;
-        var entIdx = q2cColIdx("accounting:journal-entries", "Entity");
-        var ent = entIdx >= 0 ? String(je[entIdx + 1] || "") : "";
+        var ent = String(je[4] || "");
         return ent || "Entity 1";
       }
       function apbExpenseName(code, entityTag) {
@@ -2145,6 +2148,62 @@ export function initCrmApp(data, session) {
           toast("Bill posted to the books (Dr " + code + " / Cr Accounts payable 2000).");
           renderPage();
           if (state.seedOpen && state.seedOpen.id === row[0]) openSeedRecord("accounting", "vendor-bills", row[0]);
+        });
+      }
+      /* Ad-hoc expenses (Batch 2): a row typed straight into
+         accounting:expenses-and-receipts had no posting path; only the HR
+         expense-report approval flow posted. When a row is complete
+         (title, category, amount, date) and has no journal entry yet, it
+         posts Dr expense / Cr Business checking 1000 in the row's
+         entity, dated at the expense date, exactly like the seeded
+         expenses (ex1-ex4) and their je17-je20 entries. The expense
+         account follows the seeded pattern: Materials 5000, Software
+         5600, everything else Travel and meals 5800. */
+      var EXPENSES_DB = "accounting:expenses-and-receipts";
+      var EXP_CAT_TO_CODE = { materials: "5000", software: "5600" };
+      var expPosting = {};
+      function expMaybePostAdhoc(row) {
+        var jeIdx = q2cColIdx(EXPENSES_DB, "Journal entry");
+        if (jeIdx < 0 || String(row[jeIdx + 1] || "")) return;
+        if (expPosting[row[0]]) return;
+        var title = String(row[1] || "");
+        var catIdx = q2cColIdx(EXPENSES_DB, "Category");
+        var amtIdx = q2cColIdx(EXPENSES_DB, "Amount");
+        var dateIdx = q2cColIdx(EXPENSES_DB, "Date");
+        var entIdx = q2cColIdx(EXPENSES_DB, "Entity");
+        var category = catIdx >= 0 ? String(row[catIdx + 1] || "") : "";
+        var amount = amtIdx >= 0 ? Number(row[amtIdx + 1] || 0) : 0;
+        var date = dateIdx >= 0 ? String(row[dateIdx + 1] || "") : "";
+        var entityTag = entIdx >= 0 && String(row[entIdx + 1] || "") ? String(row[entIdx + 1]) : state.activeEntity;
+        if (!title || !category || !(amount > 0) || !date) return;
+        var code = EXP_CAT_TO_CODE[category.toLowerCase()] || "5800";
+        var expId = recurAcctCodeIdForEntity(code, entityTag);
+        var cashId = recurAcctCodeIdForEntity("1000", entityTag);
+        if (!expId || !cashId) return;
+        expPosting[row[0]] = true;
+        var num = q2cNextDocNumber("accounting:journal-entries", "JE");
+        var jeId = q2cNextRowId("accounting:journal-entries", "je");
+        var jeTitle = "JE-" + num;
+        var expName = apbExpenseName(code, entityTag) || "Expense";
+        var entryCells = [jeId, jeTitle, date, "Expense: " + title, entityTag];
+        q2cCreateRow("accounting:journal-entries", jeId, entryCells, {}).then(function (ok) {
+          if (!ok) { delete expPosting[row[0]]; return; }
+          var l1 = q2cNextRowId("accounting:journal-lines", "jl");
+          var line1 = [l1, jeTitle + " - " + code + " " + expName, jeId, expId, amount, 0, title];
+          return q2cCreateRow("accounting:journal-lines", l1, line1, {}).then(function (ok1) {
+            if (!ok1) { delete expPosting[row[0]]; return null; }
+            var l2 = q2cNextRowId("accounting:journal-lines", "jl");
+            var line2 = [l2, jeTitle + " - 1000 Business checking", jeId, cashId, 0, amount, title];
+            return q2cCreateRow("accounting:journal-lines", l2, line2, {}).then(function (ok2) {
+              delete expPosting[row[0]];
+              if (!ok2) return;
+              q2cSetCell(EXPENSES_DB, row, jeIdx, jeId);
+              var stIdx = q2cColIdx(EXPENSES_DB, "Status");
+              if (stIdx >= 0 && !String(row[stIdx + 1] || "")) q2cSetCell(EXPENSES_DB, row, stIdx, "Filed");
+              toast("Expense posted to the books (Dr " + code + " / Cr Business checking 1000).");
+              renderPage();
+            });
+          });
         });
       }
       /* Record a bill payment: post Dr Accounts payable 2000 / Cr
@@ -2275,13 +2334,21 @@ export function initCrmApp(data, session) {
         var sd = seedDb("accounting", "vendor-bills");
         var rows = sd ? sd.rows : [];
         var dueIdx = q2cColIdx(APB_BILLS, "Due date");
-        var owedIdx = q2cColIdx(APB_BILLS, "Amount owed");
+        var amtIdx = q2cColIdx(APB_BILLS, "Amount");
+        var payAmtIdx = q2cColIdx(APB_PAYMENTS, "Amount");
         var venIdx = q2cColIdx(APB_BILLS, "Vendor");
         var bucketDefs = [["Current", null, 0], ["1-30 days", 1, 30], ["31-60 days", 31, 60], ["61-90 days", 61, 90], ["90+ days", 91, null]];
         var byVendor = {}, order = [], totals = [0, 0, 0, 0, 0], grand = 0, billCount = 0;
         rows.forEach(function (r) {
           if (apbEntityOfBill(r) !== state.activeEntity) return;
-          var owed = owedIdx >= 0 ? Number(r[owedIdx + 1] || 0) : 0;
+          /* Amount owed is recomputed from the bill payments (Batch 2),
+             never trusted from the stored cell: a stale Amount owed is
+             what reported "Nothing owed" while open bills totalled
+             $8,450. */
+          var amount = amtIdx >= 0 ? Number(r[amtIdx + 1] || 0) : 0;
+          var paid = 0;
+          apbPaymentsFor(r[0]).forEach(function (p) { paid += Number(p[payAmtIdx + 1] || 0); });
+          var owed = Math.max(0, amount - paid);
           if (!(owed > 0)) return;
           var due = dueIdx >= 0 ? String(r[dueIdx + 1] || "") : "";
           var days = apbDaysOverdue(due);
@@ -8372,10 +8439,78 @@ export function initCrmApp(data, session) {
          flows: invoices, payments, and expenses post to the ledger as
          balanced journal entries, and each of those records names its
          posting entry in its "Journal entry" column. */
-      var ACCT = { period: "2026-12", glAccount: "ac1", recAccount: "Business checking", recPeriod: "2026-11" };
+      var ACCT = { period: (typeof TODAY === "string" ? TODAY.slice(0, 7) : "") || "2026-12", glAccount: "ac1", recAccount: "Business checking", recPeriod: (typeof TODAY === "string" ? TODAY.slice(0, 7) : "") || "2026-12" };
       var ACCT_REPORTS = { "general-ledger": 1, "trial-balance": 1, "profit-and-loss": 1, "balance-sheet": 1, "cash-flow": 1, "bank-reconciliation": 1, "bank-feeds": 1, "ap-aging": 1 };
-      var ACCT_PERIODS = [["2026-11", "November 2026"], ["2026-12", "December 2026"], ["2026-Q4", "Q4 2026"], ["2026", "2026 (year to date)"]];
-      var ACCT_BANK_TO_COA = { "Business checking": "ac1", "Savings reserve": "ac6", "Petty cash": "ac7" }; /* Payroll account has no CoA cash account in the template yet. Name-keyed, so it cannot leak across entities: an Entity 2 bank account name simply is not in the map, and its ledger side stays 0 while Entity 2 has no journal entries. */
+      /* Rolling report periods (Dec 10, 2026, Batch 2): the old hardcoded
+         list stopped at December 2026, so a business operating in
+         January 2027 could not report or reconcile January. Every month
+         from the earliest book month through the current month, then
+         every quarter and year in that span. Mirrors rollingPeriods in
+         src/lib/accounting.ts; keep the two in sync. */
+      var ACCT_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+      function acctMonthLabel(period) {
+        var m = String(period).match(/^(\d{4})-(\d{2})$/);
+        if (!m) return period;
+        return ACCT_MONTHS[Number(m[2]) - 1] + " " + m[1];
+      }
+      function acctPeriodLabel(period) {
+        var m = String(period).match(/^(\d{4})-(\d{2})$/);
+        if (m) return acctMonthLabel(period);
+        var q = String(period).match(/^(\d{4})-Q([1-4])$/);
+        if (q) return "Q" + q[2] + " " + q[1];
+        if (/^\d{4}$/.test(String(period))) return period + " (year to date)";
+        return period;
+      }
+      function acctEarliestMonth() {
+        var earliest = null;
+        var consider = function (d) {
+          var s = String(d || "");
+          if (/^\d{4}-\d{2}/.test(s)) { var ym = s.slice(0, 7); if (!earliest || ym < earliest) earliest = ym; }
+        };
+        acctEntries().forEach(function (e) { consider(e[2]); });
+        var tx = seedDb("accounting", "bank-transactions");
+        if (tx) tx.rows.forEach(function (b) { consider(b[2]); });
+        return earliest || (typeof TODAY === "string" ? TODAY.slice(0, 7) : "2026-12");
+      }
+      function acctPeriods() {
+        var current = (typeof TODAY === "string" ? TODAY.slice(0, 7) : "") || "2026-12";
+        var earliest = acctEarliestMonth();
+        if (earliest > current) earliest = current;
+        var out = [];
+        var y = Number(earliest.slice(0, 4)), m = Number(earliest.slice(5, 7));
+        var y1 = Number(current.slice(0, 4)), m1 = Number(current.slice(5, 7));
+        var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+        while (y < y1 || (y === y1 && m <= m1)) {
+          var ym = y + "-" + pad(m);
+          out.push([ym, acctMonthLabel(ym)]);
+          m += 1; if (m > 12) { m = 1; y += 1; }
+        }
+        var quarters = {}, years = {};
+        out.forEach(function (p) { quarters[p[0].slice(0, 4) + "-Q" + Math.ceil(Number(p[0].slice(5, 7)) / 3)] = 1; years[p[0].slice(0, 4)] = 1; });
+        Object.keys(quarters).sort().forEach(function (q) { out.push([q, acctPeriodLabel(q)]); });
+        Object.keys(years).sort().forEach(function (yr) { out.push([yr, acctPeriodLabel(yr)]); });
+        return out;
+      }
+      /* Per-bank-account chart mapping (Batch 2): the CoA account id a
+         bank account reconciles against, saved per bank account in
+         custom_values (col "coaAccount") and picked in the
+         reconciliation view. An unmapped account defaults to the
+         entity's Business checking account (code 1000), so the sample
+         BPIC operating account links to Business checking until the
+         user picks otherwise. The old name-keyed ACCT_BANK_TO_COA
+         constant is gone: a name can never leak across entities, and a
+         saved mapping is only honoured when the account id is in the
+         active entity's chart. */
+      function acctBankCoaId(bankRow) {
+        if (!bankRow) return "";
+        var saved = seedCustomValue("accounting:bank-accounts", "coaAccount", bankRow[0]);
+        if (saved) {
+          var ok = "";
+          acctCoaForEntity().forEach(function (c) { if (c[0] === saved) ok = c[0]; });
+          if (ok) return ok;
+        }
+        return acctCodeId("1000") || "";
+      }
       /* MULTI-ENTITY (Part 3, bug fix Dec 2026): the native accounting
          reports show the active entity's books only. A chart-of-accounts
          row belongs to the entity in its Entity column (blank means
@@ -8403,7 +8538,83 @@ export function initCrmApp(data, session) {
       function acctCoa() { var s = seedDb("accounting", "chart-of-accounts"); return s ? s.rows : []; }
       function acctEntries() { var s = seedDb("accounting", "journal-entries"); return s ? s.rows : []; }
       function acctLines() { var s = seedDb("accounting", "journal-lines"); return s ? s.rows : []; }
-      function acctEntryById() { var m = {}; acctEntries().forEach(function (e) { m[e[0]] = e; }); return m; }
+      /* Synthesized entries for orphan journal lines (Dec 10, 2026,
+         Batch 2): the live install lost its journal-entry rows while
+         the lines survived, so every report that joins lines to entries
+         read $0. A missing entry is rebuilt from the lines' own labels
+         for its number, the source document that names it for its date,
+         and the chart account its lines touch for its entity. Stored
+         entries always win; synthesis adds nothing on a healthy book.
+         Mirrors synthesizeMissingEntries in src/lib/journal-repair.ts;
+         keep the two in sync. */
+      function acctSynthEntries() {
+        var known = {};
+        acctEntries().forEach(function (e) { known[e[0]] = true; });
+        var orphanIds = [];
+        acctLines().forEach(function (l) { if (!known[l[2]] && orphanIds.indexOf(l[2]) === -1) orphanIds.push(l[2]); });
+        if (!orphanIds.length) return [];
+        var sources = [];
+        var take = function (moduleId, key, entryIdx, dateIdx) {
+          var sd = seedDb(moduleId, key);
+          if (!sd) return;
+          sd.rows.forEach(function (r) {
+            var id = String(r[entryIdx + 1] || ""), d = String(r[dateIdx + 1] || "");
+            if (id && /^\d{4}-\d{2}-\d{2}$/.test(d)) sources.push({ entryId: id, date: d });
+          });
+        };
+        take("accounting", "invoices-and-payments", 12, 7);
+        take("accounting", "payments", 6, 4);
+        take("accounting", "expenses-and-receipts", 9, 4);
+        take("accounting", "bill-payments", 6, 4);
+        take("accounting", "bank-transactions", 8, 2);
+        take("hr", "payroll", 7, 4); // cell indexes: Journal entry is cells[7], Pay date cells[4]
+        var coaEntity = {};
+        acctCoa().forEach(function (c) { coaEntity[c[0]] = c[5] == null || c[5] === "" ? "Entity 1" : String(c[5]); });
+        var maxNum = 0;
+        acctEntries().forEach(function (e) { var m = String(e[1] || "").match(/^JE-(\d+)$/); if (m) maxNum = Math.max(maxNum, Number(m[1])); });
+        acctLines().forEach(function (l) { var m = String(l[1] || "").match(/^JE-(\d+)/); if (m) maxNum = Math.max(maxNum, Number(m[1])); });
+        /* Dates the repair can anchor on: stored entries plus the
+           source-document dates above. Entry numbers run chronologically,
+           so an entry no document names takes the date of the nearest
+           dated entry by JE number, which lands in the right month. */
+        var anchors = [];
+        acctEntries().forEach(function (e) { var m = String(e[1] || "").match(/^JE-(\d+)$/); if (m && e[2]) anchors.push({ number: Number(m[1]), date: e[2] }); });
+        var numbers = {};
+        orphanIds.forEach(function (id) {
+          var n = null;
+          acctLines().forEach(function (l) { if (l[2] === id && !n) { var m = String(l[1] || "").match(/^JE-(\d+)/); if (m) n = Number(m[1]); } });
+          if (n == null) { maxNum += 1; n = maxNum; }
+          numbers[id] = n;
+        });
+        orphanIds.forEach(function (id) {
+          var dates = sources.filter(function (s) { return s.entryId === id; }).map(function (s) { return s.date; }).sort();
+          if (dates[0]) anchors.push({ number: numbers[id], date: dates[0] });
+        });
+        var nearestDate = function (number) {
+          var best = null;
+          anchors.forEach(function (a) { if (!best || Math.abs(a.number - number) < Math.abs(best.number - number)) best = a; });
+          return best ? best.date : "";
+        };
+        var out = [];
+        orphanIds.sort().forEach(function (id) {
+          var entryLines = acctLines().filter(function (l) { return l[2] === id; });
+          var number = "JE-" + numbers[id];
+          var dates = sources.filter(function (s) { return s.entryId === id; }).map(function (s) { return s.date; }).sort();
+          var entity = "";
+          entryLines.forEach(function (l) { if (!entity && coaEntity[l[3]]) entity = coaEntity[l[3]]; });
+          var memo = "Repaired entry " + number + (entryLines[0] && entryLines[0][6] ? ": " + entryLines[0][6] : "");
+          out.push([id, number, dates[0] || nearestDate(numbers[id]), memo, entity || "Entity 1"]);
+        });
+        return out;
+      }
+      function acctOrphanLineCount() {
+        var known = {};
+        acctEntries().forEach(function (e) { known[e[0]] = true; });
+        var n = 0;
+        acctLines().forEach(function (l) { if (!known[l[2]]) n += 1; });
+        return n;
+      }
+      function acctEntryById() { var m = {}; acctEntries().forEach(function (e) { m[e[0]] = e; }); acctSynthEntries().forEach(function (e) { if (!m[e[0]]) m[e[0]] = e; }); return m; }
       function acctInPeriod(date, period) {
         if (!date) return false;
         if (/^\d{4}-\d{2}$/.test(period)) return String(date).slice(0, 7) === period;
@@ -8503,14 +8714,9 @@ export function initCrmApp(data, session) {
         out.net = out.operatingIn + out.financingIn + out.otherIn - out.operatingOut - out.financingOut - out.otherOut;
         return out;
       }
-      function acctPeriodLabel(period) {
-        var found = null;
-        ACCT_PERIODS.forEach(function (p) { if (p[0] === period) found = p[1]; });
-        return found || period;
-      }
       function acctPeriodSelect(current) {
         return '<label class="acct-label">Period <select id="acctPeriod" aria-label="Period">' +
-          ACCT_PERIODS.map(function (p) { return '<option value="' + p[0] + '"' + (p[0] === current ? " selected" : "") + ">" + esc(p[1]) + "</option>"; }).join("") + "</select></label>";
+          acctPeriods().map(function (p) { return '<option value="' + p[0] + '"' + (p[0] === current ? " selected" : "") + ">" + esc(p[1]) + "</option>"; }).join("") + "</select></label>";
       }
       function acctMoney(n) { return '<span class="money">' + moneyFmt(n, "2") + "</span>"; }
       function renderAcctReport(kind) {
@@ -8525,8 +8731,26 @@ export function initCrmApp(data, session) {
         else if (kind === "bank-reconciliation") body = acctRecHtml();
         else if (kind === "bank-feeds") body = acctFeedHtml();
         else if (kind === "ap-aging") body = apbAgingHtml();
+        /* Orphan journal lines (Batch 2): the reports below already read
+           through the repaired entries, so the figures are right; the
+           button persists the missing entry rows so the journal-entries
+           table shows them again. */
+        var orphanLines = acctOrphanLineCount();
+        if (orphanLines) {
+          head += '<p class="acct-bad">' + orphanLines + " journal line" + (orphanLines === 1 ? "" : "s") +
+            " point at missing journal entries. The reports below use repaired dates from the linked invoices, payments, and bills. " +
+            '<button type="button" class="btn btn-small" id="acctRepairBtn">Repair missing journal entries</button></p>';
+        }
         $("pageInner").innerHTML = viewBar(null) + head + body;
         if (kind === "bank-feeds") bindAcctFeed();
+        var rb = $("acctRepairBtn");
+        if (rb) rb.addEventListener("click", function () {
+          rb.disabled = true;
+          fetch("/api/accounting/repair", { method: "POST" }).then(function (res) { return res.json(); }).then(function (json) {
+            toast(json && json.repaired ? ("Repaired " + json.repaired + " missing journal entries.") : "No missing journal entries to repair.");
+            window.location.reload();
+          }).catch(function () { toast("Could not repair the journal entries."); rb.disabled = false; });
+        });
         var ps = $("acctPeriod");
         if (ps) ps.addEventListener("change", function () { ACCT.period = ps.value; renderPage(); });
         var ga = $("acctGlAccount");
@@ -8535,6 +8759,16 @@ export function initCrmApp(data, session) {
         if (ra) ra.addEventListener("change", function () { ACCT.recAccount = ra.value; renderPage(); });
         var rp = $("acctRecPeriod");
         if (rp) rp.addEventListener("change", function () { ACCT.recPeriod = rp.value; renderPage(); });
+        var rc = $("acctRecCoa");
+        if (rc) rc.addEventListener("change", function () {
+          var bankRow = null;
+          var banks2 = seedDb("accounting", "bank-accounts");
+          if (banks2) banks2.rows.forEach(function (b) { if (b[1] === ACCT.recAccount) bankRow = b; });
+          if (bankRow) q2cSetCustom("accounting:bank-accounts", "coaAccount", bankRow[0], rc.value);
+          renderPage();
+        });
+        var rm = $("acctRecMarkBtn");
+        if (rm) rm.addEventListener("click", function () { acctMarkReconciled(); });
         bindViewControls("accounting:" + state.sub);
       }
       function acctGLHtml() {
@@ -8700,13 +8934,35 @@ export function initCrmApp(data, session) {
         if (!names.length) return '<p class="result-note">No bank accounts for ' + esc(state.activeEntity) + ' yet.</p>';
         if (names.indexOf(ACCT.recAccount) === -1) ACCT.recAccount = names[0];
         var acctOpts = names.map(function (n) { return '<option value="' + esc(n) + '"' + (n === ACCT.recAccount ? " selected" : "") + ">" + esc(n) + "</option>"; }).join("");
-        var perOpts = [["2026-10", "October 2026"], ["2026-11", "November 2026"], ["2026-12", "December 2026"]].map(function (p) {
+        /* Rolling months (Batch 2): from the earliest statement month
+           through the current month, so January 2027 reconciles when it
+           arrives instead of stopping at December 2026. */
+        var recMonths = (function () {
+          var earliest = null, current = (typeof TODAY === "string" ? TODAY.slice(0, 7) : "") || "2026-12";
+          var tx0 = seedDb("accounting", "bank-transactions");
+          if (tx0) tx0.rows.forEach(function (b) { var s = String(b[2] || ""); if (/^\d{4}-\d{2}/.test(s)) { var ym = s.slice(0, 7); if (!earliest || ym < earliest) earliest = ym; } });
+          if (!earliest || earliest > current) earliest = current;
+          var out = [], y = Number(earliest.slice(0, 4)), m = Number(earliest.slice(5, 7));
+          var y1 = Number(current.slice(0, 4)), m1 = Number(current.slice(5, 7));
+          var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+          while (y < y1 || (y === y1 && m <= m1)) { var ym = y + "-" + pad(m); out.push([ym, acctMonthLabel(ym)]); m += 1; if (m > 12) { m = 1; y += 1; } }
+          return out;
+        })();
+        if (!recMonths.some(function (p) { return p[0] === ACCT.recPeriod; })) ACCT.recPeriod = recMonths[recMonths.length - 1][0];
+        var perOpts = recMonths.map(function (p) {
           return '<option value="' + p[0] + '"' + (p[0] === ACCT.recPeriod ? " selected" : "") + ">" + esc(p[1]) + "</option>";
         }).join("");
         var tx = seedDb("accounting", "bank-transactions");
         var stmts = tx ? tx.rows.filter(function (b) { return b[3] === ACCT.recAccount && names.indexOf(b[3]) !== -1 && acctInPeriod(b[2], ACCT.recPeriod); }) : [];
         var stmtTotal = stmts.reduce(function (s, b) { return s + (Number(b[5]) || 0); }, 0);
-        var coaId = ACCT_BANK_TO_COA[ACCT.recAccount];
+        /* The ledger side follows the bank account's own chart mapping
+           (Batch 2), picked below and saved per bank account; it
+           defaults to the entity's Business checking account. */
+        var bankRow = bankRows.filter(function (b) { return b[1] === ACCT.recAccount; })[0] || null;
+        var coaId = acctBankCoaId(bankRow);
+        var coaOpts = acctCoaForEntity().filter(function (c) { return c[3] === "Asset"; }).map(function (c) {
+          return '<option value="' + esc(c[0]) + '"' + (c[0] === coaId ? " selected" : "") + ">" + esc(c[1]) + " (" + esc(String(c[2] || "")) + ")</option>";
+        }).join("");
         var byId = acctEntryById(), ledger = 0, ledgerLines = [];
         if (coaId) acctLines().forEach(function (l) {
           if (l[3] !== coaId) return;
@@ -8721,25 +8977,57 @@ export function initCrmApp(data, session) {
         var outstandingStmt = stmts.filter(function (b) { return b[7] !== "Matched"; });
         var diff = stmtTotal - ledger;
         var summary = seedDb("accounting", "bank-reconciliation");
-        var periodLabel = ACCT.recPeriod === "2026-10" ? "October 2026" : ACCT.recPeriod === "2026-11" ? "November 2026" : "December 2026";
+        var periodLabel = acctMonthLabel(ACCT.recPeriod);
         var seeded = summary ? summary.rows.filter(function (r) { return r[1] === ACCT.recAccount && r[2] === periodLabel; })[0] : null;
+        var savedReconciled = !!(seeded && seeded[4] === "Reconciled");
         var stmtRows = stmts.length ? stmts.map(function (b) {
           return "<tr><td>" + esc(fmtDate(b[2])) + "</td><td>" + esc(b[4]) + "</td><td>" + acctMoney(b[5]) + "</td><td>" + esc(b[6]) + "</td><td>" + esc(b[7]) + "</td><td>" + (b[8] ? esc((byId[b[8]] || [])[1] || b[8]) : "—") + "</td></tr>";
         }).join("") : '<tr><td colspan="6">No statement lines for this account and period.</td></tr>';
         var outRows = outstandingStmt.map(function (b) { return "<tr><td>Statement</td><td>" + esc(b[4]) + "</td><td>" + acctMoney(b[5]) + "</td></tr>"; }).join("") +
           outstandingLedger.map(function (x) { return "<tr><td>Ledger</td><td>" + esc(x.memo) + " (" + esc(x.entry) + ")</td><td>" + acctMoney(x.amount) + "</td></tr>"; }).join("");
         return '<div class="toolbar"><label class="acct-label">Bank account <select id="acctRecAccount" aria-label="Bank account">' + acctOpts + '</select></label>' +
-          '<label class="acct-label">Period <select id="acctRecPeriod" aria-label="Period">' + perOpts + "</select></label></div>" +
-          '<p class="result-note">Statement lines are matched against ledger lines by journal entry. The difference must be zero to mark the period Reconciled. Smart matching for imported statements (amount, date, and payee against journal entries, invoices, and payments) lives on <button type="button" class="btn btn-small" data-goto-sub="accounting:bank-feeds">Bank feeds</button>.' +
-          (coaId ? "" : " This bank account has no separate cash account in the chart of accounts yet, so its ledger side is empty for now; its statement lines still reconcile against the books through the checking account.") +
-          (seeded ? " Seeded summary for this period: difference " + moneyFmt(seeded[3], "2") + ", " + esc(seeded[4]) + "." : "") + "</p>" +
+          '<label class="acct-label">Period <select id="acctRecPeriod" aria-label="Period">' + perOpts + "</select></label>" +
+          '<label class="acct-label">Chart account <select id="acctRecCoa" aria-label="Chart account">' + coaOpts + "</select></label></div>" +
+          '<p class="result-note">Statement lines are matched against ledger lines by journal entry. The difference must be zero to mark the period Reconciled. The chart account is saved per bank account: pick the chart account this bank account reconciles against. Smart matching for imported statements (amount, date, and payee against journal entries, invoices, and payments) lives on <button type="button" class="btn btn-small" data-goto-sub="accounting:bank-feeds">Bank feeds</button>.' +
+          (coaId ? "" : " This bank account has no cash account in the chart of accounts yet, so its ledger side is empty for now.") +
+          (seeded ? " Saved summary for this period: difference " + moneyFmt(seeded[3], "2") + ", " + esc(seeded[4]) + "." : "") + "</p>" +
           '<div class="table-wrap"><table class="db"><thead><tr><th>Date</th><th>Description</th><th>Amount</th><th>Type</th><th>Status</th><th>Journal entry</th></tr></thead><tbody>' + stmtRows + "</tbody></table></div>" +
           '<p class="result-note">Statement total ' + moneyFmt(stmtTotal, "2") + " · Ledger cash movement " + moneyFmt(ledger, "2") + ".</p>" +
           '<div class="table-wrap"><table class="db"><thead><tr><th>Outstanding item</th><th>Description</th><th>Amount</th></tr></thead><tbody>' +
           (outRows || '<tr><td colspan="3">Nothing outstanding: every statement line is matched and every ledger line is on the statement.</td></tr>') + "</tbody></table></div>" +
-          (Math.abs(diff) < 0.01
-            ? '<p class="acct-ok">Reconciled: difference ' + moneyFmt(0, "2") + '.</p>'
-            : '<p class="acct-bad">Difference ' + moneyFmt(diff, "2") + ' remains. This period stays In review until the outstanding items above are matched or posted.</p>');
+          (savedReconciled && Math.abs(diff) < 0.01
+            ? '<p class="acct-ok">Reconciled: difference ' + moneyFmt(0, "2") + " (saved for " + esc(periodLabel) + ").</p>"
+            : savedReconciled
+              ? '<p class="acct-bad">Saved as Reconciled for ' + esc(periodLabel) + ", but the difference is now " + moneyFmt(diff, "2") + ". Re-check the outstanding items above.</p>"
+              : Math.abs(diff) < 0.01
+                ? '<p class="acct-ok">Reconciled: difference ' + moneyFmt(0, "2") + '. <button type="button" class="btn btn-small" id="acctRecMarkBtn">Mark reconciled</button></p>'
+                : '<p class="acct-bad">Difference ' + moneyFmt(diff, "2") + " remains. This period stays In review until the outstanding items above are matched or posted.</p>");
+      }
+      /* Save the reconciled state for one bank account and period (Batch
+         2): updates the saved bank-reconciliation row when one exists,
+         otherwise creates it. The reconciliation view reads that row, so
+         the state survives a reload instead of living only in the
+         computed difference. */
+      function acctMarkReconciled() {
+        var sd = seedDb("accounting", "bank-reconciliation");
+        var label = acctMonthLabel(ACCT.recPeriod);
+        var existing = sd ? sd.rows.filter(function (r) { return r[1] === ACCT.recAccount && r[2] === label; })[0] : null;
+        if (existing) {
+          var diffIdx = q2cColIdx("accounting:bank-reconciliation", "Difference");
+          var statusIdx = q2cColIdx("accounting:bank-reconciliation", "Status");
+          if (diffIdx >= 0) q2cSetCell("accounting:bank-reconciliation", existing, diffIdx, 0);
+          if (statusIdx >= 0) q2cSetCell("accounting:bank-reconciliation", existing, statusIdx, "Reconciled");
+          toast("Marked Reconciled for " + label + ".");
+          renderPage();
+          return;
+        }
+        var id = q2cNextRowId("accounting:bank-reconciliation", "br");
+        var cells = [id, ACCT.recAccount, label, 0, "Reconciled"];
+        q2cCreateRow("accounting:bank-reconciliation", id, cells, {}).then(function (ok) {
+          if (!ok) { toast("Could not save the reconciled state."); return; }
+          toast("Marked Reconciled for " + label + ".");
+          renderPage();
+        });
       }
       /* ================= Bank feeds (features f21, f24) =================
          v1 is a statement import, not a live Plaid feed: this local-first

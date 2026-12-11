@@ -781,6 +781,14 @@ export async function clearEntityTaggedData(
     }
     const dbs = (await db.prepare("SELECT key, cols FROM seed_dbs").all()) as { key: string; cols: string }[];
     const delRow = db.prepare("DELETE FROM seed_rows WHERE db_key = ? AND id = ?");
+    // The entity's books must be collected BEFORE the Entity-column loop
+    // below deletes the journal-entry headers: collectEntityBookSeedRows
+    // finds an entry's lines through the headers, so collecting after
+    // the headers are gone leaves every line orphaned (Dec 10, 2026:
+    // the live install kept 63 journal lines and 0 entries after a
+    // demo removal). The deletes themselves are idempotent, so rows the
+    // loop also deletes are simply deleted twice.
+    const bookRows = await collectEntityBookSeedRows(db, entityTag);
     for (const sdb of dbs) {
       if (CLEAR_PRESERVE_ENTITY_DBS.has(sdb.key)) continue;
       const cols = JSON.parse(sdb.cols) as [string, string?][];
@@ -795,7 +803,6 @@ export async function clearEntityTaggedData(
         }
       }
     }
-    const bookRows = await collectEntityBookSeedRows(db, entityTag);
     for (const r of bookRows) await delRow.run(r.dbKey, r.id);
     books += bookRows.length;
     await deleteRowsForIds(db, [...deleted, ...bookRows]);

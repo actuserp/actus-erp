@@ -1044,6 +1044,13 @@
     "pj1": "@sb:hr:job-postings:jp1, @sb:hr:job-postings:jp2",
     "pj2": "@sb:hr:job-postings:jp3"
    }
+  },
+  "accounting:bank-accounts": {
+   "coaAccount": {
+    "ba1": "ac1",
+    "ba2": "ac6",
+    "ba4": "ac7"
+   }
   }
  }
 }

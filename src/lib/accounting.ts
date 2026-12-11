@@ -348,8 +348,7 @@ export function cashFlow(
 /** Trial balance: total debits and credits across the entity's lines plus
  *  its chart openings. When `entriesById` is passed, only lines whose
  *  entry belongs to the entity count; without it every line counts (the
- *  old whole-book behaviour, kept for the seed-time whole-book check). */
-export function trialBalance(
+ *  old whole-book behaviour, kept for the seed-time whole-book check). */export function trialBalance(
   coa: CoaRow[],
   lines: LineRow[],
   entriesById?: Map<string, EntryRow>,
@@ -372,3 +371,145 @@ export function trialBalance(
   }
   return { debits, credits, balanced: Math.abs(debits - credits) < 0.01 };
 }
+
+const MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+/** Display label for a period value: "December 2026" for a month,
+ *  "Q4 2026" for a quarter, "2026 (year to date)" for a year. */
+export function periodLabel(period: string): string {
+  const m = period.match(/^(\d{4})-(\d{2})$/);
+  if (m) return MONTH_NAMES[Number(m[2]) - 1] + " " + m[1];
+  const q = period.match(/^(\d{4})-Q([1-4])$/);
+  if (q) return "Q" + q[2] + " " + q[1];
+  if (/^\d{4}$/.test(period)) return period + " (year to date)";
+  return period;
+}
+
+/**
+ * Rolling report periods (Dec 10, 2026, Batch 2): the old hardcoded
+ * list stopped at December 2026, so a business operating in January
+ * 2027 could not report or reconcile January. Every month from the
+ * earliest book month through the current month, then every quarter
+ * and year in that span, oldest first. The client (crm-app.js) mirrors
+ * this in plain JS; keep the two in sync.
+ */
+export function rollingPeriods(earliestMonth: string, currentMonth: string): [string, string][] {
+  const parse = (ym: string): [number, number] => [Number(ym.slice(0, 4)), Number(ym.slice(5, 7))];
+  let [y0, m0] = parse(earliestMonth);
+  const [y1, m1] = parse(currentMonth);
+  if (!y0 || !m0 || !y1 || !m1 || m0 < 1 || m0 > 12 || m1 < 1 || m1 > 12) return [];
+  if (y0 > y1 || (y0 === y1 && m0 > m1)) return [];
+  const out: [string, string][] = [];
+  const pad = (n: number): string => (n < 10 ? "0" : "") + n;
+  let y = y0;
+  let m = m0;
+  while (y < y1 || (y === y1 && m <= m1)) {
+    const ym = y + "-" + pad(m);
+    out.push([ym, periodLabel(ym)]);
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+  }
+  const quarters = new Set<string>();
+  for (const [ym] of out) quarters.add(ym.slice(0, 4) + "-Q" + Math.ceil(Number(ym.slice(5, 7)) / 3));
+  for (const q of [...quarters].sort()) out.push([q, periodLabel(q)]);
+  const years = new Set<string>();
+  for (const [ym] of out) years.add(ym.slice(0, 4));
+  for (const yr of [...years].sort()) out.push([yr, periodLabel(yr)]);
+  return out;
+}
+
+export type ApAgingBill = {
+  id: string;
+  vendor: string;
+  dueDate: string;
+  amount: number;
+  /** Stored amount still owed; ignored when bill payments are given,
+   *  which recompute the owed figure from the payments themselves. */
+  amountOwed?: number;
+  entity?: string;
+};
+
+export type ApAging = {
+  byVendor: { vendor: string; buckets: number[]; total: number }[];
+  totals: number[];
+  grand: number;
+  billCount: number;
+};
+
+const AP_AGING_BUCKETS = ["Current", "1-30 days", "31-60 days", "61-90 days", "90+ days"];
+
+/**
+ * AP aging from open vendor bills: days past the due date against
+ * `today`, bucketed per vendor. Only the amount still owed ages, and
+ * the owed figure is recomputed from the bill payments when they are
+ * supplied, so a stale stored Amount owed cell can never report $0
+ * while bills are open. Bills whose entity cannot be determined (their
+ * posting entry is missing) belong to the active entity: they are the
+ * business's bills, and excluding them is what reported "Nothing owed"
+ * while 5 open bills totalled $8,450. The client mirrors this in
+ * plain JS; keep the two in sync.
+ */
+export function apAging(
+  bills: ApAgingBill[],
+  payments: { billId: string; amount: number }[],
+  today: string,
+  activeEntity: string = DEFAULT_ENTITY
+): ApAging {
+  const paidByBill = new Map<string, number>();
+  for (const p of payments) paidByBill.set(p.billId, (paidByBill.get(p.billId) || 0) + (Number(p.amount) || 0));
+  // When bill payments are supplied they are authoritative: a bill with
+  // no payment rows has paid nothing, so its owed figure is its amount.
+  // The stored Amount owed is only a fallback when no payment data is
+  // supplied at all. A stale stored zero must never hide an open bill.
+  const paymentsAuthoritative = payments.length > 0;
+  const parseDate = (d: string): number => {
+    const p = String(d || "").split("-");
+    if (p.length < 3) return NaN;
+    return Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+  };
+  const todayMs = parseDate(today);
+  const byVendor = new Map<string, number[]>();
+  const order: string[] = [];
+  const totals = [0, 0, 0, 0, 0];
+  let grand = 0;
+  let billCount = 0;
+  for (const b of bills) {
+    if (b.entity && b.entity !== activeEntity) continue;
+    const paid = paymentsAuthoritative
+      ? paidByBill.get(b.id) || 0
+      : (Number(b.amount) || 0) - (Number(b.amountOwed) || 0);
+    const owed = Math.max(0, (Number(b.amount) || 0) - paid);
+    if (!(owed > 0)) continue;
+    const dueMs = parseDate(b.dueDate);
+    const days = Number.isNaN(dueMs) || Number.isNaN(todayMs) ? 0 : Math.floor((todayMs - dueMs) / 86400000);
+    const bucket = days >= 91 ? 4 : days >= 61 ? 3 : days >= 31 ? 2 : days >= 1 ? 1 : 0;
+    const vendor = b.vendor || "No vendor";
+    if (!byVendor.has(vendor)) {
+      byVendor.set(vendor, [0, 0, 0, 0, 0, 0]);
+      order.push(vendor);
+    }
+    const row = byVendor.get(vendor)!;
+    row[bucket] += owed;
+    row[5] += owed;
+    totals[bucket] += owed;
+    grand += owed;
+    billCount += 1;
+  }
+  return {
+    byVendor: order.map((vendor) => {
+      const row = byVendor.get(vendor)!;
+      return { vendor, buckets: row.slice(0, 5), total: row[5] };
+    }),
+    totals,
+    grand,
+    billCount,
+  };
+}
+
+export { AP_AGING_BUCKETS };

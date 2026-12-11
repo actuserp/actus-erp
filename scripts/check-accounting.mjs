@@ -282,6 +282,25 @@ for (const l of lines) {
 check("Entity 2 December cash flow is all zero", close(cf2In, 0) && close(cf2Out, 0),
   `in ${money(cf2In)} out ${money(cf2Out)} net ${money(cf2In - cf2Out)} (cash ids ${[...cash2].join(", ")})`);
 
+// 10. AP aging (Batch 2): the amount still owed is recomputed from the
+// bill payments, never trusted from the stored Amount owed cell. Five
+// open bills total $8,450 owed (vb6 is paid in full and excluded).
+const billRows = seed["accounting:vendor-bills"].rows;
+const billPayRows = seed["accounting:bill-payments"].rows;
+const billAmtIdx = seed["accounting:vendor-bills"].cols.findIndex((c) => c[0] === "Amount") + 1;
+const billPayBillIdx = seed["accounting:bill-payments"].cols.findIndex((c) => c[0] === "Bill") + 1;
+const billPayAmtIdx = seed["accounting:bill-payments"].cols.findIndex((c) => c[0] === "Amount") + 1;
+let apGrand = 0, apOpen = 0;
+for (const b of billRows) {
+  const paid = billPayRows
+    .filter((p) => String(p[billPayBillIdx]) === "@sb:accounting:vendor-bills:" + b[0])
+    .reduce((s, p) => s + (Number(p[billPayAmtIdx]) || 0), 0);
+  const owed = Math.max(0, (Number(b[billAmtIdx]) || 0) - paid);
+  if (owed > 0) { apGrand += owed; apOpen += 1; }
+}
+check("AP aging totals the open vendor bills", close(apGrand, 8450) && apOpen === 5,
+  `${apOpen} open bills totalling ${money(apGrand)} (expected 5 bills, $8,450.00)`);
+
 // Opening-balance note: retained earnings is the plug that balances the
 // opening trial balance (the fictional sample openings never balanced).
 const re = coaById.get("ac17");
