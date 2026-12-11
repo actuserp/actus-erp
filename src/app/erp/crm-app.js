@@ -10227,7 +10227,27 @@ export function initCrmApp(data, session) {
         });
         return Object.keys(found).sort();
       }
+      /* Which Settings tab is showing: "settings" (the settings sections)
+         or "health" (the System health checks). Kept outside state so a
+         re-render after a toggle stays on the same tab. Same pattern as
+         the Account page tabs (ACCOUNT_TAB). */
+      var SETTINGS_TAB = "settings";
+      function settingsTabsHtml(active) {
+        return '<div class="acct-tabs" role="tablist" aria-label="Settings pages">' +
+          '<button type="button" class="acct-tab' + (active === "settings" ? " active" : "") + '" role="tab" aria-selected="' + (active === "settings" ? "true" : "false") + '" data-settings-tab="settings">Settings</button>' +
+          '<button type="button" class="acct-tab' + (active === "health" ? " active" : "") + '" role="tab" aria-selected="' + (active === "health" ? "true" : "false") + '" data-settings-tab="health">System health</button>' +
+          '</div>';
+      }
+      function bindSettingsTabs() {
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-settings-tab]"), function (btn) {
+          btn.addEventListener("click", function () {
+            SETTINGS_TAB = btn.getAttribute("data-settings-tab");
+            renderPage();
+          });
+        });
+      }
       function renderSettingsPage() {
+        if (SETTINGS_TAB === "health") { renderHealthTab(); return; }
         /* REMOVE DEMO COMPANIES (Dec 8, 2026): the control below lists
            the workspace's demo entities from users:entities, the same
            source the Modules page uses (r[8] is the Status column). */
@@ -10287,6 +10307,7 @@ export function initCrmApp(data, session) {
           '</section>';
         $("pageInner").innerHTML =
           utilityHead("sliders", "Settings", "Settings for this local app. Each one opens a real page.") +
+          settingsTabsHtml("settings") +
           '<div class="settings-list">' +
           '<section><h2 class="section-title">App</h2>' +
           '<p><button type="button" class="btn" data-goto-sub="meetings:transcription-settings">Transcription settings</button> <span class="result-note">How meetings are transcribed: the local engine or Groq, and the API key.</span></p>' +
@@ -10412,6 +10433,66 @@ export function initCrmApp(data, session) {
             toast("Password set for " + targetName + ".");
           }).catch(function () { rpBtn.disabled = false; if (note) note.textContent = "Could not reach the server."; });
         });
+        bindSettingsTabs();
+      }
+      /* ================= System health tab (Dec 10, 2026) =================
+         The same six checks as the standalone /health page, as a Settings
+         sub-tab so it can be reached from inside the ERP. Fetches the
+         report from GET /api/health (admin only) and renders one row per
+         check: pass or fail, plus one line of detail. The Recheck button
+         fetches it again. The tab holds no data: without an admin session
+         the API answers 401/403 and the tab shows the sign-in message
+         instead. /health keeps working as a direct URL. */
+      function renderHealthTab() {
+        $("pageInner").innerHTML =
+          utilityHead("sliders", "Settings", "System health: one row per check, pass or fail, plus one line of detail. This tab only reports; it never migrates, seeds, or repairs anything.") +
+          settingsTabsHtml("health") +
+          '<div class="settings-list">' +
+          '<p><button type="button" class="btn" id="healthTabRecheckBtn">Recheck</button> <span class="result-note" id="healthTabStatus"></span></p>' +
+          '<p id="healthTabError" style="display:none;background:#fef2f2;border:1px solid #fecaca;padding:0.75rem;border-radius:8px"></p>' +
+          '<div id="healthTabTable"></div>' +
+          '<p class="result-note">Also available directly at <a href="/health">/health</a>.</p>' +
+          '</div>';
+        bindSettingsTabs();
+        var btn = $("healthTabRecheckBtn");
+        var statusEl = $("healthTabStatus");
+        var errorEl = $("healthTabError");
+        var tableEl = $("healthTabTable");
+        function healthTabCheck() {
+          if (btn) { btn.disabled = true; btn.textContent = "Checking…"; }
+          if (statusEl) statusEl.textContent = "";
+          if (errorEl) { errorEl.style.display = "none"; errorEl.textContent = ""; }
+          fetch("/api/health")
+            .then(function (res) { return res.json().catch(function () { return {}; }).then(function (body) { return { ok: res.ok, status: res.status, body: body }; }); })
+            .then(function (out) {
+              if (btn) { btn.disabled = false; btn.textContent = "Recheck"; }
+              if (!out.ok) {
+                if (tableEl) tableEl.innerHTML = "";
+                if (errorEl) { errorEl.style.display = ""; errorEl.textContent = ((out.body && out.body.error) ? out.body.error + " " : "Health check failed (HTTP " + out.status + "). ") + "Sign in as an admin to view system health."; }
+                return;
+              }
+              var report = out.body;
+              var checks = report.checks || [];
+              var failed = checks.filter(function (c) { return c.status === "fail"; }).length;
+              if (statusEl) statusEl.textContent = (report.ok ? "All " + checks.length + " checks passed." : failed + " of " + checks.length + " checks failed.") + " Checked " + new Date(report.checkedAt).toLocaleString() + ".";
+              if (tableEl) {
+                tableEl.innerHTML = '<table class="report-table"><thead><tr><th>Status</th><th>Check</th><th>Detail</th></tr></thead><tbody>' +
+                  checks.map(function (c) {
+                    return '<tr><td style="white-space:nowrap"><span style="display:inline-block;padding:0.1rem 0.5rem;border-radius:999px;font-size:0.85rem;font-weight:600;color:#fff;background:' + (c.status === "pass" ? "#16a34a" : "#dc2626") + '">' + (c.status === "pass" ? "Pass" : "Fail") + '</span></td>' +
+                      '<td style="font-weight:600">' + esc(c.label) + '</td>' +
+                      '<td>' + esc(c.detail) + '</td></tr>';
+                  }).join("") +
+                  '</tbody></table>';
+              }
+            })
+            .catch(function () {
+              if (btn) { btn.disabled = false; btn.textContent = "Recheck"; }
+              if (tableEl) tableEl.innerHTML = "";
+              if (errorEl) { errorEl.style.display = ""; errorEl.textContent = "Could not reach the health check. Is the app running? Sign in as an admin to view system health."; }
+            });
+        }
+        if (btn) btn.addEventListener("click", healthTabCheck);
+        healthTabCheck();
       }
       /* REMOVE DEMO COMPANIES (Dec 8, 2026): Settings control for the
          onboarding stream's remove-demos endpoint: POST /api/onboarding
