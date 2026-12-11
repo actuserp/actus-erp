@@ -4869,10 +4869,14 @@ export function initCrmApp(data, session) {
          existing hash route (#/bpic/companies, #/research/features,
          #/meetings/meetings) and deep link keeps working. They surface
          as virtual groups instead: BPIC (with Research nested under it)
-         appears in the rail only while Entity 2 is active, and Meetings
-         nests under Library at the bottom of the sidebar. moduleById
-         falls back to these definitions so crumbs, overviews and the
-         hidden-page guard keep working for them. */
+         is visible only while Entity 2 is active, and Meetings nests
+         under Library at the bottom of the sidebar. BPIC and MBP are
+         not rail buttons: the top-bar entity switcher is the only way
+         to change the active entity, so the rail buttons that switched
+         entity on tap were removed as duplicates (Dec 11, 2026). The
+         workspace pages are reached by hash route, All databases, and
+         search. moduleById falls back to these definitions so crumbs,
+         overviews and the hidden-page guard keep working for them. */
       var VIRTUAL_MODULES = {
         bpic: { id: "bpic", icon: "target", label: "BPIC", desc: "Business Process Improvement Consultant, the example business: prospects, outreach, content, and offers migrated from Notion." },
         mbp: { id: "mbp", icon: "target", label: "MBP", desc: "Murphy Bed Plans, the $100 DIY Murphy bed plan business: plans, orders, affiliates, content, inspiration rooms, and blog." },
@@ -5260,20 +5264,20 @@ export function initCrmApp(data, session) {
         /* CUSTOMIZATION (f71): a module the user hid for this entity
            leaves the rail even when its pages are on globally. */
         if (!sidebarTabVisible("module:" + m.id)) return false;
-        /* WORKSPACE ENTITY (Batch 3, Dec 11, 2026): BPIC and MBP are
-           workspaces that belong to one entity (Entity 2 / Entity 5).
-           Opening one from any entity switches the active entity to
-           its home entity first, so the workspace pages show their own
-           records instead of an empty, entity-filtered list. The rail
-           button shows whenever the user can access the home entity,
-           not only while it is already active: before this, the BPIC
-           databases had no sidebar page unless Entity 2 happened to
-           be active, and were reachable only through My Day. */
-        if (m.id === "bpic" || m.id === "research") return canAccessEntity("Entity 2") && researchModuleEnabled("bpic");
-        /* MBP WORKSPACE: the MBP group shows whenever the user can
-           access Entity 5 (Murphy Bed Plans), and while the MBP
-           switch in Settings, Modules is on. */
-        if (m.id === "mbp") return canAccessEntity("Entity 5") && researchModuleEnabled("mbp");
+        /* WORKSPACE ENTITY: BPIC and MBP are workspaces that belong to
+           one entity (Entity 2 / Entity 5). The workspace shows only
+           while its home entity is active: the top-bar entity
+           switcher is the only way to change the active entity, so
+           the rail buttons that switched entity on tap were duplicates
+           of it and were removed (Dec 11, 2026). A workspace page
+           reached by hash route, All databases, or search still
+           switches the entity to its home entity first (see
+           ensureWorkspaceEntity). */
+        if (m.id === "bpic" || m.id === "research") return state.activeEntity === "Entity 2" && researchModuleEnabled("bpic");
+        /* MBP WORKSPACE: the MBP group shows only while Entity 5
+           (Murphy Bed Plans) is active, and while the MBP switch in
+           Settings, Modules is on. */
+        if (m.id === "mbp") return state.activeEntity === "Entity 5" && researchModuleEnabled("mbp");
         return subList(m.id).length > 0;
       }
       /* The home entity for a workspace module, or null for the regular
@@ -5364,26 +5368,18 @@ export function initCrmApp(data, session) {
         /* Left rail: the 12 modules that are on. Sub-pages live in the
            second sidebar. A module with every page switched off leaves the
            rail; its data stays in the database (see the Admin Modules tab).
-           SIDEBAR CONSOLIDATION: BPIC is not a standing rail tab. It
-           appears here, after the 12 modules, whenever the user can
-           access Entity 2 (BPIC is Entity 2 in the top-bar switcher);
-           opening it switches the active entity to Entity 2, so its
-           databases show their own records from any entity. The same
-           holds for MBP and Entity 5. Under an entity with no access
-           to either, there is no BPIC group and no Research tab. */
+           BPIC and MBP are not rail buttons: each workspace belongs to
+           one entity (Entity 2 / Entity 5), and the top-bar entity
+           switcher is the only way to change the active entity, so the
+           rail buttons that switched entity on tap were duplicates of
+           it and were removed (Dec 11, 2026). The workspace pages are
+           still reachable by hash route, All databases, and search. */
         var group = sidebarGroupFor();
         $("moduleNav").innerHTML = MODULES.filter(moduleVisible).map(function (m) {
           var isActive = !state.page && group !== "bpic" && group !== "mbp" && group !== "library" && state.selected === m.id;
           return '<button type="button" class="side-item' + (isActive ? " active" : "") + '" data-module="' + m.id + '" title="' + esc(m.label) + '" aria-label="' + esc(m.label) + '" aria-pressed="' + (isActive ? "true" : "false") + '">' +
             '<span class="ic">' + smallIcon(m.icon) + '</span><span class="lbl">' + esc(m.label) + "</span></button>";
-        }).join("") + (moduleVisible(VIRTUAL_MODULES.bpic) ?
-          '<div class="side-sep" aria-hidden="true"></div>' +
-          '<button type="button" class="side-item' + (!state.page && group === "bpic" ? " active" : "") + '" data-module="bpic" title="BPIC" aria-label="BPIC" aria-pressed="' + (!state.page && group === "bpic" ? "true" : "false") + '">' +
-          '<span class="ic">' + smallIcon("target") + '</span><span class="lbl">BPIC</span></button>' : "") +
-        (moduleVisible(VIRTUAL_MODULES.mbp) ?
-          '<div class="side-sep" aria-hidden="true"></div>' +
-          '<button type="button" class="side-item' + (!state.page && group === "mbp" ? " active" : "") + '" data-module="mbp" title="MBP" aria-label="MBP" aria-pressed="' + (!state.page && group === "mbp" ? "true" : "false") + '">' +
-          '<span class="ic">' + smallIcon("target") + '</span><span class="lbl">MBP</span></button>' : "");
+        }).join("");
         renderSideBottom();
         renderSubSidebar();
       }
@@ -11774,10 +11770,11 @@ export function initCrmApp(data, session) {
           /* Research has no sidebar group of its own (its pages nest
              under the BPIC group while Entity 2 is active), so it stays
              out of the matrix: a role cannot toggle tabs that are not
-             in the sidebar. BPIC does have a sidebar group (its own
-             rail button under Entity 2), so it is listed here like any
-             other module, with a row per sub-tab a role can be granted.
-             Reverses the 32cd41b bug-10 hiding for BPIC only. */
+             in the sidebar. BPIC does have a sidebar group (its pages
+             show in the second sidebar while Entity 2 is active), so
+             it is listed here like any other module, with a row per
+             sub-tab a role can be granted. Reverses the 32cd41b bug-10
+             hiding for BPIC only. */
           if (modId === "research") return;
           var m = moduleById(modId);
           matrix += '<tr class="role-mod-row"><td><strong>' + esc(m ? m.label : modId) + '</strong></td><td>' + rpCheck(modId, "view", true) + "</td><td>" + rpCheck(modId, "edit", true) + "</td></tr>";
@@ -14464,10 +14461,14 @@ export function initCrmApp(data, session) {
       $("moduleNav").addEventListener("click", function (e) {
         var b = e.target.closest("[data-module]"); if (!b) return;
         var id = b.getAttribute("data-module");
-        /* A workspace rail tap switches to its home entity first, so
-           the second sidebar counts its own records, not the active
-           entity's (the mobile branch renders the sidebar without a
-           page render, so renderPage's switch does not run here). */
+        /* Safety net: opening a workspace switches to its home entity
+           first, so the second sidebar counts its own records, not the
+           active entity's (the mobile branch renders the sidebar
+           without a page render, so renderPage's switch does not run
+           here). There are no workspace rail buttons anymore (the
+           top-bar entity switcher is the only way to change the
+           entity), so this only fires for a workspace reached by
+           another route. */
         ensureWorkspaceEntity(id);
         if (window.innerWidth <= 760) {
           /* Mobile two-step: tap a module to see its pages in the second sidebar. */

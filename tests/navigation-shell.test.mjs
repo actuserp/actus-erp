@@ -11,9 +11,11 @@
 //   4. The toast: bottom-right, dismissible on click.
 //   5. Tables: the Edit/Delete column pins to the right edge on
 //      wide tables; module overviews have a title.
-//   6. The unreachable, reached: BPIC/MBP rail buttons show whenever
-//      the user can access the home entity and open in it; Meetings
-//      has its own sidebar button; BPIC, Research, and MBP have
+//   6. The unreachable, reached: BPIC/MBP show only while their home
+//      entity is active, have no rail buttons (the top-bar entity
+//      switcher is the only way to change the entity), and open in
+//      the home entity when reached by hash route; Meetings has its
+//      own sidebar button; BPIC, Research, and MBP have
 //      Customization toggles.
 //
 // No-database tests (always run): the visibility rules over a fake
@@ -313,16 +315,17 @@ test("source: module overviews open with a title, not the counts strip", () => {
 
 // --- The unreachable, reached ----------------------------------------------------
 
-test("source: BPIC and MBP show in the rail whenever the user can access the home entity", () => {
+test("source: BPIC and MBP show only while their home entity is active, and have no rail buttons", () => {
   assert.ok(
-    crmAppSrc.includes('if (m.id === "bpic" || m.id === "research") return canAccessEntity("Entity 2") && researchModuleEnabled("bpic");'),
-    "BPIC still requires the active entity"
+    crmAppSrc.includes('if (m.id === "bpic" || m.id === "research") return state.activeEntity === "Entity 2" && researchModuleEnabled("bpic");'),
+    "BPIC does not require the active entity"
   );
   assert.ok(
-    crmAppSrc.includes('if (m.id === "mbp") return canAccessEntity("Entity 5") && researchModuleEnabled("mbp");'),
-    "MBP still requires the active entity"
+    crmAppSrc.includes('if (m.id === "mbp") return state.activeEntity === "Entity 5" && researchModuleEnabled("mbp");'),
+    "MBP does not require the active entity"
   );
-  assert.ok(!crmAppSrc.includes('state.activeEntity === "Entity 2" && canAccessEntity("Entity 2")'), "active-entity gate still present for BPIC");
+  assert.ok(!crmAppSrc.includes('data-module="bpic"'), "BPIC rail button still rendered");
+  assert.ok(!crmAppSrc.includes('data-module="mbp"'), "MBP rail button still rendered");
   assert.ok(crmAppSrc.includes("function ensureWorkspaceEntity(moduleId)"), "no workspace-entity switch");
   assert.ok(
     crmAppSrc.includes("if (!state.page) ensureWorkspaceEntity(state.module);"),
