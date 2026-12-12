@@ -4871,6 +4871,12 @@ export function initCrmApp(data, session) {
         if (col.id === "dealsRel" || col.id === "contactsRel") return "";
         if (col.id === "owner") { var o = OWNERS[rec.owner]; return o ? o.name : ""; }
         if (isAutoType(col.type)) return autoValue(dbKey, col, rec.id);
+        if (col.type === "formula") {
+          var fvals = {};
+          schemaFor(dbKey).forEach(function (c) { if (c.id !== col.id && c.type !== "formula") fvals[c.label] = recordValueForCol(dbKey, rec, c); });
+          var fv = evalFormula(formulaExpr(col), fvals);
+          return fv == null ? "" : String(Math.round(fv * 100) / 100);
+        }
         if (col.type === "checkbox") return rec[col.id] === true || rec[col.id] === "true" ? "Yes" : "No";
         if (col.type === "file") return fileNameOf(rec[col.id]);
         var v = rec[col.id];
@@ -7113,6 +7119,7 @@ export function initCrmApp(data, session) {
         if (col.type === "place") return clampText(r[id] == null ? "" : String(r[id]));
         if (col.type === "money") return '<span class="money">' + moneyFmt(r[id], colFormat(col)) + "</span>";
         if (col.type === "date") return r[id] ? dateCell(r[id], { deadline: id === d.dateProp, done: d.id === "deals" && (r.stage === "Won" || r.stage === "Lost"), format: colFormat(col) }) : '<span class="rel-empty">No date</span>';
+        if (col.type === "formula") return numberFmt(recordValueForCol(currentDbKey(), r, col), colFormat(col));
         if (col.type === "number") return numberFmt(r[id], colFormat(col));
         return clampText(r[id] == null ? "" : String(r[id]));
       }

@@ -183,9 +183,9 @@ liveTest("the seeded trail lists newest first and filters by actor and date", as
   // Newest first: the last seeded row (au8) is first.
   assert.equal(all.entries[0].when, "2026-12-08");
   // Actor filter: the seeded rows are split between two actors.
-  const ron = await listAuditEntries(liveDb, { actor: "Ron Burgundy" }, 200, 0);
+  const ron = await listAuditEntries(liveDb, { actor: "Demo Admin" }, 200, 0);
   assert.ok(ron.total > 0 && ron.total < 8, `expected some but not all, got ${ron.total}`);
-  assert.ok(ron.entries.every((e) => e.by === "Ron Burgundy"));
+  assert.ok(ron.entries.every((e) => e.by === "Demo Admin"));
   // Date filter: only the Dec 3 rows.
   const dec3 = await listAuditEntries(liveDb, { from: "2026-12-03", to: "2026-12-03" }, 200, 0);
   assert.equal(dec3.total, 1);
@@ -196,7 +196,7 @@ liveTest("the seeded trail lists newest first and filters by actor and date", as
   assert.match(found.entries[0].change, /Proposal/);
   // Filter options carry both seeded actors.
   const options = await auditFilterOptions(liveDb);
-  assert.ok(options.actors.includes("Ron Burgundy"));
+  assert.ok(options.actors.includes("Demo Admin"));
   assert.ok(options.actors.includes("Veronica Corningstone"));
 });
 

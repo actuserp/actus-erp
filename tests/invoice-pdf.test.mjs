@@ -113,7 +113,7 @@ liveTest("the invoice PDF data resolves the customer, contact, lines, and totals
   assert.equal(data.billToEmail, "peter@initech.example");
   assert.equal(data.billToAddress, "350 5th Ave, New York, NY 10118");
   assert.equal(data.sellerName, "Demo Company");
-  assert.equal(data.postedDate, "2026-12-20");
+  assert.equal(data.postedDate, "2026-12-01", "posted on the issue date, due Dec 20 (Dec 12 sweep)");
   assert.equal(data.dueDate, "2026-12-20");
   assert.equal(data.amount, 13696);
   assert.equal(data.amountPaid, 4500);
@@ -124,7 +124,7 @@ liveTest("the invoice PDF data resolves the customer, contact, lines, and totals
   );
   assert.equal(data.lines[0].unitPrice, 2400);
   assert.equal(data.lines[1].unitPrice, 145);
-  assert.equal(data.lines[2].unitPrice, null, "a line with no product has no unit price");
+  assert.ok(data.lines[2].unitPrice > 0, "install labor links its service product (Dec 12 sweep)");
   assert.equal(await invoicePdf.loadInvoicePdfData(liveDb, "nope"), null);
 });
 
