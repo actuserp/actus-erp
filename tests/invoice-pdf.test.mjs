@@ -120,11 +120,13 @@ liveTest("the invoice PDF data resolves the customer, contact, lines, and totals
   assert.equal(data.amountOwed, 9196);
   assert.deepEqual(
     data.lines.map((l) => l.name),
-    ["Conference table, 8-seat", "Monitor arm, dual", "Install labor, per hour"]
+    ["Conference table, 8-seat", "Monitor arm, dual", "Install labor, per hour", "Sales tax"],
+    "sales tax line included (Dec 12 corrective repair)"
   );
   assert.equal(data.lines[0].unitPrice, 2400);
   assert.equal(data.lines[1].unitPrice, 145);
   assert.ok(data.lines[2].unitPrice > 0, "install labor links its service product (Dec 12 sweep)");
+  assert.equal(data.lines[3].unitPrice, 896, "sales tax closes the invoice line gap");
   assert.equal(await invoicePdf.loadInvoicePdfData(liveDb, "nope"), null);
 });
 

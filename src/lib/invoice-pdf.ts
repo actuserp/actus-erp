@@ -161,8 +161,9 @@ export async function loadInvoicePdfData(db: ActusDb, invoiceId: string): Promis
   const billToEmail = typeof contact?.email === "string" ? contact.email : "";
 
   // Lines: each links a product; the product carries the unit price.
-  // Quantities and line totals are not stored anywhere, so the PDF
-  // shows name and unit price only.
+  // A line with no product (the Sales tax line) carries its price in
+  // the unitprice custom value instead. Quantities and line totals
+  // are not shown, so the PDF shows name and unit price only.
   const linesTable = await readSeedTable(db, INVOICE_LINES_DB);
   const products = await readSeedTable(db, PRODUCTS_DB);
   const lines: InvoicePdfLine[] = [];
@@ -175,8 +176,25 @@ export async function loadInvoicePdfData(db: ActusDb, invoiceId: string): Promis
     const product = productId
       ? products.cells.find((c) => String(c[0] ?? "") === productId)
       : undefined;
-    const unitPrice = product ? numByLabel(products.cols, product, "Unit price") : 0;
-    lines.push({ name, unitPrice: product ? unitPrice : null });
+    let unitPrice: number | null = product
+      ? numByLabel(products.cols, product, "Unit price")
+      : null;
+    if (unitPrice === null) {
+      const custom = (await db
+        .prepare(
+          "SELECT value FROM custom_values WHERE db_key = ? AND col_id = 'unitprice' AND row_id = ?"
+        )
+        .get(INVOICE_LINES_DB, String(l[0] ?? ""))) as { value: string } | undefined;
+      if (custom) {
+        try {
+          const parsed = JSON.parse(custom.value) as unknown;
+          if (typeof parsed === "number") unitPrice = parsed;
+        } catch {
+          // A bad custom value leaves the price blank, not fatal.
+        }
+      }
+    }
+    lines.push({ name, unitPrice });
   }
 
   return {
