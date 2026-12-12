@@ -67,6 +67,23 @@ export function initCrmApp(data, session) {
       var MODULES = data.modules;
       MODULES.forEach(function (m) { if (m.id === "marketing") m.label = "marketing/advertising"; });
       var SUBPAGES = data.subpages;
+      /* Stale overview copy (Dec 12, 2026): a private install overlay
+         can carry older module and sub-page descriptions that name
+         the Demo company, so the BPIC CRM overview and the Combined
+         reports subtitle kept Demo wording after an entity switch.
+         Rewrite those known stale descriptions to neutral copy at
+         load, the same way the marketing/advertising label is forced
+         above. Current descriptions pass through unchanged. */
+      function freshDesc(desc) {
+        var d = String(desc || "");
+        if (/fictional company/i.test(d)) return "Companies, contacts, and deals in one database with table, board, and calendar views.";
+        if (/demo company combined/i.test(d)) return "One column per entity plus a total. Intercompany balances are not eliminated.";
+        return d;
+      }
+      MODULES.forEach(function (m) { if (m.desc) m.desc = freshDesc(m.desc); });
+      Object.keys(SUBPAGES).forEach(function (modId) {
+        (SUBPAGES[modId] || []).forEach(function (sub) { if (sub.desc) sub.desc = freshDesc(sub.desc); });
+      });
       /* Website builder (module 15, builder B): a sub-page can carry a
          `dbKey` field in subpages.json when the database it lists lives
          under a different key than the sidebar slug. The sidebar ids are
@@ -109,6 +126,15 @@ export function initCrmApp(data, session) {
            for any save path a page forgot to disable; the visible
            controls are disabled first (canEditDb is false in preview). */
         if (isPreviewing()) { editBlockedToast(); return Promise.resolve({}); }
+        /* Audit actor (Dec 12, 2026): every mutation carries the
+           signed-in user's name, so audit entries read "By: Brendan
+           Steele" while he is signed in. Calls that set their own
+           actor keep it, and the server session still wins where one
+           exists. Without this, deletes, column and view changes
+           fell back to the default actor name. */
+        if (body && typeof body === "object" && !Array.isArray(body) && body.actor == null) {
+          try { body.actor = effectiveUserName(); } catch (e) { /* no user known yet */ }
+        }
         return fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
           .then(function (res) { if (!res.ok) throw new Error("Request failed: " + res.status); return res.json().catch(function () { return {}; }); })
           .then(function (json) { noteAuditEntry(json); return json; })
@@ -5136,7 +5162,7 @@ export function initCrmApp(data, session) {
         if (m) m.textContent = msg;
         else t.textContent = msg;
         t.classList.add("show");
-        clearTimeout(t._h); t._h = setTimeout(function () { t.classList.remove("show"); }, ms || 3600);
+        clearTimeout(t._h); t._h = setTimeout(function () { t.classList.remove("show"); }, ms || 2400);
       }
       function db() { var d = DBS[state.db]; d.id = state.db; return d; }
       /* ---------- Relation helpers: Notion-style links between databases ---------- */
@@ -14342,8 +14368,16 @@ export function initCrmApp(data, session) {
       }
       function mbpOrderCustomer(r) { return mbpTitleCell("mbp:orders", r, ["Customer", "Order", "Plan"]); }
       function mbpIsSampleOrder(r) {
-        var c = mbpColIdx("mbp:orders", "Status");
-        return c !== -1 && String(r[c + 1] || "") === "Sample";
+        /* The private seed marks sample orders in the Fulfillment
+           status column and carries no Status column, so check both
+           labels. Checking Status alone let the sample total count
+           as revenue (Dec 12, 2026). */
+        var labels = ["Status", "Fulfillment status"];
+        for (var i = 0; i < labels.length; i++) {
+          var c = mbpColIdx("mbp:orders", labels[i]);
+          if (c !== -1 && String(r[c + 1] || "").trim().toLowerCase() === "sample") return true;
+        }
+        return false;
       }
       function mbpOrders() {
         var sd = SEED["mbp:orders"];
@@ -15713,7 +15747,9 @@ export function initCrmApp(data, session) {
           var status = customCell(row, customColIdx(sd, "Status"));
           var typeCell = customCell(row, typeIdx);
           var isAi = typeCell ? /ai/i.test(typeCell) : amount === MBP_AI_ASSIST_PRICE;
-          return { id: row[0], title: mbpTitleCell("mbp:orders", row, ["Order", "Customer", "Plan"]), customer: mbpOrderCustomer(row), plan: customCell(row, customColIdx(sd, "Plan")), amount: amount, status: status, fulfill: customCell(row, customColIdx(sd, "Fulfillment status")), date: customCell(row, customColIdx(sd, "Order date")), sample: status === "Sample", ai: isAi };
+          var fulfill = customCell(row, customColIdx(sd, "Fulfillment status"));
+          var sample = String(status || "").trim().toLowerCase() === "sample" || String(fulfill || "").trim().toLowerCase() === "sample";
+          return { id: row[0], title: mbpTitleCell("mbp:orders", row, ["Order", "Customer", "Plan"]), customer: mbpOrderCustomer(row), plan: customCell(row, customColIdx(sd, "Plan")), amount: amount, status: status || (sample ? "Sample" : ""), fulfill: fulfill, date: customCell(row, customColIdx(sd, "Order date")), sample: sample, ai: isAi };
         });
         var revenue = 0, plans = 0, aiCount = 0, aiRevenue = 0, samples = 0;
         list.forEach(function (o) {
@@ -19156,6 +19192,10 @@ export function initCrmApp(data, session) {
 
       window.addEventListener("hashchange", function () {
         if (suppressHashChange) { suppressHashChange = false; return; }
+        /* A toast belongs to the page that raised it: navigating away
+           dismisses it instead of letting it linger over the next
+           page (the entity-switch toast did this, Dec 12, 2026). */
+        hideToast();
         if (!stateFromHash()) {
           var h = hashForState();
           lastHash = h; history.replaceState(null, "", h);

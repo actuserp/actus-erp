@@ -15,18 +15,20 @@ export function slugify(value: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-/** Public URL prefix per seeded database key. `null` means the type has
+/** Public URL prefix per seeded database key. Public pages serve
+ * under /site (for example /site/jobs/<slug>), so every prefix carries
+ * it; bare /jobs/... URLs 404. `null` means the type has
  *  no public listing yet (its post-type / taxonomy database lands with
  *  builder B's content model); those types stay out of the sitemap until
  *  a pattern is registered here. */
 export const PUBLIC_URL_PATTERNS: Record<string, string | null> = {
   "marketing:website-pages": null, // pages carry their own Path cell
   "marketing:content-calendar": null, // posts: no blog-posts database yet (builder B)
-  "hr:job-postings": "/jobs",
-  "projects:projects": "/projects",
-  "hr:employees": "/team",
-  "purchasing:products-and-stock": "/products",
-  "crm:referrals-and-reviews": "/testimonials",
+  "hr:job-postings": "/site/jobs",
+  "projects:projects": "/site/projects",
+  "hr:employees": "/site/team",
+  "purchasing:products-and-stock": "/site/products",
+  "crm:referrals-and-reviews": "/site/testimonials",
   "research:features": null,
   "research:competitors": null,
   "research:modules": null,
