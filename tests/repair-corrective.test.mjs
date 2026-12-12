@@ -226,7 +226,7 @@ test("corrective repair: live-shape fixture restores anchors and counts", () => 
 
   // Bank accounts: 3 records totaling $72,256.
   const banks = demoRows(tables, "accounting:bank-accounts");
-  assert.equal(banks.length, 3);
+  assert.equal(banks.length, 3, "bank accounts: " + JSON.stringify(banks));
   assert.equal(banks.reduce((s, r) => s + Number(r[3]), 0), 72256);
   assert.deepEqual(banks.map((r) => Number(r[3])).sort((a, b) => b - a), [56816, 15200, 240]);
 
@@ -559,7 +559,7 @@ liveTest("live: corrective repair on the live shape, dry run first, then idempot
   const crmBefore = (await one("SELECT COUNT(*) AS c FROM crm_records")).c;
   const dry = await applyDataRepair(liveDb, { actor: "Test", dryRun: true, today: "2026-12-12" });
   assert.equal(dry.changed, true);
-  assert.equal(dry.sweep.restoredCrm, 151);
+  assert.equal(dry.sweep.restoredCrm, 151, "dry restored CRM: " + dry.summary);
   assert.equal(dry.bankFeed.tagged, 56);
   assert.equal(dry.bankFeed.entity, "Entity 2");
   assert.equal((await one("SELECT COUNT(*) AS c FROM crm_records")).c, crmBefore, "dry run wrote CRM rows");
@@ -569,14 +569,14 @@ liveTest("live: corrective repair on the live shape, dry run first, then idempot
   assert.equal(report.sweep.restoredCrm, dry.sweep.restoredCrm, "dry run predicted CRM restore");
   assert.equal(report.sweep.restoredRows, dry.sweep.restoredRows, "dry run predicted row restore");
   assert.ok(report.sweep.relationsBackfilled > 0);
-  assert.equal(report.pipeline.open, 26);
+  assert.equal(report.pipeline.open, 26, "pipeline: " + JSON.stringify(report.pipeline));
   assert.equal(report.pipeline.value, 266200);
   assert.equal(report.pipeline.winRate, "67%");
   assert.equal(report.bankFeed.tagged, 56);
 
   // Anchors and counts after repair.
   const chart = (await rowsOf("accounting:chart-of-accounts")).map((r) => r.cells).filter((r) => r[5] === "Entity 8");
-  assert.equal(chart.length, 36);
+  assert.equal(chart.length, 36, "demo chart rows");
   const entries = (await rowsOf("accounting:journal-entries")).map((r) => r.cells);
   const lines = (await rowsOf("accounting:journal-lines")).map((r) => r.cells);
   const entriesById = new Map(entries.map((e) => [e[0], e]));
@@ -593,7 +593,7 @@ liveTest("live: corrective repair on the live shape, dry run first, then idempot
   assert.equal(bs.equityTotal, 122369);
   assert.equal(bs.balanced, true);
   const banks = await rowsOf("accounting:bank-accounts");
-  assert.equal(banks.length, 3);
+  assert.equal(banks.length, 3, "bank accounts: " + JSON.stringify(banks));
   assert.equal(banks.reduce((s, r) => s + Number(r.cells[3]), 0), 72256);
   assert.equal((await one("SELECT COUNT(*) AS c FROM crm_records")).c, 153);
   assert.equal((await one("SELECT COUNT(*) AS c FROM bank_feed_txns WHERE entity = 'Entity 2'")).c, 56);
