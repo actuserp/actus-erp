@@ -152,6 +152,12 @@
     "label": "Stripe payment intent",
     "type": "text",
     "position": 2
+   },
+   {
+    "id": "issuedate",
+    "label": "Issue date",
+    "type": "date",
+    "position": 3
    }
   ],
   "accounting:payments": [
@@ -501,6 +507,14 @@
     "in4": 7,
     "in5": 7,
     "in6": 7
+   },
+   "issuedate": {
+    "in1": "2026-12-01",
+    "in2": "2026-12-05",
+    "in3": "2026-12-01",
+    "in4": "2026-12-04",
+    "in5": "2026-12-10",
+    "in6": "2026-12-01"
    }
   },
   "sales:quote-lines": {

@@ -133,6 +133,10 @@ export type StripeKeySource = "env" | "stored" | "none";
 export type StripeStatus = {
   configured: boolean;
   status: StripeConnectionStatus;
+  /** One human label for every surface (card, table, settings), so
+   * they can never disagree: "Test mode ready", "Live mode ready",
+   * or "Not configured". */
+  statusLabel: string;
   mode: StripeMode;
   publishableKey: StripeKeySource;
   secretKey: StripeKeySource;
@@ -148,6 +152,12 @@ export type StripeStatus = {
   publishableKeyMode: StripeMode | null;
 };
 
+export function stripeStatusLabel(status: StripeConnectionStatus): string {
+  if (status === "test-ready") return "Test mode ready";
+  if (status === "live-ready") return "Live mode ready";
+  return "Not configured";
+}
+
 export async function describeSettings(db?: ActusDb): Promise<StripeStatus> {
   const stored = await readStoredSettings(db);
   const env = (name: string): string => (process.env[name] || "").trim();
@@ -156,9 +166,11 @@ export async function describeSettings(db?: ActusDb): Promise<StripeStatus> {
   const resolved = await resolveSettings(db);
   const secretKm = keyMode(resolved.secretKey);
   const pubKm = keyMode(resolved.publishableKey);
+  const connectionStatus = await getConnectionStatus(resolved);
   return {
     configured: await isConfigured(resolved),
-    status: await getConnectionStatus(resolved),
+    status: connectionStatus,
+    statusLabel: stripeStatusLabel(connectionStatus),
     mode: resolved.mode,
     publishableKey: source(env("STRIPE_PUBLISHABLE_KEY"), stored.publishableKey),
     secretKey: source(env("STRIPE_SECRET_KEY"), stored.secretKey),

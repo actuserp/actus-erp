@@ -2,32 +2,90 @@ import { getDb } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
 import { jsonResponse, parseDbKey, touchMeta } from "@/lib/crm-server";
 import { firstNonEditableColumn, resolveActingUser } from "@/lib/column-access";
+import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTrailDb, logAudit, seedRowEntity } from "@/lib/audit";
+import { cellValueError, normalizeCellValue, relationSelfLinkError } from "@/lib/csv-import";
 
 export const dynamic = "force-dynamic";
 
 // Set the value of a user-added column on one seeded row. Seeded rows are
 // plain arrays, so custom-column values live in custom_values, not in the
-// row itself.
+// row itself. The value is validated against the column type on the
+// server (Dec 12, 2026 sweep: "abc" in a Number column used to clear
+// the value silently), money rounds to cents, a relation may not link
+// a record to itself, and the change is audited under the real actor.
 export async function POST(request: Request) {
   const body = (await request.json()) as { dbKey?: string; colId?: string; rowId?: string; value?: unknown; actor?: string };
   if (typeof body.dbKey !== "string" || typeof body.colId !== "string" || typeof body.rowId !== "string") {
     return jsonResponse({ error: "dbKey, colId and rowId required" }, 400);
   }
+  if (isAuditTrailDb(body.dbKey)) return jsonResponse({ error: AUDIT_IMMUTABLE_ERROR }, 403);
   const db = getDb();
   const parsed = await parseDbKey(db, body.dbKey);
   if (!parsed || parsed.kind !== "seed") return jsonResponse({ error: "unknown seeded database" }, 404);
-  // Per-column access (Dec 11, 2026): an identified non-admin caller may
-  // not write a column they cannot edit.
   const session = await getSessionUser(request);
   const caller = await resolveActingUser(db, session, body.actor);
   if (caller && caller.role !== "Admin") {
     const denied = await firstNonEditableColumn(db, parsed.key, [body.colId], caller);
     if (denied) return jsonResponse({ error: "Column \"" + denied + "\" is read-only for your role." }, 403);
   }
+  const col = (await db
+    .prepare("SELECT label, type, options FROM custom_cols WHERE db_key = ? AND col_id = ?")
+    .get(parsed.key, body.colId)) as { label: string; type: string; options: string | null } | undefined;
+  const type = col?.type ?? "text";
+  if (type === "formula") {
+    return jsonResponse({ error: "Formula columns are computed and cannot be edited directly." }, 400);
+  }
+  let options: unknown[] | undefined;
+  if (col?.options) {
+    try {
+      const parsedOptions = JSON.parse(col.options) as unknown;
+      if (Array.isArray(parsedOptions)) options = parsedOptions;
+    } catch {
+      options = undefined;
+    }
+  }
+  const valueError = cellValueError(type, body.value ?? "", options);
+  if (valueError) return jsonResponse({ error: valueError }, 400);
+  if (type === "relation") {
+    const selfError = relationSelfLinkError(body.value, body.rowId);
+    if (selfError) return jsonResponse({ error: selfError }, 400);
+  }
+  const storedValue = normalizeCellValue(type, body.value ?? "");
+  const beforeRow = (await db
+    .prepare("SELECT value FROM custom_values WHERE db_key = ? AND col_id = ? AND row_id = ?")
+    .get(parsed.key, body.colId, body.rowId)) as { value: string } | undefined;
+  let beforeValue: unknown = "";
+  if (beforeRow) {
+    try {
+      beforeValue = JSON.parse(beforeRow.value) as unknown;
+    } catch {
+      beforeValue = beforeRow.value;
+    }
+  }
   await db.prepare(
     "INSERT INTO custom_values (db_key, col_id, row_id, value) VALUES (?, ?, ?, ?) " +
       "ON CONFLICT(db_key, col_id, row_id) DO UPDATE SET value = excluded.value"
-  ).run(parsed.key, body.colId, body.rowId, JSON.stringify(body.value ?? ""));
-  await touchMeta(db, parsed.key, body.rowId, "Ron Burgundy");
-  return jsonResponse({ ok: true });
+  ).run(parsed.key, body.colId, body.rowId, JSON.stringify(storedValue));
+  const actor = actorName(caller);
+  await touchMeta(db, parsed.key, body.rowId, actor);
+  let auditId: string | null = null;
+  if (JSON.stringify(beforeValue) !== JSON.stringify(storedValue)) {
+    const row = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?").get(parsed.key, body.rowId)) as
+      | { cells: string }
+      | undefined;
+    const cells = row ? (JSON.parse(row.cells) as unknown[]) : [];
+    auditId = await logAudit(db, {
+      action: "edited",
+      actor,
+      dbKey: body.dbKey,
+      dbLabel: auditDbLabel(body.dbKey),
+      rowId: body.rowId,
+      title: String(cells[1] ?? ""),
+      detail: col?.label ?? body.colId,
+      entity: await seedRowEntity(db, body.dbKey, cells),
+      before: String(beforeValue ?? ""),
+      after: String(storedValue ?? ""),
+    });
+  }
+  return jsonResponse({ ok: true, value: storedValue, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
 }

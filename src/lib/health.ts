@@ -19,9 +19,9 @@
 //                 sign-in failing on a fresh setup because SUPABASE_URL
 //                 and SUPABASE_ANON_KEY were missing)
 //   seed        - live counts match what seed-data/ should produce:
-//                 151 CRM records, 1,839 seeded rows, 179 databases
+//                 151 CRM records, 1,858 seeded rows, 179 databases
 //                 (Demo-only public seed, Dec 9, 2026; a private install
-//                 adds the private seed on top: 153 CRM records, 2,695
+//                 adds the private seed on top: 153 CRM records, about 2,714
 //                 seeded rows, 196 databases)
 //                 (the audit found live counts not reconciling: 199
 //                 databases and 103 CRM records against 196 / 153)
@@ -71,7 +71,7 @@ function errorMessage(err: unknown): string {
 //   CRM records - crm.json deals + contacts + companies, plus each demo
 //                vertical's CRM records
 // On the Dec 9 Demo-only seed files this returns exactly the recorded
-// baseline: 151 CRM records, 1,839 seeded rows, 179 databases.
+// baseline: 151 CRM records, 1,858 seeded rows, 179 databases.
 //
 // Private seed (Dec 9, 2026): when seed-data-private/ exists next to
 // seed-data/, its rows count too, with the same merge rules the seeder
@@ -80,7 +80,7 @@ function errorMessage(err: unknown): string {
 // admin row, role-tab permissions and entity-access rows are updates,
 // not new rows). The chart-of-accounts copies use the COMBINED entity
 // count (public entities + private entities), not one term per dir.
-// A private install returns 153 CRM records, 2,695 seeded rows, 196
+// A private install returns 153 CRM records, about 2,714 seeded rows, 196
 // databases. Without the private bundle the check expects the public
 // numbers, so a public install never fails for missing private data.
 // ---------------------------------------------------------------------------
@@ -346,7 +346,22 @@ export async function checkSeed(
     if (actual.databases === expected.databases && actual.seedRows === expected.seedRows && actual.crm === expected.crm) {
       return pass("seed", "Seed status", detail);
     }
-    return fail("seed", "Seed status", detail + ". Run npm run seed to reseed, or check for extra or missing rows.");
+    // Lived-in installs drift: the user adds records, databases, and
+    // CRM entries, edits seeded values, and deletes sample rows. That
+    // is normal use, not a broken seed, so counts at or above the seed
+    // baseline pass, and a small shortfall (sample rows deleted) passes
+    // too. A large shortfall in any count means seed data is missing
+    // or corrupt (the Dec 9 audit: 103 CRM records against 151), and
+    // that still fails.
+    const present = (have: number, want: number) => have >= Math.floor(want * 0.9);
+    if (
+      present(actual.databases, expected.databases) &&
+      present(actual.seedRows, expected.seedRows) &&
+      present(actual.crm, expected.crm)
+    ) {
+      return pass("seed", "Seed status", detail + ". Counts differ from a fresh seed, which is normal on a lived-in install.");
+    }
+    return fail("seed", "Seed status", detail + ". Seed data looks missing or incomplete. Check for deleted databases or rows before reseeding.");
   } catch (err) {
     return fail("seed", "Seed status", "Seed tables missing or unreadable: " + errorMessage(err) + " Run npm run db:migrate && npm run seed.");
   }

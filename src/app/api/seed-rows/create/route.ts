@@ -1,6 +1,9 @@
 import { getDb } from "@/lib/db";
+import { getSessionUser } from "@/lib/auth";
+import { resolveActingUser } from "@/lib/column-access";
 import { insertMeta, jsonResponse, localToday, parseDbKey } from "@/lib/crm-server";
-import { AUDIT_DB_KEY, auditDbLabel, logAudit, seedRowEntity } from "@/lib/audit";
+import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTrailDb, logAudit, seedRowEntity } from "@/lib/audit";
+import { normalizeCellValue } from "@/lib/csv-import";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 import { handleOnboardingSave } from "@/lib/onboarding";
 
@@ -17,6 +20,7 @@ export async function POST(request: Request) {
     id?: string;
     cells?: unknown[];
     customValues?: Record<string, unknown>;
+    actor?: string;
   };
   if (typeof body.dbKey !== "string" || typeof body.id !== "string" || !body.id) {
     return jsonResponse({ error: "dbKey and id required" }, 400);
@@ -24,7 +28,11 @@ export async function POST(request: Request) {
   if (!Array.isArray(body.cells) || !body.cells.length || body.cells[0] !== body.id) {
     return jsonResponse({ error: "cells must be an array starting with the row id" }, 400);
   }
+  if (isAuditTrailDb(body.dbKey)) return jsonResponse({ error: AUDIT_IMMUTABLE_ERROR }, 403);
+  if (String(body.cells[1] ?? "").trim() === "") return jsonResponse({ error: "Title must not be blank." }, 400);
   const db = getDb();
+  const session = await getSessionUser(request);
+  const actor = actorName(await resolveActingUser(db, session, body.actor));
   const parsed = await parseDbKey(db, body.dbKey);
   if (!parsed || parsed.kind !== "seed") return jsonResponse({ error: "unknown seeded database" }, 404);
   const dbRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(parsed.key)) as { cols: string } | undefined;
@@ -33,6 +41,9 @@ export async function POST(request: Request) {
   if (body.cells.length !== cols.length + 1) {
     return jsonResponse({ error: "cells must have one entry per column plus the id" }, 400);
   }
+  cols.forEach((col, i) => {
+    if (col[1] === "money") body.cells![i + 1] = normalizeCellValue("money", body.cells![i + 1]);
+  });
   const existing = await db.prepare("SELECT id FROM seed_rows WHERE db_key = ? AND id = ?").get(parsed.key, body.id);
   if (existing) return jsonResponse({ error: "a row with that id already exists" }, 409);
   const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = ?").get(parsed.key)) as {
@@ -53,7 +64,7 @@ export async function POST(request: Request) {
       if (!knownIds.has(colId)) continue;
       await insertVal.run(parsed.key, colId, body.id, JSON.stringify(value ?? ""));
     }
-    await insertMeta(db, parsed.key, body.id, localToday(), "Ron Burgundy");
+    await insertMeta(db, parsed.key, body.id, localToday(), actor);
     await db.exec("COMMIT");
   } catch (err) {
     await db.exec("ROLLBACK");
@@ -63,6 +74,7 @@ export async function POST(request: Request) {
   // audit failure can never roll back the row itself.
   const auditId = await logAudit(db, {
     action: "created",
+    actor,
     dbKey: body.dbKey,
     dbLabel: auditDbLabel(body.dbKey),
     rowId: body.id,

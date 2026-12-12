@@ -115,7 +115,14 @@ export async function listAuditEntries(
     .prepare("SELECT id, cells FROM seed_rows WHERE db_key = ? ORDER BY position DESC LIMIT 5000")
     .all(AUDIT_DB_KEY)) as { id: string; cells: string }[];
   const entries = rows
-    .map((r) => parseAuditEntry(r.id, JSON.parse(r.cells) as unknown[]))
+    .map((r) => {
+      try {
+        return parseAuditEntry(r.id, JSON.parse(r.cells) as unknown[]);
+      } catch {
+        return null;
+      }
+    })
+    .filter((e): e is AuditViewerEntry => e !== null)
     .filter((e) => matches(e, filters));
   return { entries: entries.slice(offset, offset + limit), total: entries.length };
 }
@@ -128,9 +135,37 @@ export async function auditFilterOptions(db: ActusDb): Promise<{ actors: string[
   const actors = new Set<string>();
   const entities = new Set<string>();
   for (const r of rows) {
-    const e = parseAuditEntry("", JSON.parse(r.cells) as unknown[]);
-    if (e.by) actors.add(e.by);
-    if (e.entity) entities.add(e.entity);
+    try {
+      const e = parseAuditEntry("", JSON.parse(r.cells) as unknown[]);
+      if (e.by) actors.add(e.by);
+      if (e.entity) entities.add(e.entity);
+    } catch {
+      // One malformed row must not empty the whole viewer.
+    }
+  }
+  // The seeded trail rows carry no entity tag and may name actors who
+  // are no longer users, so the dropdowns also offer every entity and
+  // every user. The filters were empty on Dec 12, 2026 even though
+  // the trail had entries; this keeps them populated regardless.
+  try {
+    const entityRows = (await db
+      .prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:entities'")
+      .all()) as { cells: string }[];
+    for (const r of entityRows) {
+      const cells = JSON.parse(r.cells) as unknown[];
+      const name = String(cells[1] ?? "").trim();
+      if (name) entities.add(name);
+    }
+    const userRows = (await db
+      .prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:users'")
+      .all()) as { cells: string }[];
+    for (const r of userRows) {
+      const cells = JSON.parse(r.cells) as unknown[];
+      const name = String(cells[1] ?? "").trim();
+      if (name) actors.add(name);
+    }
+  } catch {
+    // Filter options are best-effort; the entries still list.
   }
   return { actors: [...actors].sort(), entities: [...entities].sort() };
 }

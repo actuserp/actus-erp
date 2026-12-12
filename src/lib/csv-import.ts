@@ -36,6 +36,7 @@ export function cellValueError(type: string, value: unknown, options?: unknown[]
   if (value === "" || value === null || value === undefined) return null;
   switch (type) {
     case "number":
+    case "percent":
     case "money": {
       if (typeof value === "number") return Number.isFinite(value) ? null : "value must be a number";
       if (typeof value === "string") {
@@ -74,6 +75,40 @@ export function cellValueError(type: string, value: unknown, options?: unknown[]
     default:
       return null;
   }
+}
+
+/**
+ * Normalize a validated cell value for storage (Dec 12, 2026 sweep):
+ * money rounds to cents (123.44999999999999 stores as 123.45, never
+ * as a float artifact), number and percent strings store as numbers.
+ * Everything else passes through unchanged. Clearing stays blank.
+ */
+export function normalizeCellValue(type: string, value: unknown): unknown {
+  if (value === "" || value === null || value === undefined) return value ?? "";
+  if (type === "money" || type === "number" || type === "percent") {
+    const n = typeof value === "number" ? value : Number(String(value).replace(/[$,%\s]/g, ""));
+    if (!Number.isFinite(n)) return value;
+    return type === "money" ? Math.round(n * 100) / 100 : n;
+  }
+  return value;
+}
+
+/**
+ * A relation value must not link a record to itself (Dec 12, 2026
+ * sweep: the relation picker offered the record being edited).
+ * Relation values arrive as a marker string ("@sb:<db>:<id>",
+ * "@co:<id>"), a bare id, or an array of those.
+ */
+export function relationSelfLinkError(value: unknown, rowId: string): string | null {
+  if (!rowId) return null;
+  const values = Array.isArray(value) ? value : [value];
+  for (const v of values) {
+    const s = String(v ?? "").trim();
+    if (s === rowId || s.endsWith(":" + rowId)) {
+      return "A record cannot link to itself.";
+    }
+  }
+  return null;
 }
 
 /** A short, user-facing form of a cell error for the import preview ("must be a number"). */

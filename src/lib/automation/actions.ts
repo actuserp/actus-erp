@@ -4,10 +4,8 @@
 // store helpers in ./store, never through the API routes, so their own
 // writes cannot re-trigger the engine.
 //
-// A provider registered in ./providers is consulted before these native
-// handlers, so a future Actus-native provider can take an action over
-// without changing the rules. Automation is native only: no outside
-// engine takes actions over.
+// Automation is native only: these handlers are the whole engine, and
+// no outside engine takes actions over.
 
 import { localToday, readOwners } from "../crm-server";
 import {
@@ -20,8 +18,21 @@ import {
   updateCrmRecord,
   updateSeedCell,
 } from "./store";
-import type { ActionContext, ActionResult } from "./providers";
-import type { AutomationEffect } from "../automation";
+import type { AutomationEffect, AutomationEvent } from "../automation";
+
+export type ActionContext = {
+  db: ActusDb;
+  rule: { id: string; name: string };
+  event: AutomationEvent;
+  target: { db?: string; dbKey?: string; rowId?: string } | null;
+};
+
+export type ActionResult = {
+  ok: boolean;
+  message: string;
+  effects: AutomationEffect[];
+  detail?: string;
+};
 import type { ActusDb } from "../db";
 
 
@@ -198,7 +209,6 @@ export const NATIVE_ACTIONS: Record<string, (ctx: ActionContext) => Promise<Acti
   // Send email: there is no email provider in the app, so v1 queues the
   // message as a notification and says so plainly instead of pretending
   // an email went out. A future Actus-native email provider registered
-  // in ./providers can take this code over and send for real.
   "send.email": async (ctx) => {
     const subject = typeof ctx.event.note === "string" && ctx.event.note ? ctx.event.note : "Automation email";
     await addNotification(ctx.db, "Email queued (no email provider configured): " + subject, ctx.event.recordRef ?? "");

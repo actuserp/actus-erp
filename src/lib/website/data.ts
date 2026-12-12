@@ -311,3 +311,72 @@ export async function listOpenJobs(): Promise<{ id: string; title: string; depar
 export function publicUrl(slug: string): string {
   return "/site/" + slug;
 }
+
+// ---------------------------------------------------------------------------
+// Dashboard and display helpers (Dec 12, 2026 sweep). One definition
+// each, so the dashboard, the tables, and the API agree.
+// ---------------------------------------------------------------------------
+
+export type WebsiteStatusCounts = {
+  total: number;
+  draft: number;
+  published: number;
+  scheduled: number;
+  inReview: number;
+  other: number;
+};
+
+/** Count pages or posts by their real status. Only "Draft" counts as
+ * a draft: a scheduled page and an in-review post are not drafts. */
+export function countWebsiteStatuses(items: { status: string }[]): WebsiteStatusCounts {
+  const counts: WebsiteStatusCounts = { total: items.length, draft: 0, published: 0, scheduled: 0, inReview: 0, other: 0 };
+  for (const item of items) {
+    const s = item.status.trim().toLowerCase();
+    if (s === "draft") counts.draft += 1;
+    else if (s === "published" || s === "publish") counts.published += 1;
+    else if (s === "scheduled" || s === "schedule" || s === "future") counts.scheduled += 1;
+    else if (s === "in review" || s === "in-review" || s === "pending" || s === "pending review") counts.inReview += 1;
+    else counts.other += 1;
+  }
+  return counts;
+}
+
+/** A page or post with the preview token removed, for table and API
+ * responses. The token is a credential for draft preview and must
+ * never ride along in list data. */
+export function withoutPreviewToken<T extends { previewToken?: string }>(item: T): Omit<T, "previewToken"> {
+  const { previewToken: _removed, ...rest } = item;
+  return rest;
+}
+
+/** Collapse the duplicate publish fields a row can carry ("Published",
+ * "Publish date", "Publish at") into one publish date. The first
+ * non-empty value wins, in that order. */
+export function dedupePublishFields(row: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...row };
+  const candidates = [row["Publish date"], row["Publish at"], row["Published"]];
+  const publishDate = candidates.find((v) => typeof v === "string" && v.trim() !== "") ?? "";
+  delete out["Publish at"];
+  delete out["Published"];
+  out["Publish date"] = publishDate;
+  return out;
+}
+
+/** Thumbnail URL for a media row, or "" when the file is not an image.
+ * The stored file value is already a served path or URL for images. */
+export function mediaThumbnailUrl(media: { file: string }): string {
+  const file = (media.file || "").trim();
+  if (!/\.(png|jpe?g|gif|webp|svg|avif)(\?.*)?$/i.test(file)) return "";
+  return file;
+}
+
+/** The one site name every surface shows: the site row wins, then the
+ * SEO setting, then a plain fallback. SEO records must not carry a
+ * different name from the dashboard. */
+export function resolveSiteName(site: { name: string } | null, seoSettingName: string): string {
+  const fromSite = (site?.name || "").trim();
+  if (fromSite) return fromSite;
+  const fromSeo = (seoSettingName || "").trim();
+  if (fromSeo) return fromSeo;
+  return "Actus Demo Site";
+}

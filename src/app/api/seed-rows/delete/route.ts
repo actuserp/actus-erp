@@ -1,16 +1,21 @@
 import { getDb } from "@/lib/db";
+import { getSessionUser } from "@/lib/auth";
+import { resolveActingUser } from "@/lib/column-access";
 import { deleteMeta, jsonResponse, parseDbKey } from "@/lib/crm-server";
-import { AUDIT_DB_KEY, auditDbLabel, logAudit, seedRowEntity } from "@/lib/audit";
+import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTrailDb, logAudit, seedRowEntity } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
 
 // Delete one seeded row, and drop any custom-column values stored for it.
 export async function POST(request: Request) {
-  const body = (await request.json()) as { dbKey?: string; rowId?: string };
+  const body = (await request.json()) as { dbKey?: string; rowId?: string; actor?: string };
   if (typeof body.dbKey !== "string" || typeof body.rowId !== "string") {
     return jsonResponse({ error: "dbKey and rowId required" }, 400);
   }
+  if (isAuditTrailDb(body.dbKey)) return jsonResponse({ error: AUDIT_IMMUTABLE_ERROR }, 403);
   const db = getDb();
+  const session = await getSessionUser(request);
+  const actor = actorName(await resolveActingUser(db, session, body.actor));
   const parsed = await parseDbKey(db, body.dbKey);
   if (!parsed || parsed.kind !== "seed") return jsonResponse({ error: "unknown seeded database" }, 404);
   // Audit trail (bug 8): capture the title before the delete removes it.
@@ -61,6 +66,7 @@ export async function POST(request: Request) {
   }
   const auditId = await logAudit(db, {
     action: "deleted",
+    actor,
     dbKey: body.dbKey,
     dbLabel: auditDbLabel(body.dbKey),
     rowId: body.rowId,

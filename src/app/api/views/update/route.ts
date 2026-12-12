@@ -1,5 +1,8 @@
 import { getDb } from "@/lib/db";
 import { jsonResponse, parseDbKey } from "@/lib/crm-server";
+import { getSessionUser } from "@/lib/auth";
+import { resolveActingUser } from "@/lib/column-access";
+import { AUDIT_DB_KEY, actorName, auditDbLabel, logAuditEvent } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +13,7 @@ export async function POST(request: Request) {
     dbKey?: string;
     viewId?: string;
     patch?: { name?: string; groupBy?: string; dateBy?: string; endBy?: string; coverBy?: string; addressBy?: string; settings?: unknown };
+    actor?: string;
   };
   if (typeof body.dbKey !== "string" || typeof body.viewId !== "string" || !body.patch) {
     return jsonResponse({ error: "dbKey, viewId and patch required" }, 400);
@@ -49,5 +53,14 @@ export async function POST(request: Request) {
   }
   if (!sets.length) return jsonResponse({ error: "nothing to update" }, 400);
   await db.prepare(`UPDATE views SET ${sets.join(", ")} WHERE db_key = ? AND view_id = ?`).run(...values, parsed.key, body.viewId);
-  return jsonResponse({ ok: true });
+  const session = await getSessionUser(request);
+  const actor = actorName(await resolveActingUser(db, session, body.actor));
+  const auditId = await logAuditEvent(db, {
+    detail: `Updated view "${body.patch.name ?? body.viewId}" in ${auditDbLabel(body.dbKey)}`,
+    dbKey: body.dbKey,
+    dbLabel: auditDbLabel(body.dbKey),
+    rowId: body.viewId,
+    actor,
+  });
+  return jsonResponse({ ok: true, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
 }

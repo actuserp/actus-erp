@@ -301,9 +301,9 @@ test("bank accounts: balances with reconcile status and a link into reconciliati
   const html = app.render("bank-accounts");
   const text = stripTags(html);
   assert.equal(count(html, "data-seed-open="), 8, "8 bank accounts");
-  assert.ok(text.includes("Combined balance: $104,957.00"), "combined balance");
+  assert.ok(text.includes("Combined balance: $72,256.00"), "combined balance ties to book cash");
   assert.ok(text.includes("Business checking"), "checking shown");
-  assert.ok(text.includes("$28,450.00"), "checking balance");
+  assert.ok(text.includes("$56,816.00"), "checking balance");
   assert.ok(text.includes("November 2026 · Reconciled"), "checking reconcile status");
   assert.ok(text.includes("Savings reserve"), "savings shown");
   assert.ok(text.includes("November 2026 · In review · off by $125.00"), "savings in-review difference");
@@ -421,7 +421,7 @@ test("budgets: a grid of accounts by month with budget versus journal actuals", 
   // The stored budget rows stay visible below the grid, with their stored Actual figures.
   assert.ok(text.includes("Stored budgets"), "summary heading");
   assert.ok(text.includes("Materials, Q4"), "stored budget row");
-  assert.ok(text.includes("$42,310.00"), "stored Materials Q4 actual");
+  assert.ok(text.includes("$860.00"), "stored Materials Q4 actual matches the journal grid");
   assert.ok(text.includes("Still missing for a full budgeting feature"), "missing-feature note");
 });
 
@@ -452,7 +452,7 @@ test("bank transactions: a statement with in/out, running balances and match sta
   // The last Business checking line (Dec 7, cheque 1041) ends at the account balance.
   const last = html.indexOf("Cheque 1041");
   const row = html.slice(last, html.indexOf("</tr>", last));
-  assert.ok(row.includes("$28,450.00"), "running balance ends at the account balance");
+  assert.ok(row.includes("$56,816.00"), "running balance ends at the account balance");
   assert.ok(row.includes("Unmatched"), "cheque is unmatched");
   // The Nov 3 client payment links to its journal entry, JE-1035.
   const first = html.indexOf("Client payment received");
@@ -468,7 +468,7 @@ test("bank transactions: searching never moves the running balances", () => {
   app.state.query = "cheque";
   const html = app.render("bank-transactions");
   assert.equal(count(html, "data-seed-open="), 1, "one line matches");
-  assert.ok(html.includes("$28,450.00"), "the filtered line keeps its full-statement balance");
+  assert.ok(html.includes("$56,816.00"), "the filtered line keeps its full-statement balance");
 });
 
 // --- Tax --------------------------------------------------------------------------

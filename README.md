@@ -12,7 +12,7 @@ Thirteen features in one system: accounting, sales and orders, CRM, purchasing, 
 
 ## The model
 
-Download it, run it, deploy your own copy. Actus is open source and a la carte. You run it locally with Next.js and local Supabase while you build and try things out, then you deploy your own copy on Vercel with your own Supabase account and your own Plaid account. Your data lives in your database, not ours. There is no hosted Actus to sign up for. If the stock build is not perfect for your business, your own AI tools can customize it, or you can hire us to customize it.
+Download it, run it, deploy your own copy. Actus is open source and a la carte. You run it locally with Next.js and local Supabase while you build and try things out, then you deploy your own copy on Vercel with your own Supabase account and your own Plaid account. Your data lives in your database, not ours. A hosted edition of Actus is also offered for businesses that would rather not run their own copy. If the stock build is not perfect for your business, your own AI tools can customize it, or you can hire us to customize it.
 
 ## Prerequisites
 

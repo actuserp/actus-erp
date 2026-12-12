@@ -11,7 +11,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import StandaloneShell from "@/components/StandaloneShell";
 
 type HealthCheck = { id: string; label: string; status: "pass" | "fail"; detail: string };
-type HealthReport = { ok: boolean; checkedAt: string; checks: HealthCheck[] };
+type HealthReport = { ok: boolean; checkedAt: string; checks: HealthCheck[]; versionLabel?: string };
 
 function HealthInner() {
   const [report, setReport] = useState<HealthReport | null>(null);
@@ -61,6 +61,7 @@ function HealthInner() {
               ? "All 6 checks passed."
               : `${failed} of ${report.checks.length} checks failed.`}{" "}
             Checked {new Date(report.checkedAt).toLocaleString()}.
+            {report.versionLabel ? ` Build ${report.versionLabel}.` : ""}
           </span>
         ) : null}
       </p>
@@ -69,6 +70,7 @@ function HealthInner() {
           {error} Sign in as an admin to view system health.
         </p>
       ) : null}
+      {!report && !error ? <p>{checking ? "Checking..." : "No health report yet. Use Recheck."}</p> : null}
       {report ? (
         <table style={{ width: "100%", borderCollapse: "collapse" }}>
           <thead>

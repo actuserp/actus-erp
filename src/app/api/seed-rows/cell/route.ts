@@ -3,8 +3,8 @@ import { getDb } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
 import { baseSchema, insertMeta, jsonResponse, localToday, parseDbKey, touchMeta } from "@/lib/crm-server";
 import { firstNonEditableColumn, resolveActingUser } from "@/lib/column-access";
-import { AUDIT_DB_KEY, auditDbLabel, logAudit, seedRowEntity } from "@/lib/audit";
-import { cellValueError } from "@/lib/csv-import";
+import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTrailDb, logAudit, seedRowEntity } from "@/lib/audit";
+import { cellValueError, normalizeCellValue, relationSelfLinkError } from "@/lib/csv-import";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 import { handleOnboardingSave } from "@/lib/onboarding";
 
@@ -17,6 +17,7 @@ export async function POST(request: Request) {
   if (typeof body.dbKey !== "string" || typeof body.rowId !== "string" || typeof body.seedIdx !== "number") {
     return jsonResponse({ error: "dbKey, rowId and seedIdx required" }, 400);
   }
+  if (isAuditTrailDb(body.dbKey)) return jsonResponse({ error: AUDIT_IMMUTABLE_ERROR }, 403);
   const db = getDb();
   const parsed = await parseDbKey(db, body.dbKey);
   if (!parsed || parsed.kind !== "seed") return jsonResponse({ error: "unknown seeded database" }, 404);
@@ -56,6 +57,16 @@ export async function POST(request: Request) {
   }
   const valueError = cellValueError(type, body.value ?? "", options);
   if (valueError) return jsonResponse({ error: valueError }, 400);
+  if (type === "formula") return jsonResponse({ error: "Formula columns are computed and cannot be edited directly." }, 400);
+  // The title column may not be cleared to blank.
+  if (body.seedIdx === 0 && String(body.value ?? "").trim() === "") {
+    return jsonResponse({ error: "Title must not be blank." }, 400);
+  }
+  if (type === "relation") {
+    const selfError = relationSelfLinkError(body.value, body.rowId);
+    if (selfError) return jsonResponse({ error: selfError }, 400);
+  }
+  const storedValue = normalizeCellValue(type, body.value ?? "");
   const row = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?").get(parsed.key, body.rowId) as
     | { cells: string }
     | undefined;
@@ -63,20 +74,22 @@ export async function POST(request: Request) {
   const cells = JSON.parse(row.cells) as unknown[];
   const beforeValue = cells[body.seedIdx + 1];
   const columnName = cols[body.seedIdx]?.[0] ?? "";
-  cells[body.seedIdx + 1] = body.value ?? "";
+  cells[body.seedIdx + 1] = storedValue;
   await db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = ? AND id = ?").run(
     JSON.stringify(cells),
     parsed.key,
     body.rowId
   );
-  await touchMeta(db, parsed.key, body.rowId, "Ron Burgundy");
+  const actor = actorName(caller);
+  await touchMeta(db, parsed.key, body.rowId, actor);
   // Audit trail (bug 8): a no-op write (same value) logs nothing.
   // The before/after values ride on the entry so the audit viewer can
   // show what changed, not just that it changed.
   const auditId =
-    beforeValue !== body.value
+    beforeValue !== storedValue
       ? await logAudit(db, {
           action: "edited",
+          actor,
           dbKey: body.dbKey,
           dbLabel: auditDbLabel(body.dbKey),
           rowId: body.rowId,
@@ -84,7 +97,7 @@ export async function POST(request: Request) {
           detail: columnName,
           entity: await seedRowEntity(db, body.dbKey, cells),
           before: String(beforeValue ?? ""),
-          after: String(body.value ?? ""),
+          after: String(storedValue ?? ""),
         })
       : null;
   // Website builder (module 15, builder B): changing the slug of a
@@ -102,20 +115,20 @@ export async function POST(request: Request) {
   ) {
     const statusIdx = cols.findIndex((c) => c[0] === "Status");
     if (statusIdx >= 0 && cells[statusIdx + 1] === "Published") {
-      await writeWebsiteRedirect(db, "/site/" + beforeValue, "/site/" + String(body.value));
+      await writeWebsiteRedirect(db, "/site/" + beforeValue, "/site/" + String(body.value), actor);
     }
   }
   // Flow automation: a cell change can complete a job, flip an approval,
   // or drop stock below reorder. Engine errors never fail the save.
   let effects: AutomationEffect[] = [];
-  if (beforeValue !== body.value) {
+  if (beforeValue !== storedValue) {
     try {
       effects = await handleAutomationEvent(db, {
         type: "seed_row.updated",
         dbKey: body.dbKey,
         rowId: body.rowId,
         changedColumn: columnName,
-        changedValue: body.value ?? "",
+        changedValue: storedValue ?? "",
         before: beforeValue,
         after: cells,
       });
@@ -138,7 +151,7 @@ export async function POST(request: Request) {
 // Website builder: upsert one redirect row (from -> to). An existing row
 // for the same From is updated, not duplicated. Hook errors never fail
 // the slug save that triggered them.
-async function writeWebsiteRedirect(db: ActusDb, from: string, to: string): Promise<void> {
+async function writeWebsiteRedirect(db: ActusDb, from: string, to: string, actor: string): Promise<void> {
   try {
     const has = await db.prepare("SELECT key FROM seed_dbs WHERE key = ?").get("website:redirects") as
       | { key: string }
@@ -156,7 +169,7 @@ async function writeWebsiteRedirect(db: ActusDb, from: string, to: string): Prom
           JSON.stringify(rc),
           r.id
         );
-        await touchMeta(db, "website:redirects", r.id, "Ron Burgundy");
+        await touchMeta(db, "website:redirects", r.id, actor);
         return;
       }
     }
@@ -170,7 +183,7 @@ async function writeWebsiteRedirect(db: ActusDb, from: string, to: string): Prom
       JSON.stringify([id, from, to]),
       pos.m + 1
     );
-    await insertMeta(db, "website:redirects", id, localToday(), "Ron Burgundy");
+    await insertMeta(db, "website:redirects", id, localToday(), actor);
   } catch (err) {
     console.error("[website] redirect write failed:", err instanceof Error ? err.message : String(err));
   }

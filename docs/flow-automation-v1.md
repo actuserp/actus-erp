@@ -136,15 +136,12 @@ run.
 
 ## Native only (Dec 9, 2026)
 
-Automation is native only. The Dec 6, 2026 plan to embed the Activepieces
-flow engine as module 13 was superseded Dec 9, 2026: no Activepieces
-inside Actus, no n8n embedded or integrated, no third-party flow engine.
-Actions resolve through registered providers first and fall back to the
-native handlers in `src/lib/automation/actions.ts`; nothing is registered
-by default, so v1 runs with no outside server. Any future automation to
-outside services (Gmail, Slack, and similar) needs Actus's own native
-connectors, not a third-party engine. `send.email` and `send.digest` stay
-as in-app notifications in v1 because Actus has no email provider yet.
+Automation is native only. Actions run through the native handlers in
+`src/lib/automation/actions.ts`, with no outside server and no
+third-party flow engine. Any future automation to outside services
+(Gmail, Slack, and similar) needs Actus's own native connectors.
+`send.email` and `send.digest` stay as in-app notifications in v1
+because Actus has no email provider yet.
 
 ## Known limitations
 

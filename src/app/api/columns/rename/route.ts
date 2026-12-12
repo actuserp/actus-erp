@@ -1,5 +1,8 @@
 import { getDb } from "@/lib/db";
 import { jsonResponse, parseDbKey } from "@/lib/crm-server";
+import { getSessionUser } from "@/lib/auth";
+import { resolveActingUser } from "@/lib/column-access";
+import { AUDIT_DB_KEY, actorName, auditDbLabel, logAuditEvent } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -8,7 +11,7 @@ export const dynamic = "force-dynamic";
 // in the stored seed_dbs column label, mirroring the mockup's
 // renameColumnFlow, which keeps the stored label in sync for panel titles.
 export async function POST(request: Request) {
-  const body = (await request.json()) as { dbKey?: string; colId?: string; label?: string };
+  const body = (await request.json()) as { dbKey?: string; colId?: string; label?: string; actor?: string };
   if (typeof body.dbKey !== "string" || typeof body.colId !== "string" || typeof body.label !== "string") {
     return jsonResponse({ error: "dbKey, colId and label required" }, 400);
   }
@@ -50,5 +53,14 @@ export async function POST(request: Request) {
     await db.exec("ROLLBACK");
     throw err;
   }
-  return jsonResponse({ ok: true });
+  const session = await getSessionUser(request);
+  const actor = actorName(await resolveActingUser(db, session, body.actor));
+  const auditId = await logAuditEvent(db, {
+    detail: `Renamed a column to "${body.label}" in ${auditDbLabel(body.dbKey)}`,
+    dbKey: body.dbKey,
+    dbLabel: auditDbLabel(body.dbKey),
+    actor,
+    after: body.label,
+  });
+  return jsonResponse({ ok: true, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
 }

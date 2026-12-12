@@ -2,6 +2,9 @@ import { getDb } from "@/lib/db";
 import { dropDependentViews, ensureViewsExist, jsonResponse, parseDbKey, remapBaseColumnRefs } from "@/lib/crm-server";
 import { deleteColumnAccess } from "@/lib/column-access";
 import { removeFromColumnOrder, shiftColumnOrder } from "@/lib/column-order";
+import { getSessionUser } from "@/lib/auth";
+import { resolveActingUser } from "@/lib/column-access";
+import { AUDIT_DB_KEY, actorName, auditDbLabel, logAuditEvent } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +30,7 @@ export async function POST(request: Request) {
     colId?: string;
     custom?: boolean;
     seedIdx?: number | null;
+    actor?: string;
   };
   if (typeof body.dbKey !== "string" || typeof body.colId !== "string") {
     return jsonResponse({ error: "dbKey and colId required" }, 400);
@@ -34,6 +38,9 @@ export async function POST(request: Request) {
   const db = getDb();
   const parsed = await parseDbKey(db, body.dbKey);
   if (!parsed) return jsonResponse({ error: "unknown database" }, 404);
+  const labelRow = (await db
+    .prepare("SELECT label FROM custom_cols WHERE db_key = ? AND col_id = ?")
+    .get(parsed.key, body.colId)) as { label: string } | undefined;
   const isCustom =
     body.custom === true ||
     !!await db.prepare("SELECT col_id FROM custom_cols WHERE db_key = ? AND col_id = ?").get(parsed.key, body.colId);
@@ -107,5 +114,14 @@ export async function POST(request: Request) {
     await db.exec("ROLLBACK");
     throw err;
   }
-  return jsonResponse({ ok: true });
+  const session = await getSessionUser(request);
+  const actor = actorName(await resolveActingUser(db, session, body.actor));
+  const auditId = await logAuditEvent(db, {
+    detail: `Deleted column "${labelRow?.label ?? body.colId}" from ${auditDbLabel(body.dbKey)}`,
+    dbKey: body.dbKey,
+    dbLabel: auditDbLabel(body.dbKey),
+    actor,
+    before: labelRow?.label ?? body.colId,
+  });
+  return jsonResponse({ ok: true, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
 }

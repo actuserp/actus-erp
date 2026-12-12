@@ -335,3 +335,22 @@ export async function logAuditExported(db: ActusDb, actor: string): Promise<stri
     actor,
   });
 }
+
+/**
+ * The actor name for a mutation: the signed-in or identified caller
+ * when there is one, and only then the long-standing fallback name.
+ * The fallback string itself is unchanged (the cleanup that would
+ * rename it was declined Dec 9, 2026); it simply stops being used
+ * for actions a real signed-in user took.
+ */
+export function actorName(caller: { name: string } | null | undefined): string {
+  const name = caller?.name?.trim();
+  return name ? name : AUDIT_ACTOR;
+}
+
+/** Audit records are immutable: no route may edit or delete one. */
+export function isAuditTrailDb(dbKey: string): boolean {
+  return dbKey === AUDIT_DB_KEY;
+}
+
+export const AUDIT_IMMUTABLE_ERROR = "Audit records cannot be edited or deleted.";

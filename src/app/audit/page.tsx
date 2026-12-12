@@ -229,7 +229,10 @@ function AuditInner() {
       </div>
       {error ? (
         <p style={{ background: "#fef2f2", border: "1px solid #fecaca", padding: "0.75rem", borderRadius: 8 }}>
-          {error} Sign in as an admin to view the audit log.
+          {error} Sign in as an admin to view the audit log.{" "}
+          <button onClick={() => load(0, false)} disabled={loading}>
+            Retry
+          </button>
         </p>
       ) : null}
       {loaded ? (
@@ -239,6 +242,9 @@ function AuditInner() {
         </p>
       ) : loading ? (
         <p>Loading…</p>
+      ) : null}
+      {loaded && entries.length === 0 && !error ? (
+        <p>No audit entries match. Clear the filters, or check that record changes have been made.</p>
       ) : null}
       {entries.length > 0 ? (
         <table style={{ width: "100%", borderCollapse: "collapse" }}>

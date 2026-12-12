@@ -63,7 +63,9 @@ test("seed: Paid runs have a pay date (period end + 1 day), unpaid runs do not",
   assert.equal(payById.get("pay6")[5], "2027-03-01", "PR-2027-04 pay date");
   assert.equal(payById.get("pay9")[5], "2027-01-04", "PR-2027-02 pay date");
   for (const r of payroll) {
-    if (r[4] !== "Paid") assert.equal(r[5], "", `${r[1]} is ${r[4]} and must not have a pay date`);
+    // Scheduled runs may carry their planned pay date (PR-2027-04 pays
+    // Mar 1, 2027); runs still in review or unnamed may not.
+    if (r[4] !== "Paid" && r[4] !== "Scheduled") assert.equal(r[5], "", `${r[1]} is ${r[4]} and must not have a pay date`);
   }
 });
 
@@ -86,8 +88,10 @@ test("seed: every Paid run has pay stubs that sum to its gross, deductions, and 
   assert.equal(stubs.length, 26, "7 old stubs plus 19 new ones");
   for (const r of payroll) {
     const runStubs = stubs.filter((s) => s[2] === "@sb:hr:payroll:" + r[0]);
-    if (r[4] === "Paid") {
-      assert.ok(runStubs.length > 0, `${r[1]} is Paid but has no pay stubs`);
+    if (r[4] === "Paid" || r[0] === "pay6") {
+      // pay6 is the Scheduled February 2027 run: its stubs are seeded
+      // as Scheduled and still sum to the run.
+      assert.ok(runStubs.length > 0, `${r[1]} is ${r[4]} but has no pay stubs`);
       const gross = runStubs.reduce((s, x) => s + Number(x[6] || 0), 0);
       const ded = runStubs.reduce((s, x) => s + Number(x[7] || 0), 0);
       const net = runStubs.reduce((s, x) => s + Number(x[8] || 0), 0);
@@ -213,6 +217,7 @@ test("pure: planning the repair on the old broken rows reproduces the seed fix",
   byId.get("pay6")[1] = "PR-2026-27";
   byId.get("pay6")[2] = "Dec 21 to Jan 3";
   byId.get("pay6")[3] = 7749;
+  byId.get("pay6")[4] = "Paid"; // the old seed read Paid for the future February run
   const oldStubs = stubs.filter((s) => ["ps1", "ps2", "ps3", "ps4", "ps5", "ps6", "ps7"].includes(s[0]));
   const fix = planPayrollFix(broken, oldStubs, "2026-12-11");
   assert.deepEqual(fix.netsFixed.sort(), ["pay1", "pay2", "pay3", "pay5", "pay6", "pay7"].sort());
@@ -406,6 +411,7 @@ liveTest("live: the repair fixes the old broken rows, then is a no-op", async ()
   byId.get("pay6")[1] = "PR-2026-27";
   byId.get("pay6")[2] = "Dec 21 to Jan 3";
   byId.get("pay6")[3] = 7749;
+  byId.get("pay6")[4] = "Paid"; // the old seed read Paid for the future February run
   for (const r of runs) await setCells("hr:payroll", r.id, r.cells);
   const stubsBefore = await seedRows("hr:pay-stubs");
   for (const s of stubsBefore) {

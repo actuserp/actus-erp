@@ -9,7 +9,7 @@
 
 import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
-import { findRedirect, listRedirects, REDIRECTS_DB } from "@/lib/website/redirects";
+import { findRedirect, listRedirects, redirectValidationError, REDIRECTS_DB } from "@/lib/website/redirects";
 import { requireWebsiteAdminAuth, websiteErrorResponse } from "@/lib/website";
 
 export const dynamic = "force-dynamic";
@@ -34,11 +34,10 @@ export async function POST(request: Request) {
     return websiteErrorResponse(err);
   }
   const body = (await request.json()) as { from?: string; to?: string; type?: string };
-  if (typeof body.from !== "string" || !body.from.startsWith("/")) {
-    return jsonResponse({ error: "from must be a path starting with /" }, 400);
-  }
-  if (typeof body.to !== "string" || !body.to) {
-    return jsonResponse({ error: "to required" }, 400);
+  const redirectError = redirectValidationError(body.from, body.to);
+  if (redirectError) return jsonResponse({ error: redirectError }, 400);
+  if (typeof body.from !== "string" || typeof body.to !== "string") {
+    return jsonResponse({ error: "From and To must be paths starting with /" }, 400);
   }
   const type = body.type === "302" ? "302" : "301";
   const db = getDb();

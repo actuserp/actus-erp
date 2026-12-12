@@ -114,9 +114,17 @@ export async function nextEntity(db: ActusDb): Promise<{ id: string; tag: string
 }
 
 // Append the new entity tag to the Allowed entities of every user who can
-// already see both Entity 1 and Entity 2 (the multi-entity users). Other
-// users' access is untouched.
+// already see every existing entity (the multi-entity users). The old
+// rule named Entity 1 and Entity 2, which never matches on an install
+// where Entity 1 was deleted and Demo is a later entity. Other users'
+// access is untouched.
 export async function extendMultiEntityAccess(db: ActusDb, tag: string, user: string): Promise<void> {
+  const entityRows = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:entities'").all() as {
+    cells: string;
+  }[];
+  const existingTags = entityRows
+    .map((r) => String((JSON.parse(r.cells) as unknown[])[1] || ""))
+    .filter((t) => t && t !== tag);
   const rows = await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = 'users:entity-access'").all() as {
     id: string;
     cells: string;
@@ -140,7 +148,7 @@ export async function extendMultiEntityAccess(db: ActusDb, tag: string, user: st
       }
       continue;
     }
-    if (!allowed.includes("Entity 1") || !allowed.includes("Entity 2")) continue;
+    if (!existingTags.every((t) => allowed.includes(t))) continue;
     if (allowed.includes(tag)) continue;
     allowed.push(tag);
     cells[2] = allowed.join(", ");

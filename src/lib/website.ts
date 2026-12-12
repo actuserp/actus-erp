@@ -101,6 +101,8 @@ export type WebsiteMedia = {
   id: string;
   filename: string;
   url: string;
+  /** Same as url for images, "" for other files, so lists can show a thumbnail. */
+  thumbnailUrl: string;
   alt: string;
   size: number;
   uploaded: string;
@@ -530,6 +532,7 @@ function mediaFromRow(row: SeedRow): WebsiteMedia {
     id: row.id,
     filename: String(row.cells[1] ?? ""),
     url: String(row.cells[7] ?? ""),
+    thumbnailUrl: /\.(png|jpe?g|gif|webp|svg|avif)(\?.*)?$/i.test(String(row.cells[7] ?? "")) ? String(row.cells[7] ?? "") : "",
     alt: String(row.cells[4] ?? ""),
     size: Number(row.cells[6] ?? 0) || 0,
     uploaded: String(row.cells[8] ?? ""),
@@ -570,6 +573,7 @@ export async function uploadWebsiteMedia(
     id: newId("wmd-"),
     filename: name,
     url: "/api/uploads/" + encodeURIComponent(name),
+    thumbnailUrl: /\.(png|jpe?g|gif|webp|svg|avif)$/i.test(name) ? "/api/uploads/" + encodeURIComponent(name) : "",
     alt: typeof input.alt === "string" ? input.alt.trim() : "",
     size: input.bytes.length,
     uploaded: localToday(),

@@ -31,11 +31,18 @@ export function suggestFeedCategory(
   rules: FeedRule[],
   history: FeedHistory
 ): FeedSuggestion | null {
-  const haystack = normalizePayee(payee + " " + description);
-  const sorted = rules.slice().sort((a, b) => a.position - b.position);
+  const haystack = " " + normalizePayee(payee + " " + description) + " ";
+  // Whole-word matching only, longest keyword first (position breaks
+  // ties): a short keyword hiding inside a longer merchant name must
+  // not win, which is how a Staples purchase could be suggested as
+  // fuel and a bank fee as depreciation. "bank fee" (8 chars) beats
+  // "bank", and "staples" beats any shorter substring rule.
+  const sorted = rules
+    .slice()
+    .sort((a, b) => normalizePayee(b.keyword).length - normalizePayee(a.keyword).length || a.position - b.position);
   for (const rule of sorted) {
     const kw = normalizePayee(rule.keyword);
-    if (kw && haystack.indexOf(kw) !== -1) {
+    if (kw && haystack.indexOf(" " + kw + " ") !== -1) {
       return { accountId: rule.accountId, confidence: 0.9, ruleId: rule.id, source: "rule" };
     }
   }
@@ -68,6 +75,9 @@ export type FeedTxnRow = {
   // migration 0010). Null on inbox rows and on rows accepted before
   // Batch 4, which were categorization-only and never posted.
   posted_entry: string | null;
+  // Entity whose connection or import created the row (migration
+  // 0012). Null on rows imported before entity scoping.
+  entity?: string | null;
 };
 
 // The shape loadState returns for a feed transaction, so an imported or
@@ -90,6 +100,7 @@ export function feedTxnJson(r: FeedTxnRow): Record<string, unknown> {
     matchedKind: r.matched_kind ?? null,
     dismissedMatch: r.dismissed_match ?? null,
     postedEntry: r.posted_entry ?? null,
+    entity: r.entity ?? null,
   };
 }
 

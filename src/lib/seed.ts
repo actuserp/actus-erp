@@ -687,9 +687,9 @@ export async function seedDatabase(db: ActusDb): Promise<void> {
       await seedViews("crm:" + dbName, schema);
     }
 
-    // Seeded sub-databases: 179 databases, 1748 seeded rows (Demo-only
+    // Seeded sub-databases: 179 databases, 1767 seeded rows (Demo-only
     // public seed, Dec 9, 2026; a private install adds the private seed
-    // on top via readSeedJson, 196 databases and 2695 rows total).
+    // on top via readSeedJson, 196 databases and about 2714 rows total).
     for (const [key, entry] of Object.entries(seed)) {
       const colon = key.indexOf(":");
       const moduleId = key.slice(0, colon);

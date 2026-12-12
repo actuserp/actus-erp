@@ -20,11 +20,8 @@
 //   * Runs are logged in automation_runs; a rule's Last run and Runs cells
 //     on its row are updated on every execution.
 //
-// Providers: actions resolve through registered providers first and
-// fall back to the native handlers in ./automation/actions. Nothing is
-// registered by default, so v1 runs on native handlers with no outside
-// server. Automation is native only (Dec 9, 2026). See
-// ./automation/providers for the extension point.
+// Actions resolve to the native handlers in ./automation/actions.
+// Automation is native only (Dec 9, 2026), with no outside server.
 
 import { localToday } from "./crm-server";
 import {
@@ -40,8 +37,7 @@ import {
   updateSeedCell,
   type RunStatus,
 } from "./automation/store";
-import { resolveNativeAction } from "./automation/actions";
-import { findAutomationProvider, type ActionContext, type ActionResult } from "./automation/providers";
+import { resolveNativeAction, type ActionContext, type ActionResult } from "./automation/actions";
 import type { ActusDb } from "./db";
 
 
@@ -219,8 +215,6 @@ async function executeAction(
   target: { db?: string; dbKey?: string; rowId?: string } | null
 ): Promise<ActionResult> {
   const ctx: ActionContext = { db, rule, event, target };
-  const provider = findAutomationProvider(actionType);
-  if (provider) return provider.execute(ctx, actionType);
   const native = resolveNativeAction(actionType);
   if (!native) throw new Error("No handler for action '" + actionType + "'.");
   return native(ctx);

@@ -105,7 +105,7 @@ test("seed: time-tracking has Date and Notes columns and every row fills them", 
   const tt = seed["projects:time-tracking"];
   assert.deepEqual(
     tt.cols.map((c) => c[0]),
-    ["Entry", "Job", "Person", "Hours", "Date", "Notes"],
+    ["Entry", "Job", "Person", "Hours", "Date", "Notes", "Entity"],
   );
   assert.equal(tt.cols[4][1], "date");
   assert.equal(tt.rows.length, 8);

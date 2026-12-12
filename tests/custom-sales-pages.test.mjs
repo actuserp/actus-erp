@@ -172,10 +172,10 @@ test("renewals: buckets surface what is due soon; monthly total matches", () => 
   assert.equal(s.later, 6);
 });
 
-test("billing runs: the seeded table is empty, and a run log sums correctly", () => {
+test("billing runs: seeded runs exist, and a run log sums correctly", () => {
   const g = loadSales();
-  assert.equal(BILLING.rows.length, 0, "no runs are seeded; runs are written by the billing engine");
-  const empty = g.salesBillingSummary(BILLING.rows, BILLING);
+  assert.equal(BILLING.rows.length, 4, "December retainer runs are seeded (Dec 12 sweep fix)");
+  const empty = g.salesBillingSummary([], BILLING);
   assert.deepEqual(empty, { runs: 0, generated: 0, failed: 0, invoices: 0, billed: 0, charged: 0 });
   const runs = [
     ["brun1", "Maintenance retainer · 2027-01-05", "@sb:sales:renewals-and-retainers:rn1", "2027-01-05", "@sb:accounting:invoices-and-payments:in1", 800, "Generated", "Invoice left Sent for manual payment."],
@@ -203,13 +203,13 @@ test("e-commerce, till, e-signatures, forecast summaries match the fixture", () 
     { register: "Counter 1", sales: 6, items: 21, total: 601 },
     { register: "Counter 2", sales: 2, items: 2, total: 456 },
   ]);
-  assert.deepEqual(g.salesEsignSummary(ESIGN.rows, ESIGN), { total: 8, signed: 3, awaiting: 2, sent: 3, waiting: 5 });
+  assert.deepEqual(g.salesEsignSummary(ESIGN.rows, ESIGN), { total: 8, signed: 3, awaiting: 5, sent: 0, waiting: 5 });
   const fc = g.salesForecastSummary(FORECAST.rows, FORECAST);
   assert.equal(fc.months, 8);
-  assert.equal(fc.total, 399105);
-  assert.equal(fc.weighted, 234220);
-  assert.equal(fc.deals, 84);
-  assert.equal(fc.max, 62140);
+  assert.equal(fc.total, 620105);
+  assert.equal(fc.weighted, 347362);
+  assert.equal(fc.deals, 101);
+  assert.equal(fc.max, 266200);
 });
 
 test("due text reads like a sales list, not a raw date", () => {
@@ -270,7 +270,7 @@ test("renewals body: due-soon contracts come before later ones", () => {
 
 test("billing body: empty state still offers a run, and runs show date, invoice, amount, status", () => {
   const g = loadSales();
-  const empty = g.salesBillingBodyHtml("sales:billing-runs", BILLING, BILLING.rows, TODAY, g.salesSortFor("sales:billing-runs"));
+  const empty = g.salesBillingBodyHtml("sales:billing-runs", BILLING, [], TODAY, g.salesSortFor("sales:billing-runs"));
   assert.ok(empty.includes("No billing runs yet"), "empty state explains the page");
   assert.ok(empty.includes('id="recurRunBtn"'), "Run billing now button present with no runs");
   assert.ok(empty.includes("2 due"), "button shows how many retainers are due");
@@ -319,8 +319,8 @@ test("forecast body: revenue by month as bars and a grid, not a flat table", () 
   const html = g.salesForecastBodyHtml("sales:sales-forecasting", FORECAST, FORECAST.rows, TODAY, null);
   assert.ok(html.includes("June 2027"));
   assert.ok(html.includes("width:100%"), "the biggest month fills the bar");
-  assert.ok(html.includes("$399,105.00"), "total forecast shows");
-  assert.ok(html.includes("$234,220.00"), "total weighted shows");
+  assert.ok(html.includes("$620,105.00"), "total forecast shows");
+  assert.ok(html.includes("$347,362.00"), "total weighted shows");
   assert.ok(html.includes("December 2026"));
   assert.equal(count(html, "data-seed-open="), 8, "the grid still opens each month's record");
 });
@@ -343,8 +343,8 @@ test("wiring: renderSubPage dispatches all 8 pages to the custom renderer", () =
   assert.ok(crmAppSrc.includes("function bindSalesSort(dbKey)"), "sort binding present");
   const renderer = crmAppSrc.slice(crmAppSrc.indexOf("function renderSalesCustomPage(dbKey)"), crmAppSrc.indexOf("function bindSalesSort(dbKey)"));
   assert.ok(renderer.includes("seedVisibleRows(dbKey, sd)"), "renderer reuses search/filters/entity scope");
-  assert.ok(renderer.includes("seedToolbarHtml(dbKey, rows.length, sd.rows.length)"), "renderer reuses the standard toolbar (+ New record)");
-  assert.ok(renderer.includes("viewBar(null)"), "renderer keeps the view bar");
+  assert.ok(renderer.includes("seedToolbarHtml(dbKey, rows.length, sd.rows.length, null, true)"), "renderer uses the custom toolbar without generic view chrome (Dec 12 sweep)");
+  assert.ok(!renderer.includes("viewBar(null)"), "renderer drops the generic view bar (Dec 12 sweep)");
   assert.ok(renderer.includes("bindSeedPageEvents(dbKey, sd, view)"), "renderer reuses row drawer/edit/delete bindings");
   assert.ok(renderer.includes("salesSortRows(rows, sd, sort)"), "renderer applies the page sort");
   assert.ok(crmAppSrc.includes('data-sales-sort="'), "sortable headers exist");

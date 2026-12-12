@@ -229,7 +229,8 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
       count: awaitingParts.length,
     });
   }
-  const openTickets = input.tickets.filter((t) => t.status === "Open" || t.status === "In progress");
+  const closedTicket = /^(resolved|closed|done|complete|completed|cancelled|canceled)$/i;
+  const openTickets = input.tickets.filter((t) => t.status.trim() !== "" && !closedTicket.test(t.status.trim()));
   const overdueTickets = openTickets.filter((t) => isPast(t.due, asOf));
   if (overdueTickets.length > 0) {
     const high = overdueTickets.filter((t) => t.priority === "High").length;

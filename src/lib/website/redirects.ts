@@ -57,3 +57,19 @@ export async function findRedirect(requestPath: string, db?: ActusDb): Promise<R
   }
   return null;
 }
+
+/** Validate a redirect pair. Returns an error message or null. Both
+ * sides must be paths starting with / (the target may also be a full
+ * http or https URL), with no spaces, and a redirect to itself is
+ * refused. One message names both fields, matching the form toast. */
+export function redirectValidationError(from: unknown, to: unknown): string | null {
+  const f = typeof from === "string" ? from.trim() : "";
+  const target = typeof to === "string" ? to.trim() : "";
+  const fromOk = f.startsWith("/") && !/\s/.test(f);
+  const toOk = (target.startsWith("/") || /^https?:\/\//i.test(target)) && !/\s/.test(target);
+  if (!fromOk || !toOk) return "From and To must be paths starting with /";
+  if (normalizePath(f).toLowerCase() === normalizePath(target).toLowerCase()) {
+    return "From and To must be different paths.";
+  }
+  return null;
+}

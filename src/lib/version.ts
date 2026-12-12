@@ -1,0 +1,40 @@
+// The one build version every surface reads (Dec 12, 2026 sweep:
+// Settings said Dec 10 while the pill said Dec 11). The source is
+// src/lib/version.json, written by scripts/write-version.mjs at
+// build time from package.json and git. When the file is absent
+// (a fresh checkout before a build), the version falls back to
+// package.json and the commit and date read as unknown, never as a
+// stale hardcoded date.
+import fs from "node:fs";
+import path from "node:path";
+
+export type BuildVersion = { version: string; commit: string; date: string };
+
+export function readBuildVersion(root: string = process.cwd()): BuildVersion {
+  try {
+    const raw = fs.readFileSync(path.join(root, "src", "lib", "version.json"), "utf8");
+    const parsed = JSON.parse(raw) as Partial<BuildVersion> & { buildDate?: string };
+    if (parsed.version) {
+      return {
+        version: String(parsed.version),
+        commit: String(parsed.commit ?? "dev"),
+        date: String(parsed.date ?? parsed.buildDate ?? ""),
+      };
+    }
+  } catch {
+    // Fall through to package.json.
+  }
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as { version?: string };
+    return { version: String(pkg.version ?? "0.0.0"), commit: "dev", date: "" };
+  } catch {
+    return { version: "0.0.0", commit: "dev", date: "" };
+  }
+}
+
+export function buildVersionLabel(v: BuildVersion): string {
+  const parts = ["v" + v.version];
+  if (v.date) parts.push(v.date);
+  if (v.commit && v.commit !== "dev") parts.push(v.commit);
+  return parts.join(", ");
+}

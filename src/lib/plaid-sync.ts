@@ -89,6 +89,7 @@ export async function syncPlaidEntity(
   const history = (await db
     .prepare("SELECT payee, account_id FROM bank_feed_txns WHERE status = 'Accepted' AND account_id IS NOT NULL")
     .all()) as { payee: string; account_id: string }[];
+  await db.exec("ALTER TABLE bank_feed_txns ADD COLUMN IF NOT EXISTS entity TEXT").catch(() => undefined);
   const today = localToday();
   const stamp = Date.now();
   const created: Record<string, unknown>[] = [];
@@ -124,7 +125,7 @@ export async function syncPlaidEntity(
           const id = "bfp" + stamp + "-" + created.length;
           await db
             .prepare(
-              "INSERT INTO bank_feed_txns (id, bank_account, date, payee, description, amount, status, suggested_account, suggested_confidence, suggested_rule_id, suggested_source, account_id, matched_entry, matched_kind, dismissed_match, created_at, source_id, source) VALUES (?, ?, ?, ?, ?, ?, 'Inbox', ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, 'plaid')"
+              "INSERT INTO bank_feed_txns (id, bank_account, date, payee, description, amount, status, suggested_account, suggested_confidence, suggested_rule_id, suggested_source, account_id, matched_entry, matched_kind, dismissed_match, created_at, source_id, source, entity) VALUES (?, ?, ?, ?, ?, ?, 'Inbox', ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, 'plaid', ?)"
             )
             .run(
               id,
@@ -138,7 +139,8 @@ export async function syncPlaidEntity(
               suggestion ? suggestion.ruleId : null,
               suggestion ? suggestion.source : null,
               today,
-              txn.sourceId
+              txn.sourceId,
+              entity
             );
           imported++;
           created.push(
@@ -159,6 +161,7 @@ export async function syncPlaidEntity(
               matched_kind: null,
               dismissed_match: null,
               posted_entry: null,
+              entity,
             } as FeedTxnRow)
           );
         }
@@ -170,8 +173,8 @@ export async function syncPlaidEntity(
           if (!existing) { skipped++; continue; }
           if (txn.pending) pending++;
           await db
-            .prepare("UPDATE bank_feed_txns SET date = ?, payee = ?, description = ?, amount = ?, bank_account = ? WHERE id = ?")
-            .run(txn.date, txn.payee, txn.description, txn.amount, txn.accountName, existing.id);
+            .prepare("UPDATE bank_feed_txns SET date = ?, payee = ?, description = ?, amount = ?, bank_account = ?, entity = COALESCE(entity, ?) WHERE id = ?")
+            .run(txn.date, txn.payee, txn.description, txn.amount, txn.accountName, entity, existing.id);
           updated++;
         }
         for (const removedId of page.removedIds) {

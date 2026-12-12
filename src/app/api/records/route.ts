@@ -1,8 +1,8 @@
 import { getDb } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
-import { insertMeta, jsonResponse, localToday, readOwners } from "@/lib/crm-server";
+import { insertMeta, jsonResponse, localToday } from "@/lib/crm-server";
 import { firstDeniedWriteColumn, resolveActingUser } from "@/lib/column-access";
-import { AUDIT_DB_KEY, auditDbLabel, logAudit } from "@/lib/audit";
+import { AUDIT_DB_KEY, actorName, auditDbLabel, logAudit } from "@/lib/audit";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 
 export const dynamic = "force-dynamic";
@@ -36,8 +36,7 @@ export async function POST(request: Request) {
       body.record.id,
       JSON.stringify(body.record)
     );
-    const owners = readOwners();
-    const by = owners[typeof body.record.owner === "number" ? body.record.owner : 0]?.name ?? owners[0]?.name ?? "Ron Burgundy";
+    const by = actorName(caller);
     const dateProps: Record<string, string> = { deals: "next", contacts: "follow", companies: "review" };
     const d = typeof body.record[dateProps[body.db]] === "string" && body.record[dateProps[body.db]] ? String(body.record[dateProps[body.db]]) : localToday();
     await insertMeta(db, "crm:" + body.db, body.record.id, d, by);
@@ -50,6 +49,7 @@ export async function POST(request: Request) {
   // can never roll back the record itself.
   const auditId = await logAudit(db, {
     action: "created",
+    actor: actorName(caller),
     dbKey: "crm:" + body.db,
     dbLabel: auditDbLabel("crm:" + body.db),
     rowId: body.record.id,

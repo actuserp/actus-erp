@@ -59,6 +59,7 @@ export type ProfitJob = {
   totalCost: number;
   profit: number;
   margin: number | null;
+  invoiceCount: number;
   invoices: ProfitInvoiceLine[];
   time: ProfitTimeLine[];
   expenses: ProfitExpenseLine[];
@@ -68,6 +69,7 @@ export type ProfitClient = {
   id: string;
   name: string;
   jobs: number;
+  invoiceCount: number;
   revenue: number;
   cost: number;
   profit: number;
@@ -176,9 +178,11 @@ export function computeJobProfit(args: {
     // Invoices have no Entity column: an invoice counts when its company
     // belongs to the active entity.
     const invCompanyId = companyIdFromMarker(inv[2]) || "";
-    if (args.companyEntity(invCompanyId) !== args.activeEntity) continue;
     const jobId = jobIdFromMarker(inv[13]);
     if (!jobId) continue;
+    // A job-linked invoice with no company cell still belongs to that
+    // job; only a company in another entity excludes it.
+    if (invCompanyId && args.companyEntity(invCompanyId) !== args.activeEntity) continue;
     const line: ProfitInvoiceLine = {
       id: String(inv[0]),
       title: String(inv[1] || ""),
@@ -216,6 +220,7 @@ export function computeJobProfit(args: {
       totalCost,
       profit,
       margin: revenue > 0 ? profit / revenue : null,
+      invoiceCount: invoiceLines.length,
       invoices: invoiceLines,
       time: timeLines,
       expenses: expenseLines,
@@ -241,6 +246,7 @@ export function computeClientProfit(args: {
   companyVisible: (companyId: string) => boolean;
 }): ProfitClient[] {
   const revenueByCompany = new Map<string, number>();
+  const invoiceCountByCompany = new Map<string, number>();
   for (const inv of args.invoices) {
     const companyId = companyIdFromMarker(inv[2]) || "";
     if (!companyId) continue;
@@ -249,6 +255,7 @@ export function computeClientProfit(args: {
       companyId,
       (revenueByCompany.get(companyId) || 0) + (Number(inv[4]) || 0),
     );
+    invoiceCountByCompany.set(companyId, (invoiceCountByCompany.get(companyId) || 0) + 1);
   }
 
   const costByCompany = new Map<string, number>();
@@ -275,6 +282,7 @@ export function computeClientProfit(args: {
       id: companyId,
       name: args.companyName(companyId),
       jobs: jobsByCompany.get(companyId) || 0,
+      invoiceCount: invoiceCountByCompany.get(companyId) || 0,
       revenue,
       cost,
       profit,
@@ -299,7 +307,7 @@ export function computeUnattributed(args: {
   };
   for (const inv of args.invoices) {
     const companyId = companyIdFromMarker(inv[2]) || "";
-    if (args.companyEntity(companyId) !== args.activeEntity) continue;
+    if (companyId && args.companyEntity(companyId) !== args.activeEntity) continue;
     if (jobIdFromMarker(inv[13])) continue;
     out.invoices.count += 1;
     out.invoices.amount += Number(inv[4]) || 0;

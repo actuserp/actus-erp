@@ -1,5 +1,8 @@
 import { getDb } from "@/lib/db";
 import { jsonResponse, parseDbKey } from "@/lib/crm-server";
+import { getSessionUser } from "@/lib/auth";
+import { resolveActingUser } from "@/lib/column-access";
+import { AUDIT_DB_KEY, actorName, auditDbLabel, logAuditEvent } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +13,7 @@ export async function POST(request: Request) {
   const body = (await request.json()) as {
     dbKey?: string;
     view?: { id?: string; name?: string; type?: string; groupBy?: string; dateBy?: string; endBy?: string; coverBy?: string; addressBy?: string; settings?: unknown };
+    actor?: string;
   };
   if (typeof body.dbKey !== "string" || !body.view || typeof body.view.id !== "string") {
     return jsonResponse({ error: "dbKey and view with id required" }, 400);
@@ -45,5 +49,15 @@ export async function POST(request: Request) {
     await db.exec("ROLLBACK");
     throw err;
   }
-  return jsonResponse({ ok: true });
+  const session = await getSessionUser(request);
+  const actor = actorName(await resolveActingUser(db, session, body.actor));
+  const auditId = await logAuditEvent(db, {
+    detail: `Created ${type} view "${name}" in ${auditDbLabel(body.dbKey)}`,
+    dbKey: body.dbKey,
+    dbLabel: auditDbLabel(body.dbKey),
+    rowId: body.view.id,
+    actor,
+    after: type,
+  });
+  return jsonResponse({ ok: true, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
 }

@@ -2,6 +2,7 @@ import { getDb } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
 import { baseSchema, dropDependentViews, jsonResponse, parseDbKey } from "@/lib/crm-server";
 import { firstNonEditableColumn, resolveActingUser } from "@/lib/column-access";
+import { AUDIT_DB_KEY, actorName, auditDbLabel, logAuditEvent } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -144,5 +145,20 @@ export async function POST(request: Request) {
     await db.exec("ROLLBACK");
     throw err;
   }
-  return jsonResponse({ ok: true });
+  let auditId: string | null = null;
+  if (newLabel !== null || typeChanged) {
+    const session = await getSessionUser(request);
+    const actor = actorName(await resolveActingUser(db, session, body.actor));
+    auditId = await logAuditEvent(db, {
+      detail:
+        `Changed column "${newLabel ?? existing?.label ?? body.colId}" in ${auditDbLabel(body.dbKey)}` +
+        (typeChanged ? ` from ${oldType} to ${newType}` : ""),
+      dbKey: body.dbKey,
+      dbLabel: auditDbLabel(body.dbKey),
+      actor,
+      before: oldType ?? "",
+      after: newType ?? newLabel ?? "",
+    });
+  }
+  return jsonResponse({ ok: true, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
 }

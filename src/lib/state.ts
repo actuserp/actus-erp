@@ -377,7 +377,7 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
   // and reports every row unposted, so the inbox never vanishes there.
   let bankFeed: { txns: unknown[]; rules: unknown[] } = { txns: [], rules: [] };
   const feedCols =
-    "id, bank_account, date, payee, description, amount, status, suggested_account, suggested_confidence, suggested_rule_id, suggested_source, account_id, matched_entry, matched_kind, dismissed_match, posted_entry";
+    "id, bank_account, date, payee, description, amount, status, suggested_account, suggested_confidence, suggested_rule_id, suggested_source, account_id, matched_entry, matched_kind, dismissed_match, posted_entry, entity";
   try {
     let txnRows: Record<string, unknown>[];
     try {
@@ -405,6 +405,7 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
         description: r.description,
         amount: r.amount,
         status: r.status,
+        entity: r.entity ?? null,
         suggestedAccount: r.suggested_account ?? null,
         suggestedConfidence: r.suggested_confidence ?? null,
         suggestedRuleId: r.suggested_rule_id ?? null,

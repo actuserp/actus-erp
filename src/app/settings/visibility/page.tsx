@@ -40,7 +40,7 @@ export default function VisibilitySettingsPage() {
   const [matrix, setMatrix] = useState<Matrix | null>(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -51,6 +51,11 @@ export default function VisibilitySettingsPage() {
       if (!res.ok) {
         setMatrix(null);
         setError(body.error ?? `Could not read the visibility settings (HTTP ${res.status}).`);
+        return;
+      }
+      if (!Array.isArray(body.items) || !Array.isArray(body.roles) || !Array.isArray(body.users)) {
+        setMatrix(null);
+        setError("The visibility settings came back in an unexpected shape.");
         return;
       }
       setMatrix(body);
@@ -118,10 +123,17 @@ export default function VisibilitySettingsPage() {
         {saving !== "" && <span>{saving}</span>}
       </p>
       {error !== "" && (
-        <p>
-          <strong>{error}</strong>
+        <p style={{ background: "#fef2f2", border: "1px solid #fecaca", padding: "0.75rem", borderRadius: 8 }}>
+          <strong>{error}</strong> Sign in as an admin, then use Reload.
         </p>
       )}
+      {loading && !matrix ? <p>Loading visibility settings...</p> : null}
+      {!loading && !matrix && error === "" ? (
+        <p>No visibility settings loaded yet. Use Reload to try again.</p>
+      ) : null}
+      {matrix && matrix.items.length === 0 ? (
+        <p>No governed pages are configured yet, so every page is visible to everyone.</p>
+      ) : null}
       {matrix &&
         matrix.items.map((item) => (
           <section key={item.key}>

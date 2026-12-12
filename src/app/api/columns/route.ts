@@ -1,9 +1,13 @@
 import { getDb } from "@/lib/db";
 import { crmDefaultFor, jsonResponse, parseDbKey, readOwners, seedDefaultFor } from "@/lib/crm-server";
+import { getSessionUser } from "@/lib/auth";
+import { resolveActingUser } from "@/lib/column-access";
+import { AUDIT_DB_KEY, actorName, auditDbLabel, logAuditEvent } from "@/lib/audit";
+import { isValidFormula } from "@/lib/formula";
 
 // Automatic Created/Last-edited columns read from record_meta, so they
 // store no per-row value.
-const AUTO_TYPES = ["created_time", "created_by", "updated_time", "updated_by"];
+const AUTO_TYPES = ["created_time", "created_by", "updated_time", "updated_by", "formula"];
 
 export const dynamic = "force-dynamic";
 
@@ -14,18 +18,26 @@ export const dynamic = "force-dynamic";
 export async function POST(request: Request) {
   const body = (await request.json()) as {
     dbKey?: string;
-    column?: { id?: string; label?: string; type?: string; options?: unknown[]; target?: string };
+    column?: { id?: string; label?: string; type?: string; options?: unknown[]; target?: string; formula?: string };
+    actor?: string;
   };
   if (typeof body.dbKey !== "string" || !body.column || typeof body.column.id !== "string") {
     return jsonResponse({ error: "dbKey and column with id required" }, 400);
   }
   const type = typeof body.column.type === "string" ? body.column.type : "text";
+  if (type === "formula") {
+    const expr = typeof body.column.formula === "string" ? body.column.formula : "";
+    if (!expr.trim() || !isValidFormula(expr)) {
+      return jsonResponse({ error: "Formula must be an expression like {Amount} * {Quantity}." }, 400);
+    }
+  }
   const label = typeof body.column.label === "string" ? body.column.label : body.column.id;
   // Options are select/status/multi-select choices, stored as objects
   // {label, color} (plain strings from older clients are normalized too).
   // A Relation column stores its target database key as a single option.
   let options: unknown[] | undefined;
-  if (type === "relation" && typeof body.column.target === "string") options = [body.column.target];
+  if (type === "formula") options = [String(body.column.formula)];
+  else if (type === "relation" && typeof body.column.target === "string") options = [body.column.target];
   else if (Array.isArray(body.column.options)) options = body.column.options.filter((o) => typeof o === "string" || (o && typeof o === "object"));
   const db = getDb();
   const parsed = await parseDbKey(db, body.dbKey);
@@ -70,5 +82,14 @@ export async function POST(request: Request) {
     await db.exec("ROLLBACK");
     throw err;
   }
-  return jsonResponse({ ok: true });
+  const session = await getSessionUser(request);
+  const actor = actorName(await resolveActingUser(db, session, body.actor));
+  const auditId = await logAuditEvent(db, {
+    detail: `Added column "${label}" (${type}) to ${auditDbLabel(body.dbKey)}`,
+    dbKey: body.dbKey,
+    dbLabel: auditDbLabel(body.dbKey),
+    actor,
+    after: type,
+  });
+  return jsonResponse({ ok: true, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
 }

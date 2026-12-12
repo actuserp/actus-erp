@@ -568,17 +568,17 @@
          own vertical scrollbar inside the page scrollbar. The page
          (.page) is the one vertical scroller, and each table keeps its
          horizontal scrollbar directly underneath it. */
-      .table-wrap { border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; overflow-y: visible; max-height: none; }
+      .table-wrap { border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; overflow-y: visible; max-height: none; scrollbar-gutter: stable; }
       .table-wrap:has(+ .table-footer) { border-radius: 8px 8px 0 0; }
-      table.db { width: 100%; border-collapse: collapse; font-size: 13.5px; table-layout: auto; }
+      table.db { width: max-content; min-width: 100%; border-collapse: collapse; font-size: 13.5px; table-layout: auto; }
       /* Column floors are as low as they go without squeezing words
          mid-word: at 1158px the content column is 768px wide, so a
          6-column table fits without scrolling and the widest tables
          (Media, Sales orders) still scroll by design. Below 1300px
          the page padding also shrinks from 40px to 20px a side, which
          buys another 40px of table room. */
-      table.db th, table.db td { min-width: 112px; }
-      table.db th:first-child, table.db td.cell-main { min-width: 168px; }
+      table.db th, table.db td { min-width: 140px; }
+      table.db th:first-child, table.db td.cell-main { min-width: 200px; }
       /* Resizable columns: tables with saved widths switch to fixed
          layout with a <colgroup>, so a dragged width is exact, and the
          td max-width cap is lifted so a widened column can use its
@@ -590,7 +590,7 @@
       table.db-resized td { max-width: none; }
       .col-resize { position: absolute; top: 0; right: -3px; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; z-index: 3; }
       .col-resize:hover, .col-resize.dragging { background: var(--accent); opacity: .45; }
-      table.db th.th-add, table.db td.row-actions { width: 88px; min-width: 88px; }
+      table.db th.th-add, table.db td.row-actions { width: 118px; min-width: 118px; }
       table.db td.row-actions { padding: 9px 6px; }
       table.db th {
         text-align: left; font-weight: 500; color: var(--text-soft); font-size: 12.5px;
@@ -609,7 +609,7 @@
       .money { font-variant-numeric: tabular-nums; white-space: nowrap; }
       /* The date stays together, but the overdue marker may wrap below it
          so a deadline cell never forces its column wider than the table. */
-      .date-cell { color: var(--text-soft); }
+      .date-cell { color: var(--text-soft); white-space: nowrap; }
       .date-cell .date-nowrap, .date-cell .date-overdue { white-space: nowrap; }
       .date-cell.overdue { color: var(--danger); font-weight: 600; }
       .person { display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; }
@@ -620,7 +620,7 @@
         font-size: 10px; font-weight: 700; color: #fff;
       }
       .chip {
-        display: inline-flex; align-items: center; gap: 5px;
+        display: inline-flex; min-width: max-content; align-items: center; gap: 5px;
         font-size: 12px; font-weight: 500; line-height: 1;
         padding: 4px 8px; border-radius: 20px; white-space: nowrap;
         max-width: 100%; overflow: hidden; text-overflow: ellipsis;
@@ -795,7 +795,7 @@
       /* The label never shrinks below its longest word: the type icon
          and the label wrap instead of squeezing the label to nothing
          on a narrow column. */
-      .th-label { flex: 1; min-width: min-content; overflow-wrap: break-word; }
+      .th-label { flex: 1; min-width: min-content; overflow-wrap: normal; word-break: normal; white-space: normal; }
       /* Notion-style header (Dec 11, 2026): a small type icon, no badge. */
       .th-type-ic { flex: 0 0 auto; display: inline-flex; color: var(--text-faint); }
       .th-type-ic svg { width: 15px; height: 15px; }
@@ -804,7 +804,7 @@
       th.col-drop-target { box-shadow: inset 2px 0 0 var(--accent); }
       .access-checks { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0 2px; }
       .access-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; padding: 3px 0; }
-      .access-check input { accent-color: var(--accent); }
+      .access-check input { accent-color: var(--accent); width: 16px; height: 16px; min-height: 0; flex: 0 0 16px; margin: 0; }
       .access-kind { font-size: 11.5px; color: var(--text-faint); }
       .th-add { width: 44px; text-align: center !important; }
       .add-col-btn { width: 30px; height: 30px; border-radius: 6px; font-size: 18px; color: var(--text-soft); display: inline-flex; align-items: center; justify-content: center; }
@@ -849,6 +849,7 @@
       .modal-card .m-sub { color: var(--text-soft); font-size: 13px; margin: 0 0 14px; }
       .m-field { margin-bottom: 12px; }
       .m-field label { display: block; font-size: 12.5px; font-weight: 600; color: var(--text-soft); margin-bottom: 5px; }
+      .m-field input[type="checkbox"], .m-field input[type="radio"] { width: 16px; height: 16px; min-height: 0; accent-color: var(--accent); }
       .m-field input, .m-field select { width: 100%; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--input-bg); padding: 7px 9px; min-height: 36px; font-size: 14px; }
       .m-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
       .seed-toolbar-note { font-size: 12.5px; color: var(--text-faint); margin-top: 10px; }
@@ -860,7 +861,7 @@
       .toast {
         position: fixed; right: 18px; bottom: 18px; transform: translateY(16px);
         background: var(--text); color: var(--bg); padding: 9px 8px 9px 16px; border-radius: 8px;
-        font-size: 13.5px; opacity: 0; pointer-events: none; transition: all 0.2s ease; z-index: 60;
+        font-size: 13.5px; opacity: 0; pointer-events: none; transition: all 0.2s ease; z-index: 140;
         max-width: min(480px, 90vw); text-align: left;
         display: flex; align-items: center; gap: 10px; cursor: pointer;
       }
@@ -942,11 +943,9 @@
          horizontal scrollbar at the bottom of a tall table. The header
          cell pins on both axes (it is already sticky at the top).
          Desktop only: on mobile the table becomes stacked cards. */
-      @media (min-width: 761px) {
-        table.db th.th-add { position: sticky; right: 0; box-shadow: -1px 0 0 var(--line); }
-        table.db td.row-actions { position: sticky; right: 0; z-index: 1; background: var(--card-bg); box-shadow: -1px 0 0 var(--line); }
-        table.db tbody tr:hover td.row-actions { background: var(--card-hover); }
-      }
+      /* Row actions sit in their own final column after horizontal
+         scroll. Pinning them to the right edge covered the last data
+         column and its header on every wide table (sweep Dec 12). */
       .row-act { font-size: 12px; font-weight: 600; color: var(--accent); padding: 2px 6px; border-radius: 5px; }
       .row-act:hover { background: var(--accent-soft); }
       .row-act-del { color: var(--danger); }
@@ -1163,10 +1162,10 @@
 .acct-editor input[type="number"] { width: 110px; }
 
 /* ---- Custom pages: Sales (Dec 11, 2026) ---- */
-.sales-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 12px 0; }
-.sales-stat { background: var(--card-bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.sales-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 12px 0; }
+.sales-stat { background: var(--card-bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0; overflow-wrap: break-word; }
 .sales-stat-lbl { font-size: 12px; color: var(--text-soft); font-weight: 600; }
-.sales-stat-val { font-size: 18px; font-weight: 700; margin-top: 2px; }
+.sales-stat-val { font-size: 18px; font-weight: 700; margin-top: 2px; white-space: nowrap; }
 .sales-stat-sub { font-size: 12px; color: var(--text-soft); }
 .sales-sec { font-size: 14px; margin: 18px 0 8px; }
 .sales-sortable { cursor: pointer; white-space: nowrap; }
@@ -1189,7 +1188,7 @@
       .bar-lbl { font-size: 12.5px; color: var(--text-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bar-track { background: var(--chip-bg); border-radius: 4px; height: 12px; overflow: hidden; }
       .bar-fill { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
-      .bar-val { font-weight: 600; font-size: 12.5px; white-space: nowrap; }
+      .bar-val { font-weight: 600; font-size: 12.5px; white-space: normal; overflow-wrap: break-word; text-align: right; }
       .pie-wrap { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
       .pie-chart { width: 120px; height: 120px; border-radius: 50%; flex: 0 0 auto; }
       .pie-legend { list-style: none; margin: 0; padding: 0; flex: 1; min-width: 160px; }
@@ -1273,3 +1272,15 @@ table.db th.num, table.db td.num { text-align: right; }
 table.db tr.acct-group td { font-weight: 700; background: var(--card-bg); }
 table.db tr.acct-subtotal td { font-weight: 700; border-top: 1px solid var(--line); }
 .acct-cell-sub { display: block; font-size: 12px; color: var(--text-faint); }
+
+/* Sweep fix Dec 12: readable wide tables and form rows. */
+.report-table { width: max-content; min-width: 100%; }
+.report-table th, .report-table td { min-width: 120px; }
+.report-table th:first-child, .report-table td:first-child { min-width: 180px; }
+.date-today { font-weight: 700; }
+.date-today-lbl { color: var(--accent); font-weight: 700; }
+.setting-row { flex-wrap: wrap; gap: 10px 16px; }
+.setting-label { min-width: 180px; flex: 1 1 220px; }
+.setting-row > span { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 2 1 320px; }
+.setting-row input, .setting-row select { min-width: 150px; flex: 1 1 150px; }
+.file-thumb { width: 44px; height: 44px; object-fit: cover; border-radius: 6px; vertical-align: middle; }

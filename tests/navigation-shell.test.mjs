@@ -292,15 +292,15 @@ test("source: the toast is bottom-right and dismisses on click", () => {
 
 // --- Tables and module overviews -----------------------------------------------
 
-test("source: the Edit/Delete column pins to the right edge on wide tables", () => {
+test("source: the Edit/Delete column has its own width and never covers data columns (Dec 12 sweep)", () => {
   assert.ok(crmCss.includes("@media (min-width: 761px)"), "no desktop-only table rule");
   assert.ok(
-    crmCss.includes("table.db td.row-actions { position: sticky; right: 0;"),
-    "row-actions column is not sticky-right"
+    crmCss.includes("table.db th.th-add, table.db td.row-actions { width: 118px; min-width: 118px; }"),
+    "row-actions column has no reserved width"
   );
   assert.ok(
-    crmCss.includes("table.db th.th-add { position: sticky; right: 0;"),
-    "add-column header is not sticky-right"
+    !crmCss.includes("td.row-actions { position: sticky"),
+    "row-actions overlay still covers the last data column"
   );
   assert.ok(crmCss.includes(".table-footer > span { min-width: 0;"), "table footer spans cannot shrink");
 });

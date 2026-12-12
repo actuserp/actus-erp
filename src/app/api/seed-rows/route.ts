@@ -3,6 +3,7 @@ import { getSessionUser } from "@/lib/auth";
 import { insertMeta, jsonResponse, localToday, parseDbKey, seedDefaultFor } from "@/lib/crm-server";
 import { canViewColumn, listColumnAccess, resolveActingUser } from "@/lib/column-access";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
+import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTrailDb, logAudit } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -48,9 +49,12 @@ export async function GET(request: Request) {
 // "+ New record" on seeded tables. Returns the new row id and cells so the
 // client can open the record right away.
 export async function POST(request: Request) {
-  const body = (await request.json()) as { dbKey?: string };
+  const body = (await request.json()) as { dbKey?: string; actor?: string };
   if (typeof body.dbKey !== "string") return jsonResponse({ error: "dbKey required" }, 400);
+  if (isAuditTrailDb(body.dbKey)) return jsonResponse({ error: AUDIT_IMMUTABLE_ERROR }, 403);
   const db = getDb();
+  const session = await getSessionUser(request);
+  const actor = actorName(await resolveActingUser(db, session, body.actor));
   const parsed = await parseDbKey(db, body.dbKey);
   if (!parsed || parsed.kind !== "seed") return jsonResponse({ error: "unknown seeded database" }, 404);
   const dbRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(parsed.key)) as { cols: string } | undefined;
@@ -84,7 +88,7 @@ export async function POST(request: Request) {
       const labels = Array.isArray(opts) ? opts.map((o) => (typeof o === "string" ? o : (o as { label: string }).label)) : undefined;
       await insertVal.run(parsed.key, c.col_id, id, JSON.stringify(seedDefaultFor(c.type, labels)));
     }
-    await insertMeta(db, parsed.key, id, localToday(), "Ron Burgundy");
+    await insertMeta(db, parsed.key, id, localToday(), actor);
     await db.exec("COMMIT");
   } catch (err) {
     await db.exec("ROLLBACK");
@@ -98,5 +102,13 @@ export async function POST(request: Request) {
   } catch (err) {
     console.error("[automation] event failed:", err instanceof Error ? err.message : String(err));
   }
-  return jsonResponse({ ok: true, id, cells, effects });
+  const auditId = await logAudit(db, {
+    action: "created",
+    actor,
+    dbKey: body.dbKey,
+    dbLabel: auditDbLabel(body.dbKey),
+    rowId: id,
+    title: String(cells[1] ?? "") || "Untitled",
+  });
+  return jsonResponse({ ok: true, id, cells, effects, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
 }

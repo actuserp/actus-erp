@@ -2,6 +2,7 @@ import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
 import { runHealthChecks } from "@/lib/health";
 import { isItemVisible } from "@/lib/visibility";
+import { buildVersionLabel, readBuildVersion } from "@/lib/version";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -24,5 +25,6 @@ export async function GET(request: Request) {
     return authJson({ error: "System health is not visible for your role." }, 403);
   }
   const report = await runHealthChecks();
-  return authJson(report);
+  const version = readBuildVersion();
+  return authJson({ ...report, version, versionLabel: buildVersionLabel(version) });
 }

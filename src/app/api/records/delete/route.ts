@@ -1,6 +1,8 @@
 import { getDb } from "@/lib/db";
+import { getSessionUser } from "@/lib/auth";
+import { resolveActingUser } from "@/lib/column-access";
 import { deleteMeta, jsonResponse } from "@/lib/crm-server";
-import { AUDIT_DB_KEY, auditDbLabel, logAudit } from "@/lib/audit";
+import { AUDIT_DB_KEY, actorName, auditDbLabel, logAudit } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -10,7 +12,7 @@ export const dynamic = "force-dynamic";
 // contacts, a deleted contact clears contactId on its deals. The
 // denormalized name strings are left in place, exactly as the mockup does.
 export async function POST(request: Request) {
-  const body = (await request.json()) as { db?: string; id?: string };
+  const body = (await request.json()) as { db?: string; id?: string; actor?: string };
   if (typeof body.db !== "string" || typeof body.id !== "string") {
     return jsonResponse({ error: "db and id required" }, 400);
   }
@@ -18,6 +20,8 @@ export async function POST(request: Request) {
     return jsonResponse({ error: "unknown database" }, 400);
   }
   const db = getDb();
+  const session = await getSessionUser(request);
+  const actor = actorName(await resolveActingUser(db, session, body.actor));
   // Audit trail (bug 8): capture the name before the delete removes it.
   const doomed = await db.prepare("SELECT data FROM crm_records WHERE db = ? AND id = ?").get(body.db, body.id) as
     | { data: string }
@@ -60,6 +64,7 @@ export async function POST(request: Request) {
   }
   const auditId = await logAudit(db, {
     action: "deleted",
+    actor,
     dbKey: "crm:" + body.db,
     dbLabel: auditDbLabel("crm:" + body.db),
     rowId: body.id,

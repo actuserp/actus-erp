@@ -287,7 +287,7 @@ test("shift scheduling: rota grid covers the right days per shift", () => {
   assert.ok(html.includes("Workshop build"), "shift shown");
   assert.ok(html.includes("Build crew"), "team heading shown");
   assert.ok(html.includes("7:00 to 15:30"), "hours shown in the covered day cells");
-  assert.equal(count(html, "7:00 to 15:30"), 10, "two weekday shifts fill five day cells each");
+  assert.equal(count(html, "7:00 to 15:30"), 6, "weekday workshop shift fills five cells, weekend install fills Saturday");
   assert.equal(count(html, "9:00 to 17:00"), 2, "two Saturday shifts fill one day cell each");
   assert.ok(html.includes("<th>Mon</th><th>Tue</th><th>Wed</th><th>Thu</th><th>Fri</th><th>Sat</th><th>Sun</th>"), "rota has a Mon-Sun header");
 });

@@ -21,6 +21,7 @@ import { isHostedDeployment } from "@/lib/deployment";
 import { getSessionUserFromHeaders } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { isItemVisible } from "@/lib/visibility";
+import { formatBytes, readInstallUsage } from "@/lib/usage";
 import StandaloneShell from "@/components/StandaloneShell";
 
 export const dynamic = "force-dynamic";
@@ -93,10 +94,39 @@ export default async function UsagePage() {
       </StandaloneShell>
     );
   }
+  const usage = session ? await readInstallUsage(getDb()).catch(() => null) : null;
+  const usageRows: [string, string][] = usage
+    ? [
+        ["Databases", usage.databases.toLocaleString("en-US")],
+        ["Records", usage.records.toLocaleString("en-US")],
+        ["Users", usage.users.toLocaleString("en-US")],
+        ["Entities", usage.entities.toLocaleString("en-US")],
+        ["Audit entries", usage.auditEntries.toLocaleString("en-US")],
+        ["Stored record data (about)", formatBytes(usage.recordBytes)],
+      ]
+    : [];
   return (
     <StandaloneShell active="usage">
     <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
       <h1>Usage</h1>
+      <h2>This install</h2>
+      {usage ? (
+        <>
+          <p>Real counts from this install&apos;s own database, read just now.</p>
+          <table style={{ width: "100%", borderCollapse: "collapse", marginBottom: "1.5rem" }}>
+            <tbody>
+              {usageRows.map(([label, value]) => (
+                <tr key={label}>
+                  <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem", fontWeight: 600 }}>{label}</td>
+                  <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>{value}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      ) : (
+        <p>Sign in to see this install&apos;s database, record, user, and entity counts.</p>
+      )}
       {hosted ? (
         <>
           <h2>Transparent usage is coming soon</h2>

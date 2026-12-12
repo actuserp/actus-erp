@@ -1,8 +1,9 @@
 import { getDb } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
-import { jsonResponse, readOwners, touchMeta } from "@/lib/crm-server";
+import { jsonResponse, touchMeta } from "@/lib/crm-server";
 import { firstDeniedWriteColumn, resolveActingUser, restoreHiddenValues } from "@/lib/column-access";
-import { AUDIT_DB_KEY, auditDbLabel, logAudit } from "@/lib/audit";
+import { AUDIT_DB_KEY, actorName, auditDbLabel, logAudit } from "@/lib/audit";
+import { normalizeCellValue, relationSelfLinkError } from "@/lib/csv-import";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 
 export const dynamic = "force-dynamic";
@@ -43,6 +44,26 @@ export async function POST(request: Request) {
       await restoreHiddenValues(db, dbKey, beforeById.get(item.rec.id) ?? null, item.rec, caller);
     }
   }
+  // Server-side validation (Dec 12, 2026 sweep): an existing record
+  // may not have its name cleared to blank, a relation may not link a
+  // record to itself, and money fields round to cents.
+  for (const item of body.records) {
+    if (!item || typeof item.db !== "string" || !item.rec || typeof item.rec.id !== "string") continue;
+    if (item.db !== "deals" && item.db !== "contacts" && item.db !== "companies") continue;
+    const before = beforeById.get(item.rec.id);
+    if (before && "name" in item.rec && String(item.rec.name ?? "").trim() === "") {
+      return jsonResponse({ error: "Name must not be blank." }, 400);
+    }
+    for (const [field, value] of Object.entries(item.rec)) {
+      if (typeof value === "string" && value.startsWith("@")) {
+        const selfError = relationSelfLinkError(value, item.rec.id);
+        if (selfError) return jsonResponse({ error: selfError }, 400);
+      }
+      if (/value|amount|price|cost/i.test(field) && typeof value === "number") {
+        item.rec[field] = normalizeCellValue("money", value);
+      }
+    }
+  }
   const upsert = await db.prepare(
     "INSERT INTO crm_records (db, id, data, position) VALUES (?, ?, ?, ?) " +
       "ON CONFLICT(db, id) DO UPDATE SET data = excluded.data"
@@ -58,9 +79,7 @@ export async function POST(request: Request) {
       const next = (positions.get(item.db) ?? -1) + 1;
       await upsert.run(item.db, item.rec.id, JSON.stringify(item.rec), next);
       positions.set(item.db, next);
-      const owners = readOwners();
-      const by = owners[typeof item.rec.owner === "number" ? item.rec.owner : 0]?.name ?? owners[0]?.name ?? "Ron Burgundy";
-      await touchMeta(db, "crm:" + item.db, item.rec.id, by);
+      await touchMeta(db, "crm:" + item.db, item.rec.id, actorName(caller));
     }
     await db.exec("COMMIT");
   } catch (err) {
@@ -79,6 +98,7 @@ export async function POST(request: Request) {
     if (before && JSON.stringify(before) === JSON.stringify(item.rec)) continue;
     const logged = await logAudit(db, {
       action: before ? "edited" : "created",
+      actor: actorName(caller),
       dbKey: "crm:" + item.db,
       dbLabel: auditDbLabel("crm:" + item.db),
       rowId: item.rec.id,
