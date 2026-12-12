@@ -141,11 +141,16 @@ liveTest("the invoice PDF renders a valid PDF with the invoice number and totals
   // stream, decode the <hex> strings, and search the decoded text.
   const raw = Buffer.from(bytes).toString("latin1");
   let text = "";
-  const streamRe = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  // Slice each stream by its declared /Length: compressed bytes can
+  // contain the literal bytes "endstream", which broke the old
+  // regex extraction once the invoice lines changed (Dec 12, 2026).
+  const streamRe = /\/Length (\d+)[^>]*>>\s*stream\r?\n/g;
   let m;
   while ((m = streamRe.exec(raw))) {
+    const start = streamRe.lastIndex;
+    const chunk = raw.slice(start, start + Number(m[1]));
     try {
-      text += zlib.inflateSync(Buffer.from(m[1], "latin1")).toString("latin1");
+      text += zlib.inflateSync(Buffer.from(chunk, "latin1")).toString("latin1");
     } catch {
       // Not a Flate stream; the text we want is only in content streams.
     }

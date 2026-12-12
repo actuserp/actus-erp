@@ -1498,6 +1498,10 @@
       [
         "Entity",
         "chip"
+      ],
+      [
+        "Date",
+        "date"
       ]
     ],
     "rows": [
@@ -1508,7 +1512,8 @@
         2,
         3400,
         "Shipped",
-        "Entity 1"
+        "Entity 1",
+        "2026-12-10"
       ],
       [
         "eo2",
@@ -1517,7 +1522,8 @@
         1,
         189,
         "Delivered",
-        "Entity 1"
+        "Entity 1",
+        "2026-12-08"
       ],
       [
         "eo3",
@@ -1526,7 +1532,8 @@
         3,
         452,
         "Processing",
-        "Entity 1"
+        "Entity 1",
+        "2026-12-11"
       ],
       [
         "eo4",
@@ -1535,7 +1542,8 @@
         1,
         1290,
         "Delivered",
-        "Entity 1"
+        "Entity 1",
+        "2026-12-05"
       ],
       [
         "eo5",
@@ -1544,7 +1552,8 @@
         2,
         3910,
         "Delivered",
-        "Entity 1"
+        "Entity 1",
+        "2026-12-09"
       ],
       [
         "eo6",
@@ -1553,7 +1562,8 @@
         1,
         170,
         "Processing",
-        "Entity 1"
+        "Entity 1",
+        "2026-12-03"
       ],
       [
         "eo7",
@@ -1562,7 +1572,8 @@
         4,
         588,
         "Shipped",
-        "Entity 1"
+        "Entity 1",
+        "2026-12-10"
       ],
       [
         "eo8",
@@ -1571,7 +1582,8 @@
         1,
         968,
         "Delivered",
-        "Entity 1"
+        "Entity 1",
+        "2026-12-08"
       ]
     ]
   },
@@ -3068,7 +3080,7 @@
         "mc3",
         "EUR, Euro",
         "Export sales",
-        "€1,860",
+        "\u20ac1,860",
         1.08,
         2008.8,
         "Entity 1"
@@ -3077,7 +3089,7 @@
         "mc4",
         "GBP, Pound sterling",
         "Ad spend card",
-        "£640",
+        "\u00a3640",
         1.27,
         812.8,
         "Entity 1"
@@ -3086,7 +3098,7 @@
         "mc5",
         "JPY, Japanese yen",
         "Business checking",
-        "¥3,840,000",
+        "\u00a53,840,000",
         0.0064,
         24576.0,
         "Entity 1"
@@ -18597,7 +18609,7 @@
     "rows": [
       [
         "wa-v1",
-        "Version 1 · Home",
+        "Version 1 \u00b7 Home",
         "wa-1",
         "2026-12-08",
         "manual",
@@ -18608,7 +18620,7 @@
       ],
       [
         "wa-v2",
-        "Version 1 · Careers",
+        "Version 1 \u00b7 Careers",
         "wa-2",
         "2026-12-08",
         "manual",
@@ -19586,7 +19598,7 @@
       [
         "wg9",
         "Footer template",
-        "{\"columns\":[{\"title\":\"Services\",\"links\":[\"Murphy beds\",\"Cabinetry\",\"Showroom visits\"]},{\"title\":\"Company\",\"links\":[\"About\",\"Contact\",\"Careers\"]}],\"copyright\":\"© 2026 My Business\"}",
+        "{\"columns\":[{\"title\":\"Services\",\"links\":[\"Murphy beds\",\"Cabinetry\",\"Showroom visits\"]},{\"title\":\"Company\",\"links\":[\"About\",\"Contact\",\"Careers\"]}],\"copyright\":\"\u00a9 2026 My Business\"}",
         ""
       ],
       [
