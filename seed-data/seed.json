@@ -11736,6 +11736,48 @@
         "@sb:sales:sales-orders:so6",
         "@sb:purchasing:products-and-stock:pd11",
         "Entity 1"
+      ],
+      [
+        "ol17",
+        "Sales tax",
+        "@sb:sales:sales-orders:so1",
+        "",
+        "Entity 1"
+      ],
+      [
+        "ol18",
+        "Sales tax",
+        "@sb:sales:sales-orders:so2",
+        "",
+        "Entity 1"
+      ],
+      [
+        "ol19",
+        "Sales tax",
+        "@sb:sales:sales-orders:so3",
+        "",
+        "Entity 1"
+      ],
+      [
+        "ol20",
+        "Sales tax",
+        "@sb:sales:sales-orders:so4",
+        "",
+        "Entity 1"
+      ],
+      [
+        "ol21",
+        "Sales tax",
+        "@sb:sales:sales-orders:so5",
+        "",
+        "Entity 1"
+      ],
+      [
+        "ol22",
+        "Sales tax",
+        "@sb:sales:sales-orders:so6",
+        "",
+        "Entity 1"
       ]
     ]
   },
@@ -11866,6 +11908,48 @@
         "Materials allowance",
         "@sb:accounting:invoices-and-payments:in6",
         "@sb:purchasing:products-and-stock:pd11",
+        "Entity 1"
+      ],
+      [
+        "il17",
+        "Sales tax",
+        "@sb:accounting:invoices-and-payments:in1",
+        "",
+        "Entity 1"
+      ],
+      [
+        "il18",
+        "Sales tax",
+        "@sb:accounting:invoices-and-payments:in2",
+        "",
+        "Entity 1"
+      ],
+      [
+        "il19",
+        "Sales tax",
+        "@sb:accounting:invoices-and-payments:in3",
+        "",
+        "Entity 1"
+      ],
+      [
+        "il20",
+        "Sales tax",
+        "@sb:accounting:invoices-and-payments:in4",
+        "",
+        "Entity 1"
+      ],
+      [
+        "il21",
+        "Sales tax",
+        "@sb:accounting:invoices-and-payments:in5",
+        "",
+        "Entity 1"
+      ],
+      [
+        "il22",
+        "Sales tax",
+        "@sb:accounting:invoices-and-payments:in6",
+        "",
         "Entity 1"
       ]
     ]

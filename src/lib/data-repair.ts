@@ -4,9 +4,12 @@
 // several places, and the public seed carried the same defects a fresh
 // install would inherit. The seed is fixed at the source (see
 // seed-data/seed.json); this module is the targeted repair for installs
-// that already have the bad rows. It never reseeds and never deletes a
-// row: it corrects cells, re-periods the two duplicated pay runs, and
-// inserts the pay stubs the Paid runs should have had.
+// that already have the bad rows. It never reseeds: it corrects cells,
+// re-periods the two duplicated pay runs, and inserts the pay stubs the
+// Paid runs should have had. The Dec 12 corrective pass below also
+// restores seeded demo rows an entity cleanup deleted, and removes the
+// duplicated chart and closed bank rows the first repair created or
+// exposed; it deletes nothing else.
 //
 // What it repairs, each from the single source of truth it names:
 //   - Pay runs (hr:payroll): Net is Gross minus Deductions (the stored
@@ -36,6 +39,8 @@
 // same rows, so they cannot drift apart).
 import type { ActusDb } from "./db";
 import { localToday } from "./crm-server";
+import fs from "node:fs";
+import path from "node:path";
 
 export const PAYROLL_DB = "hr:payroll";
 export const PAY_STUBS_DB = "hr:pay-stubs";
@@ -172,7 +177,7 @@ export const CANONICAL_PAY_STUBS: CanonicalPayStubs[] = [
 ];
 
 /** The stub rows (with the seed's ids) for one canonical run. */
-export function canonicalStubRows(t: CanonicalPayStubs, firstId: number): unknown[][] {
+export function canonicalStubRows(t: CanonicalPayStubs, firstId: number, entityTag = "Entity 1"): unknown[][] {
   return t.stubs.map((s, i) => [
     "ps" + (firstId + i),
     t.runLabel + " - " + s.employeeName,
@@ -185,7 +190,7 @@ export function canonicalStubRows(t: CanonicalPayStubs, firstId: number): unknow
     s.gross,
     "",
     t.status,
-    "Entity 1",
+    entityTag,
   ]);
 }
 
@@ -307,7 +312,8 @@ function nextRunNumber(labels: string[], payYear: number): string {
 export function planPayrollFix(
   runs: unknown[][],
   stubs: unknown[][],
-  todayIso: string
+  todayIso: string,
+  entityTag = "Entity 1"
 ): PayrollFix {
   const fix: PayrollFix = {
     updates: [],
@@ -455,7 +461,7 @@ export function planPayrollFix(
       status: String(r[4] || "Paid"),
     };
     const firstId = template.runId === "pay2" ? 8 : template.runId === "pay3" ? 14 : template.runId === "pay6" ? 20 : nextStubNum;
-    const templateRows = canonicalStubRows(template, firstId);
+    const templateRows = canonicalStubRows(template, firstId, entityTag);
     // Never collide on an existing stub id: renumber the tail when needed.
     for (const row of templateRows) {
       while (usedStubIds.has(String(row[0]))) {
@@ -519,19 +525,84 @@ export function planPayrollFix(
 export type SweepRepairPlan = {
   /** Row updates keyed "dbKey|id", full cells. */
   updates: { dbKey: string; id: string; cells: unknown[] }[];
-  /** Rows to insert (entity-access completion). */
+  /** Rows to insert (entity-access completion, restored demo rows). */
   inserts: { dbKey: string; id: string; cells: unknown[] }[];
+  /** Rows to delete: duplicated chart rows and closed seeded bank
+   *  accounts only. Nothing else is ever deleted by the repair. */
+  deletes: { dbKey: string; id: string }[];
   /** seed_dbs column additions (research-notes Entity column). */
   colUpdates: { dbKey: string; cols: [string, string?][] }[];
   /** CRM record updates. */
   crmUpdates: { db: string; id: string; data: Record<string, unknown> }[];
+  /** CRM records to restore (deleted seeded demo records). */
+  crmInserts: { db: string; id: string; data: Record<string, unknown> }[];
+  /** Custom-column values to restore for restored or existing rows. */
+  customValueInserts: { dbKey: string; colId: string; rowId: string; value: unknown }[];
+  /** Custom-column definitions to restore when missing. */
+  customColInserts: {
+    dbKey: string;
+    colId: string;
+    label: string;
+    type: string;
+    options: string[] | null;
+    target: string | null;
+    multi: number | null;
+    position: number;
+  }[];
   orphanRetagged: number;
   relationsBackfilled: number;
   entityAccessAdded: string[];
   entityAccessFixed: string[];
   researchScoped: number;
   seedValuesFixed: number;
+  restoredRows: number;
+  restoredCrm: number;
+  chartDuplicatesRemoved: number;
+  bankAccountsRemoved: number;
+  demoTag: string;
 };
+
+/** The bundled public seed, as the corrective repair reads it. The
+ *  private bundle is never read here: restored rows are public demo
+ *  rows only, scoped to the Demo entity. */
+export type RepairSeedBundle = {
+  seed: Record<string, { cols: [string, string?][]; rows: unknown[][] }>;
+  crm: Record<string, { records: Record<string, unknown>[] }>;
+  verticals: {
+    crm: Record<string, Record<string, unknown>[]>;
+    seedRows: Record<string, unknown[][]>;
+    customValues: Record<string, Record<string, Record<string, unknown>>>;
+    presetUsers: string[];
+  }[];
+  customColumns: {
+    columns: Record<
+      string,
+      { id: string; label: string; type: string; options?: string[]; target?: string; multi?: boolean; position: number }[]
+    >;
+    values: Record<string, Record<string, Record<string, unknown>>>;
+  };
+  /** "dbKey|colId|rowId" keys already in custom_values. */
+  existingCustomValues?: Set<string>;
+  /** "dbKey|colId" keys already in custom_cols. */
+  existingCustomCols?: Set<string>;
+};
+
+export function readRepairSeedBundle(dir = path.join(process.cwd(), "seed-data")): RepairSeedBundle {
+  const read = <T>(name: string): T => JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")) as T;
+  const verticals: RepairSeedBundle["verticals"] = [];
+  const vDir = path.join(dir, "verticals");
+  if (fs.existsSync(vDir)) {
+    for (const f of fs.readdirSync(vDir).filter((x) => x.endsWith(".json")).sort()) {
+      verticals.push(read(path.join("verticals", f)));
+    }
+  }
+  return {
+    seed: read("seed.json"),
+    crm: read("crm.json"),
+    verticals,
+    customColumns: read("custom-columns.json"),
+  };
+}
 
 type SeedTable = { cols: [string, string?][]; rows: Map<string, unknown[]> };
 
@@ -618,20 +689,38 @@ const RELATION_BACKFILLS: [string, string, string, string][] = [
 ];
 
 export function planSweepRepair(
-  tables: Map<string, SeedTable>,
-  crm: Map<string, Map<string, Record<string, unknown>>>
+  tablesIn: Map<string, SeedTable>,
+  crmIn: Map<string, Map<string, Record<string, unknown>>>,
+  bundle?: RepairSeedBundle
 ): SweepRepairPlan {
+  // Work on clones: the corrective pass rewrites tables in place while
+  // planning, and callers (tests, dry run) keep their input untouched.
+  const tables = new Map<string, SeedTable>();
+  for (const [k, t] of tablesIn) {
+    tables.set(k, { cols: t.cols.map((c) => [...c] as [string, string?]), rows: new Map([...t.rows].map(([id, r]) => [id, r.slice()])) });
+  }
+  const crm = new Map<string, Map<string, Record<string, unknown>>>();
+  for (const [k, m] of crmIn) crm.set(k, new Map([...m].map(([id, r]) => [id, { ...r }])));
   const plan: SweepRepairPlan = {
     updates: [],
     inserts: [],
+    deletes: [],
     colUpdates: [],
     crmUpdates: [],
+    crmInserts: [],
+    customValueInserts: [],
+    customColInserts: [],
     orphanRetagged: 0,
     relationsBackfilled: 0,
     entityAccessAdded: [],
     entityAccessFixed: [],
     researchScoped: 0,
     seedValuesFixed: 0,
+    restoredRows: 0,
+    restoredCrm: 0,
+    chartDuplicatesRemoved: 0,
+    bankAccountsRemoved: 0,
+    demoTag: "",
   };
   const dirty = new Map<string, { dbKey: string; id: string; cells: unknown[] }>();
   const touch = (dbKey: string, id: string): unknown[] | null => {
@@ -665,6 +754,414 @@ export function planSweepRepair(
     }
   }
   const orphanDemo = demoTag !== "" && demoTag !== "Entity 1" && !entityTags.includes("Entity 1");
+
+  plan.demoTag = demoTag;
+
+  // 0. Corrective pass (Dec 12, 2026, second repair). Root cause of
+  //    the first repair's failure: an earlier entity cleanup deleted
+  //    the seeded demo operational rows and CRM records outright (they
+  //    were tagged with the deleted Entity 1), while preserving the
+  //    books. The first repair could only retag what survived, which
+  //    was the chart of accounts and bank accounts, duplicating Demo's
+  //    books. This pass restores the missing public demo rows from the
+  //    bundled seed, scoped to the Demo entity, upgrades older table
+  //    columns to the seed shape so untagged demo rows stop leaking
+  //    into every entity, and removes the duplicated chart set and
+  //    the closed seeded bank accounts. Existing rows are never
+  //    overwritten with seed values, private tables (bpic:*, mbp:*,
+  //    research:*) are never touched, and a fresh public install
+  //    (Demo is Entity 1) skips the whole pass.
+  const correctiveUpdates = new Map<string, { dbKey: string; id: string; cells: unknown[] }>();
+  if (orphanDemo && bundle) {
+    const RESTORE_PREFIXES = ["accounting:", "sales:", "purchasing:", "projects:", "hr:", "marketing:", "crm:", "meetings:", "workflows:"];
+    const RESTORE_EXCLUDE = new Set([
+      "accounting:chart-of-accounts",
+      "accounting:journal-entries",
+      "accounting:journal-lines",
+      "accounting:bank-accounts",
+      "accounting:general-ledger",
+      "accounting:profit-and-loss",
+      "accounting:balance-sheet",
+      "projects:research-notes",
+      "hr:payroll",
+      "hr:pay-stubs",
+      "meetings:transcription-settings",
+      "hr:expense-settings",
+      "hr:leave-types",
+      "hr:review-criteria",
+    ]);
+    const restorable = (dbKey: string) =>
+      !RESTORE_EXCLUDE.has(dbKey) &&
+      (RESTORE_PREFIXES.some((p) => dbKey.startsWith(p)) || dbKey === "databases:document-templates");
+    const recordUpdate = (dbKey: string, id: string, cells: unknown[]) => {
+      correctiveUpdates.set(dbKey + "|" + id, { dbKey, id, cells });
+      tables.get(dbKey)?.rows.set(id, cells);
+    };
+    const seedEntityIdx = (dbKey: string) => (bundle.seed[dbKey]?.cols ?? []).findIndex((c) => c[0] === "Entity");
+
+    // 0a. Column upgrade: live tables seeded before the sweep lack the
+    //     Entity column (or carry an older column order), so their
+    //     demo rows showed in every entity and the retag could not see
+    //     them. Take the seed columns and remap each existing row by
+    //     column label. Rows tagged with a live entity keep their tag;
+    //     blank or Entity 1 rows in these demo tables take the Demo tag.
+    for (const [dbKey, seedTable] of Object.entries(bundle.seed)) {
+      if (!restorable(dbKey) && dbKey !== "hr:payroll" && dbKey !== "hr:pay-stubs") continue;
+      const table = tables.get(dbKey);
+      if (!table) continue;
+      const seedLabels = seedTable.cols.map((c) => c[0]);
+      const liveLabels = table.cols.map((c) => c[0]);
+      const entityIdx = seedLabels.indexOf("Entity");
+      if (JSON.stringify(seedLabels) !== JSON.stringify(liveLabels)) {
+        plan.colUpdates.push({ dbKey, cols: seedTable.cols });
+        for (const [id, cells] of table.rows) {
+          const next: unknown[] = [id];
+          for (let i = 0; i < seedLabels.length; i++) {
+            const liveIdx = liveLabels.indexOf(seedLabels[i]);
+            let value = liveIdx >= 0 ? cells[liveIdx + 1] : "";
+            // A row longer than the live columns may already carry its
+            // Entity cell at the seed position (private rows).
+            if (value === "" || value === undefined) {
+              const extra = cells[i + 1];
+              if (seedLabels[i] === "Entity" && typeof extra === "string" && /^Entity \d+$/.test(extra)) value = extra;
+            }
+            next.push(value === undefined ? "" : value);
+          }
+          if (entityIdx >= 0) {
+            const tag = String(next[entityIdx + 1] || "");
+            if (tag === "" || tag === "Entity 1") {
+              next[entityIdx + 1] = demoTag;
+              plan.orphanRetagged += 1;
+            }
+          }
+          if (JSON.stringify(next) !== JSON.stringify(cells)) recordUpdate(dbKey, id, next);
+          else table.rows.set(id, next);
+        }
+        table.cols = seedTable.cols.map((c) => [...c] as [string, string?]);
+      } else if (entityIdx >= 0) {
+        // Columns already match: blank demo rows still take the tag.
+        for (const [id, cells] of table.rows) {
+          const tag = String(cells[entityIdx + 1] || "");
+          if (tag === "" || tag === "Entity 1") {
+            const next = cells.slice();
+            while (next.length < seedLabels.length + 1) next.push("");
+            next[entityIdx + 1] = demoTag;
+            plan.orphanRetagged += 1;
+            recordUpdate(dbKey, id, next);
+          }
+        }
+      }
+    }
+
+    // 0b. Chart of accounts: the first repair retagged the preserved
+    //     Entity 1 chart into Demo on top of Demo's own copy, so every
+    //     account code appears twice and the trial balance and balance
+    //     sheet double-count. Keep one row per code in Demo: the
+    //     suffixed copy the journal lines reference. Delete the other
+    //     set and remap any journal line that named a deleted row.
+    {
+      const chart = tables.get("accounting:chart-of-accounts");
+      const seedChart = bundle.seed["accounting:chart-of-accounts"];
+      if (chart && seedChart) {
+        if (JSON.stringify(chart.cols.map((c) => c[0])) !== JSON.stringify(seedChart.cols.map((c) => c[0]))) {
+          plan.colUpdates.push({ dbKey: "accounting:chart-of-accounts", cols: seedChart.cols });
+          chart.cols = seedChart.cols.map((c) => [...c] as [string, string?]);
+        }
+        const codeIdx = colIdx(chart, "Code");
+        const entityIdx = colIdx(chart, "Entity");
+        const byCode = new Map<string, { id: string; cells: unknown[] }[]>();
+        for (const [id, cells] of chart.rows) {
+          const tag = String(cells[entityIdx + 1] || "");
+          if (tag !== demoTag && tag !== "Entity 1" && tag !== "") continue;
+          const code = String(cells[codeIdx + 1] || "");
+          if (!byCode.has(code)) byCode.set(code, []);
+          byCode.get(code)?.push({ id, cells });
+        }
+        const remapAccount = new Map<string, string>();
+        for (const [, rows] of byCode) {
+          if (rows.length < 2) {
+            // A lone orphan chart row belongs to Demo.
+            const only = rows[0];
+            if (String(only.cells[entityIdx + 1] || "") !== demoTag) {
+              const next = only.cells.slice();
+              next[entityIdx + 1] = demoTag;
+              plan.orphanRetagged += 1;
+              recordUpdate("accounting:chart-of-accounts", only.id, next);
+            }
+            continue;
+          }
+          const keep =
+            rows.find((r) => r.id.includes("-ent") && String(r.cells[entityIdx + 1] || "") === demoTag) ??
+            rows.find((r) => String(r.cells[entityIdx + 1] || "") === demoTag) ??
+            rows[0];
+          if (String(keep.cells[entityIdx + 1] || "") !== demoTag) {
+            const next = keep.cells.slice();
+            next[entityIdx + 1] = demoTag;
+            recordUpdate("accounting:chart-of-accounts", keep.id, next);
+          }
+          for (const r of rows) {
+            if (r.id === keep.id) continue;
+            plan.deletes.push({ dbKey: "accounting:chart-of-accounts", id: r.id });
+            chart.rows.delete(r.id);
+            correctiveUpdates.delete("accounting:chart-of-accounts|" + r.id);
+            remapAccount.set(r.id, keep.id);
+            plan.chartDuplicatesRemoved += 1;
+          }
+        }
+        if (remapAccount.size) {
+          const lines = tables.get("accounting:journal-lines");
+          if (lines) {
+            const acctIdx = colIdx(lines, "Account");
+            if (acctIdx >= 0) {
+              for (const [id, cells] of lines.rows) {
+                const target = remapAccount.get(String(cells[acctIdx + 1] || ""));
+                if (!target) continue;
+                const next = cells.slice();
+                next[acctIdx + 1] = target;
+                recordUpdate("accounting:journal-lines", id, next);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 0c. Bank accounts: the preserved Entity 1 set carried old
+    //     balances and every account read Active. The seeded Demo set
+    //     is three active accounts (checking $56,816, savings $15,200,
+    //     petty cash $240); the closed seeded accounts are removed so
+    //     the page reads 3 records totaling $72,256.
+    {
+      const banks = tables.get("accounting:bank-accounts");
+      const seedBanks = bundle.seed["accounting:bank-accounts"];
+      if (banks && seedBanks) {
+        if (JSON.stringify(banks.cols.map((c) => c[0])) !== JSON.stringify(seedBanks.cols.map((c) => c[0]))) {
+          plan.colUpdates.push({ dbKey: "accounting:bank-accounts", cols: seedBanks.cols });
+          // Remap existing rows by label before judging them.
+          const liveLabels = banks.cols.map((c) => c[0]);
+          for (const [id, cells] of banks.rows) {
+            const next: unknown[] = [id];
+            for (const label of seedBanks.cols.map((c) => c[0])) {
+              const liveIdx = liveLabels.indexOf(label);
+              next.push(liveIdx >= 0 ? cells[liveIdx + 1] ?? "" : "");
+            }
+            banks.rows.set(id, next);
+          }
+          banks.cols = seedBanks.cols.map((c) => [...c] as [string, string?]);
+        }
+        const entityIdx = colIdx(banks, "Entity");
+        const statusIdx = colIdx(banks, "Status");
+        for (const seedRow of seedBanks.rows) {
+          const id = String(seedRow[0]);
+          const existing = banks.rows.get(id);
+          const seedCells = seedRow.slice();
+          seedCells[entityIdx + 1] = demoTag;
+          if (String(seedRow[statusIdx + 1] || "") === "Closed") {
+            if (existing && [demoTag, "Entity 1", ""].includes(String(existing[entityIdx + 1] || ""))) {
+              plan.deletes.push({ dbKey: "accounting:bank-accounts", id });
+              banks.rows.delete(id);
+              correctiveUpdates.delete("accounting:bank-accounts|" + id);
+              plan.bankAccountsRemoved += 1;
+            }
+            continue;
+          }
+          if (!existing) {
+            plan.inserts.push({ dbKey: "accounting:bank-accounts", id, cells: seedCells });
+            banks.rows.set(id, seedCells);
+            plan.restoredRows += 1;
+          } else if ([demoTag, "Entity 1", ""].includes(String(existing[entityIdx + 1] || ""))) {
+            if (JSON.stringify(existing) !== JSON.stringify(seedCells)) {
+              recordUpdate("accounting:bank-accounts", id, seedCells);
+              plan.seedValuesFixed += 1;
+            }
+          }
+        }
+      }
+    }
+
+    // 0d. Restore missing seeded demo rows and CRM records. A row is
+    //     restored only when its id is absent; existing rows keep
+    //     their values. Relation cells that named a missing target
+    //     resolve again once the target exists, which is counted as
+    //     relations backfilled.
+    const restoredIds = new Set<string>();
+    const insertRestored = (dbKey: string, cells: unknown[]) => {
+      const table = tables.get(dbKey);
+      if (!table) return;
+      const id = String(cells[0]);
+      if (table.rows.has(id)) return;
+      plan.inserts.push({ dbKey, id, cells });
+      table.rows.set(id, cells);
+      restoredIds.add(id);
+      plan.restoredRows += 1;
+    };
+    for (const [dbKey, seedTable] of Object.entries(bundle.seed)) {
+      if (!restorable(dbKey)) continue;
+      const entityIdx = seedEntityIdx(dbKey);
+      for (const row of seedTable.rows) {
+        const cells = row.slice();
+        if (entityIdx >= 0) cells[entityIdx + 1] = demoTag;
+        insertRestored(dbKey, cells);
+      }
+    }
+    for (const vertical of bundle.verticals) {
+      for (const [dbKey, rows] of Object.entries(vertical.seedRows)) {
+        if (!restorable(dbKey)) continue;
+        const seedTable = bundle.seed[dbKey];
+        if (!seedTable) continue;
+        const entityIdx = seedEntityIdx(dbKey);
+        for (const row of rows) {
+          const cells = row.slice();
+          // Vertical rows ship without the Entity cell; insert the tag.
+          if (cells.length === seedTable.cols.length && entityIdx >= 0) cells.splice(entityIdx + 1, 0, demoTag);
+          else if (entityIdx >= 0 && String(cells[entityIdx + 1] || "") === "Entity 1") cells[entityIdx + 1] = demoTag;
+          insertRestored(dbKey, cells);
+        }
+      }
+    }
+    const restoreCrm = (db: string, rec: Record<string, unknown>) => {
+      if (!crm.has(db)) crm.set(db, new Map());
+      const id = String(rec.id || "");
+      if (!id || crm.get(db)?.has(id)) return;
+      const data = { ...rec, entity: demoTag };
+      plan.crmInserts.push({ db, id, data });
+      crm.get(db)?.set(id, data);
+      restoredIds.add(id);
+      plan.restoredCrm += 1;
+    };
+    for (const [db, entry] of Object.entries(bundle.crm)) {
+      for (const rec of entry.records) restoreCrm(db, rec);
+    }
+    for (const vertical of bundle.verticals) {
+      for (const [db, recs] of Object.entries(vertical.crm)) {
+        for (const rec of recs) restoreCrm(db, rec);
+      }
+    }
+    // Existing CRM records still tagged Entity 1 or blank are demo
+    // records when they carry a seeded id; private records keep their
+    // entity. Seeded ids are the ones in the bundle.
+    const seededCrmIds = new Set<string>();
+    for (const entry of Object.values(bundle.crm)) for (const r of entry.records) seededCrmIds.add(String(r.id));
+    for (const vertical of bundle.verticals)
+      for (const recs of Object.values(vertical.crm)) for (const r of recs) seededCrmIds.add(String(r.id));
+    for (const [db, records] of crm) {
+      for (const [id, rec] of records) {
+        const tag = String(rec.entity || "");
+        if ((tag === "Entity 1" || tag === "") && seededCrmIds.has(id)) {
+          plan.crmUpdates.push({ db, id, data: { ...rec, entity: demoTag } });
+          records.set(id, { ...rec, entity: demoTag });
+          plan.orphanRetagged += 1;
+        }
+      }
+    }
+    // Relation cells whose target was missing and is now restored.
+    if (restoredIds.size) {
+      for (const [, table] of tables) {
+        for (const cells of table.rows.values()) {
+          for (const cell of cells) {
+            if (typeof cell !== "string" || !cell.startsWith("@")) continue;
+            const target = cell.split(":").pop() || "";
+            if (restoredIds.has(target)) plan.relationsBackfilled += 1;
+          }
+        }
+      }
+    }
+
+    // 0e. Custom-column definitions and values for the restored rows
+    //     (quote, order, and invoice line totals live there), plus any
+    //     seeded value missing on an existing demo row.
+    {
+      const existingValues = bundle.existingCustomValues ?? new Set<string>();
+      const existingCols = bundle.existingCustomCols ?? new Set<string>();
+      for (const [dbKey, cols] of Object.entries(bundle.customColumns.columns)) {
+        if (!restorable(dbKey)) continue;
+        for (const col of cols) {
+          if (existingCols.has(dbKey + "|" + col.id)) continue;
+          plan.customColInserts.push({
+            dbKey,
+            colId: col.id,
+            label: col.label,
+            type: col.type,
+            options: col.options ?? null,
+            target: col.target ?? null,
+            multi: col.multi ? 1 : null,
+            position: col.position,
+          });
+        }
+      }
+      const addValues = (values: Record<string, Record<string, Record<string, unknown>>>) => {
+        for (const [dbKey, byCol] of Object.entries(values)) {
+          if (!restorable(dbKey)) continue;
+          const table = tables.get(dbKey);
+          if (!table) continue;
+          for (const [colId, byRow] of Object.entries(byCol)) {
+            for (const [rowId, value] of Object.entries(byRow)) {
+              if (!table.rows.has(rowId)) continue;
+              const key = dbKey + "|" + colId + "|" + rowId;
+              if (existingValues.has(key)) continue;
+              existingValues.add(key);
+              plan.customValueInserts.push({ dbKey, colId, rowId, value });
+            }
+          }
+        }
+      };
+      addValues(bundle.customColumns.values);
+      for (const vertical of bundle.verticals) addValues(vertical.customValues);
+    }
+
+    // 0f. Loyalty member-since: an older column order left points
+    //     under Member since. When Member since holds a year after
+    //     this year and Points holds a date or plausible year, swap
+    //     them back.
+    {
+      const loyalty = tables.get("crm:loyalty-and-rewards");
+      if (loyalty) {
+        const pointsIdx = colIdx(loyalty, "Points");
+        const sinceIdx = colIdx(loyalty, "Member since");
+        if (pointsIdx >= 0 && sinceIdx >= 0) {
+          for (const [id, cells] of loyalty.rows) {
+            const since = String(cells[sinceIdx + 1] || "");
+            const points = String(cells[pointsIdx + 1] || "");
+            const sinceYear = /^\d{4}(-\d{2}-\d{2})?$/.test(since) ? Number(since.slice(0, 4)) : 0;
+            const pointsYear = /^\d{4}(-\d{2}-\d{2})?$/.test(points) ? Number(points.slice(0, 4)) : 0;
+            if (!(sinceYear >= 2000 && sinceYear <= 2026) && pointsYear >= 2000 && pointsYear <= 2026) {
+              const next = cells.slice();
+              next[sinceIdx + 1] = points.length === 4 ? points + "-01-15" : points;
+              next[pointsIdx + 1] = Number(since);
+              recordUpdate("crm:loyalty-and-rewards", id, next);
+              plan.seedValuesFixed += 1;
+            }
+          }
+        }
+      }
+    }
+
+    // 0g. Entity access for the seeded demo users: complete the
+    //     allowed list when it misses the Demo entity (Champ Kind and
+    //     Veronica Corningstone were left with partial lists).
+    {
+      const access = tables.get("users:entity-access");
+      const seedUsers = new Set((bundle.seed["users:users"]?.rows ?? []).map((r) => String(r[1] || "")));
+      if (access) {
+        const allowedIdx = colIdx(access, "Allowed entities");
+        const defaultIdx = colIdx(access, "Default entity");
+        for (const [id, cells] of access.rows) {
+          const user = String(cells[1] || "");
+          if (!seedUsers.has(user)) continue;
+          const allowed = String(cells[allowedIdx + 1] || "")
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (allowed.includes(demoTag) && entityTags.every((t) => allowed.includes(t))) continue;
+          const next = cells.slice();
+          next[allowedIdx + 1] = entityTags.join(", ");
+          if (!entityTags.includes(String(next[defaultIdx + 1] || ""))) next[defaultIdx + 1] = entityTags[0];
+          recordUpdate("users:entity-access", id, next);
+          if (!plan.entityAccessFixed.includes(user)) plan.entityAccessFixed.push(user);
+        }
+      }
+    }
+  }
 
   // 1. Orphan demo retag.
   if (orphanDemo) {
@@ -865,7 +1362,7 @@ export function planSweepRepair(
       if (idx >= 0) {
         for (const [id, cells] of table.rows) {
           const value = String(cells[idx + 1] || "");
-          if (!/^\d{4}$/.test(value)) continue;
+          if (!/^\d{4}$/.test(value) || Number(value) < 2000 || Number(value) > 2026) continue;
           const next = touch("crm:loyalty-and-rewards", id);
           if (next) {
             next[idx + 1] = value + "-01-15";
@@ -1015,7 +1512,9 @@ export function planSweepRepair(
     }
   }
 
-  plan.updates = [...dirty.values()];
+  const mergedUpdates = new Map(correctiveUpdates);
+  for (const [key, u] of dirty) mergedUpdates.set(key, u);
+  plan.updates = [...mergedUpdates.values()];
   return plan;
 }
 
@@ -1104,14 +1603,20 @@ export type DataRepairReport = {
     entityAccessFixed: string[];
     researchScoped: number;
     seedValuesFixed: number;
+    restoredRows: number;
+    restoredCrm: number;
+    chartDuplicatesRemoved: number;
+    bankAccountsRemoved: number;
   };
+  bankFeed: { tagged: number; entity: string };
   summary: string;
 };
 
 /**
- * Apply the Batch 5 data repair to this database. Idempotent: a second
- * call on a healthy install changes nothing. With dryRun, compute the
- * report without writing anything. Never deletes a row, never reseeds.
+ * Apply the data repair to this database. Idempotent: a second call
+ * on a healthy install changes nothing. With dryRun, compute the
+ * report without writing anything. Never reseeds; the only deletions
+ * are duplicated chart rows and closed seeded bank accounts.
  */
 export async function applyDataRepair(
   db: ActusDb,
@@ -1121,11 +1626,38 @@ export async function applyDataRepair(
   const dryRun = opts.dryRun === true;
   const today = opts.today || localToday();
 
+  // Sweep and corrective repair first: pipeline and payroll read the
+  // restored demo data, not the emptied tables the first repair read.
+  const bundle = readRepairSeedBundle();
+  try {
+    const cv = (await db.prepare("SELECT db_key, col_id, row_id FROM custom_values").all()) as {
+      db_key: string;
+      col_id: string;
+      row_id: string;
+    }[];
+    bundle.existingCustomValues = new Set(cv.map((r) => r.db_key + "|" + r.col_id + "|" + r.row_id));
+    const cc = (await db.prepare("SELECT db_key, col_id FROM custom_cols").all()) as { db_key: string; col_id: string }[];
+    bundle.existingCustomCols = new Set(cc.map((r) => r.db_key + "|" + r.col_id));
+  } catch {
+    bundle.existingCustomValues = new Set();
+    bundle.existingCustomCols = new Set();
+  }
+  const tablesBefore = await readAllSeedTables(db);
+  const crmBefore = await readAllCrm(db);
+  const sweep = planSweepRepair(tablesBefore, crmBefore, bundle);
+  const demoTag = sweep.demoTag || "Entity 1";
+
   const runs = await readSeedRows(db, PAYROLL_DB);
   const stubs = await readSeedRows(db, PAY_STUBS_DB);
-  const runCells = runs.map((r) => r.cells);
-  const stubCells = stubs.map((r) => r.cells);
-  const payroll = planPayrollFix(runCells, stubCells, today);
+  const sweptCells = (dbKey: string, rows: { id: string; cells: unknown[] }[]) => {
+    const byId = new Map(rows.map((r) => [r.id, r.cells]));
+    for (const u of sweep.updates) if (u.dbKey === dbKey) byId.set(u.id, u.cells);
+    for (const i of sweep.inserts) if (i.dbKey === dbKey) byId.set(i.id, i.cells);
+    return [...byId.values()];
+  };
+  const runCells = sweptCells(PAYROLL_DB, runs);
+  const stubCells = sweptCells(PAY_STUBS_DB, stubs);
+  const payroll = planPayrollFix(runCells, stubCells, today, demoTag);
 
   // Roles: count users per role.
   const users = await readSeedRows(db, USERS_DB);
@@ -1151,39 +1683,51 @@ export async function applyDataRepair(
   }
   const unknownRoles = [...roleCounts.keys()].filter((role) => !knownRoles.has(role));
 
-  // Pipeline: recompute the current month's snapshot from the deals table.
-  const dealRows = (await db.prepare("SELECT data FROM crm_records WHERE db = 'deals'").all()) as { data: string }[];
-  const deals = dealRows.map((r) => {
-    try {
-      return JSON.parse(r.data) as { stage?: unknown; value?: unknown };
-    } catch {
-      return {};
-    }
-  });
+  // Pipeline: recompute the current month's snapshot from the Demo
+  // deals, including deals the corrective pass restores. The first
+  // repair read an emptied deals table and overwrote the snapshot
+  // with zeros; with no Demo deals at all, the snapshot is left alone.
+  const dealsById = new Map<string, Record<string, unknown>>();
+  for (const [id, rec] of crmBefore.get("deals") ?? []) dealsById.set(id, rec);
+  for (const u of sweep.crmUpdates) if (u.db === "deals") dealsById.set(u.id, u.data);
+  for (const i of sweep.crmInserts) if (i.db === "deals") dealsById.set(i.id, i.data);
+  const deals = [...dealsById.values()].filter((d) => String(d.entity || "") === demoTag);
   const stats = pipelineStats(deals);
   const label = monthLabel(today);
   const pipeRows = await readSeedRows(db, PIPELINE_DB);
-  const current = pipeRows.find((r) => String(r.cells[1] || "") === label);
+  const sweptPipe = [
+    ...sweep.inserts.filter((i) => i.dbKey === PIPELINE_DB).map((i) => ({ id: i.id, cells: i.cells })),
+    ...sweep.updates.filter((u) => u.dbKey === PIPELINE_DB).map((u) => ({ id: u.id, cells: u.cells })),
+  ];
+  const pipeById = new Map(pipeRows.map((r) => [r.id, r]));
+  for (const r of sweptPipe) pipeById.set(r.id, r);
+  const current = [...pipeById.values()].find((r) => String(r.cells[1] || "") === label);
   let pipelineUpdated = false;
   let pipelineInserted = false;
   let pipelineInsert: unknown[] | null = null;
   let pipelineUpdate: { id: string; cells: unknown[] } | null = null;
-  if (current) {
+  if (deals.length > 0 && current) {
     const cells = current.cells.slice();
-    if (String(cells[2] || "") !== String(stats.open) || Number(cells[3]) !== stats.value || String(cells[4] || "") !== stats.winRate) {
+    while (cells.length < 6) cells.push("");
+    if (String(cells[2] || "") !== String(stats.open) || Number(cells[3]) !== stats.value || String(cells[4] || "") !== stats.winRate || String(cells[5] || "") !== demoTag) {
       cells[2] = String(stats.open);
       cells[3] = stats.value;
       cells[4] = stats.winRate;
+      cells[5] = demoTag;
       pipelineUpdate = { id: current.id, cells };
       pipelineUpdated = true;
     }
-  } else if (label) {
-    pipelineInsert = ["pa-" + today.slice(0, 7).replace("-", ""), label, String(stats.open), stats.value, stats.winRate];
+  } else if (deals.length > 0 && label) {
+    pipelineInsert = ["pa-" + today.slice(0, 7).replace("-", ""), label, String(stats.open), stats.value, stats.winRate, demoTag];
     pipelineInserted = true;
   }
 
   // Bugs: rewrite the two stale Resolved notes.
-  const bugRows = await readSeedRows(db, BUGS_DB);
+  const bugRowsRaw = await readSeedRows(db, BUGS_DB);
+  const bugById = new Map(bugRowsRaw.map((r) => [r.id, r]));
+  for (const u of sweep.updates) if (u.dbKey === BUGS_DB) bugById.set(u.id, { id: u.id, cells: u.cells });
+  for (const i of sweep.inserts) if (i.dbKey === BUGS_DB) bugById.set(i.id, { id: i.id, cells: i.cells });
+  const bugRows = [...bugById.values()];
   const bugUpdates: { id: string; cells: unknown[] }[] = [];
   const bugsFixed: string[] = [];
   for (const r of bugRows) {
@@ -1214,16 +1758,41 @@ export async function applyDataRepair(
     }
   }
 
-  // Sweep repair (Dec 12, 2026): orphan demo retag, relation
-  // backfill, entity-access completion, research scoping, and known
-  // seed-value corrections. Planned from the full seed tables; a no-op
-  // on a healthy fresh seed.
-  const sweep = planSweepRepair(await readAllSeedTables(db), await readAllCrm(db));
+  // Bank feeds: pooled transactions with no entity tag show in every
+  // entity. When exactly one Plaid connection exists, its entity owns
+  // the pooled rows (on the live install, BPIC connected Plaid on
+  // Dec 10, 2026, and the 56 pooled rows are its Sandbox feed).
+  let bankFeedTagged = 0;
+  let bankFeedEntity = "";
+  try {
+    const conns = (await db.prepare("SELECT DISTINCT entity FROM plaid_connections").all()) as { entity: string }[];
+    const entities = [...new Set(conns.map((c) => String(c.entity || "")).filter(Boolean))];
+    if (entities.length === 1) {
+      bankFeedEntity = entities[0];
+      const pooled = (await db
+        .prepare("SELECT COUNT(*) AS c FROM bank_feed_txns WHERE entity IS NULL OR entity = ''")
+        .get()) as { c: number } | undefined;
+      bankFeedTagged = Number(pooled?.c ?? 0);
+    }
+  } catch {
+    // No Plaid tables or no entity column yet: nothing to tag.
+    bankFeedTagged = 0;
+    bankFeedEntity = "";
+  }
+
   const sweepChanged =
-    sweep.updates.length > 0 || sweep.inserts.length > 0 || sweep.colUpdates.length > 0 || sweep.crmUpdates.length > 0;
+    sweep.updates.length > 0 ||
+    sweep.inserts.length > 0 ||
+    sweep.deletes.length > 0 ||
+    sweep.colUpdates.length > 0 ||
+    sweep.crmUpdates.length > 0 ||
+    sweep.crmInserts.length > 0 ||
+    sweep.customValueInserts.length > 0 ||
+    sweep.customColInserts.length > 0;
 
   const changed =
     sweepChanged ||
+    bankFeedTagged > 0 ||
     payroll.updates.length > 0 ||
     payroll.stubInserts.length > 0 ||
     rolesUpdates.length > 0 ||
@@ -1234,20 +1803,60 @@ export async function applyDataRepair(
   if (!dryRun && changed) {
     await db.exec("BEGIN");
     try {
-      for (const u of payroll.updates) await updateSeedRow(db, PAYROLL_DB, u.id, u.cells, actor);
-      for (const row of payroll.stubInserts) await insertSeedRow(db, PAY_STUBS_DB, String(row[0]), row, actor);
-      for (const u of rolesUpdates) await updateSeedRow(db, ROLES_DB, u.id, u.cells, actor);
-      if (pipelineUpdate) await updateSeedRow(db, PIPELINE_DB, pipelineUpdate.id, pipelineUpdate.cells, actor);
-      if (pipelineInsert) await insertSeedRow(db, PIPELINE_DB, String(pipelineInsert[0]), pipelineInsert, actor);
-      for (const u of bugUpdates) await updateSeedRow(db, BUGS_DB, u.id, u.cells, actor);
       for (const c of sweep.colUpdates) {
         await db.prepare("UPDATE seed_dbs SET cols = ? WHERE key = ?").run(JSON.stringify(c.cols), c.dbKey);
+      }
+      for (const d of sweep.deletes) {
+        await db.prepare("DELETE FROM seed_rows WHERE db_key = ? AND id = ?").run(d.dbKey, d.id);
+        await db.prepare("DELETE FROM record_meta WHERE db_key = ? AND row_id = ?").run(d.dbKey, d.id);
+        await db.prepare("DELETE FROM custom_values WHERE db_key = ? AND row_id = ?").run(d.dbKey, d.id);
       }
       for (const u of sweep.updates) await updateSeedRow(db, u.dbKey, u.id, u.cells, actor);
       for (const i of sweep.inserts) await insertSeedRow(db, i.dbKey, i.id, i.cells, actor);
       for (const c of sweep.crmUpdates) {
         await db.prepare("UPDATE crm_records SET data = ? WHERE db = ? AND id = ?").run(JSON.stringify(c.data), c.db, c.id);
       }
+      for (const c of sweep.crmInserts) {
+        const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM crm_records WHERE db = ?").get(c.db)) as {
+          m: number;
+        };
+        await db
+          .prepare("INSERT INTO crm_records (db, id, data, position) VALUES (?, ?, ?, ?)")
+          .run(c.db, c.id, JSON.stringify(c.data), pos.m + 1);
+        await db
+          .prepare(
+            "INSERT INTO record_meta (db_key, row_id, created_at, created_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?) " +
+              "ON CONFLICT (db_key, row_id) DO UPDATE SET updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by"
+          )
+          .run("crm:" + c.db, c.id, today, actor, today, actor);
+      }
+      for (const c of sweep.customColInserts) {
+        await db
+          .prepare(
+            "INSERT INTO custom_cols (db_key, col_id, label, type, options, target, multi, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
+              "ON CONFLICT (db_key, col_id) DO NOTHING"
+          )
+          .run(c.dbKey, c.colId, c.label, c.type, c.options ? JSON.stringify(c.options) : null, c.target, c.multi, c.position);
+      }
+      for (const v of sweep.customValueInserts) {
+        await db
+          .prepare(
+            "INSERT INTO custom_values (db_key, col_id, row_id, value) VALUES (?, ?, ?, ?) " +
+              "ON CONFLICT (db_key, col_id, row_id) DO NOTHING"
+          )
+          .run(v.dbKey, v.colId, v.rowId, JSON.stringify(v.value));
+      }
+      if (bankFeedTagged > 0 && bankFeedEntity) {
+        await db
+          .prepare("UPDATE bank_feed_txns SET entity = ? WHERE entity IS NULL OR entity = ''")
+          .run(bankFeedEntity);
+      }
+      for (const u of payroll.updates) await updateSeedRow(db, PAYROLL_DB, u.id, u.cells, actor);
+      for (const row of payroll.stubInserts) await insertSeedRow(db, PAY_STUBS_DB, String(row[0]), row, actor);
+      for (const u of rolesUpdates) await updateSeedRow(db, ROLES_DB, u.id, u.cells, actor);
+      if (pipelineUpdate) await updateSeedRow(db, PIPELINE_DB, pipelineUpdate.id, pipelineUpdate.cells, actor);
+      if (pipelineInsert) await insertSeedRow(db, PIPELINE_DB, String(pipelineInsert[0]), pipelineInsert, actor);
+      for (const u of bugUpdates) await updateSeedRow(db, BUGS_DB, u.id, u.cells, actor);
       await db.exec("COMMIT");
     } catch (err) {
       try {
@@ -1279,6 +1888,11 @@ export async function applyDataRepair(
   if (sweep.entityAccessFixed.length) parts.push(`entity access fixed for ${sweep.entityAccessFixed.join(", ")}`);
   if (sweep.researchScoped) parts.push(`${sweep.researchScoped} research notes scoped to Entity 2`);
   if (sweep.seedValuesFixed) parts.push(`${sweep.seedValuesFixed} seeded values corrected`);
+  if (sweep.restoredRows) parts.push(`${sweep.restoredRows} missing demo rows restored`);
+  if (sweep.restoredCrm) parts.push(`${sweep.restoredCrm} missing CRM records restored`);
+  if (sweep.chartDuplicatesRemoved) parts.push(`${sweep.chartDuplicatesRemoved} duplicated chart rows removed`);
+  if (sweep.bankAccountsRemoved) parts.push(`${sweep.bankAccountsRemoved} closed seeded bank accounts removed`);
+  if (bankFeedTagged) parts.push(`${bankFeedTagged} pooled bank feed rows tagged ${bankFeedEntity}`);
   const summary = changed
     ? (dryRun ? "Would repair: " : "Repaired: ") + parts.join("; ") + "."
     : "Nothing to repair: pay runs, role counts, pipeline snapshot, bug notes, entity tags, and relation links already agree.";
@@ -1296,7 +1910,12 @@ export async function applyDataRepair(
       entityAccessFixed: sweep.entityAccessFixed,
       researchScoped: sweep.researchScoped,
       seedValuesFixed: sweep.seedValuesFixed,
+      restoredRows: sweep.restoredRows,
+      restoredCrm: sweep.restoredCrm,
+      chartDuplicatesRemoved: sweep.chartDuplicatesRemoved,
+      bankAccountsRemoved: sweep.bankAccountsRemoved,
     },
+    bankFeed: { tagged: bankFeedTagged, entity: bankFeedEntity },
     summary,
   };
 }

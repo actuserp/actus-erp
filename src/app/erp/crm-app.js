@@ -11139,7 +11139,7 @@ export function initCrmApp(data, session) {
                 ' <button type="button" class="row-act" data-feed-match-confirm="' + esc(t.id) + '" data-feed-match-id="' + esc(m.id) + '" data-feed-match-kind="' + esc(m.kind) + '" title="Confirm this match">Confirm</button>' +
                 ' <button type="button" class="row-act row-act-del" data-feed-match-dismiss="' + esc(t.id) + '" data-feed-match-id="' + esc(m.id) + '" title="Dismiss this suggestion">Dismiss</button>'
               : "No match found";
-          return "<tr><td>" + esc(fmtDate(t.date)) + "</td><td>" + esc(t.payee) + "</td><td>" + esc(t.description) + "</td><td>" + acctMoney(t.amount) + "</td><td>" + sugg + "</td><td>" + matchCell + "</td><td>" +
+          return "<tr><td>" + esc(fmtDate(t.date)) + "</td><td>" + esc(t.payee) + "</td><td>" + esc(t.description) + "</td><td>" + acctMoney(t.amount) + "</td><td>" + esc(t.entity || "Untagged") + "</td><td>" + sugg + "</td><td>" + matchCell + "</td><td>" +
             '<select data-feed-acct="' + esc(t.id) + '" aria-label="Account for ' + esc(t.payee) + '">' + coaOpts(t.suggestedAccount) + "</select> " +
             '<button type="button" class="btn btn-small" data-feed-accept="' + esc(t.id) + '">Accept</button></td></tr>';
         }).join("");
@@ -11147,7 +11147,7 @@ export function initCrmApp(data, session) {
           var filedAs = t.status === "Matched"
             ? "Matched: " + esc(feedMatchLabel(t.matchedKind, t.matchedEntry))
             : esc(feedCoaName(t.accountId)) + (feedPostedLabel(t) ? " · Posted as " + esc(feedPostedLabel(t)) : "");
-          return "<tr><td>" + esc(fmtDate(t.date)) + "</td><td>" + esc(t.payee) + "</td><td>" + esc(t.description) + "</td><td>" + acctMoney(t.amount) + "</td><td>" + filedAs + "</td><td>" + esc(t.status) + "</td></tr>";
+          return "<tr><td>" + esc(fmtDate(t.date)) + "</td><td>" + esc(t.payee) + "</td><td>" + esc(t.description) + "</td><td>" + acctMoney(t.amount) + "</td><td>" + esc(t.entity || "Untagged") + "</td><td>" + filedAs + "</td><td>" + esc(t.status) + "</td></tr>";
         }).join("");
         var sfStatus = SIMPLEFIN.connected
           ? (SIMPLEFIN.lastError ? "Connected, but the last sync failed: " + SIMPLEFIN.lastError : "Connected" + (SIMPLEFIN.lastSyncAt ? " · last synced " + fmtDate(String(SIMPLEFIN.lastSyncAt).slice(0, 10)) : " · never synced yet"))
@@ -11186,11 +11186,11 @@ export function initCrmApp(data, session) {
           '<label class="acct-label">Account <select id="feedRuleAcct" aria-label="Rule account">' + coaOpts(null) + '</select></label> ' +
           '<button type="button" class="btn" id="feedRuleAdd">+ Add rule</button></p>' +
           "<h3>Inbox (" + inbox.length + ")</h3>" +
-          '<div class="table-wrap"><table class="db"><thead><tr><th>Date</th><th>Payee</th><th>Description</th><th>Amount</th><th>Suggested category</th><th>Smart match</th><th>Categorize</th></tr></thead><tbody>' +
-          (inboxRows || '<tr><td colspan="7">Inbox clear. Import a statement to see transactions here.</td></tr>') + "</tbody></table></div>" +
+          '<div class="table-wrap"><table class="db"><thead><tr><th>Date</th><th>Payee</th><th>Description</th><th>Amount</th><th>Entity</th><th>Suggested category</th><th>Smart match</th><th>Categorize</th></tr></thead><tbody>' +
+          (inboxRows || '<tr><td colspan="8">Inbox clear. Import a statement to see transactions here.</td></tr>') + "</tbody></table></div>" +
           "<h3>Filed (" + filed.length + ")</h3>" +
-          '<div class="table-wrap"><table class="db"><thead><tr><th>Date</th><th>Payee</th><th>Description</th><th>Amount</th><th>Filed as</th><th>Status</th></tr></thead><tbody>' +
-          (filedRows || '<tr><td colspan="6">Nothing filed yet.</td></tr>') + "</tbody></table></div>";
+          '<div class="table-wrap"><table class="db"><thead><tr><th>Date</th><th>Payee</th><th>Description</th><th>Amount</th><th>Entity</th><th>Filed as</th><th>Status</th></tr></thead><tbody>' +
+          (filedRows || '<tr><td colspan="7">Nothing filed yet.</td></tr>') + "</tbody></table></div>";
       }
       function bindAcctFeed() {
         /* PLAID BANK FEED (Dec 10, 2026): keys form, Connect with

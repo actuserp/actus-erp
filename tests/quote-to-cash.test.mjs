@@ -120,7 +120,7 @@ liveTest("the seeded master is a real customer, vendor, and product master", asy
   assert.equal(result.counts.quotes, 14, "seeded quotes");
   assert.equal(result.counts.quoteLines, 22, "seeded quote lines");
   assert.equal(result.counts.invoices, 6, "seeded invoices");
-  assert.equal(result.counts.invoiceLines, 16, "seeded invoice lines");
+  assert.equal(result.counts.invoiceLines, 22, "seeded invoice lines, sales tax lines included");
   assert.equal(result.counts.vendorBills, 6, "seeded vendor bills");
   assert.equal(result.counts.jobs, 11, "seeded jobs");
 });

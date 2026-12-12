@@ -83,22 +83,26 @@ test("seed: quote, order, and invoice lines reconcile to their documents", () =>
   for (const o of rows("sales:sales-orders")) {
     const lines = sumLines("sales:order-lines", "Order", "@sb:sales:sales-orders:" + o[0]);
     orderLines += lines;
-    assert.equal(lines, o[col("sales:sales-orders", "Subtotal")], `${o[0]} lines = subtotal`);
+    assert.equal(lines, o[col("sales:sales-orders", "Total")], `${o[0]} lines = total, sales tax line included`);
   }
-  assert.equal(orderLines, 70660, "order lines are the subtotal; the $4,946 gap to $75,606 is tax");
+  assert.equal(orderLines, 75606, "order lines match order totals, sales tax lines included");
   for (const inv of rows("accounting:invoices-and-payments")) {
     const lines = sumLines("accounting:invoice-lines", "Invoice", "@sb:accounting:invoices-and-payments:" + inv[0]);
     const order = byId("sales:sales-orders").get(inv[col("accounting:invoices-and-payments", "Sales order")].split(":").pop());
-    assert.equal(lines, order[col("sales:sales-orders", "Subtotal")], `${inv[0]} lines = order subtotal`);
+    assert.equal(lines, inv[col("accounting:invoices-and-payments", "Amount")], `${inv[0]} lines = invoice amount, sales tax line included`);
     assert.equal(inv[col("accounting:invoices-and-payments", "Amount")], order[col("sales:sales-orders", "Total")]);
   }
   for (const bill of rows("accounting:vendor-bills")) {
     const lines = sumLines("accounting:vendor-bill-lines", "Bill", "@sb:accounting:vendor-bills:" + bill[0]);
     assert.equal(lines, bill[col("accounting:vendor-bills", "Amount")], `${bill[0]} lines = amount`);
   }
-  // Every line links a product (services included).
+  // Every line links a product (services included), except the sales
+  // tax lines, which link nothing.
   for (const k of ["sales:quote-lines", "sales:order-lines", "accounting:invoice-lines", "accounting:vendor-bill-lines"]) {
-    for (const r of rows(k)) assert.match(String(r[col(k, "Product")]), /^@sb:purchasing:products-and-stock:/, `${k} ${r[0]} product link`);
+    for (const r of rows(k)) {
+      if (r[1] === "Sales tax") continue;
+      assert.match(String(r[col(k, "Product")]), /^@sb:purchasing:products-and-stock:/, `${k} ${r[0]} product link`);
+    }
   }
 });
 

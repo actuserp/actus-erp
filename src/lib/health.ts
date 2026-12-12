@@ -19,7 +19,7 @@
 //                 sign-in failing on a fresh setup because SUPABASE_URL
 //                 and SUPABASE_ANON_KEY were missing)
 //   seed        - live counts match what seed-data/ should produce:
-//                 151 CRM records, 1,858 seeded rows, 179 databases
+//                 151 CRM records, 1,870 seeded rows, 179 databases
 //                 (Demo-only public seed, Dec 9, 2026; a private install
 //                 adds the private seed on top: 153 CRM records, about 2,714
 //                 seeded rows, 196 databases)
@@ -71,7 +71,7 @@ function errorMessage(err: unknown): string {
 //   CRM records - crm.json deals + contacts + companies, plus each demo
 //                vertical's CRM records
 // On the Dec 9 Demo-only seed files this returns exactly the recorded
-// baseline: 151 CRM records, 1,858 seeded rows, 179 databases.
+// baseline: 151 CRM records, 1,870 seeded rows, 179 databases.
 //
 // Private seed (Dec 9, 2026): when seed-data-private/ exists next to
 // seed-data/, its rows count too, with the same merge rules the seeder
@@ -361,7 +361,7 @@ export async function checkSeed(
     ) {
       return pass("seed", "Seed status", detail + ". Counts differ from a fresh seed, which is normal on a lived-in install.");
     }
-    return fail("seed", "Seed status", detail + ". Seed data looks missing or incomplete. Check for deleted databases or rows before reseeding.");
+    return fail("seed", "Seed status", detail + ". Seed data looks missing or incomplete. Run the data repair from Settings, then check again. Do not reseed a lived-in install.");
   } catch (err) {
     return fail("seed", "Seed status", "Seed tables missing or unreadable: " + errorMessage(err) + " Run npm run db:migrate && npm run seed.");
   }
