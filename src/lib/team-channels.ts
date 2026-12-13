@@ -564,7 +564,9 @@ export async function ensureDemoChannels(db: ActusDb, entity: string): Promise<b
   const staff = team.filter((u) => u.role === "Staff");
   const staffA = staff[0] ?? manager;
   const staffB = staff[1] ?? staffA;
-  const slug = slugifyChannelName(entity) || "demo";
+  // The sample channel ids carry the business name, never the
+  // internal entity tag, so a channel link reads as the business.
+  const slug = slugifyChannelName(info.legalName || "") || "demo";
   const now = Date.now();
   const at = (hoursAgo: number) => new Date(now - hoursAgo * 3600 * 1000).toISOString();
 

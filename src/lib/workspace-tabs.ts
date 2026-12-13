@@ -41,6 +41,7 @@
 
 import type { ActusDb } from "./db";
 import { logAuditEvent } from "./audit";
+import { deleteDatabase, isCoreCrmDbKey } from "./delete-database";
 
 export type WorkspaceMode = "starter" | "full";
 export type WorkspaceTabKind = "database" | "page" | "report" | "link";
@@ -643,16 +644,26 @@ export async function reorderWorkspaceTabs(
 
 /**
  * Delete one custom tab and any sub-tabs under it. Data is kept by
- * default. deleteData only has an effect on a database tab, and the
- * caller deletes that database through the shared database delete
- * path after this returns its key.
+ * default, exactly as before. When the caller chooses deleteData,
+ * the database behind this tab and behind every database sub-tab
+ * under it is deleted first, records, views, chart views, and
+ * saved charts included, through the shared database delete path.
+ * Only then do the tab rows go, so a failed data delete never
+ * leaves a database behind with its tab already gone.
  */
 export async function deleteWorkspaceTab(
   db: ActusDb,
   entity: string,
   id: string,
-  actor: string
-): Promise<{ deleted: WorkspaceTab; childIds: string[] }> {
+  actor: string,
+  options: { deleteData?: boolean } = {}
+): Promise<{
+  deleted: WorkspaceTab;
+  childIds: string[];
+  childTabs: WorkspaceTab[];
+  dataDeleted: boolean;
+  deletedTargets: string[];
+}> {
   const row = (await db
     .prepare(
       "SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible FROM workspace_tabs WHERE id = ? AND entity = ?"
@@ -661,18 +672,38 @@ export async function deleteWorkspaceTab(
   if (!row) throw new Error("That tab does not exist in this entity.");
   const tab = rowToTab(row);
   /* Sub-tabs can hold sub-tabs. Collect every descendant first so
-     deleting a tab never leaves an orphan behind. Their databases
-     are kept; only the tab rows go. */
-  const childIds: string[] = [];
+     deleting a tab never leaves an orphan behind, and so the
+     delete-data choice covers database sub-tabs too. */
+  const descendants: WorkspaceTab[] = [];
   const queue = [id];
   while (queue.length) {
     const parent = queue.shift() as string;
     const children = (await db
-      .prepare("SELECT id FROM workspace_tabs WHERE parent_key = ? AND entity = ?")
-      .all(parent, entity)) as { id: string }[];
+      .prepare(
+        "SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible FROM workspace_tabs WHERE parent_key = ? AND entity = ?"
+      )
+      .all(parent, entity)) as TabRecord[];
     for (const child of children) {
-      childIds.push(child.id);
+      descendants.push(rowToTab(child));
       queue.push(child.id);
+    }
+  }
+  const childIds = descendants.map((t) => t.id);
+  const deletedTargets: string[] = [];
+  if (options.deleteData === true) {
+    for (const t of [tab, ...descendants]) {
+      if (t.kind === "database" && t.target && !deletedTargets.includes(t.target)) {
+        deletedTargets.push(t.target);
+      }
+    }
+    for (const target of deletedTargets) {
+      if (isCoreCrmDbKey(target)) {
+        throw new Error("The core CRM databases cannot be deleted.");
+      }
+    }
+    for (const target of deletedTargets) {
+      const exists = await db.prepare("SELECT key FROM seed_dbs WHERE key = ?").get(target);
+      if (exists) await deleteDatabase(db, target);
     }
   }
   await db.exec("BEGIN");
@@ -696,7 +727,10 @@ export async function deleteWorkspaceTab(
       dbLabel: "Entities",
       rowId: id,
       title: "Tab deleted",
-      detail: `Deleted the tab "${tab.label}" in ${entity}. Its data was kept unless the delete also removed the database.`,
+      detail:
+        deletedTargets.length > 0
+          ? `Deleted the tab "${tab.label}" in ${entity} and its database data.`
+          : `Deleted the tab "${tab.label}" in ${entity}. Its data was kept.`,
       actor,
       entity,
       before: tab.label,
@@ -705,7 +739,13 @@ export async function deleteWorkspaceTab(
   } catch {
     // Audit is best-effort.
   }
-  return { deleted: tab, childIds };
+  return {
+    deleted: tab,
+    childIds,
+    childTabs: descendants,
+    dataDeleted: deletedTargets.length > 0,
+    deletedTargets,
+  };
 }
 
 export type ConfigureTabInput = {

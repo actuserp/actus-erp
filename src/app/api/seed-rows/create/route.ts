@@ -6,7 +6,12 @@ import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTr
 import { normalizeCellValue } from "@/lib/csv-import";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 import { handleOnboardingSave } from "@/lib/onboarding";
-import { defaultCategoryFor } from "@/lib/process-categories";
+import {
+  applyCategoryToCells,
+  defaultCategoryFor,
+  ensureProcessCategoryColumns,
+  isProcessCategory,
+} from "@/lib/process-categories";
 
 export const dynamic = "force-dynamic";
 
@@ -32,6 +37,17 @@ export async function POST(request: Request) {
   if (isAuditTrailDb(body.dbKey)) return jsonResponse({ error: AUDIT_IMMUTABLE_ERROR }, 403);
   if (String(body.cells[1] ?? "").trim() === "") return jsonResponse({ error: "Title must not be blank." }, 400);
   const db = getDb();
+  // A workflow or process tree create carries its picked category in
+  // customValues. Make sure the Category column and the database
+  // shell exist first, or the insert below would skip the category
+  // as an unknown column and the tree would read uncategorized.
+  if (body.dbKey === "workflows:workflows" || body.dbKey === "workflows:process-maps") {
+    const picked = body.customValues ? body.customValues.category : undefined;
+    if (picked !== undefined && picked !== "" && !isProcessCategory(picked)) {
+      return jsonResponse({ error: "Category must be Demand, Supply, or Operations." }, 400);
+    }
+    await ensureProcessCategoryColumns(db);
+  }
   const session = await getSessionUser(request);
   const actor = actorName(await resolveActingUser(db, session, body.actor), body.actor);
   const parsed = await parseDbKey(db, body.dbKey);
@@ -45,6 +61,9 @@ export async function POST(request: Request) {
   cols.forEach((col, i) => {
     if (col[1] === "money") body.cells![i + 1] = normalizeCellValue("money", body.cells![i + 1]);
   });
+  if (body.customValues && isProcessCategory(body.customValues.category)) {
+    body.cells = applyCategoryToCells(cols, body.cells, body.customValues.category);
+  }
   const existing = await db.prepare("SELECT id FROM seed_rows WHERE db_key = ? AND id = ?").get(parsed.key, body.id);
   if (existing) return jsonResponse({ error: "a row with that id already exists" }, 409);
   const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = ?").get(parsed.key)) as {

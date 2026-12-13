@@ -195,7 +195,7 @@ test("rail active state reflects the current page only", () => {
 });
 
 test("entity labels show the business name without entity numbers", () => {
-  assert.match(crm, /function entityDisplayName\(tag\)/);
+  assert.match(crm, /function entityDisplayName\(tag, fallback\)/);
   assert.match(crm, /var label = cur \? cur\.legalName : entityDisplayName\(state\.activeEntity\);/);
   assert.doesNotMatch(crm, /entity-opt-tag/);
   assert.doesNotMatch(crm, /esc\(state\.activeEntity\)/);
@@ -216,7 +216,63 @@ test("no Entity N pattern in user-facing strings", () => {
   assert.match(crm, /if \(\/\^Entity \\d\+\$\/\.test\(String\(value \|\| ""\)\)\) value = entityDisplayName/);
   // Grep gate: any remaining "Entity N" literal must be internal
   // data, a comparison, a default, or a comment, never copy.
-  const internal = /entity:|return "Entity|=== "Entity|!== "Entity|\|\| "Entity|\? "Entity|: "Entity|options: \[|tag: "Entity|def: "Entity|company\.entity|rec\.entity|profitCompanyEntity|e\.g\.|deleted tag|var original|hard-coding|recurAcctCodeIdForEntity|entryCells|primitive:|recurPostInvoiceJe|^\s*\*|^\s*\/\*/;
+  const internal = /entity:|return "Entity|=== "Entity|!== "Entity|\|\| "Entity|\? "Entity|: "Entity|options: \[|tag: "Entity|def: "Entity|company\.entity|rec\.entity|profitCompanyEntity|e\.g\.|deleted tag|var original|hard-coding|recurAcctCodeIdForEntity|entryCells|primitive:|recurPostInvoiceJe|entityDisplayName\(|^\s*\*|^\s*\/\*/;
   const offenders = crm.split("\n").filter((line) => /"Entity \d/.test(line) && !internal.test(line));
   assert.deepEqual(offenders, []);
+  // Wider gate (Dec 13, 2026): copy strings name the business, even
+  // when the tag sits mid-sentence where the quoted gate above missed
+  // it ("BPIC lives in Entity 2", "Invoices for Entity 5 only"). The
+  // internal tag argument of entityDisplayName is data, so it is
+  // stripped before the check. Comments stay exempt.
+  const copyOffenders = crm.split("\n").filter((line) => {
+    const stripped = line.replace(/entityDisplayName\("Entity \d+"[^)]*\)/g, "entityDisplayName(TAG)");
+    if (!/Entity \d/.test(stripped)) return false;
+    if (/^\s*(\*|\/\*|\/\/)/.test(stripped)) return false;
+    return /(<p|<h2|result-note|placeholder-box|toast\(|openModal\(|m-sub|section-title)/.test(stripped);
+  });
+  assert.deepEqual(copyOffenders, []);
+  // Record data surfaces: plain text Entity columns, group heads,
+  // board and gallery cards, bank feed rows, dashboards, the
+  // entity-access note, and the settings demo list all read as the
+  // business name. Stored tags stay in values and data attributes.
+  assert.match(crm, /function entityValueLabel\(value\)/);
+  assert.match(crm, /function entitySelectHtml\(attr, label, current, multiple\)/);
+  assert.match(crm, /if \(isEntityColumnLabel\(col\[0\]\)\) return clampText\(entityValueLabel\(cell\)\);/);
+  assert.match(crm, /return esc\(entityValueLabel\(g\)\);/);
+  assert.match(crm, /entityValueLabel\(seedValueForCol\(row, c\)\)/);
+  assert.match(crm, /entityDisplayName\(t\.entity\)/);
+  assert.match(crm, /entityDisplayName\(layout\.entity\)/);
+  assert.match(crm, /Businesses you can open:/);
+  assert.doesNotMatch(crm, /r\[1\] \+ " · " \+ r\[2\]/);
+  assert.doesNotMatch(crm, /orphanTags\.join/);
+  assert.doesNotMatch(crm, /esc\(acc\.allowed\.join/);
+  // Sample channel ids carry the business name, never the tag.
+  const channels = fs.readFileSync(path.join(root, "src/lib/team-channels.ts"), "utf8");
+  assert.match(channels, /slugifyChannelName\(info\.legalName/);
+  assert.doesNotMatch(channels, /slugifyChannelName\(entity\)/);
+});
+
+test("entity display helpers read tags as business names", () => {
+  const start = crm.indexOf("function entityDisplayName(tag, fallback)");
+  const end = crm.indexOf("function resolveActiveEntity()");
+  assert.ok(start !== -1 && end > start, "helpers present");
+  const entityList = () => [
+    { tag: "Entity 1", legalName: "Demo Company" },
+    { tag: "Entity 8", legalName: "Harbor and Thyme" },
+  ];
+  const esc = (v) => String(v);
+  const helpers = new Function(
+    "entityList",
+    "esc",
+    crm.slice(start, end) + "\nreturn { entityDisplayName, entityValueLabel, entityDisplayText, entitySelectHtml };"
+  )(entityList, esc);
+  assert.equal(helpers.entityDisplayName("Entity 8"), "Harbor and Thyme");
+  assert.equal(helpers.entityDisplayName("Entity 3"), "Another business");
+  assert.equal(helpers.entityValueLabel("Entity 1"), "Demo Company");
+  assert.equal(helpers.entityValueLabel("Entity 1, Entity 8"), "Demo Company, Harbor and Thyme");
+  assert.equal(helpers.entityValueLabel("Fort Mill"), "Fort Mill");
+  assert.equal(helpers.entityDisplayText("Trees in Entity 8 stay put."), "Trees in Harbor and Thyme stay put.");
+  const select = helpers.entitySelectHtml('data-seed-f="4"', "Entity", "Entity 8", false);
+  assert.match(select, /value="Entity 8" selected>Harbor and Thyme</);
+  assert.doesNotMatch(select, />Entity \d</);
 });

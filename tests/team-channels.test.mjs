@@ -571,6 +571,13 @@ test("demo sample: three channels once, one linked, no resurrection", async () =
   const first = await ch.listChannels(db, admin, E1);
   const names = first.channels.map((c) => c.name);
   assert.ok(names.includes("general"));
+  // Sample ids read as the business name. The internal entity tag
+  // stays in the entity column and the API, never in the channel id
+  // a link carries.
+  for (const c of first.channels) {
+    assert.match(c.id, /^ch-demo-demo-company-/, c.id);
+    assert.doesNotMatch(c.id, /entity-\d/);
+  }
   assert.ok(names.includes("wins-and-thanks"));
   const linked = first.channels.find((c) => c.linkedKind === "project");
   assert.ok(linked, "one sample channel links to a Demo project");

@@ -67,6 +67,62 @@ export function isProcessCategory(value: unknown): value is ProcessCategory {
   return value === "Demand" || value === "Supply" || value === "Operations";
 }
 
+/**
+ * Some installs carry Category as a plain seed column as well as the
+ * custom select column. Fill that cell too, so the table never shows
+ * No value beside a category the user just picked. Returns a copy.
+ */
+export function applyCategoryToCells(
+  cols: [string, string?][],
+  cells: unknown[],
+  category: unknown
+): unknown[] {
+  const out = cells.slice();
+  if (!isProcessCategory(category)) return out;
+  cols.forEach((col, i) => {
+    if (col[0] === "Category") out[i + 1] = category;
+  });
+  return out;
+}
+
+/**
+ * Delete the saved canvas behind a process tree list row. The list
+ * row and the canvas are two records for one tree: deleting only
+ * the row left the canvas behind, and the list rebuilt the tree
+ * from the canvas on the next load, with no category. Workflow
+ * links to the deleted tree clear as well. Runs inside the
+ * caller's transaction when there is one.
+ */
+export async function deleteProcessTreeCanvas(
+  db: ActusDb,
+  rowId: string
+): Promise<{ deletedMapIds: string[] }> {
+  let maps: { id: string }[] = [];
+  try {
+    maps = (await db
+      .prepare("SELECT id FROM process_maps WHERE id = ? OR seed_key = ?")
+      .all(rowId, rowId)) as { id: string }[];
+  } catch {
+    // An install without the maps table has no canvas to delete.
+    return { deletedMapIds: [] };
+  }
+  const deletedMapIds = [...new Set([rowId, ...maps.map((m) => m.id)])];
+  for (const mapId of deletedMapIds) {
+    await db.prepare("DELETE FROM process_maps WHERE id = ?").run(mapId);
+    await db
+      .prepare("DELETE FROM custom_values WHERE db_key = 'workflows:process-maps' AND row_id = ?")
+      .run(mapId);
+    // A workflow linked to this tree keeps its other fields. Only
+    // the tree link clears, so it never points at a deleted tree.
+    await db
+      .prepare(
+        "DELETE FROM custom_values WHERE db_key = 'workflows:workflows' AND col_id = 'map' AND value = ?"
+      )
+      .run(JSON.stringify(mapId));
+  }
+  return { deletedMapIds };
+}
+
 // ---------------------------------------------------------------------------
 // Department default mapping. Explicit and ordered: the first row whose
 // keywords appear in the department (or, when there is no department,
@@ -274,7 +330,16 @@ export async function loadCategorizedProcesses(
         const ent = str(row.values[entityId]);
         if (ent !== "" && ent !== entityLabel) continue;
       }
-      const category = row.values[CATEGORY_COL_ID];
+      // The custom select column is the home for the category. A
+      // plain Category seed column, or a Category column a user
+      // added under another id, still counts when it holds a value,
+      // so a picked category never reads back as uncategorized.
+      const categoryId = byLabel.get("Category");
+      const category = isProcessCategory(row.values[CATEGORY_COL_ID])
+        ? row.values[CATEGORY_COL_ID]
+        : categoryId
+          ? row.values[categoryId]
+          : "";
       const pain = painId ? num(row.values[painId]) : 0;
       out.push({
         id: row.id,

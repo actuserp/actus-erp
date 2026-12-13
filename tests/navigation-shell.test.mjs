@@ -363,3 +363,37 @@ test("source: the smoke run checks the sidebar on every standalone page", () => 
   assert.ok(smokeSrc.includes('text.includes("Back to the app")'), "smoke does not look for the sidebar");
   assert.ok(smokeSrc.includes("/api/visibility?items=ai,usage,backup,audit,health,constraints"), "smoke does not gate the batch endpoint");
 });
+
+// --- Company setup entry points (Dec 13, 2026) ---------------------------------
+// Regression: a signed-in admin could not find onboarding. Search for
+// onboarding, setup, or resume returned nothing, and the account menu,
+// Account page, and Help had no entry. Only Settings had the button.
+
+test("source: global search finds Resume company setup and the waitlist for admins", () => {
+  const fn = crmAppSrc.slice(crmAppSrc.indexOf("function topSearchResults(q)"));
+  const body = fn.slice(0, fn.indexOf("function renderTopSearch()"));
+  assert.ok(body.includes("canOpenAdminStandalone()"), "search entries are not admin gated");
+  assert.ok(
+    body.includes('["onboarding", "company setup", "resume setup", "setup"]'),
+    "search does not match onboarding, setup, or resume"
+  );
+  assert.ok(body.includes('title: "Resume company setup"'), "search has no Resume company setup result");
+  assert.ok(body.includes("Running setup again never wipes your data."), "search result lacks the never-wipes copy");
+  assert.ok(body.includes('kind: "waitlist"'), "search has no waitlist result");
+  assert.ok(crmAppSrc.includes('window.location.href = "/onboarding"'), "search result does not open /onboarding");
+  assert.ok(crmAppSrc.includes('window.location.href = "/waitlist"'), "search result does not open /waitlist");
+});
+
+test("source: the account menu, Account page, and Help link to company setup and the waitlist", () => {
+  const menu = crmAppSrc.slice(crmAppSrc.indexOf("function openAccountMenu(anchorEl)"));
+  const menuBody = menu.slice(0, menu.indexOf("function renderSubSidebar()"));
+  assert.ok(menuBody.includes('data-pop="acctOnboarding">Resume company setup</button>'), "account menu has no setup entry");
+  assert.ok(menuBody.includes('data-pop="acctWaitlist">Waitlist</button>'), "account menu has no waitlist entry");
+  assert.ok(menuBody.includes("canOpenAdminStandalone()"), "account menu entries are not admin gated");
+  assert.ok(crmAppSrc.includes('id="acctOnboardingBtn">Resume company setup</button>'), "Account page has no setup entry");
+  assert.ok(crmAppSrc.includes('<a class="btn" href="/onboarding">Resume company setup</a>'), "Help has no setup entry");
+  assert.ok(crmAppSrc.includes('<a class="btn" href="/waitlist">Open the waitlist</a>'), "Help has no waitlist entry");
+  // The standalone shell keeps its Company setup and Waitlist links.
+  assert.ok(shellSrc.includes('label: "Company setup", href: "/onboarding"'), "shell lost the Company setup link");
+  assert.ok(shellSrc.includes('label: "Waitlist", href: "/waitlist"'), "shell lost the Waitlist link");
+});

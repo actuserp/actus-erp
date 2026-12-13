@@ -3,6 +3,7 @@ import { getSessionUser } from "@/lib/auth";
 import { resolveActingUser } from "@/lib/column-access";
 import { deleteMeta, jsonResponse, parseDbKey } from "@/lib/crm-server";
 import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTrailDb, logAudit, seedRowEntity } from "@/lib/audit";
+import { deleteProcessTreeCanvas } from "@/lib/process-categories";
 
 export const dynamic = "force-dynamic";
 
@@ -34,6 +35,12 @@ export async function POST(request: Request) {
   try {
     await db.prepare("DELETE FROM seed_rows WHERE db_key = ? AND id = ?").run(parsed.key, body.rowId);
     await db.prepare("DELETE FROM custom_values WHERE db_key = ? AND row_id = ?").run(parsed.key, body.rowId);
+    // A process tree is a list row plus a saved canvas. Deleting
+    // only the row left the canvas behind and the list rebuilt the
+    // tree from it on reload, so the delete never stuck.
+    if (parsed.key === "workflows:process-maps") {
+      await deleteProcessTreeCanvas(db, body.rowId);
+    }
     await deleteMeta(db, parsed.key, body.rowId);
     // Deleting a journal entry header also deletes its lines: a header
     // deleted on its own leaves orphan lines behind that keep the books

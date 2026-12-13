@@ -25,6 +25,8 @@ import {
   getEnvelopeByQuoteId,
   getEnvelopeBySeedRow,
   sendEnvelope,
+  syncSeedRowSentDate,
+  syncSeedRowStatus,
   updateDraftRecipient,
   type EsignEnvelope,
 } from "./esign-store";
@@ -205,6 +207,16 @@ export async function createDocumentDraft(
     },
     db
   );
+  // The document list row is the status the sender watches. A draft
+  // or a sent envelope created for an existing row keeps that row in
+  // step, the same way sendEnvelope and remindEnvelope do. A fresh
+  // row already carries the status from insertDocumentRow.
+  if (seedRowId) {
+    await syncSeedRowStatus(seedRowId, created.envelope.status, db);
+    if (input.sendNow) {
+      await syncSeedRowSentDate(seedRowId, new Date().toISOString().slice(0, 10), db);
+    }
+  }
   return {
     envelope: created.envelope,
     seedRowId,

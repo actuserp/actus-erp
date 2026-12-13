@@ -707,7 +707,7 @@ export async function businessNameForEntity(entity: string, db: ActusDb = getDb(
   } catch {
     // Fall through to the tag based name below.
   }
-  return entity.replace(/^Entity \d+\s*·?\s*/, "") || "Demo Company";
+  return entity.replace(/^Entity \d+\s*·?\s*/, "") || "Another business";
 }
 
 /** Keep the list row in sales:e-signatures-and-contracts in step with
