@@ -36,6 +36,8 @@ npm run dev
 
 Then open http://localhost:3000 and create the first admin account on the first-run setup screen.
 
+To check an install end to end, run `npm run doctor` in the install folder. It applies pending migrations, runs the health checks, previews the data repair without applying it, verifies the accounting anchors, and writes one report file. See [docs/doctor.md](docs/doctor.md).
+
 ## Deploy your own copy
 
 Self-deploy guide: [docs/deploy.md](docs/deploy.md). Import the repo into Vercel, create your own Supabase project and run the migrations there, set the env vars from `.env.example`, and deploy.

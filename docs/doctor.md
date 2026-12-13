@@ -1,0 +1,49 @@
+# Actus doctor
+
+The doctor checks one Actus install end to end and writes one plain language report file. Run it from the install folder:
+
+```sh
+npm run doctor
+```
+
+## What it checks
+
+1. **Version.** The installed commit from `src/lib/version.json` against the newest commit on GitHub main whose continuous integration check passed. When GitHub cannot be reached, the step reports unknown and the run continues.
+2. **Database migrations.** Pending files in `supabase/migrations` are applied through the same runner as `npm run db:migrate`. Applying is idempotent, so a second run reports that nothing was pending.
+3. **Health checks.** The same six checks as the health page: database connection, migration version, sign-in service, seed status, storage, and environment configuration. The doctor also reports whether the server is answering on port 3000. The checks run directly against the database, so they work while the server is down.
+4. **Data repair preview.** The data repair runs as a dry run and the preview is saved as JSON beside the report. Nothing is applied by default.
+5. **Anchor verification.** Trial balance, current month profit and loss, balance sheet, accounts payable aging, pipeline, Demo customer relationship management counts, and bank feed counts by entity, read through the app data layer and compared with `scripts/doctor-expectations.json`. The trial balance and the balance sheet must balance on every run. Totals and counts move with time and normal use, so a mismatch there is flagged for a human to judge.
+6. **Error collection.** A server log tail when a log file exists, recent failed automation runs, environment variables by name only, database connection status, and whether port 3000 is listening.
+
+## The report
+
+Each run writes `actus-report-YYYY-MM-DD-HHmm.md` in the install folder root, with `actus-repair-preview-YYYY-MM-DD-HHmm.json` beside it. The report ends with a verdict line: all good, or the list of items needing attention. Send both files when asking for help. The report contains no keys, passwords, tokens, or environment values.
+
+Exit code 0 means all good. Exit code 1 means items need attention. Exit code 2 means the doctor itself could not run.
+
+## Applying the data repair
+
+A default run changes nothing beyond applying pending migrations. The real data repair needs an explicit choice:
+
+```sh
+npm run doctor -- --repair
+```
+
+In an interactive terminal the doctor also asks before applying, and only a typed yes applies anything. The `--no-prompt` flag turns the question off. The Actus desktop icon launcher uses that flag, so launching Actus can never block on a question and can never repair data on its own.
+
+## Other flags
+
+```sh
+npm run doctor -- --out <path>            write the report to <path>
+npm run doctor -- --expectations <path>   use a different expectations file
+npm run doctor -- --skip-migrations       check only, apply nothing
+npm run doctor -- --port <number>         server port to probe, default 3000
+```
+
+## Guardrails
+
+The doctor never reseeds. It never writes to `data/` or to any environment file. It reads `.env.local` and `.env` the way Next.js does, so its checks see the same configuration the server sees, and that read is its only contact with those files. A failing step is captured in the report and never stops the later steps.
+
+## Expectations
+
+`scripts/doctor-expectations.json` holds the known good anchor values for the install the delivery process maintains. Update it in the same batch that intentionally moves an anchor, including the `updatedAt` date and the `period` month. When the current month moves past `period`, the doctor flags the expectations as stale instead of comparing a new month against an old month's numbers. A different install can keep its own file and pass it with the expectations flag.

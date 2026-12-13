@@ -1,0 +1,1424 @@
+// Actus doctor (Dec 12, 2026).
+//
+// One command that checks an Actus install end to end and writes one
+// plain language report file the owner can read or send for help:
+//
+//   npm run doctor
+//
+// Steps, in order: version against the latest green build on GitHub,
+// pending database migrations (applied, idempotent), the same health
+// checks as the /health page, a data repair preview (dry run only by
+// default), anchor verification against scripts/doctor-expectations.json,
+// and error collection (log tail, failed automation runs, environment
+// sanity, database connection, port 3000).
+//
+// Guardrails:
+//   - The report never contains keys, passwords, tokens, or environment
+//     values. Environment variables are reported by name only, and every
+//     line that reaches the report passes through redactSecrets.
+//   - The doctor never reseeds and never writes to data/ or any .env
+//     file. It reads .env.local and .env the way Next.js does, so the
+//     checks see the same configuration the server sees, and that read
+//     is the only contact it has with those files.
+//   - A default run changes nothing beyond applying pending migrations.
+//     The real data repair runs only with the explicit --repair flag or
+//     an interactive yes at the prompt. The Actus icon launcher passes
+//     --no-prompt, so an icon launch can never block on a question and
+//     can never repair data on its own.
+//   - A failing step is captured in the report. It never crashes the run
+//     and never stops the later steps.
+//   - Exit code 0 means all good. Exit code 1 means the verdict lists
+//     items needing attention. Exit code 2 means the doctor itself
+//     could not run (bad arguments, or the report could not be written).
+//
+// Usage:
+//   npm run doctor
+//   npm run doctor -- --repair          also apply the data repair
+//   npm run doctor -- --no-prompt       never ask about the repair
+//   npm run doctor -- --out <path>      write the report to <path>
+//   npm run doctor -- --expectations <path>
+//   npm run doctor -- --skip-migrations check only, apply nothing
+//   npm run doctor -- --port <number>   server port to probe (3000)
+
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import readline from "node:readline";
+import { register } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+export const DEFAULT_ROOT = path.join(scriptDir, "..");
+export const GITHUB_REPO = "actuserp/actus-erp";
+
+// ---------------------------------------------------------------------------
+// Arguments
+// ---------------------------------------------------------------------------
+
+export function parseArgs(argv) {
+  const opts = {
+    repair: false,
+    noPrompt: false,
+    skipMigrations: false,
+    out: "",
+    expectations: "",
+    port: 3000,
+    help: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--repair") opts.repair = true;
+    else if (arg === "--no-prompt") opts.noPrompt = true;
+    else if (arg === "--skip-migrations") opts.skipMigrations = true;
+    else if (arg === "--help" || arg === "-h") opts.help = true;
+    else if (arg === "--out") opts.out = String(argv[++i] || "");
+    else if (arg === "--expectations") opts.expectations = String(argv[++i] || "");
+    else if (arg === "--port") opts.port = Number(argv[++i]) || 3000;
+    else throw new Error("Unknown argument: " + arg + ". Run npm run doctor -- --help.");
+  }
+  if (opts.out === "" && argv.includes("--out")) throw new Error("--out needs a file path.");
+  if (opts.expectations === "" && argv.includes("--expectations")) {
+    throw new Error("--expectations needs a file path.");
+  }
+  return opts;
+}
+
+export const HELP_TEXT = [
+  "Actus doctor: checks this install and writes one report file.",
+  "",
+  "  npm run doctor",
+  "  npm run doctor -- --repair          also apply the data repair",
+  "  npm run doctor -- --no-prompt       never ask about the repair",
+  "  npm run doctor -- --out <path>      write the report to <path>",
+  "  npm run doctor -- --expectations <path>",
+  "  npm run doctor -- --skip-migrations check only, apply nothing",
+  "  npm run doctor -- --port <number>   server port to probe (3000)",
+  "",
+  "A default run applies pending migrations and changes nothing else.",
+  "The report is actus-report-YYYY-MM-DD-HHmm.md in the install folder,",
+  "with the repair preview beside it as JSON.",
+].join("\n");
+
+// ---------------------------------------------------------------------------
+// Secret redaction. Every string that reaches the report or the console
+// passes through here. Environment values are collected so an exact value
+// can never survive into output, and common secret shapes are scrubbed
+// even when they came from a log file the doctor did not configure.
+// ---------------------------------------------------------------------------
+
+const SENSITIVE_NAME = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|PRIVATE|BEARER|SESSION|COOKIE|DATABASE_URL|DSN)/i;
+
+export function collectSecretValues(env) {
+  const values = new Set();
+  const commonWords = new Set([
+    "missing", "present", "true", "false", "yes", "no", "none", "null",
+    "undefined", "development", "production", "localhost",
+  ]);
+  for (const [name, raw] of Object.entries(env || {})) {
+    if (raw == null) continue;
+    // npm and the shell add many unrelated variables to the process
+    // environment. Only a sensitive name, or a value that carries
+    // credentials in a URL, counts as a secret worth scrubbing.
+    // Collecting every long value redacted ordinary report words.
+    if (!SENSITIVE_NAME.test(name) && !/:\/\/[^/\s:@]+:[^/\s@]+@/.test(String(raw))) {
+      continue;
+    }
+    const value = String(raw).trim();
+    if (value.length < 8) continue;
+    if (commonWords.has(value.toLowerCase())) continue;
+    if (/^[0-9.]+$/.test(value)) continue;
+    values.add(value);
+    // Also scrub the password inside a connection string on its own.
+    try {
+      const url = new URL(value);
+      if (url.password) values.add(decodeURIComponent(url.password));
+    } catch {
+      // Not a URL. The whole value is already collected.
+    }
+  }
+  return [...values].sort((a, b) => b.length - a.length);
+}
+
+export function redactSecrets(text, env) {
+  let out = String(text ?? "");
+  for (const value of collectSecretValues(env)) {
+    if (value) out = out.split(value).join("[redacted]");
+  }
+  out = out
+    // Connection strings and URLs with credentials.
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s:@]+:[^/\s@]+@/gi, "$1[redacted]@")
+    // Authorization headers and bearer tokens.
+    .replace(/(authorization\s*:\s*(?:bearer|basic)\s+)\S+/gi, "$1[redacted]")
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/g, "Bearer [redacted]")
+    // JSON Web Tokens and common API key shapes.
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[redacted]")
+    .replace(/\b(?:sk|pk|rk|whsec|gsk)_[A-Za-z0-9_-]{8,}\b/g, "[redacted]")
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[redacted]")
+    // NAME=value and NAME: value pairs with a sensitive environment
+    // style name. Uppercase only, so plain report sentences such as
+    // "Service role key: missing" stay readable.
+    .replace(
+      /([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|PRIVATE|SESSION|COOKIE)[A-Z0-9_]*\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/g,
+      "$1[redacted]"
+    );
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Environment files. Next.js loads .env.local over .env, and the real
+// process environment wins over both. The doctor mirrors that so its
+// checks see the server configuration. Files are read only. Names of
+// loaded variables can be reported; values never are.
+// ---------------------------------------------------------------------------
+
+export function parseEnvFile(text) {
+  const vars = {};
+  for (const line of String(text).split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(trimmed);
+    if (!match) continue;
+    let value = match[2].trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    vars[match[1]] = value;
+  }
+  return vars;
+}
+
+export function loadEnvFiles(root, env) {
+  const fromFiles = {};
+  for (const name of [".env", ".env.local"]) {
+    const file = path.join(root, name);
+    try {
+      if (fs.existsSync(file)) Object.assign(fromFiles, parseEnvFile(fs.readFileSync(file, "utf8")));
+    } catch {
+      // An unreadable environment file is reported by the health checks
+      // as missing configuration. It never stops the doctor.
+    }
+  }
+  const loaded = [];
+  for (const [name, value] of Object.entries(fromFiles)) {
+    if (env[name] === undefined) {
+      env[name] = value;
+      loaded.push(name);
+    }
+  }
+  return loaded.sort();
+}
+
+// Required and optional variable names, mirroring src/lib/health.ts.
+// Names only. A value is never read for display anywhere in this file.
+export const REQUIRED_ENV_GROUPS = [
+  { label: "Supabase URL", names: ["SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL"] },
+  { label: "Supabase anon key", names: ["SUPABASE_ANON_KEY", "NEXT_PUBLIC_SUPABASE_ANON_KEY"] },
+  { label: "Service role key", names: ["SUPABASE_SERVICE_ROLE_KEY"] },
+];
+export const OPTIONAL_ENV = [
+  "DATABASE_URL",
+  "ACTUS_BOOTSTRAP_SECRET",
+  "ACTUS_HOSTED",
+  "CRON_SECRET",
+  "ACTUS_SOCIAL_KEY",
+  "ACTUS_AI_KEY",
+  "ACTUS_PLAID_KEY",
+  "SOCIAL_BASE_URL",
+  "LINKEDIN_CLIENT_ID",
+  "LINKEDIN_CLIENT_SECRET",
+  "FACEBOOK_APP_ID",
+  "FACEBOOK_APP_SECRET",
+  "STRIPE_SECRET_KEY",
+  "STRIPE_PUBLISHABLE_KEY",
+  "STRIPE_WEBHOOK_SECRET",
+  "GROQ_API_KEY",
+  "AI_IMAGE_API_KEY",
+];
+
+export function envVarIsSet(env, name) {
+  const raw = env ? env[name] : undefined;
+  if (!raw || !String(raw).trim()) return false;
+  const value = String(raw).trim();
+  if (value.startsWith("paste-")) return false;
+  if (value === "generate-a-long-random-secret") return false;
+  return true;
+}
+
+export function envSanity(env) {
+  const lines = [];
+  const missing = [];
+  for (const group of REQUIRED_ENV_GROUPS) {
+    const setNames = group.names.filter((name) => envVarIsSet(env, name));
+    if (setNames.length === 0) {
+      missing.push(group.label + " (" + group.names.join(" or ") + ")");
+      lines.push(group.label + ": missing (" + group.names.join(" or ") + ")");
+    } else {
+      lines.push(group.label + ": set (" + setNames.join(", ") + ")");
+    }
+  }
+  const optionalSet = OPTIONAL_ENV.filter((name) => envVarIsSet(env, name));
+  const optionalMissing = OPTIONAL_ENV.filter((name) => !envVarIsSet(env, name));
+  lines.push("Optional variables set: " + (optionalSet.join(", ") || "none"));
+  lines.push("Optional variables not set: " + (optionalMissing.join(", ") || "none"));
+  return { lines, missing, optionalSet, optionalMissing };
+}
+
+// ---------------------------------------------------------------------------
+// Version check. Installed commit comes from src/lib/version.json, which
+// the launcher writes after every install. The comparison target is the
+// newest commit on GitHub main whose continuous integration check named
+// "check" completed with success, the same rule the launcher installs by.
+// GitHub being unreachable is reported as unknown. It never fails the run.
+// ---------------------------------------------------------------------------
+
+export function shortSha(sha) {
+  return String(sha || "").trim().slice(0, 7);
+}
+
+export function compareVersions(installed, latestGreen) {
+  const have = shortSha(installed);
+  const want = shortSha(latestGreen);
+  if (!have || have === "dev") {
+    return {
+      status: "attention",
+      detail:
+        "Installed commit is unknown (src/lib/version.json has no real commit). " +
+        (want ? "Latest green build on GitHub main is " + want + "." : ""),
+    };
+  }
+  if (!want) {
+    return {
+      status: "unknown",
+      detail: "Installed commit is " + have + ". The latest green build could not be confirmed.",
+    };
+  }
+  if (have === want) {
+    return { status: "pass", detail: "Installed commit " + have + " is the latest green build on GitHub main." };
+  }
+  return {
+    status: "attention",
+    detail:
+      "Installed commit is " + have + ". Latest green build on GitHub main is " + want +
+      ". Double-click the Actus icon to install it.",
+  };
+}
+
+async function githubJson(fetchImpl, url) {
+  const res = await fetchImpl(url, {
+    headers: { "User-Agent": "actus-doctor", Accept: "application/vnd.github+json" },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error("GitHub answered HTTP " + res.status);
+  return res.json();
+}
+
+export async function latestGreenMain(fetchImpl, repo = GITHUB_REPO) {
+  const commits = await githubJson(
+    fetchImpl,
+    "https://api.github.com/repos/" + repo + "/commits?sha=main&per_page=10"
+  );
+  if (!Array.isArray(commits) || commits.length === 0) throw new Error("GitHub returned no commits");
+  for (const commit of commits) {
+    const sha = String(commit.sha || "");
+    if (!sha) continue;
+    const checks = await githubJson(
+      fetchImpl,
+      "https://api.github.com/repos/" + repo + "/commits/" + sha + "/check-runs"
+    );
+    const check = (checks.check_runs || []).find((run) => run.name === "check");
+    if (check && check.status === "completed" && check.conclusion === "success") {
+      return { sha, checked: commits.indexOf(commit) + 1 };
+    }
+  }
+  return { sha: "", checked: commits.length };
+}
+
+export function readInstalledVersion(root) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(root, "src", "lib", "version.json"), "utf8"));
+    return {
+      version: String(parsed.version || ""),
+      commit: String(parsed.commit || ""),
+      buildDate: String(parsed.buildDate || parsed.date || ""),
+    };
+  } catch {
+    return { version: "", commit: "", buildDate: "" };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Migrations. Pending means a file in supabase/migrations that neither
+// the app history table nor the Supabase command line history records,
+// the same reconciliation scripts/db-migrate.mjs uses when it applies.
+// ---------------------------------------------------------------------------
+
+export function pendingMigrations(files, applied) {
+  const appliedSet = new Set(applied || []);
+  return (files || []).filter((file) => !appliedSet.has(file));
+}
+
+export function listMigrationFileNames(root) {
+  const dir = path.join(root, "supabase", "migrations");
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((name) => name.endsWith(".sql")).sort();
+}
+
+// ---------------------------------------------------------------------------
+// Anchor verification. Actual values are read through the app data layer
+// by readAnchors below. Comparison is a pure function so fixtures can
+// prove the flagging rules: structural balance is a hard check, totals
+// and counts that move with time and use are attention items, and stale
+// expectations are named as stale instead of compared blindly.
+// ---------------------------------------------------------------------------
+
+export function money(value) {
+  const n = Number(value) || 0;
+  const sign = n < 0 ? "-$" : "$";
+  return sign + Math.abs(n).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function closeMoney(a, b) {
+  return Math.abs((Number(a) || 0) - (Number(b) || 0)) < 0.01;
+}
+
+export function expectationsStale(expectations, now) {
+  const reasons = [];
+  const currentPeriod =
+    now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0");
+  if (expectations.period && expectations.period !== currentPeriod) {
+    reasons.push(
+      "expectations are for " + expectations.period + " and the current month is " + currentPeriod
+    );
+  }
+  if (expectations.updatedAt) {
+    const updated = new Date(expectations.updatedAt + "T00:00:00");
+    if (!Number.isNaN(updated.getTime())) {
+      const ageDays = Math.floor((now.getTime() - updated.getTime()) / 86400000);
+      if (ageDays > 45) reasons.push("expectations were last updated " + ageDays + " days ago");
+    }
+  }
+  return reasons;
+}
+
+export function compareAnchors(actual, expectations, now = new Date()) {
+  const rows = [];
+  const stale = expectationsStale(expectations, now);
+  const periodStale = Boolean(
+    expectations.period &&
+      expectations.period !==
+        now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0")
+  );
+  const add = (label, expected, actualText, status, note) => {
+    rows.push({ label, expected, actual: actualText, status, note: note || "" });
+  };
+  const moving = (label, expected, actualValue, matches, format) => {
+    add(
+      label,
+      format(expected),
+      format(actualValue),
+      matches ? "pass" : "attention",
+      matches ? "" : "Differs from expectations. Counts and totals move with time and use, so a human should judge this one."
+    );
+  };
+
+  const tb = actual.trialBalance || {};
+  const tbExpected = expectations.trialBalance || {};
+  add(
+    "Trial balance balanced (structural)",
+    "debits equal credits",
+    "debits " + money(tb.debits) + ", credits " + money(tb.credits),
+    tb.balanced ? "pass" : "fail",
+    tb.balanced ? "" : "The books do not balance. This is a hard failure."
+  );
+  moving(
+    "Trial balance total",
+    tbExpected.debits,
+    tb.debits,
+    closeMoney(tb.debits, tbExpected.debits) && closeMoney(tb.credits, tbExpected.credits),
+    money
+  );
+
+  const pl = actual.profitAndLoss || {};
+  const plExpected = expectations.profitAndLoss || {};
+  if (periodStale) {
+    add(
+      "Profit and loss, current month",
+      "income " + money(plExpected.income) + ", expenses " + money(plExpected.expenses) +
+        ", net " + money(plExpected.net) + " (for " + expectations.period + ")",
+      "income " + money(pl.income) + ", expenses " + money(pl.expenses) + ", net " + money(pl.net),
+      "attention",
+      "Expectations are stale for the current month, so these numbers were not compared as a pass or a mismatch."
+    );
+  } else {
+    moving("Profit and loss income", plExpected.income, pl.income, closeMoney(pl.income, plExpected.income), money);
+    moving("Profit and loss expenses", plExpected.expenses, pl.expenses, closeMoney(pl.expenses, plExpected.expenses), money);
+    moving("Profit and loss net", plExpected.net, pl.net, closeMoney(pl.net, plExpected.net), money);
+  }
+
+  const bs = actual.balanceSheet || {};
+  const bsExpected = expectations.balanceSheet || {};
+  add(
+    "Balance sheet balanced (structural)",
+    "assets equal liabilities plus equity",
+    "assets " + money(bs.assets) + ", liabilities " + money(bs.liabilities) +
+      ", equity " + money(bs.equity),
+    bs.balanced ? "pass" : "fail",
+    bs.balanced ? "" : "The balance sheet does not balance. This is a hard failure."
+  );
+  if (periodStale) {
+    add(
+      "Balance sheet total",
+      money(bsExpected.assets) + " (for " + expectations.period + ")",
+      money(bs.assets),
+      "attention",
+      "Expectations are stale for the current month, so the total was not compared as a pass or a mismatch."
+    );
+  } else {
+    moving(
+      "Balance sheet total",
+      bsExpected.assets,
+      bs.assets,
+      closeMoney(bs.assets, bsExpected.assets) &&
+        closeMoney(bs.liabilities, bsExpected.liabilities) &&
+        closeMoney(bs.equity, bsExpected.equity),
+      money
+    );
+  }
+
+  const ap = actual.apAging || {};
+  const apExpected = expectations.apAging || {};
+  moving(
+    "Accounts payable aging",
+    apExpected,
+    ap,
+    Number(ap.bills) === Number(apExpected.bills) && closeMoney(ap.total, apExpected.total),
+    (v) => Number(v.bills || 0) + " bills, " + money(v.total)
+  );
+
+  const pipeline = actual.pipeline || {};
+  const pipelineExpected = expectations.pipeline || {};
+  moving(
+    "Pipeline",
+    pipelineExpected,
+    pipeline,
+    Number(pipeline.open) === Number(pipelineExpected.open) &&
+      closeMoney(pipeline.value, pipelineExpected.value) &&
+      String(pipeline.winRate) === String(pipelineExpected.winRate),
+    (v) => Number(v.open || 0) + " open, " + money(v.value) + ", win rate " + String(v.winRate || "")
+  );
+
+  const crm = actual.demoCrm || {};
+  const crmExpected = expectations.demoCrm || {};
+  for (const [key, label] of [["deals", "Demo deals"], ["contacts", "Demo contacts"], ["companies", "Demo companies"]]) {
+    moving(label, crmExpected[key], crm[key], Number(crm[key]) === Number(crmExpected[key]), (v) => String(Number(v) || 0));
+  }
+
+  const feeds = actual.bankFeeds || {};
+  const feedsExpected = expectations.bankFeeds || {};
+  for (const [key, label] of [["demo", "Bank feed rows, Demo"], ["mbp", "Bank feed rows, Murphy Bed Plans"], ["bpic", "Bank feed rows, Business Process Improvement Consultant"]]) {
+    moving(label, feedsExpected[key], feeds[key], Number(feeds[key]) === Number(feedsExpected[key]), (v) => String(Number(v) || 0));
+  }
+  const untaggedExpected = Number(feedsExpected.untagged ?? 0);
+  add(
+    "Bank feed rows with no entity",
+    String(untaggedExpected),
+    String(Number(feeds.untagged) || 0),
+    Number(feeds.untagged) === untaggedExpected ? "pass" : "attention",
+    Number(feeds.untagged) === untaggedExpected
+      ? ""
+      : "Untagged bank feed rows show in every entity. The data repair preview covers tagging them when one Plaid connection exists. A fresh public seed ships nine untagged sample rows, so that install expects nine here."
+  );
+
+  const status = rows.some((row) => row.status === "fail")
+    ? "fail"
+    : rows.some((row) => row.status === "attention")
+      ? "attention"
+      : "pass";
+  return { rows, status, stale };
+}
+
+// ---------------------------------------------------------------------------
+// Report rendering. Pure, so fixtures can prove the shape, the verdict
+// line, and that redaction holds for every field.
+// ---------------------------------------------------------------------------
+
+export function reportStamp(now) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return (
+    now.getFullYear() + "-" + pad(now.getMonth() + 1) + "-" + pad(now.getDate()) +
+    "-" + pad(now.getHours()) + pad(now.getMinutes())
+  );
+}
+
+export function reportFileName(now) {
+  return "actus-report-" + reportStamp(now) + ".md";
+}
+
+export function previewFileName(now) {
+  return "actus-repair-preview-" + reportStamp(now) + ".json";
+}
+
+export function attentionItems(steps) {
+  const items = [];
+  for (const step of steps) {
+    if (step.status === "fail" || step.status === "attention") {
+      items.push(step.label + ": " + step.detail);
+    }
+    for (const item of step.items || []) items.push(item);
+  }
+  return items;
+}
+
+export function verdictFor(steps) {
+  const items = attentionItems(steps);
+  return { ok: items.length === 0, items };
+}
+
+export function exitCodeFor(steps) {
+  return verdictFor(steps).ok ? 0 : 1;
+}
+
+const STATUS_WORD = {
+  pass: "Pass",
+  fail: "Fail",
+  attention: "Attention",
+  unknown: "Unknown",
+  skipped: "Skipped",
+};
+
+export function renderReport(result) {
+  const env = result.env || {};
+  const clean = (text) => redactSecrets(text, env);
+  const verdict = verdictFor(result.steps);
+  const lines = [];
+  lines.push("# Actus doctor report");
+  lines.push("");
+  lines.push("Generated: " + result.generatedAt);
+  lines.push("Install folder: " + clean(result.root));
+  if (result.installed && result.installed.commit) {
+    lines.push(
+      "Installed version: " + clean(result.installed.version || "unknown") +
+        ", commit " + clean(result.installed.commit) +
+        (result.installed.buildDate ? ", built " + clean(result.installed.buildDate) : "")
+    );
+  }
+  lines.push("");
+  if (verdict.ok) {
+    lines.push("Verdict: all good.");
+  } else {
+    lines.push("Verdict: items needing attention:");
+    for (const item of verdict.items) lines.push("* " + clean(item));
+  }
+  lines.push("");
+  lines.push("## Steps");
+  lines.push("");
+  for (const step of result.steps) {
+    lines.push("### " + step.label + ": " + (STATUS_WORD[step.status] || step.status));
+    lines.push("");
+    lines.push(clean(step.detail));
+    for (const line of step.lines || []) lines.push(clean(line));
+    if (step.table && step.table.length) {
+      lines.push("");
+      lines.push("| Check | Expected | Actual | Result |");
+      lines.push("| --- | --- | --- | --- |");
+      for (const row of step.table) {
+        const cell = (value) => clean(value).replace(/\|/g, "/");
+        lines.push(
+          "| " + cell(row.label) + " | " + cell(row.expected) + " | " + cell(row.actual) +
+            " | " + (STATUS_WORD[row.status] || row.status) + " |"
+        );
+        if (row.note) lines.push("| Note | " + cell(row.note) + " |  |  |");
+      }
+    }
+    if (step.codeBlock) {
+      lines.push("");
+      lines.push("```text");
+      lines.push(clean(step.codeBlock));
+      lines.push("```");
+    }
+    lines.push("");
+  }
+  lines.push("## What the doctor changed");
+  lines.push("");
+  lines.push(clean(result.changedSummary));
+  lines.push("");
+  lines.push("## Sending this report for help");
+  lines.push("");
+  lines.push(
+    "Send this file, plus the repair preview JSON file named in the data repair step, " +
+      "to Muse in the main chat. The report contains no keys, passwords, tokens, or " +
+      "environment values. Environment variables are listed by name only."
+  );
+  lines.push("");
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Error collection helpers.
+// ---------------------------------------------------------------------------
+
+export function tailLines(text, count = 40) {
+  const lines = String(text || "").replace(/\r\n/g, "\n").split("\n");
+  while (lines.length && lines[lines.length - 1] === "") lines.pop();
+  return lines.slice(-count);
+}
+
+export function extractErrorLines(lines) {
+  return (lines || []).filter((line) =>
+    /\b(error|failed|failure|exception|unhandled|econnrefused|enotfound|etimedout)\b/i.test(line) ||
+    /\s5\d\d\s/.test(line) ||
+    /HTTP 5\d\d/.test(line)
+  );
+}
+
+export function findLogFile(root, env) {
+  const candidates = [];
+  if (env && env.ACTUS_LOG_FILE) candidates.push(env.ACTUS_LOG_FILE);
+  candidates.push(
+    path.join(root, "actus-server.log"),
+    path.join(root, "server.log"),
+    path.join(root, "logs", "actus.log"),
+    path.join(root, "logs", "server.log")
+  );
+  const tempDir = (env && (env.TEMP || env.TMP)) || "";
+  if (tempDir) candidates.push(path.join(tempDir, "actus-launcher.log"));
+  for (const candidate of candidates) {
+    try {
+      if (candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+    } catch {
+      // Keep looking. A missing log file is a finding, not a crash.
+    }
+  }
+  return "";
+}
+
+export function probePort(port, host = "127.0.0.1", timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ port, host });
+    const done = (listening) => {
+      socket.destroy();
+      resolve(listening);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once("connect", () => done(true));
+    socket.once("timeout", () => done(false));
+    socket.once("error", () => done(false));
+  });
+}
+
+// The real repair decision, kept pure so fixtures can prove every path.
+// A real repair needs the explicit flag, or an interactive yes answer.
+// Anything else, including a changed preview on its own, stays a preview.
+export function decideRepair({ flag, interactive, answer, previewChanged }) {
+  if (!previewChanged) return { apply: false, reason: "nothing to repair" };
+  if (flag) return { apply: true, reason: "explicit --repair flag" };
+  if (interactive && /^(y|yes)$/i.test(String(answer || "").trim())) {
+    return { apply: true, reason: "interactive yes at the prompt" };
+  }
+  return { apply: false, reason: "preview only" };
+}
+
+// ---------------------------------------------------------------------------
+// Real step implementations. The app modules are TypeScript with
+// extensionless relative imports, the same shape scripts/seed.mjs loads,
+// so the doctor registers the same resolve hook and imports the app's
+// own health, data repair, accounting, and journal repair code. Reading
+// anchors through the app data layer keeps the doctor honest: it reports
+// the numbers the app itself computes.
+// ---------------------------------------------------------------------------
+
+let appModulesPromise = null;
+function loadAppModules() {
+  if (!appModulesPromise) {
+    const hook = `import path from "node:path";
+import { pathToFileURL, fileURLToPath } from "node:url";
+import fs from "node:fs";
+export async function resolve(specifier, context, nextResolve) {
+  if ((specifier.startsWith("./") || specifier.startsWith("../")) && !/\\.[a-z0-9]+$/i.test(specifier)) {
+    const parentPath = fileURLToPath(context.parentURL);
+    const base = path.resolve(path.dirname(parentPath), specifier);
+    for (const ext of [".ts", ".tsx", ".js", ".mjs"]) {
+      if (fs.existsSync(base + ext)) return { url: pathToFileURL(base + ext).href, shortCircuit: true };
+    }
+  }
+  return nextResolve(specifier, context);
+}`;
+    register(`data:text/javascript,${encodeURIComponent(hook)}`);
+    appModulesPromise = (async () => {
+      const [db, health, dataRepair, accounting, journalRepair, migrate] = await Promise.all([
+        import("../src/lib/db.ts"),
+        import("../src/lib/health.ts"),
+        import("../src/lib/data-repair.ts"),
+        import("../src/lib/accounting.ts"),
+        import("../src/lib/journal-repair.ts"),
+        import("./db-migrate.mjs"),
+      ]);
+      return { db, health, dataRepair, accounting, journalRepair, migrate };
+    })();
+  }
+  return appModulesPromise;
+}
+
+function errorDetail(err) {
+  if (!err) return "unknown error";
+  if (err instanceof AggregateError) {
+    const parts = (err.errors || []).map((e) => (e && e.message) || String(e)).filter(Boolean);
+    return (err.code ? err.code + ": " : "") + (parts.join("; ") || "connection failed");
+  }
+  return (err.code ? err.code + ": " : "") + (err.message || String(err));
+}
+
+async function seedRows(db, key) {
+  const rows = await db
+    .prepare("SELECT cells FROM seed_rows WHERE db_key = ? ORDER BY position ASC")
+    .all(key);
+  return rows.map((row) => {
+    try {
+      return JSON.parse(row.cells);
+    } catch {
+      return [];
+    }
+  });
+}
+
+export function resolveDemoTag(entityRows, expectations) {
+  for (const row of entityRows || []) {
+    const tag = String(row[1] || "");
+    const legalName = String(row[2] || "");
+    const status = String(row[8] || "");
+    if (tag && (legalName === "Demo Company" || status === "Demo")) return tag;
+  }
+  const tags = (entityRows || []).map((row) => String(row[1] || "")).filter(Boolean);
+  if (tags.includes("Entity 1")) return "Entity 1";
+  if (expectations && expectations.entityTags && tags.includes(expectations.entityTags.demo)) {
+    return expectations.entityTags.demo;
+  }
+  return tags[0] || "Entity 1";
+}
+
+export async function readAnchors(db, modules, expectations, now = new Date()) {
+  const { accounting, journalRepair, dataRepair } = modules;
+  const entityRows = await seedRows(db, "users:entities");
+  const demoTag = resolveDemoTag(entityRows, expectations);
+  const period =
+    now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0");
+
+  const coa = await seedRows(db, "accounting:chart-of-accounts");
+  const entries = await seedRows(db, "accounting:journal-entries");
+  const journalLines = await seedRows(db, "accounting:journal-lines");
+  const sources = journalRepair.collectEntrySources({
+    invoices: await seedRows(db, "accounting:invoices-and-payments"),
+    payments: await seedRows(db, "accounting:payments"),
+    expenses: await seedRows(db, "accounting:expenses-and-receipts"),
+    billPayments: await seedRows(db, "accounting:bill-payments"),
+    bankTransactions: await seedRows(db, "accounting:bank-transactions"),
+    payRuns: await seedRows(db, "hr:payroll"),
+  });
+  const entities = entityRows.map((row) => ({
+    id: String(row[0] || ""),
+    tag: String(row[1] || ""),
+    legalName: String(row[2] || ""),
+    status: String(row[8] || ""),
+  }));
+  const repaired = journalRepair.repairBooks(entries, journalLines, sources, coa, {
+    entities,
+    activeEntity: demoTag,
+  });
+  const entriesById = new Map(repaired.entries.map((entry) => [entry[0], entry]));
+  const tb = accounting.trialBalance(repaired.coa, repaired.lines, entriesById, demoTag);
+  const pl = accounting.profitAndLoss(repaired.coa, repaired.lines, entriesById, period, demoTag);
+  const bs = accounting.balanceSheet(repaired.coa, repaired.lines, entriesById, period, demoTag);
+
+  const bills = await seedRows(db, "accounting:vendor-bills");
+  const billPayments = await seedRows(db, "accounting:bill-payments");
+  const entryEntity = new Map(repaired.entries.map((entry) => [entry[0], accounting.entityOfEntry(entry)]));
+  const ap = accounting.apAging(
+    bills.map((row) => ({
+      id: String(row[0] || ""),
+      vendor: String(row[2] || ""),
+      dueDate: String(row[4] || ""),
+      amount: Number(row[5]) || 0,
+      amountOwed: Number(row[7]) || 0,
+      entity: String(row[14] || "") || entryEntity.get(String(row[13] || "")) || demoTag,
+    })),
+    billPayments.map((row) => ({
+      billId: String(row[2] || "").split(":").pop(),
+      amount: Number(row[3]) || 0,
+    })),
+    now.toISOString().slice(0, 10),
+    demoTag
+  );
+
+  const crmRows = await db.prepare("SELECT db, data FROM crm_records").all();
+  const demoCrm = { deals: 0, contacts: 0, companies: 0 };
+  const demoDeals = [];
+  for (const row of crmRows) {
+    let record = {};
+    try {
+      record = JSON.parse(row.data);
+    } catch {
+      continue;
+    }
+    if (String(record.entity || "") !== demoTag) continue;
+    if (row.db === "deals") {
+      demoCrm.deals += 1;
+      demoDeals.push(record);
+    } else if (row.db === "contacts") demoCrm.contacts += 1;
+    else if (row.db === "companies") demoCrm.companies += 1;
+  }
+  const pipeline = dataRepair.pipelineStats(demoDeals);
+
+  const bankFeeds = { demo: 0, mbp: 0, bpic: 0, untagged: 0, byEntity: {} };
+  const tagFor = (key) => {
+    if (key === "demo") return demoTag;
+    return expectations && expectations.entityTags ? expectations.entityTags[key] : "";
+  };
+  try {
+    const feedRows = await db
+      .prepare("SELECT entity, COUNT(*) AS c FROM bank_feed_txns GROUP BY entity")
+      .all();
+    for (const row of feedRows) {
+      const tag = row.entity == null ? "" : String(row.entity);
+      const count = Number(row.c) || 0;
+      bankFeeds.byEntity[tag || "(no entity)"] = count;
+      if (!tag) bankFeeds.untagged += count;
+      for (const key of ["demo", "mbp", "bpic"]) {
+        if (tag && tag === tagFor(key)) bankFeeds[key] += count;
+      }
+    }
+  } catch {
+    // The entity column arrives with migration 0012. Before it, every
+    // row is untagged by definition.
+    const total = await db.prepare("SELECT COUNT(*) AS c FROM bank_feed_txns").get();
+    bankFeeds.untagged = Number(total && total.c) || 0;
+    bankFeeds.byEntity["(no entity column yet)"] = bankFeeds.untagged;
+  }
+
+  return {
+    demoTag,
+    period,
+    trialBalance: { debits: tb.debits, credits: tb.credits, balanced: tb.balanced },
+    profitAndLoss: { income: pl.incomeTotal, expenses: pl.expenseTotal, net: pl.net },
+    balanceSheet: {
+      assets: bs.assetTotal,
+      liabilities: bs.liabilityTotal,
+      equity: bs.equityTotal,
+      balanced: bs.balanced,
+    },
+    apAging: { bills: ap.billCount, total: ap.grand },
+    pipeline: { open: pipeline.open, value: pipeline.value, winRate: pipeline.winRate },
+    demoCrm,
+    bankFeeds,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Orchestration. Each step returns { id, label, status, detail, lines,
+// items, table, codeBlock }. A step that throws becomes a failed step
+// with the error as its detail, and the run continues. Tests inject step
+// functions and repair functions through deps; production uses the real
+// implementations below.
+// ---------------------------------------------------------------------------
+
+async function runStep(id, label, fn, env) {
+  try {
+    const step = await fn();
+    return { id, label, lines: [], items: [], ...step };
+  } catch (err) {
+    return {
+      id,
+      label,
+      status: "fail",
+      detail: "This step could not complete: " + redactSecrets(errorDetail(err), env),
+      lines: [],
+      items: [],
+    };
+  }
+}
+
+export async function runDoctor(opts = {}, deps = {}) {
+  const root = deps.root || DEFAULT_ROOT;
+  const env = deps.env || process.env;
+  const now = deps.now || new Date();
+  const fetchImpl = deps.fetchImpl || fetch;
+  const log = deps.log || ((line) => console.log(redactSecrets(line, env)));
+  const installed = deps.installed || readInstalledVersion(root);
+  let expectations = deps.expectations || null;
+  let expectationsError = null;
+  if (!expectations) {
+    try {
+      expectations = JSON.parse(
+        fs.readFileSync(
+          opts.expectations
+            ? path.resolve(opts.expectations)
+            : path.join(root, "scripts", "doctor-expectations.json"),
+          "utf8"
+        )
+      );
+    } catch (err) {
+      // A missing or broken expectations file fails the anchor step in
+      // the report. It never stops the other steps.
+      expectationsError = err;
+      expectations = {};
+    }
+  }
+  const reportPath = opts.out
+    ? path.resolve(opts.out)
+    : path.join(root, reportFileName(now));
+  const previewPath = path.join(path.dirname(reportPath), previewFileName(now));
+
+  let modules = deps.modules || null;
+  const getModules = async () => {
+    if (!modules) modules = await loadAppModules();
+    return modules;
+  };
+  let dbHandle = deps.db || null;
+  const getDbHandle = async () => {
+    if (!dbHandle) dbHandle = (await getModules()).db.getDb();
+    return dbHandle;
+  };
+
+  const steps = [];
+  const changed = [];
+  let preview = null;
+
+  // a. Version check.
+  steps.push(
+    await runStep("version", "Version", async () => {
+      if (deps.versionStep) return deps.versionStep();
+      let latest = "";
+      let note = "";
+      try {
+        const green = await latestGreenMain(fetchImpl);
+        latest = green.sha;
+        if (!latest) {
+          note =
+            "No green build was found among the last " + green.checked +
+            " commits on GitHub main, so the installed version could not be compared.";
+        }
+      } catch (err) {
+        return {
+          status: "unknown",
+          detail:
+            "Installed commit is " + (shortSha(installed.commit) || "unknown") +
+            ". GitHub could not be reached (" + errorDetail(err) +
+            "), so whether a newer green build exists is unknown. This does not fail the run.",
+        };
+      }
+      const compared = compareVersions(installed.commit, latest);
+      return { status: compared.status, detail: compared.detail + (note ? " " + note : "") };
+    }, env)
+  );
+
+  // b. Migrations.
+  steps.push(
+    await runStep("migrations", "Database migrations", async () => {
+      if (deps.migrationsStep) return deps.migrationsStep();
+      const files = listMigrationFileNames(root);
+      if (opts.skipMigrations) {
+        return {
+          status: "skipped",
+          detail:
+            "Migrations were skipped because the skip flag was passed. " +
+            files.length + " migration files are present. Nothing was applied.",
+        };
+      }
+      const mods = await getModules();
+      const db = await getDbHandle();
+      const applied = new Set();
+      try {
+        const rows = await db.prepare("SELECT filename FROM schema_migrations").all();
+        for (const row of rows) applied.add(String(row.filename));
+      } catch {
+        // No history table yet. Everything counts as pending, and the
+        // migration runner creates the table.
+      }
+      try {
+        const rows = await db
+          .prepare("SELECT version FROM supabase_migrations.schema_migrations")
+          .all();
+        for (const row of rows) {
+          const matches = files.filter((name) => name.startsWith(String(row.version) + "_"));
+          if (matches.length === 1) applied.add(matches[0]);
+        }
+      } catch {
+        // No Supabase command line history on a plain Postgres install.
+      }
+      const pending = pendingMigrations(files, [...applied]);
+      const appliedNow = await mods.migrate.runMigrations();
+      if (appliedNow.length) changed.push("applied migrations: " + appliedNow.join(", "));
+      return {
+        status: "pass",
+        detail: appliedNow.length
+          ? "Applied " + appliedNow.length + " pending migration" +
+            (appliedNow.length === 1 ? "" : "s") + ": " + appliedNow.join(", ") +
+            ". All " + files.length + " migrations are now applied."
+          : "No migrations were pending. All " + files.length +
+            " migrations were already applied" +
+            (pending.length ? " once both history tables were counted" : "") + ".",
+      };
+    }, env)
+  );
+
+  // c. Health checks, the same six checks as the /health page, run
+  // directly so no sign-in is needed. The server probe only reports
+  // whether the app is answering; the checks run either way.
+  steps.push(
+    await runStep("health", "Health checks", async () => {
+      if (deps.healthStep) return deps.healthStep();
+      const port = opts.port || 3000;
+      const listening = await probePort(port);
+      let serverLine;
+      if (listening) {
+        try {
+          const res = await fetchImpl("http://127.0.0.1:" + port + "/", {
+            signal: AbortSignal.timeout(3000),
+          });
+          serverLine = "The server is answering on port " + port + " (HTTP " + res.status + ").";
+        } catch {
+          serverLine =
+            "Something is listening on port " + port +
+            " but it did not answer an HTTP request. The checks below ran directly against the database.";
+        }
+      } else {
+        serverLine =
+          "The server is not answering on port " + port +
+          ". The checks below ran directly against the database, the same checks the health page runs.";
+      }
+      const mods = await getModules();
+      const report = await mods.health.runHealthChecks({ env });
+      const lines = [serverLine];
+      for (const check of report.checks) {
+        lines.push(
+          "* " + check.label + ": " + (check.status === "pass" ? "Pass" : "Fail") +
+            ". " + check.detail
+        );
+      }
+      const failed = report.checks.filter((check) => check.status !== "pass");
+      const items = [];
+      if (!listening) items.push("Server: the app is not answering on port " + port + ".");
+      return {
+        status: failed.length ? "fail" : listening ? "pass" : "attention",
+        detail: failed.length
+          ? failed.length + " of " + report.checks.length + " health checks failed: " +
+            failed.map((check) => check.label).join(", ") + "."
+          : listening
+            ? "All " + report.checks.length + " health checks passed."
+            : "All " + report.checks.length +
+              " health checks passed, and the server is not answering on port " + port + ".",
+        lines,
+        items: failed.length ? items : [],
+      };
+    }, env)
+  );
+
+  // d. Data repair preview. Dry run first, always. The real repair needs
+  // the flag or an interactive yes, decided by decideRepair.
+  steps.push(
+    await runStep("repair", "Data repair preview", async () => {
+      const mods = deps.repairPreview ? null : await getModules();
+      const db = deps.repairPreview ? null : await getDbHandle();
+      const today =
+        now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") +
+        "-" + String(now.getDate()).padStart(2, "0");
+      const previewFn =
+        deps.repairPreview ||
+        (() => mods.dataRepair.applyDataRepair(db, { actor: "Actus doctor", dryRun: true, today }));
+      const realFn =
+        deps.repairReal ||
+        (() => mods.dataRepair.applyDataRepair(db, { actor: "Actus doctor", dryRun: false, today }));
+      preview = await previewFn();
+
+      const interactive = Boolean(deps.interactive ?? (process.stdin.isTTY && !opts.noPrompt));
+      let answer = deps.promptAnswer;
+      if (preview.changed && !opts.repair && interactive && answer === undefined) {
+        answer = deps.prompt
+          ? await deps.prompt(preview)
+          : await askYesNo(
+              "The repair preview found changes: " + preview.summary +
+                "\nApply the real repair now? Type yes to apply, anything else to skip: "
+            );
+      }
+      const decision = decideRepair({
+        flag: Boolean(opts.repair),
+        interactive,
+        answer,
+        previewChanged: Boolean(preview.changed),
+      });
+      if (decision.apply) {
+        const applied = await realFn();
+        changed.push("applied the data repair (" + decision.reason + "): " + applied.summary);
+        return {
+          status: "pass",
+          detail:
+            "Preview found changes and the real repair was applied (" + decision.reason + "). " +
+            applied.summary + " The preview JSON is saved beside this report.",
+          lines: ["Preview summary: " + preview.summary],
+        };
+      }
+      if (preview.changed) {
+        return {
+          status: "attention",
+          detail:
+            "The preview found changes and nothing was applied. " + preview.summary +
+            " To apply them, run npm run doctor -- --repair. " +
+            "The preview JSON is saved beside this report as " + path.basename(previewPath) + ".",
+        };
+      }
+      return {
+        status: "pass",
+        detail: "Nothing to repair. " + preview.summary +
+          " The preview JSON is saved beside this report as " + path.basename(previewPath) + ".",
+      };
+    }, env)
+  );
+
+  // e. Anchor verification.
+  steps.push(
+    await runStep("anchors", "Anchor verification", async () => {
+      if (expectationsError) {
+        throw new Error(
+          "The expectations file could not be read: " + errorDetail(expectationsError)
+        );
+      }
+      let actual;
+      if (deps.anchors) {
+        actual = deps.anchors;
+      } else {
+        const mods = await getModules();
+        const db = await getDbHandle();
+        actual = await readAnchors(db, mods, expectations, now);
+      }
+      const compared = compareAnchors(actual, expectations, now);
+      const lines = [];
+      if (actual.demoTag) {
+        lines.push(
+          "Books and counts were read for the Demo entity (" + actual.demoTag +
+            "), current month " + (actual.period || "") + "."
+        );
+      }
+      if (actual.bankFeeds && actual.bankFeeds.byEntity) {
+        const parts = Object.entries(actual.bankFeeds.byEntity).map(
+          ([tag, count]) => tag + ": " + count
+        );
+        lines.push("Bank feed rows by entity: " + (parts.join(", ") || "none") + ".");
+      }
+      if (compared.stale.length) {
+        lines.push(
+          "Expectations note: " + compared.stale.join("; ") +
+            ". Update scripts/doctor-expectations.json in the delivery process when anchors move on purpose."
+        );
+      }
+      const flagged = compared.rows.filter((row) => row.status !== "pass");
+      return {
+        status: compared.status,
+        detail:
+          compared.status === "pass"
+            ? "Every anchor matches expectations, and both structural balances hold."
+            : flagged.length + " anchor" + (flagged.length === 1 ? "" : "s") +
+              " flagged in the table below. Structural balance failures are hard failures. " +
+              "Total and count mismatches are attention items, because those numbers move with time and use.",
+        lines,
+        table: compared.rows,
+      };
+    }, env)
+  );
+
+  // f. Error collection.
+  steps.push(
+    await runStep("errors", "Error collection", async () => {
+      if (deps.errorsStep) return deps.errorsStep();
+      const lines = [];
+      const items = [];
+      const sanity = envSanity(env);
+      lines.push("Environment variables, names only:");
+      for (const line of sanity.lines) lines.push("* " + line);
+      if (sanity.missing.length) {
+        items.push("Environment: required variables missing: " + sanity.missing.join(", ") + ".");
+      }
+
+      let dbLine = "Database connection: not checked.";
+      try {
+        const db = await getDbHandle();
+        const started = Date.now();
+        await db.prepare("SELECT 1 AS ok").get();
+        dbLine = "Database connection: Postgres answered in " + (Date.now() - started) + " milliseconds.";
+      } catch (err) {
+        dbLine = "Database connection: failed. " + errorDetail(err);
+        items.push("Database: the connection failed during error collection.");
+      }
+      lines.push(dbLine);
+
+      const port = opts.port || 3000;
+      const listening = await probePort(port);
+      lines.push(
+        "Port " + port + ": " + (listening ? "listening." : "nothing is listening.")
+      );
+
+      const logFile = findLogFile(root, env);
+      let codeBlock = "";
+      if (logFile) {
+        const tail = tailLines(fs.readFileSync(logFile, "utf8"), 40);
+        const errorLines = extractErrorLines(tail);
+        lines.push(
+          "Server log: " + logFile + ". Last " + tail.length + " lines are below. " +
+            errorLines.length + " of them look like errors."
+        );
+        codeBlock = tail.join("\n");
+        const serverErrors = errorLines.filter((line) => /\s5\d\d\s|HTTP 5\d\d/.test(line));
+        if (serverErrors.length) {
+          items.push(
+            "Server log: " + serverErrors.length +
+              " recent lines show a server error response. See the log tail in the report."
+          );
+        }
+      } else {
+        lines.push(
+          "Server log: no log file was found in the install folder, so there is no log tail to include. " +
+            "Set ACTUS_LOG_FILE to point the doctor at one."
+        );
+      }
+
+      let failedRuns = [];
+      try {
+        const db = await getDbHandle();
+        failedRuns = await db
+          .prepare(
+            "SELECT rule_name, status, detail, created_at FROM automation_runs " +
+              "WHERE status IN ('failed', 'error') ORDER BY created_at DESC LIMIT 10"
+          )
+          .all();
+      } catch {
+        failedRuns = [];
+      }
+      if (failedRuns.length) {
+        lines.push("Recent failed automation runs:");
+        for (const run of failedRuns) {
+          lines.push(
+            "* " + run.created_at + " " + run.rule_name + " (" + run.status + ")" +
+              (run.detail ? ": " + run.detail : "")
+          );
+        }
+        items.push("Automation: " + failedRuns.length + " recent failed runs are listed in the report.");
+      } else {
+        lines.push(
+          "Failed requests: Actus does not record failed HTTP requests, and no failed automation runs are recorded."
+        );
+      }
+
+      return {
+        status: items.length ? "attention" : "pass",
+        detail: items.length
+          ? "Error collection found items listed below."
+          : "No recent errors were found. Environment, database, port, log, and automation details are below.",
+        lines,
+        items,
+        codeBlock,
+      };
+    }, env)
+  );
+
+  for (const step of steps) {
+    log(
+      (STATUS_WORD[step.status] || step.status).toUpperCase() + "  " +
+        step.label + ": " + step.detail
+    );
+  }
+
+  // g. One report file, with the repair preview JSON beside it.
+  const changedSummary = changed.length
+    ? "The doctor changed the following: " + changed.join("; ") +
+      ". Nothing else was changed. The doctor never reseeds and never writes to data/ or any .env file."
+    : "The doctor changed nothing beyond any migrations listed above. " +
+      "The data repair ran as a preview only. The doctor never reseeds and never writes to data/ or any .env file.";
+  const result = {
+    root,
+    env,
+    installed,
+    generatedAt: now.toISOString(),
+    steps,
+    changedSummary,
+  };
+  const reportText = renderReport(result);
+  fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+  if (preview !== null) {
+    fs.writeFileSync(
+      previewPath,
+      redactSecrets(JSON.stringify(preview, null, 2), env) + "\n",
+      "utf8"
+    );
+  }
+  fs.writeFileSync(reportPath, reportText, "utf8");
+
+  const verdict = verdictFor(steps);
+  log(
+    verdict.ok
+      ? "Verdict: all good."
+      : "Verdict: items needing attention: " + verdict.items.join(" ")
+  );
+  log("Report written to " + reportPath);
+  if (preview !== null) log("Repair preview written to " + previewPath);
+
+  if (!deps.db && modules && modules.db && modules.db.closeDb) {
+    await modules.db.closeDb().catch(() => {});
+  }
+  return {
+    steps,
+    verdict,
+    exitCode: verdict.ok ? 0 : 1,
+    reportPath,
+    previewPath: preview !== null ? previewPath : "",
+    reportText,
+  };
+}
+
+function askYesNo(question) {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.question(question, (answer) => {
+      rl.close();
+      resolve(answer);
+    });
+  });
+}
+
+async function main() {
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(errorDetail(err));
+    process.exit(2);
+  }
+  if (opts.help) {
+    console.log(HELP_TEXT);
+    return;
+  }
+  const root = DEFAULT_ROOT;
+  // The app modules read seed-data/ and supabase/migrations relative to
+  // the working directory, the same convention the server and the seed
+  // script use. Run from the install folder wherever npm was invoked.
+  process.chdir(root);
+  loadEnvFiles(root, process.env);
+  try {
+    const result = await runDoctor(opts, { root });
+    process.exit(result.exitCode);
+  } catch (err) {
+    console.error(
+      "Actus doctor could not finish: " + redactSecrets(errorDetail(err), process.env)
+    );
+    process.exit(2);
+  }
+}
+
+const isMain =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  main();
+}

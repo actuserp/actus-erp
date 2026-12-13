@@ -1,0 +1,51 @@
+{
+  "_notes": [
+    "Known good anchor values for Brendan Steele's personal Actus install, recorded Dec 12, 2026 after the corrective data repair.",
+    "The delivery process updates this file when a batch intentionally moves an anchor. Update updatedAt and period at the same time.",
+    "Profit and loss, pipeline, customer relationship management counts, and bank feed counts move with time and normal use. A mismatch there is an attention item for a human to judge. It is not an automatic failure.",
+    "Structural anchors are hard checks: the trial balance must balance and the balance sheet must balance on every run, whatever the totals are.",
+    "Entity tags below are the tags on Brendan's personal install: Demo is Entity 8, Murphy Bed Plans is Entity 5, and Business Process Improvement Consultant is Entity 2. A fresh public install has Demo as Entity 1 and no Murphy Bed Plans or Business Process Improvement Consultant entity, so count mismatches there are expected until this file is replaced with that install's own expectations. Use npm run doctor with the expectations flag to point at a different file.",
+    "Period is the month the profit and loss and balance sheet expectations belong to. When the current month moves past period, the doctor flags the expectations as stale instead of comparing a new month against an old month's numbers."
+  ],
+  "apAging": {
+    "bills": 5,
+    "total": 8450
+  },
+  "balanceSheet": {
+    "assets": 133489,
+    "equity": 122369,
+    "liabilities": 11120
+  },
+  "bankFeeds": {
+    "bpic": 57,
+    "demo": 0,
+    "mbp": 0,
+    "untagged": 0
+  },
+  "demoCrm": {
+    "companies": 35,
+    "contacts": 87,
+    "deals": 29
+  },
+  "entityTags": {
+    "bpic": "Entity 2",
+    "demo": "Entity 8",
+    "mbp": "Entity 5"
+  },
+  "period": "2026-12",
+  "pipeline": {
+    "open": 26,
+    "value": 266200,
+    "winRate": "67%"
+  },
+  "profitAndLoss": {
+    "expenses": 2407,
+    "income": 75606,
+    "net": 73199
+  },
+  "trialBalance": {
+    "credits": 241138.5,
+    "debits": 241138.5
+  },
+  "updatedAt": "2026-12-12"
+}
