@@ -180,6 +180,9 @@ function fakeDb() {
       };
       const all = async (...params) => {
         if (sql.includes("SELECT 1 FROM workspace_tabs")) return [{ "1": 1 }];
+        if (sql.includes("FROM workspace_tabs WHERE parent_key")) {
+          return tabs.filter((t) => t.parent_key === params[0] && t.entity === params[1]);
+        }
         if (sql.startsWith("SELECT id, entity, parent_key")) {
           return tabs.slice().sort((a, b) =>
             a.entity.localeCompare(b.entity) || a.parent_key.localeCompare(b.parent_key) || a.position - b.position);
@@ -332,7 +335,7 @@ test("delete flow asks plainly about data and defaults to keeping it", () => {
   assert.match(crmAppSrc, /Keep the data\. The tab goes away and the database stays hidden from the sidebar, still listed in All databases\./);
   assert.match(crmAppSrc, /Delete the data too\. The database and its records are removed\. This cannot be undone\./);
   const route = fs.readFileSync(path.join(root, "src/app/api/workspace-tabs/route.ts"), "utf8");
-  assert.match(route, /body\.deleteData === true && deleted\.kind === "database"/);
+  assert.match(route, /deleteData: body\.deleteData === true/);
 });
 
 test("migration 0014 is idempotent and backs up with the install", () => {

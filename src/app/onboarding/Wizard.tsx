@@ -429,8 +429,8 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
         <p className="ob-eyebrow">First-run setup · Actus</p>
         <h1>Set up Actus for your business</h1>
         <p className="ob-sub">
-          Nine quick steps. Every step can be skipped, your progress is saved, and you can finish later from Settings &gt; Company
-          setup. Nothing here deletes your work: the clean / demo start runs once, at first-run time.
+          Nine quick steps. Every step can be skipped, your progress is saved, and you can finish later from Resume company
+          setup in the account menu, from search, or from Settings. Running setup again never wipes your data: the clean / demo start runs once, at first-run time.
         </p>
         {status.grandfathered ? <p className="ob-note">This install already had data, so setup was marked done automatically.</p> : null}
         <ol className="ob-steps">

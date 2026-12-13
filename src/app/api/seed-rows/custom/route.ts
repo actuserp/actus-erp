@@ -4,6 +4,11 @@ import { jsonResponse, parseDbKey, touchMeta } from "@/lib/crm-server";
 import { firstNonEditableColumn, resolveActingUser } from "@/lib/column-access";
 import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTrailDb, logAudit, seedRowEntity } from "@/lib/audit";
 import { cellValueError, normalizeCellValue, relationSelfLinkError } from "@/lib/csv-import";
+import {
+  applyCategoryToCells,
+  ensureProcessCategoryColumns,
+  isProcessCategory,
+} from "@/lib/process-categories";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +25,19 @@ export async function POST(request: Request) {
   }
   if (isAuditTrailDb(body.dbKey)) return jsonResponse({ error: AUDIT_IMMUTABLE_ERROR }, 403);
   const db = getDb();
+  // Category saves for a workflow or process tree need the Category
+  // column and the database shell in place first. Without them the
+  // save below stored a value no list could read, or failed against
+  // a missing database, and the tree read uncategorized on reload.
+  const isProcessCategorySave =
+    (body.dbKey === "workflows:workflows" || body.dbKey === "workflows:process-maps") &&
+    body.colId === "category";
+  if (isProcessCategorySave) {
+    if (body.value !== undefined && body.value !== "" && body.value !== null && !isProcessCategory(body.value)) {
+      return jsonResponse({ error: "Category must be Demand, Supply, or Operations." }, 400);
+    }
+    await ensureProcessCategoryColumns(db);
+  }
   const parsed = await parseDbKey(db, body.dbKey);
   if (!parsed || parsed.kind !== "seed") return jsonResponse({ error: "unknown seeded database" }, 404);
   const session = await getSessionUser(request);
@@ -66,6 +84,23 @@ export async function POST(request: Request) {
     "INSERT INTO custom_values (db_key, col_id, row_id, value) VALUES (?, ?, ?, ?) " +
       "ON CONFLICT(db_key, col_id, row_id) DO UPDATE SET value = excluded.value"
   ).run(parsed.key, body.colId, body.rowId, JSON.stringify(storedValue));
+  if (isProcessCategorySave && isProcessCategory(storedValue)) {
+    const dbRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(parsed.key)) as
+      | { cols: string }
+      | undefined;
+    const rowCells = (await db
+      .prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?")
+      .get(parsed.key, body.rowId)) as { cells: string } | undefined;
+    if (dbRow && rowCells) {
+      const cols = JSON.parse(dbRow.cols) as [string, string?][];
+      if (cols.some((c) => c[0] === "Category")) {
+        const cells = applyCategoryToCells(cols, JSON.parse(rowCells.cells) as unknown[], storedValue);
+        await db
+          .prepare("UPDATE seed_rows SET cells = ? WHERE db_key = ? AND id = ?")
+          .run(JSON.stringify(cells), parsed.key, body.rowId);
+      }
+    }
+  }
   const actor = actorName(caller, body.actor);
   await touchMeta(db, parsed.key, body.rowId, actor);
   let auditId: string | null = null;

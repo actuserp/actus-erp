@@ -726,3 +726,21 @@ test("source: claiming an invite matches the presented token hash", () => {
     "a renewed link could still be claimed with the old token"
   );
 });
+
+test("source: revoke confirms in the in-app modal and toasts, with no native confirm", () => {
+  // Regression (Dec 13, 2026): Revoke was the one confirmation in the
+  // ERP shell using window.confirm. A suppressed native dialog returns
+  // false with no message, so clicks looked dead and the invite stayed
+  // Pending. The fix uses openModal like every delete, flips the row
+  // from the server answer, and toasts.
+  const crm = fs.readFileSync(path.join(root, "src/app/erp/crm-app.js"), "utf8");
+  assert.ok(!crm.includes("window.confirm"), "crm-app.js still uses window.confirm");
+  const bind = crm.slice(crm.indexOf("function bindInvitesPage()"));
+  const body = bind.slice(0, bind.indexOf("function renderSubPage()"));
+  assert.ok(body.includes('openModal("Revoke this invite?"'), "revoke has no in-app confirmation");
+  assert.ok(body.includes('"Revoke invite"'), "revoke modal has no confirm button label");
+  assert.ok(body.includes('invPost({ action: "revoke", inviteId: inviteId })'), "revoke does not post the revoke action");
+  assert.ok(body.includes('toast("Invite revoked for " + label + ".")'), "revoke success has no toast");
+  assert.ok(body.includes('status: "revoked"'), "revoke does not flip the row to revoked");
+  assert.ok(body.includes("refreshInvites();"), "revoke does not refresh the list");
+});

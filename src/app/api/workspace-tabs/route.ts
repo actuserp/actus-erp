@@ -1,7 +1,6 @@
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
 import { resolveActingUser } from "@/lib/column-access";
-import { deleteDatabase } from "@/lib/delete-database";
 import {
   configureWorkspaceTab,
   createWorkspaceTab,
@@ -31,11 +30,11 @@ export const runtime = "nodejs";
 //   delete     { entity, id, deleteData }
 //   set-mode   { entity, mode }
 //
-// Delete keeps data by default. deleteData only removes the
-// database behind a database tab, through the same shared delete
-// path All databases uses, and only when the caller asks for it in
-// plain terms. A link, page, or report tab never deletes the thing
-// it points at.
+// Delete keeps data by default. deleteData removes the database
+// behind a database tab and its database sub-tabs, through the
+// same shared delete path All databases uses, and only when the
+// caller asks for it in plain terms. A link or report tab never
+// deletes the thing it points at.
 //
 // Changing tabs is an editor action: Admin, Finance, Manager, and
 // Field lead may do it. The entity must be a real entity, so a tab
@@ -159,13 +158,14 @@ export async function POST(request: Request) {
     if (action === "delete") {
       const id = typeof body.id === "string" ? body.id : "";
       if (!id) return authJson({ error: "Pick a tab first." }, 400);
-      const { deleted, childIds } = await deleteWorkspaceTab(db, entity, id, caller.name);
-      let dataDeleted = false;
-      if (body.deleteData === true && deleted.kind === "database" && deleted.target) {
-        await deleteDatabase(db, deleted.target);
-        dataDeleted = true;
-      }
-      return authJson({ ok: true, deleted, childIds, dataDeleted });
+      const { deleted, childIds, dataDeleted, deletedTargets } = await deleteWorkspaceTab(
+        db,
+        entity,
+        id,
+        caller.name,
+        { deleteData: body.deleteData === true }
+      );
+      return authJson({ ok: true, deleted, childIds, dataDeleted, deletedTargets });
     }
     return authJson({ error: "Unknown action: " + action }, 400);
   } catch (err) {
