@@ -43,6 +43,12 @@
   "desc": "Jobs and projects with their own boards and calendars, linked to customers and invoices."
  },
  {
+  "id": "channels",
+  "icon": "chat",
+  "label": "Channels",
+  "desc": "Team channels with threads and reactions, linked to the records they talk about."
+ },
+ {
   "id": "hr",
   "icon": "hr",
   "label": "HR basics",
