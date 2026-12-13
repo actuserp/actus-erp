@@ -119,3 +119,12 @@ saves a copy for that dashboard; a kept custom database can be
 deleted from All databases with a confirmation naming its record
 count; Use starter workspace clears tab switches in the entity and
 restores the standard starter set exactly, keeping custom tabs.
+
+Adding a tab creates an Untitled tab immediately and opens its
+page. The inline setup panel on that page holds the name, the
+visual icon picker, blank choices first, preconfigured templates
+(task tracker, contacts, inventory, content calendar, sales
+pipeline chart, operations dashboard), and searchable existing
+data sources with previews. Choosing a card configures the same
+tab in place through the configure action. Leaving setup alone
+keeps a usable page tab.
