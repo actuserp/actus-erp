@@ -3259,13 +3259,13 @@ export function initCrmApp(data, session) {
       function entityScopeNote(dbKey, sd, shownRows) {
         if (!sd || !sd.rows.length || shownRows.length) return "";
         if (dbKey.indexOf("bpic:") === 0 && state.activeEntity !== "Entity 2") {
-          return "This database belongs to Entity 2 (" + esc("Business Process Improvement Consultant") + "). Switch entities above to see its records.";
+          return "This database belongs to Business Process Improvement Consultant. Switch businesses above to see its records.";
         }
         if (dbKey.indexOf("mbp:") === 0 && state.activeEntity !== "Entity 5") {
-          return "This database belongs to Entity 5 (" + esc("Murphy Bed Plans") + "). Switch entities above to see its records.";
+          return "This database belongs to Murphy Bed Plans. Switch businesses above to see its records.";
         }
         if (isEntityScopedDb(dbKey)) {
-          return "No records for " + esc(entityDisplayName(state.activeEntity)) + " in this database. Switch entities above to see the other entity's records.";
+          return "No records for " + esc(entityDisplayName(state.activeEntity)) + " in this database. Switch businesses above to see the other business's records.";
         }
         return "";
       }
@@ -3404,7 +3404,7 @@ export function initCrmApp(data, session) {
         var allowed = allowedEntities();
         if (allowed.indexOf(state.activeEntity) === -1) state.activeEntity = entityAccessFor(effectiveUserName()).def;
         host.innerHTML =
-          '<span class="entity-switcher-lbl">Entity</span>' +
+          '<span class="entity-switcher-lbl">Business</span>' +
           entityDropdownHtml("entity");
         bindEntityDropdown(host, "entity");
         /* The menu is position:fixed (the sidebar clips overflow), so
@@ -3593,7 +3593,7 @@ export function initCrmApp(data, session) {
           return h;
         }
         var cols = "<tr><th></th>" + ents.map(function (e) { return "<th>" + esc(e.legalName) + "</th>"; }).join("") + "<th>Total</th></tr>";
-        var entSummary = '<div class="table-wrap"><table class="report-table"><thead><tr><th>Entity</th><th>Legal name</th><th>Base currency</th><th>Fiscal year-end</th><th>Invoice prefix</th></tr></thead><tbody>' +
+        var entSummary = '<div class="table-wrap"><table class="report-table"><thead><tr><th>Business</th><th>Base currency</th><th>Fiscal year-end</th><th>Invoice prefix</th></tr></thead><tbody>' +
           ents.map(function (e) {
             return "<tr><td>" + esc(e.legalName) + "</td><td>" + esc(e.currency) + "</td><td>" + esc(e.fiscalYearEnd) + "</td><td>" + esc(e.invoicePrefix) + "</td></tr>";
           }).join("") + "</tbody></table></div>";
@@ -4728,6 +4728,7 @@ export function initCrmApp(data, session) {
         var tags = tagList(value);
         if (!tags.length) return "";
         return '<span class="rel-chips">' + tags.map(function (t) {
+          if (/^Entity \d+$/.test(t)) t = entityDisplayName(t);
           var c = statusColorFor(t);
           return '<span class="chip" style="background:' + c.bg + ";color:" + c.fg + '"><span class="dot"></span>' + esc(t) + "</span>";
         }).join("") + "</span>";
@@ -5401,6 +5402,7 @@ export function initCrmApp(data, session) {
       }
       function isDoneValue(v) { return DONE_WORDS.indexOf(String(v || "").toLowerCase()) !== -1; }
       function chipFor(db, value, colorOverride) {
+        if (/^Entity \d+$/.test(String(value || ""))) value = entityDisplayName(String(value));
         /* An empty value renders no pill at all: a chip with no text is
            just a bare dot. Every caller that wants a "No value" label
            renders that text itself instead of calling chipFor. */
@@ -14196,7 +14198,7 @@ export function initCrmApp(data, session) {
           '<p class="result-note">You signed in on this computer. Your sign-in stays active here until you sign out.</p>' +
           '<p><button type="button" class="btn" id="acctSignOutBtn">Sign out</button> <span class="result-note">Signing out returns to the sign-in screen.</span></p></section>' +
           '<section><h2 class="section-title">Entities you can access</h2>' +
-          '<table class="report-table"><thead><tr><th>Entity</th><th>Legal name</th><th>Access</th><th></th></tr></thead><tbody>' + entRows + '</tbody></table></section>' +
+          '<table class="report-table"><thead><tr><th>Business</th><th>Access</th><th></th></tr></thead><tbody>' + entRows + '</tbody></table></section>' +
           '<section><h2 class="section-title">Switch user</h2>' +
           '<p class="result-note">Switching to another person needs that person\u2019s password. A wrong password keeps you signed in as yourself.</p>' +
           '<label class="myday-person">Switch to <select id="acctUser">' + userOpts + '</select></label></section>' +
@@ -15928,7 +15930,7 @@ export function initCrmApp(data, session) {
       function bpicPipelineGuard() {
         if (state.activeEntity !== "Entity 2") {
           $("pageInner").innerHTML = '<div class="placeholder-box"><span class="ph-ic">' + ICONS.target + '</span><h2>BPIC lives in Entity 2</h2>' +
-            "<p>This page belongs to Entity 2 (Business Process Improvement Consultant). Switch entities above to see it.</p></div>";
+            "<p>This page belongs to Business Process Improvement Consultant. Switch businesses above to see it.</p></div>";
           return false;
         }
         return true;
@@ -16289,7 +16291,7 @@ export function initCrmApp(data, session) {
       function mbpGuard() {
         if (state.activeEntity !== "Entity 5") {
           $("pageInner").innerHTML = '<div class="placeholder-box"><span class="ph-ic">' + ICONS.target + '</span><h2>Murphy Bed Plans lives in Entity 5</h2>' +
-            "<p>This page belongs to Entity 5 (Murphy Bed Plans). Switch entities above to see it.</p></div>";
+            "<p>This page belongs to Murphy Bed Plans. Switch businesses above to see it.</p></div>";
           return false;
         }
         return true;

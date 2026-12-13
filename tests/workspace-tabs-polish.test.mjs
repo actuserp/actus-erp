@@ -202,3 +202,19 @@ test("entity labels show the business name without entity numbers", () => {
   // Internal tag values stay in data attributes and APIs.
   assert.match(crm, /data-entity-pick="' \+ esc\(e\.tag\)/);
 });
+
+test("no Entity N pattern in user-facing strings", () => {
+  assert.doesNotMatch(crm, /(page|database) belongs to Entity \d/);
+  assert.doesNotMatch(crm, /Workspace for ' \+ esc\(state\.activeEntity\)/);
+  assert.doesNotMatch(crm, /Your tabs in ' \+ esc\(state\.activeEntity\)/);
+  assert.match(crm, /Workspace for ' \+ esc\(entityDisplayName\(state\.activeEntity\)\)/);
+  assert.match(crm, /Your tabs in ' \+ esc\(entityDisplayName\(state\.activeEntity\)\)/);
+  assert.match(crm, /For ' \+ esc\(name\) \+ ' in ' \+ esc\(entLabel\)/);
+  // Entity tag chips render the business name.
+  assert.match(crm, /if \(\/\^Entity \\d\+\$\/\.test\(String\(value \|\| ""\)\)\) value = entityDisplayName/);
+  // Grep gate: any remaining "Entity N" literal must be internal
+  // data, a comparison, a default, or a comment, never copy.
+  const internal = /entity:|return "Entity|=== "Entity|!== "Entity|\|\| "Entity|\? "Entity|: "Entity|options: \[|tag: "Entity|def: "Entity|company\.entity|rec\.entity|profitCompanyEntity|e\.g\.|deleted tag|var original|hard-coding|recurAcctCodeIdForEntity|entryCells|primitive:|recurPostInvoiceJe|^\s*\*|^\s*\/\*/;
+  const offenders = crm.split("\n").filter((line) => /"Entity \d/.test(line) && !internal.test(line));
+  assert.deepEqual(offenders, []);
+});
