@@ -394,6 +394,38 @@ export const TAB_DATABASE_VIEWS = [
   },
 ] as const;
 
+/**
+ * Views for a tab database, bound to that database's own columns.
+ * Templates put their date and place columns at different indexes
+ * than the blank database, so copying the blank bindings left the
+ * Task tracker and Content calendar calendars reading the Owner
+ * and Channel columns. Column ids are c0, c1, c2 in column order.
+ */
+export function tabDatabaseViews(cols: [string, string?][]) {
+  const colId = (pred: (label: string, type: string) => boolean) => {
+    const i = cols.findIndex((c) => pred(c[0], c[1] || ""));
+    return i === -1 ? null : "c" + i;
+  };
+  const status = colId((label, type) => type === "chip" && /^status$/i.test(label)) || colId((_l, type) => type === "chip");
+  const date = colId((_l, type) => type === "date");
+  const place = colId((_l, type) => type === "place");
+  return [
+    { id: "v-table", name: "Table", type: "table", groupBy: null, dateBy: null, addressBy: null, settings: null },
+    { id: "v-board", name: "Board", type: "board", groupBy: status, dateBy: null, addressBy: null, settings: null },
+    { id: "v-cal", name: "Calendar", type: "calendar", groupBy: null, dateBy: date, addressBy: null, settings: null },
+    { id: "v-map", name: "Map", type: "map", groupBy: null, dateBy: null, addressBy: place, settings: null },
+    {
+      id: "v-chart",
+      name: "Chart",
+      type: "chart",
+      groupBy: null,
+      dateBy: null,
+      addressBy: null,
+      settings: status ? { chart: { chartType: "vbar", xCol: status, measure: "count", sort: "x-asc" } } : null,
+    },
+  ];
+}
+
 async function createTabDatabase(
   db: ActusDb,
   parentKey: string,
@@ -418,8 +450,9 @@ async function createTabDatabase(
   const insertView = await db.prepare(
     "INSERT INTO views (db_key, view_id, name, type, group_by, date_by, address_by, settings, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
   );
-  for (let i = 0; i < TAB_DATABASE_VIEWS.length; i++) {
-    const v = TAB_DATABASE_VIEWS[i];
+  const views = tabDatabaseViews(cols);
+  for (let i = 0; i < views.length; i++) {
+    const v = views[i];
     await insertView.run(key, v.id, v.name, v.type, v.groupBy, v.dateBy, v.addressBy,
       v.settings ? JSON.stringify(v.settings) : null, i);
   }
@@ -473,7 +506,12 @@ export async function createWorkspaceTab(db: ActusDb, input: CreateTabInput): Pr
     const maxPos = (await db
       .prepare("SELECT COALESCE(MAX(position), -1) AS m FROM workspace_tabs WHERE entity = ? AND parent_key = ?")
       .get(entity, parentKey)) as { m: number };
-    const position = Number(maxPos.m) + 1;
+    /* Rail tabs sort after the built-in modules unless moved. The
+       client maps a small legacy position to the bottom zone, and
+       an interleaved position can sit near the top, so a fresh rail
+       tab starts past the bottom zone floor instead of max + 1. */
+    const rawPosition = Number(maxPos.m) + 1;
+    const position = parentKey === "" ? Math.max(900000, rawPosition) : rawPosition;
     await db
       .prepare(
         "INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)"
@@ -537,8 +575,8 @@ export async function updateWorkspaceTab(
   }
   if (patch.config !== undefined) tab.config = cleanConfig(tab.kind, patch.config);
   await db
-    .prepare("UPDATE workspace_tabs SET label = ?, icon = ?, visible = ?, config = ?, updated_at = now() WHERE id = ? AND entity = ?")
-    .run(tab.label, tab.icon, tab.visible ? 1 : 0, JSON.stringify(tab.config), id, entity);
+    .prepare("UPDATE workspace_tabs SET label = ?, icon = ?, visible = ?, config = ?, position = ?, updated_at = now() WHERE id = ? AND entity = ?")
+    .run(tab.label, tab.icon, tab.visible ? 1 : 0, JSON.stringify(tab.config), tab.position, id, entity);
   try {
     await logAuditEvent(db, {
       dbKey: "users:entities",

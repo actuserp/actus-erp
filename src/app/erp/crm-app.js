@@ -5842,22 +5842,81 @@ export function initCrmApp(data, session) {
         }).sort(function (a, b) { return (a.position - b.position) || a.label.localeCompare(b.label); });
       }
       /* Rail order: built-in modules sit at visible-index times
-         1000. A custom rail tab with a legacy small position sits
-         after the modules. Moving a custom tab up or down past a
-         module stores a position just before or after that module,
-         so custom tabs interleave with built-ins and survive reload. */
+         10000. A custom rail tab with a legacy small position sits
+         after the modules. Any rail reorder rewrites every custom
+         position from the intended order, anchored to the module
+         keys around it, so a stored position always means one
+         place. The old encoding stored 999 for second place and
+         the reader mapped 999 back to the bottom of the rail. */
       function railCustomKey(tab) {
         var pos = Number(tab.position) || 0;
         return pos >= 1000 || pos < 0 ? pos : 900000 + pos;
       }
       function railItems() {
         var mods = MODULES.filter(moduleVisible).map(function (m, i) {
-          return { kind: "module", id: m.id, module: m, key: i * 1000 };
+          return { kind: "module", id: m.id, module: m, key: i * 10000 };
         });
         var customs = customTabsFor("").filter(function (t) { return t.visible; }).map(function (t) {
           return { kind: "custom", id: t.id, tab: t, key: railCustomKey(t) };
         });
         return mods.concat(customs).sort(function (a, b) { return a.key - b.key; });
+      }
+      /* Positions for the custom tabs in one intended rail order.
+         Pure: items are {kind} in order, returns one position per
+         custom item in the same order. Customs before the first
+         module get negative positions, customs between modules
+         share that module gap, and customs after the last module
+         sit in the bottom zone past 900000. No position lands in
+         the legacy small range the reader maps to the bottom. */
+      function railPositionsForOrder(items) {
+        var moduleTotal = items.filter(function (it) { return it.kind === "module"; }).length;
+        var segments = {};
+        var seen = 0;
+        items.forEach(function (it) {
+          if (it.kind === "module") { seen += 1; return; }
+          if (!segments[seen]) segments[seen] = [];
+          segments[seen].push(it);
+        });
+        var out = [];
+        seen = 0;
+        var indexInSegment = {};
+        items.forEach(function (it) {
+          if (it.kind === "module") { seen += 1; return; }
+          var group = segments[seen];
+          var idx = indexInSegment[seen] || 0;
+          indexInSegment[seen] = idx + 1;
+          var pos;
+          if (seen === 0) {
+            pos = -5000 - (group.length - 1 - idx) * 1000;
+          } else if (seen >= moduleTotal) {
+            pos = 900000 + idx;
+          } else {
+            var base = (seen - 1) * 10000;
+            var step = Math.max(10, Math.floor(10000 / (group.length + 1)));
+            pos = base + step * (idx + 1);
+            if (pos < 1000) pos = 1000 + idx * 10;
+            if (pos >= base + 10000) pos = base + 9990 - (group.length - 1 - idx) * 10;
+          }
+          out.push(pos);
+        });
+        return out;
+      }
+      /* Persist one intended rail order: rewrite every custom
+         position from it and save the ones that changed. */
+      function saveRailOrder(items) {
+        var positions = railPositionsForOrder(items);
+        var i = 0;
+        items.forEach(function (it) {
+          if (it.kind !== "custom") return;
+          var pos = positions[i];
+          i += 1;
+          if (it.tab.position !== pos) {
+            it.tab.position = pos;
+            api.workspaceTab({ action: "update", entity: state.activeEntity, id: it.tab.id, position: pos });
+          }
+        });
+        renderPage();
+        toast("Tab order saved for " + entityDisplayName(state.activeEntity) + ".");
       }
       function moveRailCustomTab(tab, dir) {
         var items = railItems();
@@ -5868,17 +5927,9 @@ export function initCrmApp(data, session) {
           toast(dir < 0 ? "That tab is already at the top of the rail." : "That tab is already at the bottom of the rail.");
           return false;
         }
-        if (target.kind === "custom") {
-          var other = target.tab;
-          var mine = railCustomKey(tab), theirs = railCustomKey(other);
-          tab.position = theirs; other.position = mine;
-          api.workspaceTab({ action: "update", entity: state.activeEntity, id: other.id, position: other.position });
-        } else {
-          tab.position = target.key + (dir < 0 ? -1 : 1);
-        }
-        api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, position: tab.position });
-        renderPage();
-        toast("Tab order saved for " + entityDisplayName(state.activeEntity) + ".");
+        var moved = items.splice(idx, 1)[0];
+        items.splice(idx + dir, 0, moved);
+        saveRailOrder(items);
         return true;
       }
       function customTabById(id) {
@@ -6114,6 +6165,11 @@ export function initCrmApp(data, session) {
            matrix row. Editors of the workspace may still edit and
            delete it from All databases. */
         var dbParts = String(dbKey).split(":");
+        /* A bare module id is the module-level permission. It has
+           no sub-page, so the kept-database fallback below would
+           hand it to canChangeTabs and Staff would lose database
+           creation in Projects and Workflows. */
+        if (dbParts.length === 1) return roleCanEdit(currentUserRole(effectiveUserName()), dbKey);
         if (dbParts[0] === "custom" || !rawSub(dbParts[0], dbParts[1])) return canChangeTabs();
         return roleCanEdit(currentUserRole(effectiveUserName()), dbKey);
       }
@@ -6334,12 +6390,15 @@ export function initCrmApp(data, session) {
               var tab = customTabById(sourceId);
               if (!tab || tab.parentKey) return;
               var items = railItems();
-              var mod = items.filter(function (it) { return it.kind === "module" && it.id === el.getAttribute("data-module"); })[0];
-              if (!mod) return;
-              tab.position = mod.key - 1;
-              api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, position: tab.position });
-              renderPage();
-              toast("Tab order saved for " + entityDisplayName(state.activeEntity) + ".");
+              var from = -1, to = -1;
+              items.forEach(function (it, i) {
+                if (it.kind === "custom" && it.id === tab.id) from = i;
+                if (it.kind === "module" && it.id === el.getAttribute("data-module")) to = i;
+              });
+              if (from === -1 || to === -1) return;
+              var moved = items.splice(from, 1)[0];
+              items.splice(from < to ? to - 1 : to, 0, moved);
+              saveRailOrder(items);
             });
           });
         }
@@ -6354,6 +6413,21 @@ export function initCrmApp(data, session) {
             var targetId = el.getAttribute("data-custom-tab");
             var sourceId = dragId || (e.dataTransfer ? e.dataTransfer.getData("text/plain") : "");
             if (!sourceId || sourceId === targetId) return;
+            if (!parentKey) {
+              /* Rail drag places the tab before the drop target in
+                 the full rail order, modules included. */
+              var rail = railItems();
+              var rFrom = -1, rTo = -1;
+              rail.forEach(function (it, i) {
+                if (it.kind === "custom" && it.id === sourceId) rFrom = i;
+                if (it.kind === "custom" && it.id === targetId) rTo = i;
+              });
+              if (rFrom === -1 || rTo === -1) return;
+              var rMoved = rail.splice(rFrom, 1)[0];
+              rail.splice(rFrom < rTo ? rTo - 1 : rTo, 0, rMoved);
+              saveRailOrder(rail);
+              return;
+            }
             var tabs = customTabsFor(parentKey);
             var ids = tabs.map(function (t) { return t.id; });
             var from = ids.indexOf(sourceId);
@@ -6513,6 +6587,27 @@ export function initCrmApp(data, session) {
           '<p><button type="button" class="btn" id="setupKeepPageBtn">Keep as a page</button> ' +
           '<button type="button" class="btn" id="setupDeleteBtn">Delete this tab</button></p></section>';
       }
+      /* Views for a freshly configured tab database, bound to its
+         own columns. Templates put the date column at c3, so the
+         blank database bindings would leave their calendars
+         reading the wrong column until reload. */
+      function tabTemplateViews(cols) {
+        function colId(pred) {
+          for (var i = 0; i < cols.length; i++) if (pred(cols[i][0], cols[i][1] || "")) return "c" + i;
+          return null;
+        }
+        var status = colId(function (label, type) { return type === "chip" && /^status$/i.test(label); }) ||
+          colId(function (label, type) { return type === "chip"; });
+        var date = colId(function (label, type) { return type === "date"; });
+        var place = colId(function (label, type) { return type === "place"; });
+        return [
+          { id: "v-table", name: "Table", type: "table" },
+          { id: "v-board", name: "Board", type: "board", groupBy: status },
+          { id: "v-cal", name: "Calendar", type: "calendar", dateBy: date },
+          { id: "v-map", name: "Map", type: "map", addressBy: place },
+          { id: "v-chart", name: "Chart", type: "chart", settings: status ? { chart: { chartType: "vbar", xCol: status, measure: "count", sort: "x-asc" } } : null }
+        ];
+      }
       function configureTabFromSetup(tab, choice) {
         var nameInput = $("setupTabName");
         var name = nameInput && nameInput.value.trim() ? nameInput.value.trim() : tab.label;
@@ -6531,13 +6626,7 @@ export function initCrmApp(data, session) {
               cols: TAB_TEMPLATE_COLS[choice.template] || [["Title"], ["Status", "chip"], ["Due", "date"], ["Place", "place"], ["Entity", "chip"]],
               rows: []
             };
-            VIEW_STORE[res.tab.target] = [
-              { id: "v-table", name: "Table", type: "table" },
-              { id: "v-board", name: "Board", type: "board", groupBy: "c1" },
-              { id: "v-cal", name: "Calendar", type: "calendar", dateBy: "c2" },
-              { id: "v-map", name: "Map", type: "map", addressBy: "c3" },
-              { id: "v-chart", name: "Chart", type: "chart", settings: { chart: { chartType: "vbar", xCol: "c1", measure: "count", sort: "x-asc" } } }
-            ];
+            VIEW_STORE[res.tab.target] = tabTemplateViews(SEED[res.tab.target].cols);
             ACTIVE_VIEW[res.tab.target] = "v-table";
           }
           toast("Tab set up: " + res.tab.label + " in " + entityDisplayName(state.activeEntity) + ".");
