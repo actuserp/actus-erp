@@ -424,6 +424,13 @@
    "module": "m11"
   },
   {
+   "label": "Team invites",
+   "key": "team-invites",
+   "icon": "contacts",
+   "desc": "Invite team members by email with a role. Copy the invite link and send it yourself.",
+   "module": "m11"
+  },
+  {
    "label": "Roles and permissions",
    "icon": "key",
    "desc": "What each role can see and change.",

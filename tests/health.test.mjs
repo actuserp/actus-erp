@@ -241,7 +241,12 @@ test("database check fails when the query throws", async () => {
 
 // --- Migration check (fake adapter) -----------------------------------------
 
-function migrationDb({ app = ["0001_initial_schema.sql", "0002_login_attempts.sql", "0003_storage.sql", "0004_import_history.sql", "0005_audit_details.sql", "0006_ai_section.sql", "0007_constraint_visibility.sql", "0008_proposal_signing.sql", "0009_plaid.sql", "0010_bank_feed_posting.sql", "0011_column_access_and_order.sql", "0012_bank_feed_entity.sql", "0013_dashboard_blocks.sql", "0014_workspace_tabs.sql", "0015_team_channels.sql"], cli = [] }) {
+const MIGRATION_FILES = fs
+  .readdirSync(path.join(root, "supabase", "migrations"))
+  .filter((f) => f.endsWith(".sql"))
+  .sort();
+
+function migrationDb({ app = MIGRATION_FILES, cli = [] }) {
   return fakeDb({
     all: (sql) => {
       if (sql.includes("FROM schema_migrations") && !sql.includes("supabase_migrations")) {
@@ -259,7 +264,7 @@ test("migration check passes when all files are recorded as applied", async () =
   const check = await checkMigrations(migrationDb({}));
   assert.equal(check.id, "migrations");
   assert.equal(check.status, "pass");
-  assert.match(check.detail, /15 of 15 applied/);
+  assert.match(check.detail, new RegExp(MIGRATION_FILES.length + " of " + MIGRATION_FILES.length + " applied"));
   assert.match(check.detail, /0001_initial_schema\.sql/);
 });
 
@@ -268,16 +273,16 @@ test("migration check fails naming the missing file", async () => {
   const check = await checkMigrations(db);
   assert.equal(check.status, "fail");
   assert.match(check.detail, /0003_storage\.sql/);
-  assert.match(check.detail, /2 of 15 applied/);
+  assert.match(check.detail, new RegExp("2 of " + MIGRATION_FILES.length + " applied"));
 });
 
 test("migration check counts a CLI-only version as applied by its prefix", async () => {
   // A database started by `supabase start`: the app table is empty,
-  // the CLI history lists versions 0001-0015.
-  const db = migrationDb({ app: [], cli: ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015"] });
+  // the CLI history lists one version per migration file.
+  const db = migrationDb({ app: [], cli: MIGRATION_FILES.map((f) => f.slice(0, 4)) });
   const check = await checkMigrations(db);
   assert.equal(check.status, "pass");
-  assert.match(check.detail, /15 of 15 applied/);
+  assert.match(check.detail, new RegExp(MIGRATION_FILES.length + " of " + MIGRATION_FILES.length + " applied"));
 });
 
 test("migration check fails when no migration files exist on disk", async () => {
@@ -417,23 +422,7 @@ test("runHealthChecks returns exactly the six v1 checks, in order", async () => 
     },
     all: (sql) => {
       if (sql.includes("FROM schema_migrations") && !sql.includes("supabase_migrations")) {
-        return [
-          { filename: "0001_initial_schema.sql" },
-          { filename: "0002_login_attempts.sql" },
-          { filename: "0003_storage.sql" },
-          { filename: "0004_import_history.sql" },
-          { filename: "0005_audit_details.sql" },
-          { filename: "0006_ai_section.sql" },
-          { filename: "0007_constraint_visibility.sql" },
-          { filename: "0008_proposal_signing.sql" },
-          { filename: "0009_plaid.sql" },
-          { filename: "0010_bank_feed_posting.sql" },
-          { filename: "0011_column_access_and_order.sql" },
-          { filename: "0012_bank_feed_entity.sql" },
-          { filename: "0013_dashboard_blocks.sql" },
-          { filename: "0014_workspace_tabs.sql" },
-          { filename: "0015_team_channels.sql" },
-        ];
+        return MIGRATION_FILES.map((filename) => ({ filename }));
       }
       return [];
     },
@@ -527,7 +516,11 @@ if (live) {
     await recorder.query(
       "CREATE TABLE IF NOT EXISTS schema_migrations (filename TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())"
     );
-    for (const f of ["0001_initial_schema.sql", "0002_login_attempts.sql", "0003_storage.sql", "0004_import_history.sql", "0005_audit_details.sql", "0006_ai_section.sql", "0007_constraint_visibility.sql", "0008_proposal_signing.sql", "0009_plaid.sql", "0010_bank_feed_posting.sql", "0011_column_access_and_order.sql", "0012_bank_feed_entity.sql", "0013_dashboard_blocks.sql", "0014_workspace_tabs.sql", "0015_team_channels.sql"]) {
+    const migrationFiles = fs
+      .readdirSync(path.join(root, "supabase", "migrations"))
+      .filter((f) => f.endsWith(".sql"))
+      .sort();
+    for (const f of migrationFiles) {
       await recorder.query("INSERT INTO schema_migrations (filename) VALUES ($1) ON CONFLICT DO NOTHING", [f]);
     }
   } finally {

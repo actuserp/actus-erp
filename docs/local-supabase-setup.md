@@ -9,13 +9,13 @@ are ready to put your own copy online, see [docs/deploy.md](deploy.md).
 
 - Windows 10 or 11, 64 bit
 - Git
-- Node.js LTS (version 20 or later)
+- Node.js version 22
 - Docker Desktop
 - Supabase CLI
 
-## 1. Install Node.js LTS
+## 1. Install Node.js 22
 
-Download the LTS installer from https://nodejs.org and run it. Accept
+Download the Node.js 22 installer from https://nodejs.org and run it. Actus needs version 22: the seed step loads TypeScript files directly through Node, and the test suite uses features that arrived in version 22. Accept
 the defaults. Then check it in a terminal (Command Prompt, PowerShell,
 or Windows Terminal all work):
 
@@ -24,7 +24,7 @@ node --version
 npm --version
 ```
 
-You should see a Node version of 20 or later.
+You should see a Node version starting with v22.
 
 ## 2. Install Docker Desktop and start it
 
@@ -64,13 +64,14 @@ Supabase CLI releases page on GitHub and put it on your PATH.
 
 ## 4. Get the code
 
-Clone the Actus repo with the URL from your own copy, then enter the
-folder:
+Clone the Actus repo, then enter the folder:
 
 ```sh
-git clone <your Actus repo URL>
-cd actus
+git clone https://github.com/actuserp/actus-erp.git
+cd actus-erp
 ```
+
+Use your fork address instead when you have one.
 
 `supabase init` has already been run in this repo: `supabase/config.toml` is checked
 in. Do not run `supabase init` again. It would overwrite the config
@@ -131,32 +132,36 @@ saying where its value comes from. Never commit `.env.local`.
 ## 7. Install dependencies, migrate, and seed
 
 ```sh
-npm install
+npm ci
 npm run db:migrate
 npm run seed
+npm run doctor -- --expectations scripts/doctor-expectations-fresh.json
 ```
 
-`npm run db:migrate` makes sure the migrations in `supabase/migrations/`
-(0001, 0002, 0003) are applied to the local Postgres. `supabase start`
-in step 5 already applies them and records them in its own history;
-`db:migrate` reads that history first, so on a CLI-started database it
-reports them as already applied instead of running them twice. `npm run
-seed` loads the sample data. You should see a seed line with these counts:
+`npm run db:migrate` makes sure the migrations in `supabase/migrations/`,
+numbered 0001 through 0018, are applied to the local Postgres.
+`supabase start` in step 5 already applies them and records them in
+its own history. `db:migrate` reads that history first, so on a
+CLI-started database it reports them as already applied instead of
+running them twice.
 
-```text
-151 CRM records, 1839 seeded records, 179 databases
-```
+`npm run seed` loads the public sample data: one company, Demo
+Company, with sample customers, deals, projects, tasks, meetings,
+process trees, and a chart of accounts. The seed prints a line with
+the record counts. If `npm run seed` says the database is already
+seeded, a previous seed is still in place and nothing changed. Add
+`-- --force` to reseed from scratch: `npm run seed -- --force`. The
+force flag empties the app tables first, so use it only on a local
+database you are happy to reset.
 
-If the numbers differ, stop and check the seed output for errors
-before going on. If `npm run seed` says the database is already
-seeded, that means a previous seed is still in place. Add `-- --force`
-to reseed from scratch: `npm run seed -- --force`.
-
-> Private install: if `seed-data-private/` is present at the repo
-> root (the user's own businesses, a local bundle that never ships),
-> the same seed loads it on top and the counts are 153 CRM records,
-> 2695 seeded records, 196 databases. The health page (`/health`)
-> expects the private numbers when the bundle is present.
+`npm run doctor` checks the install end to end and writes a report
+file in the repo folder. The command above passes the
+fresh-install expectations file, which holds the known good values
+for the public seed, so a fresh install reads clean. The default
+expectations file holds the known good values for the maintainer
+install. The structural checks must pass: the trial balance
+balances, the balance sheet balances, and the health checks pass.
+See docs/doctor.md.
 
 ## 8. Start the app
 
@@ -164,16 +169,25 @@ to reseed from scratch: `npm run seed -- --force`.
 npm run dev
 ```
 
-Open http://localhost:3000 in the browser.
+Open http://localhost:3000/erp in the browser. The root address
+shows the public Actus page. The workspace lives at `/erp`.
 
 ## 9. First-run setup
 
-The first time the app opens with an empty database it asks you to
-create the first admin account: an email address and a password of at
-least 8 characters. This setup screen only appears when no admin
-exists yet. Once the account is created, sign in with it. Email
-confirmations are off for local development, so the account works
-immediately with no confirmation link.
+The first visit shows the sign-in screen. Choose the "Set up your
+sign-in" link and enter your email address, a password of at least
+8 characters typed twice, and the `ACTUS_BOOTSTRAP_SECRET` value
+from `.env.local`. Choose "Set up and sign in". Actus creates your
+admin login, links it to the seeded Demo Admin profile, and signs
+you in. No confirmation email arrives and none is needed. Setup
+works once. After your login exists, the setup screen refuses with
+"Setup is already complete", and you sign in with your email and
+password from then on.
+
+Demo Company opens in the starter workspace: CRM, Processes with
+process trees, Projects, Meetings, My Day, and the Library. The
+guided company setup wizard walks you through naming your business
+and choosing a clean start or the demo data.
 
 ## Stopping
 
@@ -215,18 +229,6 @@ stack must be running (`supabase status` should list the services).
 After editing `.env.local`, stop `npm run dev` with Ctrl+C and start
 it again. Next.js only reads `.env.local` at startup.
 
-### `npm run db:migrate` reports a missing script
-
-The migrate script has not landed in `package.json` yet. Apply the
-migrations directly with the CLI instead:
-
-```sh
-supabase migration up
-```
-
-Then run `npm run seed` and carry on. `npm run db:migrate` reconciles
-with the CLI's history, so running it afterwards is safe.
-
 ### First-run setup says "Supabase Auth is not configured"
 
 The server cannot see a Supabase URL or anon key. Check `.env.local`:
@@ -239,8 +241,16 @@ set (the server falls back to them when the bare `SUPABASE_URL` /
 ### Seed fails or the app says the meta table is missing
 
 The migrations did not apply. Run `supabase status` to confirm the
-stack is up, then run `npm run db:migrate` (or `supabase migration up`
-as above) and look for errors in its output before seeding again.
+stack is up, then run `npm run db:migrate` and look for errors in
+its output before seeding again.
+
+### Setup says "Invalid bootstrap secret" or "Default Admin user not found"
+
+"Invalid bootstrap secret" means the typed value differs from
+`ACTUS_BOOTSTRAP_SECRET` in `.env.local`. Copy the value again and
+watch for stray spaces. "Default Admin user not found" means the
+database has tables and no seed data. Run `npm run seed`, then try
+setup again.
 
 ### Studio
 

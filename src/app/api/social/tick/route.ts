@@ -16,7 +16,8 @@ export const dynamic = "force-dynamic";
 // Vercel Cron triggers GET requests, so GET is the scheduled entry point;
 // POST is kept as well, so a local run or a manual trigger can call the
 // same route with the same header. Both methods share the authorization
-// check. The schedule lives in vercel.json (every 5 minutes).
+// check. The schedule lives in vercel.json (daily by default, so a
+// Hobby deployment passes; a paid plan can tighten it to 5 minutes).
 //
 // NOTE (Dec 10, 2026, auth gaps): the route used to accept only
 // x-cron-secret, which Vercel Cron never sends (it sends

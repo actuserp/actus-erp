@@ -6,22 +6,29 @@
 // vertical, clean start or demo data, team, modules, branding,
 // integrations, first process map, finish on their process map.
 //
-// FIRST-RUN DETECTION (the tricky part). The completion marker lives
-// OUTSIDE the seeded database, in data/onboarding.json:
-//   - `npm run seed -- --force` truncates the app tables but never
-//     touches data/onboarding.json, so the marker survives a reseed and
-//     a completed install never sees the wizard again.
-//   - The zip ships no data/ directory (data/ is gitignored and excluded
-//     from the zip), so a truly fresh extract has no marker and no database.
-//   - An install that predates the wizard is grandfathered: if the
-//     Postgres database is already migrated (or a data/uploads directory
-//     exists from an earlier install) when the wizard code first runs and
-//     there is no marker, the install is treated as completed
-//     (grandfathered) and the marker is written silently.
-//   - Deleting the whole data/ directory is a true fresh start and shows
-//     the wizard again; that is the only way back, by design.
+// FIRST-RUN DETECTION (the tricky part). The marker (completed flag,
+// deferred flag, step, draft) lives in the database, in the meta table
+// under the company-onboarding key, so it survives redeploys on Vercel
+// where each running copy gets a fresh disk. The older local marker
+// file, data/onboarding.json, is still read once and migrated into the
+// database, and writes still mirror to it best-effort on a local
+// install:
+//   - `npm run seed -- --force` truncates the app tables, meta included,
+//     but never touches data/onboarding.json, so a local completed
+//     install re-migrates its file marker and never sees the wizard
+//     again. On a deployed copy with no file, a force reseed is a true
+//     fresh start and the wizard shows again, by design.
+//   - With no marker anywhere, a database holding only the seeded
+//     Demo Company (Entity 1, nothing renamed, nothing added) is a
+//     fresh public install, local or deployed: the wizard shows. That
+//     shape check is what lets a stranger who migrated and seeded
+//     before the first visit still get the wizard.
+//   - Any other shape with no marker (extra entities, a renamed
+//     company, a data/uploads directory from an earlier install) is an
+//     install that predates the wizard: it is grandfathered as
+//     completed and the marker is written silently.
 // A mid-wizard user can defer ("Finish later"): the draft and step are
-// saved in the same file, /erp stops redirecting, and Settings >
+// saved in the same marker, /erp stops redirecting, and Settings >
 // Company setup reopens the wizard at the saved step.
 //
 // HOW THE CUSTOMER'S BUSINESS BECOMES THE WORKING ENTITY. Entity 1 is
@@ -62,7 +69,7 @@
 import type { ActusDb } from "./db";
 import fs from "node:fs";
 import path from "node:path";
-import { assertDbMigrated } from "./db";
+import { assertDbMigrated, getDb } from "./db";
 import { insertMeta, localToday } from "./crm-server";
 import { ensureUsersEmailColumn, getEntityAccess } from "./auth";
 import { extendMultiEntityAccess, listVerticalDemos, loadVerticalDemo, nextEntity } from "./demo-loader";
@@ -140,6 +147,13 @@ export type OnboardingDraft = {
   modulesOff: string[];
   stripeSaved: boolean;
   groqSaved: boolean;
+  // Typed but not yet applied, saved on Skip, Back, and Finish later
+  // so resuming setup shows the fields as they were left.
+  mapPick: string;
+  pendingTeamName: string;
+  pendingTeamEmail: string;
+  pendingTeamRole: string;
+  pendingTeamTitle: string;
 };
 
 export type OnboardingState = {
@@ -164,7 +178,7 @@ export function defaultDraft(): OnboardingDraft {
     primaryColor: "#2e6b4f",
     accentColor: "#2e6b4f",
     startChoice: "",
-    removeDemos: false,
+    removeDemos: true,
     startApplied: false,
     demoEntityTag: "",
     demoEntityId: "",
@@ -174,6 +188,11 @@ export function defaultDraft(): OnboardingDraft {
     modulesOff: [],
     stripeSaved: false,
     groqSaved: false,
+    mapPick: "",
+    pendingTeamName: "",
+    pendingTeamEmail: "",
+    pendingTeamRole: "",
+    pendingTeamTitle: "",
   };
 }
 
@@ -181,69 +200,153 @@ export function onboardingFilePath(): string {
   return path.join(process.cwd(), "data", "onboarding.json");
 }
 
+// The database home of the marker: one meta row holding the state JSON.
+// The draft never carries secrets (see the header), so the row is safe
+// to keep beside the seeded flag.
+export const ONBOARDING_META_KEY = "company-onboarding";
+
+export function parseOnboardingState(raw: unknown): OnboardingState | null {
+  let parsed: Partial<OnboardingState> | null = null;
+  if (typeof raw === "string") {
+    try {
+      parsed = JSON.parse(raw) as Partial<OnboardingState>;
+    } catch {
+      return null;
+    }
+  } else if (raw && typeof raw === "object") {
+    parsed = raw as Partial<OnboardingState>;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  return {
+    completed: parsed.completed === true,
+    grandfathered: parsed.grandfathered === true,
+    deferred: parsed.deferred === true,
+    completedAt: typeof parsed.completedAt === "string" ? parsed.completedAt : null,
+    step: typeof parsed.step === "number" && parsed.step >= 1 && parsed.step <= 9 ? parsed.step : 1,
+    draft: { ...defaultDraft(), ...(parsed.draft || {}) },
+  };
+}
+
 export function readOnboardingFile(): OnboardingState | null {
   try {
-    const raw = fs.readFileSync(onboardingFilePath(), "utf8");
-    const parsed = JSON.parse(raw) as Partial<OnboardingState>;
-    if (!parsed || typeof parsed !== "object") return null;
-    return {
-      completed: parsed.completed === true,
-      grandfathered: parsed.grandfathered === true,
-      deferred: parsed.deferred === true,
-      completedAt: typeof parsed.completedAt === "string" ? parsed.completedAt : null,
-      step: typeof parsed.step === "number" && parsed.step >= 1 && parsed.step <= 9 ? parsed.step : 1,
-      draft: { ...defaultDraft(), ...(parsed.draft || {}) },
-    };
+    return parseOnboardingState(fs.readFileSync(onboardingFilePath(), "utf8"));
   } catch {
     return null;
   }
 }
 
+// Best-effort mirror for local installs. A deployed copy may have a
+// read-only disk, so a failed file write never fails the request: the
+// database row is the marker that counts.
 export function writeOnboardingFile(state: OnboardingState): void {
-  const file = onboardingFilePath();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(state, null, 2) + "\n", "utf8");
+  try {
+    const file = onboardingFilePath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(state, null, 2) + "\n", "utf8");
+  } catch {
+    // Read-only or ephemeral disk (Vercel): the database marker stands.
+  }
+}
+
+export async function readOnboardingDb(db: ActusDb): Promise<OnboardingState | null> {
+  const row = (await db
+    .prepare("SELECT value FROM meta WHERE key = ?")
+    .get(ONBOARDING_META_KEY)) as { value: string } | undefined;
+  return row ? parseOnboardingState(row.value) : null;
+}
+
+export async function writeOnboardingDb(db: ActusDb, state: OnboardingState): Promise<void> {
+  await db
+    .prepare(
+      "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
+    )
+    .run(ONBOARDING_META_KEY, JSON.stringify(state));
+}
+
+// Save the marker to the database (the durable home) and mirror it to
+// the local file. When the database is unreachable the file mirror is
+// the only write, matching the pre-database behavior on a local install
+// whose database is down.
+export async function writeOnboardingState(state: OnboardingState): Promise<void> {
+  writeOnboardingFile(state);
+  try {
+    await writeOnboardingDb(getDb(), state);
+  } catch {
+    // Database not migrated or unreachable: the file mirror stands, and
+    // the next successful read migrates it into the database.
+  }
 }
 
 function freshState(): OnboardingState {
   return { completed: false, grandfathered: false, deferred: false, completedAt: null, step: 1, draft: defaultDraft() };
 }
 
-// The single first-run check. A migrated database (or a data/uploads
-// directory left from an earlier install) means this install predates
-// the wizard and is grandfathered as completed. Otherwise the install
-// is fresh: the marker is claimed BEFORE anything seeds, so a second
-// request can never mistake the just-seeded database for a pre-existing
-// install and grandfather it. Seeding itself is no longer done here:
-// the database must be migrated and seeded first (npm run db:migrate
-// && npm run seed), and getDb() fails loudly until it is.
+// The fresh public install shape: exactly the seeded Demo Company and
+// nothing else. Entity rows are seed_rows cells for users:entities:
+// [id, tag, legal name, ...]. An empty list means migrated and not yet
+// seeded, which is also a fresh install. Anything else (a second
+// entity, a renamed company) is an install with history.
+export function isFreshPublicInstall(entityCells: unknown[][]): boolean {
+  if (entityCells.length === 0) return true;
+  if (entityCells.length !== 1) return false;
+  const row = entityCells[0];
+  return String(row[1] ?? "") === WORKING_ENTITY && String(row[2] ?? "") === "Demo Company";
+}
+
+// The single first-run check. The database marker wins, then the local
+// file marker (migrated into the database on read). With no marker, the
+// install shape decides: fresh public shape shows the wizard, any
+// other shape is grandfathered as completed. Seeding itself is not
+// done here: the database must be migrated and seeded first (npm run
+// db:migrate && npm run seed), and getDb() fails loudly until it is.
 export async function getOnboardingStatus(): Promise<OnboardingState & { firstRun: boolean }> {
-  const existing = readOnboardingFile();
-  if (existing) return { ...existing, firstRun: !existing.completed };
-  let dbMigrated = false;
+  let db: ActusDb | null = null;
   try {
     await assertDbMigrated();
-    dbMigrated = true;
+    db = getDb();
   } catch {
-    dbMigrated = false;
+    db = null;
   }
-  const dbExisted =
-    dbMigrated ||
-    fs.existsSync(path.join(process.cwd(), "data", "uploads"));
-  if (!dbExisted) {
-    const state = freshState();
-    writeOnboardingFile(state);
-    return { ...state, firstRun: true };
+  if (db) {
+    try {
+      const fromDb = await readOnboardingDb(db);
+      if (fromDb) return { ...fromDb, firstRun: !fromDb.completed };
+    } catch {
+      // meta unreadable: fall through to the file and shape checks.
+    }
   }
-  const state: OnboardingState = {
-    ...freshState(),
-    completed: true,
-    grandfathered: true,
-    completedAt: localToday(),
-    step: 9,
-  };
-  writeOnboardingFile(state);
-  return { ...state, firstRun: false };
+  const fromFile = readOnboardingFile();
+  if (fromFile) {
+    if (db) {
+      try {
+        await writeOnboardingDb(db, fromFile);
+      } catch {
+        // Migration of the marker is best-effort; the file still reads.
+      }
+    }
+    return { ...fromFile, firstRun: !fromFile.completed };
+  }
+  let fresh = !db;
+  if (db) {
+    try {
+      const rows = (await db
+        .prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:entities' ORDER BY position ASC")
+        .all()) as { cells: string }[];
+      fresh = isFreshPublicInstall(rows.map((r) => JSON.parse(r.cells) as unknown[]));
+    } catch {
+      fresh = false;
+    }
+  }
+  if (fs.existsSync(path.join(process.cwd(), "data", "uploads"))) fresh = false;
+  const state: OnboardingState = fresh
+    ? freshState()
+    : { ...freshState(), completed: true, grandfathered: true, completedAt: localToday(), step: 9 };
+  // With the database unreachable the shape check never ran, so the
+  // fresh guess is returned without persisting it. A marker written
+  // during a database outage would stick after the database returns
+  // and could show the wizard on an install with history.
+  if (db) await writeOnboardingState(state);
+  return { ...state, firstRun: fresh };
 }
 
 function slugify(value: string): string {

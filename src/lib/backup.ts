@@ -314,7 +314,15 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
       { name: "quote_id", nullable: true },
       { name: "file_name", nullable: true },
       { name: "status" },
-      { name: "token" },
+      { name: "token", nullable: true },
+      { name: "entity", nullable: true },
+      { name: "token_hash", nullable: true },
+      { name: "expires_at", nullable: true },
+      { name: "declined_at", nullable: true },
+      { name: "decline_reason", nullable: true },
+      { name: "last_reminded_at", nullable: true },
+      { name: "reminder_count", num: true, nullable: true },
+      { name: "created_by", nullable: true },
       { name: "signer_name", nullable: true },
       { name: "signer_email", nullable: true },
       { name: "created_at" },
@@ -539,6 +547,12 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
     cols: [{ name: "channel_id" }, { name: "user_id" }, { name: "last_read_at" }],
     orderBy: "channel_id, user_id",
   },
+  // Waitlist signups (Dec 13, 2026, migration 0016). A restore
+  // carries the public waitlist with the rest of the install.
+  waitlist_signups: {
+    cols: [{ name: "id" }, { name: "email" }, { name: "source" }, { name: "created_at" }],
+    orderBy: "created_at, email",
+  },
 };
 
 function parseJsonColumn(value: unknown): unknown {
@@ -680,6 +694,20 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
       for (const col of spec.cols) {
         const v = r[col.name];
         if (v === undefined) {
+          // A backup taken before a nullable column existed restores
+          // with that column empty, so older backups stay usable
+          // after a migration adds columns.
+          if (col.nullable) {
+            // Columns the database keeps non-null with a default
+            // restore to that default in place of null.
+            r[col.name] =
+              name === "esign_envelopes" && col.name === "entity"
+                ? "Entity 1"
+                : name === "esign_envelopes" && col.name === "reminder_count"
+                  ? 0
+                  : null;
+            continue;
+          }
           errors.push(`Table "${name}" row ${i + 1} is missing column "${col.name}"`);
           continue;
         }

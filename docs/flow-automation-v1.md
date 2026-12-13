@@ -97,7 +97,7 @@ handles `workflows:approval-workflows`:
   never blocks the others. The engine writes through direct SQL
   (store.ts), never through the API routes, so its own writes cannot
   re-trigger it.
-- **Tick:** `POST /api/automations/tick` evaluates the time-based rules
+- **Tick:** `GET /api/automations/tick` (POST also works) evaluates the time-based rules
   (overdue invoices, low stock, weekly digest). The client calls it
   once per app load, fire and forget. Every time-based action is
   deduped to once per day per target through `automation_runs`, so

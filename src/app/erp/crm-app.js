@@ -2039,74 +2039,269 @@ export function initCrmApp(data, session) {
       }
       /* ---- E-signatures (feature f67) ----
          The list row in sales:e-signatures-and-contracts is the document.
-         When no envelope exists yet, the panel offers a prepare form:
-         upload the PDF, name the signer, and Actus creates the envelope
-         and the token signing link. When one exists, the panel shows the
-         link to copy, the status, the audit trail, and the signed PDF.
-         Email sending is not built: the sender copies the link. */
+         The sender saves a draft from the document, names the recipient,
+         then sends it. Sending and reminders return a copyable signing
+         link with an expiry. Actus stores only a hash of each link, so
+         the panel shows a link right after a send or reminder and asks
+         for a fresh reminder link later. Email sending is not built:
+         the sender copies the link. */
       function esignPanelHtml(row) {
         return '<div class="rel-section"><h3>E-signature</h3><div id="esignPanel"><p class="result-note">Loading signing details…</p></div></div>';
       }
-      function esignRefreshPanel(row) {
+      function esignActor() { return effectiveUserName(); }
+      function esignEntity(row) {
+        var tag = row && row[5] ? String(row[5]) : "";
+        return tag || state.activeEntity;
+      }
+      function esignExpirySelectHtml(id) {
+        return '<label class="acct-label">Link expires in <select id="' + id + '" aria-label="Link expiry">' +
+          '<option value="7">7 days</option><option value="14" selected>14 days</option><option value="30">30 days</option>' +
+          '</select></label>';
+      }
+      function esignShowLink(box, signingUrl, expiresAt) {
+        var linkBox = box.querySelector("#esignLinkBox");
+        if (!linkBox || !signingUrl) return;
+        var full = window.location.origin + signingUrl;
+        linkBox.innerHTML = '<p>Signing link: <a href="' + esc(signingUrl) + '" target="_blank" rel="noreferrer">' + esc(full) + '</a> ' +
+          '<button type="button" class="btn btn-small" id="esignCopy">Copy link</button></p>' +
+          (expiresAt ? '<p class="result-note">This link expires ' + esc(String(expiresAt).slice(0, 10)) + '. Copy it now and send it to the signer. Actus stores only a hash of the link, so it cannot be shown again. A reminder makes a fresh link.</p>' : '');
+        var copyBtn = linkBox.querySelector("#esignCopy");
+        if (copyBtn) copyBtn.addEventListener("click", function () {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(full).then(function () { toast("Signing link copied."); }).catch(function () { toast(full); });
+          } else { toast(full); }
+        });
+      }
+      function esignPost(path, payload) {
+        return fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })
+          .then(function (r) { return r.json(); });
+      }
+      function esignRefreshPanel(row, freshLink) {
         var box = $("esignPanel");
         if (!box) return;
         var rowId = row[0];
         var title = String(row[1] || "Document");
-        fetch("/api/esign/envelope?seedRowId=" + encodeURIComponent(rowId)).then(function (res) { return res.json(); }).then(function (json) {
+        var entity = esignEntity(row);
+        var qs = "?seedRowId=" + encodeURIComponent(rowId) + "&entity=" + encodeURIComponent(entity) +
+          "&asUser=" + encodeURIComponent(esignActor());
+        fetch("/api/esign/envelope" + qs).then(function (res) { return res.json(); }).then(function (json) {
           if (!json || !json.ok || !json.envelope) {
-            box.innerHTML = '<p class="result-note">No signing envelope yet for this document. Upload the PDF, name the signer, and Actus creates a signing link.</p>' +
+            box.innerHTML = '<p class="result-note">No signing draft yet for this document in ' + esc(entityDisplayName(entity)) + '. Upload the PDF, name the recipient, and save a draft. Sending comes next and makes the signing link.</p>' +
               '<p><label class="acct-label">PDF <input type="file" id="esignFile" accept=".pdf,application/pdf" aria-label="PDF to sign"></label></p>' +
-              '<p><label class="acct-label">Signer name <input type="text" id="esignSignerName" placeholder="e.g. Jordan Ellis" aria-label="Signer name"></label> ' +
-              '<label class="acct-label">Signer email <input type="email" id="esignSignerEmail" placeholder="signer@example.com" aria-label="Signer email"></label></p>' +
-              '<p><button type="button" class="btn btn-primary" id="esignCreate">Create signing link</button></p>' +
-              '<p class="result-note">The signer opens the link in the browser with no account. Fields placed by default: a signature box and a date box near the bottom of page 1.</p>';
-            var createBtn = $("esignCreate");
-            if (createBtn) createBtn.addEventListener("click", function () {
+              '<p><label class="acct-label">Recipient name <input type="text" id="esignSignerName" placeholder="e.g. Jordan Ellis" aria-label="Recipient name"></label> ' +
+              '<label class="acct-label">Recipient email <input type="email" id="esignSignerEmail" placeholder="signer@example.com" aria-label="Recipient email"></label></p>' +
+              '<p>' + esignExpirySelectHtml("esignExpiry") + '</p>' +
+              '<p><button type="button" class="btn" id="esignSaveDraft">Save draft</button> ' +
+              '<button type="button" class="btn btn-primary" id="esignCreate">Save draft and create signing link</button></p>' +
+              '<div id="esignLinkBox"></div>' +
+              '<p class="result-note">The signer opens the link in the browser with no account and can sign or decline with a reason. Fields placed by default: a signature box and a date box near the bottom of page 1.</p>';
+            var startDraft = function (sendNow) {
               var fileInput = $("esignFile");
               var f = fileInput && fileInput.files && fileInput.files[0];
               if (!f) { toast("Choose the PDF to sign first."); return; }
               var signerName = $("esignSignerName") ? $("esignSignerName").value.trim() : "";
               var signerEmail = $("esignSignerEmail") ? $("esignSignerEmail").value.trim() : "";
-              if (!signerName && !signerEmail) { toast("Name the signer first."); return; }
+              if (!signerName || !signerEmail) { toast("Add the recipient name and email first."); return; }
+              var expiryDays = $("esignExpiry") ? Number($("esignExpiry").value) : 14;
               var fd = new FormData();
               fd.append("file", f);
               fetch("/api/uploads", { method: "POST", body: fd }).then(function (r) { return r.json(); }).then(function (up) {
-                if (!up || !up.ok || !up.url) { toast("Could not upload that PDF."); return; }
+                if (!up || !up.ok || !up.url) { toast("Could not upload that PDF."); return null; }
                 var fileName = String(up.url).replace(/^\/api\/uploads\//, "");
                 var companyId = String(row[2] || "").replace(/^@co:/, "");
-                return fetch("/api/esign/create", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: title, companyId: companyId || null, signerName: signerName || null, signerEmail: signerEmail || null, fileName: fileName }) });
-              }).then(function (r) { return r ? r.json() : null; }).then(function (out) {
+                var payload = {
+                  source: "document", entity: entity, actor: esignActor(), seedRowId: rowId,
+                  title: title, companyId: companyId || null, signerName: signerName,
+                  signerEmail: signerEmail, fileName: fileName, expiryDays: expiryDays
+                };
+                return esignPost(sendNow ? "/api/esign/create" : "/api/esign/draft", payload);
+              }).then(function (out) {
                 if (!out) return;
-                if (!out.ok) { toast((out && out.error) || "Could not create the signing link."); return; }
-                toast("Signing link created. Copy it from the panel.");
+                if (!out.ok) { toast(out.error || "Could not save that draft."); return; }
+                toast(sendNow ? "Signing link created. Copy it from the panel." : "Draft saved. Send it when you are ready.");
                 renderPage();
                 openSeedRecord("sales", "e-signatures-and-contracts", rowId);
-              }).catch(function () { toast("Could not create the signing link."); });
-            });
+                if (out.signingUrl) {
+                  setTimeout(function () {
+                    var freshBox = $("esignPanel");
+                    if (freshBox) esignShowLink(freshBox, out.signingUrl, out.expiresAt);
+                  }, 600);
+                }
+              }).catch(function () { toast("Could not save that draft."); });
+            };
+            var draftBtn = $("esignSaveDraft");
+            if (draftBtn) draftBtn.addEventListener("click", function () { startDraft(false); });
+            var createBtn = $("esignCreate");
+            if (createBtn) createBtn.addEventListener("click", function () { startDraft(true); });
             return;
           }
           var env = json.envelope;
-          var auditUrl = "/api/esign/audit?id=" + encodeURIComponent(env.id);
+          var auditUrl = "/api/esign/audit?id=" + encodeURIComponent(env.id) +
+            "&entity=" + encodeURIComponent(entity) + "&asUser=" + encodeURIComponent(esignActor());
           fetch(auditUrl).then(function (r) { return r.json(); }).then(function (ajson) {
             var audit = (ajson && ajson.audit) || [];
-            var auditRows = audit.map(function (a) { return "<tr><td>" + esc(a.createdAt || "") + "</td><td>" + esc(a.event) + "</td><td>" + esc(a.actor) + "</td><td>" + esc(a.detail || "") + "</td></tr>"; }).join("");
-            box.innerHTML = '<p>Status: <strong>' + esc(env.status) + '</strong>' + (env.signerName ? ' · Signer: ' + esc(env.signerName) : '') + '</p>' +
-              '<p>Signing link: <a href="' + esc(env.signingUrl) + '" target="_blank" rel="noreferrer">' + esc(env.signingUrl) + '</a> <button type="button" class="btn btn-small" id="esignCopy">Copy link</button></p>' +
-              (env.signedFileName ? '<p><a href="/api/uploads/' + esc(env.signedFileName) + '">Download the signed PDF</a>' + (env.contentHash ? ' · SHA-256 ' + esc(String(env.contentHash).slice(0, 16)) + '…' : '') + '</p>' : '<p class="result-note">Not signed yet. Send the link above; the signer needs no account.</p>') +
+            var auditRows = audit.map(function (a) { return "<tr><td>" + esc(String(a.createdAt || "").slice(0, 10)) + "</td><td>" + esc(a.event) + "</td><td>" + esc(a.actor) + "</td><td>" + esc(a.detail || "") + "</td></tr>"; }).join("");
+            var statusLine = '<p>Status: <strong>' + esc(env.status) + '</strong>' +
+              (env.businessName ? ' · ' + esc(env.businessName) : '') +
+              (env.signerName ? ' · Recipient: ' + esc(env.signerName) : '') +
+              (env.signerEmail ? ' (' + esc(env.signerEmail) + ')' : '') + '</p>' +
+              '<p class="result-note">' +
+              (env.sentAt ? 'Sent ' + esc(String(env.sentAt).slice(0, 10)) + '. ' : '') +
+              (env.viewedAt ? 'Viewed ' + esc(String(env.viewedAt).slice(0, 10)) + '. ' : '') +
+              (env.expiresAt && env.status !== "Signed" && env.status !== "Declined" ? 'Link expires ' + esc(String(env.expiresAt).slice(0, 10)) + '. ' : '') +
+              (env.lastRemindedAt ? 'Last reminded ' + esc(String(env.lastRemindedAt).slice(0, 10)) + '. ' : 'Not reminded yet. ') +
+              '</p>';
+            var actions = "";
+            if (env.status === "Draft") {
+              actions = '<p><label class="acct-label">Recipient name <input type="text" id="esignSignerName" value="' + esc(env.signerName || "") + '" aria-label="Recipient name"></label> ' +
+                '<label class="acct-label">Recipient email <input type="email" id="esignSignerEmail" value="' + esc(env.signerEmail || "") + '" aria-label="Recipient email"></label></p>' +
+                '<p><button type="button" class="btn" id="esignSaveRecipient">Save recipient</button> ' +
+                esignExpirySelectHtml("esignExpiry") + ' ' +
+                '<button type="button" class="btn btn-primary" id="esignSend">Send signing link</button></p>' +
+                '<p class="result-note">Sending makes a copyable link for the recipient. Copy it and send it however you like. Actus sends no email yet.</p>';
+            } else if (env.status === "Sent" || env.status === "Viewed") {
+              actions = '<p>' + esignExpirySelectHtml("esignExpiry") + ' ' +
+                '<button type="button" class="btn btn-primary" id="esignRemind">Create reminder link</button></p>' +
+                '<p class="result-note">A reminder makes a fresh link to copy and stops the earlier link from working. The reminder date is recorded above.</p>';
+            } else if (env.status === "Expired") {
+              actions = '<p>' + esignExpirySelectHtml("esignExpiry") + ' ' +
+                '<button type="button" class="btn btn-primary" id="esignRemind">Send a fresh link</button></p>' +
+                '<p class="result-note">The earlier link expired. A fresh link goes back to Sent.</p>';
+            } else if (env.status === "Declined") {
+              actions = '<p>Declined' + (env.declinedAt ? ' on ' + esc(String(env.declinedAt).slice(0, 10)) : '') + '.' +
+                (env.declineReason ? ' Reason: ' + esc(env.declineReason) : '') + '</p>' +
+                '<p><label class="acct-label">Recipient name <input type="text" id="esignSignerName" value="' + esc(env.signerName || "") + '" aria-label="Recipient name"></label> ' +
+                '<label class="acct-label">Recipient email <input type="email" id="esignSignerEmail" value="' + esc(env.signerEmail || "") + '" aria-label="Recipient email"></label></p>' +
+                '<p><button type="button" class="btn" id="esignNewDraft">Start a new draft</button></p>';
+            } else if (env.status === "Signed") {
+              actions = (env.signedFileName
+                ? '<p><a href="/api/uploads/' + esc(env.signedFileName) + '">Download the signed PDF</a>' +
+                  (env.contentHash ? ' · SHA-256 ' + esc(String(env.contentHash).slice(0, 16)) + '…' : '') + '</p>' +
+                  '<p class="result-note">Signed copy stored in ' + esc(env.signedStorage || "Supabase Storage") + '. The bucket is private and Actus streams the file back on download.</p>'
+                : '<p class="result-note">Signed. The acceptance record is in the audit trail below.</p>');
+            }
+            box.innerHTML = statusLine + actions + '<div id="esignLinkBox"></div>' +
               '<h4>Audit trail</h4><div class="table-wrap"><table class="db"><thead><tr><th>When</th><th>Event</th><th>Who</th><th>Detail</th></tr></thead><tbody>' +
               (auditRows || '<tr><td colspan="4">No audit events yet.</td></tr>') + '</tbody></table></div>';
-            var copyBtn = $("esignCopy");
-            if (copyBtn) copyBtn.addEventListener("click", function () {
-              var link = window.location.origin + env.signingUrl;
-              if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(link).then(function () { toast("Signing link copied."); }).catch(function () { toast(link); });
-              } else { toast(link); }
+            if (freshLink && freshLink.signingUrl) esignShowLink(box, freshLink.signingUrl, freshLink.expiresAt);
+            var expiryDays = function () { var el = $("esignExpiry"); return el ? Number(el.value) : 14; };
+            var reopen = function (out, note) {
+              toast(note);
+              renderPage();
+              openSeedRecord("sales", "e-signatures-and-contracts", rowId);
+              if (out && out.signingUrl) {
+                setTimeout(function () {
+                  var freshBox = $("esignPanel");
+                  if (freshBox) esignShowLink(freshBox, out.signingUrl, out.expiresAt);
+                }, 600);
+              }
+            };
+            var saveRecipientBtn = $("esignSaveRecipient");
+            if (saveRecipientBtn) saveRecipientBtn.addEventListener("click", function () {
+              esignPost("/api/esign/draft", {
+                envelopeId: env.id, entity: entity, actor: esignActor(),
+                signerName: $("esignSignerName").value.trim(),
+                signerEmail: $("esignSignerEmail").value.trim()
+              }).then(function (out) {
+                if (!out.ok) { toast(out.error || "Could not save the recipient."); return; }
+                reopen(null, "Recipient saved.");
+              }).catch(function () { toast("Could not save the recipient."); });
+            });
+            var sendBtn = $("esignSend");
+            if (sendBtn) sendBtn.addEventListener("click", function () {
+              esignPost("/api/esign/send", {
+                envelopeId: env.id, entity: entity, actor: esignActor(), expiryDays: expiryDays()
+              }).then(function (out) {
+                if (!out.ok) { toast(out.error || "Could not send that draft."); return; }
+                reopen(out, "Signing link created. Copy it from the panel.");
+              }).catch(function () { toast("Could not send that draft."); });
+            });
+            var remindBtn = $("esignRemind");
+            if (remindBtn) remindBtn.addEventListener("click", function () {
+              esignPost("/api/esign/remind", {
+                envelopeId: env.id, entity: entity, actor: esignActor(), expiryDays: expiryDays()
+              }).then(function (out) {
+                if (!out.ok) { toast(out.error || "Could not create that reminder link."); return; }
+                reopen(out, "Reminder link created. Copy it from the panel.");
+              }).catch(function () { toast("Could not create that reminder link."); });
+            });
+            var newDraftBtn = $("esignNewDraft");
+            if (newDraftBtn) newDraftBtn.addEventListener("click", function () {
+              esignPost("/api/esign/draft", {
+                source: "document", entity: entity, actor: esignActor(), seedRowId: rowId,
+                title: title, fileName: env.fileName,
+                signerName: $("esignSignerName").value.trim(),
+                signerEmail: $("esignSignerEmail").value.trim()
+              }).then(function (out) {
+                if (!out.ok) { toast(out.error || "Could not start a new draft."); return; }
+                reopen(null, "New draft saved. Send it when you are ready.");
+              }).catch(function () { toast("Could not start a new draft."); });
             });
           }).catch(function () {
-            box.innerHTML = '<p>Status: <strong>' + esc(env.status) + '</strong></p><p>Signing link: <a href="' + esc(env.signingUrl) + '" target="_blank" rel="noreferrer">' + esc(env.signingUrl) + '</a></p><p class="result-note">Audit trail could not be loaded.</p>';
+            box.innerHTML = '<p>Status: <strong>' + esc(env.status) + '</strong></p><p class="result-note">Audit trail could not be loaded.</p>';
           });
         }).catch(function () {
           box.innerHTML = '<p class="result-note">Signing details could not be loaded.</p>';
+        });
+      }
+      /* Reminders list on the E-signatures page: every envelope in the
+         active business still waiting on a signer, plus expired ones.
+         Each row makes a fresh reminder link to copy and shows the
+         last reminded date. */
+      function esignLoadReminders() {
+        var host = $("esignReminders");
+        if (!host) return;
+        var entity = state.activeEntity;
+        var qs = "?entity=" + encodeURIComponent(entity) + "&asUser=" + encodeURIComponent(esignActor());
+        fetch("/api/esign/reminders" + qs).then(function (r) { return r.json(); }).then(function (json) {
+          if (!json || !json.ok) {
+            host.innerHTML = '<p class="result-note">Reminders could not be loaded.</p>';
+            return;
+          }
+          var rows = json.reminders || [];
+          if (!rows.length) {
+            host.innerHTML = '<p class="result-note">Nothing is waiting on a signer in ' + esc(json.businessName || entityDisplayName(entity)) + '.</p>';
+            return;
+          }
+          var body = rows.map(function (r) {
+            return '<tr><td>' + esc(r.title) + '</td><td>' + esc(r.signerName || r.signerEmail || "") + '</td>' +
+              '<td>' + esc(r.status) + '</td>' +
+              '<td>' + esc(r.sentAt ? String(r.sentAt).slice(0, 10) : "") + '</td>' +
+              '<td>' + esc(r.expiresAt ? String(r.expiresAt).slice(0, 10) : "") + '</td>' +
+              '<td>' + esc(r.lastRemindedAt ? String(r.lastRemindedAt).slice(0, 10) : "Never") + '</td>' +
+              '<td><button type="button" class="btn btn-small" data-esign-remind="' + esc(r.id) + '">' +
+              (r.status === "Expired" ? "Send a fresh link" : "Create reminder link") + '</button>' +
+              '<span data-esign-link="' + esc(r.id) + '"></span></td></tr>';
+          }).join("");
+          host.innerHTML = '<div class="table-wrap"><table class="db"><thead><tr><th>Document</th><th>Recipient</th><th>Status</th><th>Sent</th><th>Link expires</th><th>Last reminded</th><th>Reminder</th></tr></thead><tbody>' +
+            body + '</tbody></table></div>' +
+            '<p class="result-note">A reminder makes a fresh link to copy and stops the earlier link from working. Actus sends no email yet.</p>';
+          Array.prototype.forEach.call(host.querySelectorAll("[data-esign-remind]"), function (btn) {
+            btn.addEventListener("click", function () {
+              var envelopeId = btn.getAttribute("data-esign-remind");
+              esignPost("/api/esign/remind", {
+                envelopeId: envelopeId, entity: entity, actor: esignActor(), expiryDays: 14
+              }).then(function (out) {
+                if (!out.ok) { toast(out.error || "Could not create that reminder link."); return; }
+                var slot = host.querySelector('[data-esign-link="' + envelopeId + '"]');
+                var full = window.location.origin + out.signingUrl;
+                if (slot) {
+                  slot.innerHTML = ' <a href="' + esc(out.signingUrl) + '" target="_blank" rel="noreferrer">' + esc(full) + '</a> ' +
+                    '<button type="button" class="btn btn-small" data-esign-copy="' + esc(full) + '">Copy link</button>' +
+                    (out.expiresAt ? ' <span class="result-note">Expires ' + esc(String(out.expiresAt).slice(0, 10)) + '</span>' : '');
+                  var copyBtn = slot.querySelector("[data-esign-copy]");
+                  if (copyBtn) copyBtn.addEventListener("click", function () {
+                    if (navigator.clipboard && navigator.clipboard.writeText) {
+                      navigator.clipboard.writeText(full).then(function () { toast("Signing link copied."); }).catch(function () { toast(full); });
+                    } else { toast(full); }
+                  });
+                }
+                toast("Reminder link created. Copy it from the list.");
+              }).catch(function () { toast("Could not create that reminder link."); });
+            });
+          });
+        }).catch(function () {
+          host.innerHTML = '<p class="result-note">Reminders could not be loaded.</p>';
         });
       }
       /* ---- Conversions ---- */
@@ -8084,7 +8279,7 @@ export function initCrmApp(data, session) {
           (customPage ? "" : countsBtnHtml(dbKey)) +
           (editable && dbKey === "workflows:process-maps" ? '<button type="button" class="btn btn-primary" id="newMapBtn">+ New process tree</button>' : "") +
           (editable && dbKey === RECUR_DB ? '<button type="button" class="btn btn-primary" id="recurRunBtn">Run billing now · ' + recurDueRetainers().length + ' due now</button>' : "") +
-          (editable ? '<button type="button" class="btn btn-primary" id="newSeedBtn">+ New record</button>' : readOnlyTagHtml()) +
+          (editable && dbKey !== "workflows:process-maps" ? '<button type="button" class="btn btn-primary" id="newSeedBtn">+ New record</button>' : (editable ? "" : readOnlyTagHtml())) +
           '<span class="spacer"></span></div>';
       }
 
@@ -16774,7 +16969,18 @@ export function initCrmApp(data, session) {
       }
       function salesEsignSummary(rows, sd) {
         var by = salesCountBy(rows, sd, "Status");
-        return { total: rows.length, signed: by["Signed"] || 0, awaiting: by["Awaiting signature"] || 0, sent: by["Sent"] || 0, waiting: (by["Awaiting signature"] || 0) + (by["Sent"] || 0) };
+        var waiting = (by["Awaiting signature"] || 0) + (by["Sent"] || 0) + (by["Viewed"] || 0);
+        return {
+          total: rows.length,
+          signed: by["Signed"] || 0,
+          awaiting: by["Awaiting signature"] || 0,
+          sent: by["Sent"] || 0,
+          waiting: waiting,
+          draft: by["Draft"] || 0,
+          viewed: by["Viewed"] || 0,
+          declined: by["Declined"] || 0,
+          expired: by["Expired"] || 0
+        };
       }
       function salesForecastSummary(rows, sd) {
         var out = { months: rows.length, total: salesSum(rows, sd, "Forecast"), weighted: salesSum(rows, sd, "Weighted"), deals: 0, max: 0 };
@@ -17033,21 +17239,38 @@ export function initCrmApp(data, session) {
         var stats = salesStatsHtml([
           ["Signed", String(s.signed), "fully signed"],
           ["Documents", String(s.total), s.waiting + " still to come back"],
-          ["Awaiting signature", String(s.awaiting), "with the customer now"],
-          ["Sent", String(s.sent), "sent, not yet opened for signing"]
+          ["Awaiting signature", String(s.waiting), "with the recipient now"],
+          ["Drafts", String(s.draft), "saved, ready to send"]
         ]);
-        if (!rows.length) return stats + salesEmptyHtml("No contracts match.");
+        var reminders = '<h3 class="sales-sec">Reminders</h3><div id="esignReminders"><p class="result-note">Loading reminders…</p></div>';
+        if (!rows.length) return stats + reminders + salesEmptyHtml("No contracts match.");
         var spec = [
           { label: "Document", sortable: false, cell: function (r) { return salesTitleCell(sd, r, "Document"); } },
           { label: "Company", sortable: false, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Company"); } },
           { label: "Status", sortable: true, cell: function (r) { return salesStatusCell(sd, dbKey, r, "Status"); } },
           { label: "Sent", sortable: true, cell: function (r) { return salesSeedCell(sd, dbKey, r, "Sent"); } }
         ];
-        var waiting = rows.filter(function (r) { return String(salesVal(r, salesIdx(sd, "Status")) || "") !== "Signed"; });
-        var signed = rows.filter(function (r) { return String(salesVal(r, salesIdx(sd, "Status")) || "") === "Signed"; });
-        var html = stats;
+        var statusOf = function (r) { return String(salesVal(r, salesIdx(sd, "Status")) || ""); };
+        var drafts = rows.filter(function (r) { return statusOf(r) === "Draft"; });
+        var waiting = rows.filter(function (r) {
+          var v = statusOf(r);
+          return v === "Sent" || v === "Viewed" || v === "Awaiting signature";
+        });
+        var signed = rows.filter(function (r) { return statusOf(r) === "Signed"; });
+        var closed = rows.filter(function (r) {
+          var v = statusOf(r);
+          return v === "Declined" || v === "Expired";
+        });
+        var other = rows.filter(function (r) {
+          var v = statusOf(r);
+          return ["Draft", "Sent", "Viewed", "Awaiting signature", "Signed", "Declined", "Expired"].indexOf(v) === -1;
+        });
+        var html = stats + reminders;
+        if (drafts.length) html += '<h3 class="sales-sec">Drafts · ' + drafts.length + "</h3>" + salesListTable(dbKey, sd, drafts, spec, sort, "");
         if (waiting.length) html += '<h3 class="sales-sec">Waiting for signature · ' + waiting.length + "</h3>" + salesListTable(dbKey, sd, waiting, spec, sort, "");
         if (signed.length) html += '<h3 class="sales-sec">Signed · ' + signed.length + "</h3>" + salesListTable(dbKey, sd, signed, spec, sort, "");
+        if (closed.length) html += '<h3 class="sales-sec">Declined and expired · ' + closed.length + "</h3>" + salesListTable(dbKey, sd, closed, spec, sort, "");
+        if (other.length) html += '<h3 class="sales-sec">Other · ' + other.length + "</h3>" + salesListTable(dbKey, sd, other, spec, sort, "");
         return html;
       }
       function salesForecastBodyHtml(dbKey, sd, rows, today, sort) {
@@ -17111,6 +17334,7 @@ export function initCrmApp(data, session) {
           '<p class="result-note" style="margin-top:10px">Sample records. Click a row to open the record; relation chips jump to the linked record. Sort by clicking a column header. Filter from the toolbar to narrow the list; totals follow the rows shown.</p>';
         bindSeedPageEvents(dbKey, sd, view);
         bindSalesSort(dbKey);
+        if (kind === "esign") esignLoadReminders();
       }
       function bindSalesSort(dbKey) {
         Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-sales-sort]"), function (el) {
@@ -18688,6 +18912,207 @@ export function initCrmApp(data, session) {
         fillRecordChannel(strip, kind, recordId, title);
       }
 
+      /* ================= Team invites (Dec 13, 2026) =================
+         An admin invites a team member by email with a role, for
+         the active business. Actus has no email provider yet, so
+         the page hands the admin a copyable invite link and says
+         plainly that they send it themselves. The server checks
+         the admin role and business access on every call. This
+         page only renders what /api/invites returns, and the
+         plain link appears once, right after create or renew. */
+      var INV = {
+        entity: null,
+        invites: [],
+        roles: [],
+        businessName: "",
+        loading: false,
+        error: "",
+        lastLink: null
+      };
+      function invitesPageOpen() {
+        return state.module === "users" && state.sub === "team-invites" && !state.page;
+      }
+      function invIsAdmin() {
+        return !isPreviewing() && currentUserRole(effectiveUserName()) === "Admin";
+      }
+      function invDate(iso) {
+        if (!iso) return "";
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return "";
+        return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+      }
+      function refreshInvites() {
+        var entity = state.activeEntity;
+        if (INV.loading && INV.entity === entity) return Promise.resolve();
+        INV.loading = true;
+        return fetch("/api/invites?entity=" + encodeURIComponent(entity))
+          .then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (json) {
+              if (!res.ok) throw new Error((json && json.error) || "Could not load invites.");
+              return json;
+            });
+          })
+          .then(function (json) {
+            INV.loading = false;
+            if (entity !== state.activeEntity) return;
+            if (INV.entity !== entity) INV.lastLink = null;
+            INV.entity = entity;
+            INV.invites = json.invites || [];
+            INV.roles = json.roles || [];
+            INV.businessName = json.businessName || businessName(entity);
+            INV.error = "";
+            if (invitesPageOpen()) renderInvitesPage();
+          })
+          .catch(function (err) {
+            INV.loading = false;
+            INV.entity = entity;
+            INV.error = err && err.message ? err.message : "Could not load invites.";
+            if (invitesPageOpen()) renderInvitesPage();
+          });
+      }
+      function invPost(body) {
+        body.entity = state.activeEntity;
+        return apiCall("/api/invites", body);
+      }
+      function invShowLink(json, email) {
+        if (json && json.linkPath) {
+          INV.lastLink = {
+            email: (json.invite && json.invite.email) || email || "",
+            url: window.location.origin + json.linkPath,
+            expiresAt: json.invite ? json.invite.expiresAt : ""
+          };
+        }
+      }
+      function invPendingRows() {
+        return INV.invites.filter(function (i) { return i.status === "pending" || i.status === "expired"; });
+      }
+      function invHistoryRows() {
+        return INV.invites.filter(function (i) { return i.status === "accepted" || i.status === "revoked"; });
+      }
+      function renderInvitesPage() {
+        var host = $("pageInner");
+        if (!host) return;
+        var biz = INV.businessName || businessName(state.activeEntity);
+        if (!invIsAdmin()) {
+          host.innerHTML =
+            '<section class="exp-panel"><h2>Team invites</h2>' +
+            '<p class="result-note">Only an admin can invite team members to ' + esc(biz) +
+            ". Ask an admin to send you an invite link, or to invite the person you have in mind.</p></section>";
+          return;
+        }
+        var roleOptions = INV.roles.map(function (role) {
+          return '<option value="' + esc(role) + '"' + (role === "Staff" ? " selected" : "") + ">" + esc(role) + "</option>";
+        }).join("");
+        var linkBox = "";
+        if (INV.lastLink) {
+          linkBox =
+            '<section class="exp-panel"><h3 class="section-title">Invite link for ' + esc(INV.lastLink.email) + "</h3>" +
+            '<p class="result-note">Copy this link and send it to ' + esc(INV.lastLink.email) +
+            " yourself. Actus cannot send email yet. Email sending arrives when Actus gets an email provider. " +
+            "The link works once and expires on " + esc(invDate(INV.lastLink.expiresAt)) +
+            ". Anyone with the link can accept the invite, so send it only to that person.</p>" +
+            '<p><input id="invLinkInput" readonly value="' + esc(INV.lastLink.url) +
+            '" style="width:min(560px,100%);padding:8px" aria-label="Invite link"> ' +
+            '<button type="button" class="btn btn-primary btn-small" id="invCopyBtn">Copy link</button></p></section>';
+        }
+        var pending = invPendingRows();
+        var pendingHtml = pending.length
+          ? '<table class="db"><thead><tr><th>Email</th><th>Role</th><th>Invited by</th><th>Expires</th><th>Status</th><th></th></tr></thead><tbody>' +
+            pending.map(function (i) {
+              return "<tr><td>" + esc(i.email) + "</td><td>" + esc(i.role) + "</td><td>" + esc(i.invitedByName) +
+                "</td><td>" + esc(invDate(i.expiresAt)) + "</td><td>" +
+                (i.status === "expired" ? "Expired" : "Pending") +
+                '</td><td class="row-actions">' +
+                '<button type="button" class="btn btn-small" data-inv-resend="' + esc(i.id) + '">New link</button> ' +
+                '<button type="button" class="btn btn-small btn-danger" data-inv-revoke="' + esc(i.id) + '">Revoke</button>' +
+                "</td></tr>";
+            }).join("") + "</tbody></table>"
+          : '<p class="result-note">No pending invites in ' + esc(biz) + ". Create one above and copy the link to the person.</p>";
+        var history = invHistoryRows();
+        var historyHtml = history.length
+          ? '<h3 class="section-title">Past invites</h3><table class="db"><thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Accepted by</th></tr></thead><tbody>' +
+            history.map(function (i) {
+              return "<tr><td>" + esc(i.email) + "</td><td>" + esc(i.role) + "</td><td>" +
+                (i.status === "accepted" ? "Accepted" : "Revoked") + "</td><td>" + esc(i.acceptedUserName) + "</td></tr>";
+            }).join("") + "</tbody></table>"
+          : "";
+        host.innerHTML =
+          '<section class="exp-panel"><h2>Team invites</h2>' +
+          '<p class="result-note">Invite a team member to ' + esc(biz) +
+          " by email, with the role they should hold. Actus cannot send email yet, so you copy the invite link and send it yourself. " +
+          "Email sending arrives when Actus gets an email provider. The link works once, and accepting it creates the account and joins " +
+          esc(biz) + " with the role you picked. New team members join the public channels. Private channels open when a member adds them.</p>" +
+          (INV.error ? '<p class="result-note" style="color:#b91c1c">' + esc(INV.error) + "</p>" : "") +
+          '<p><label>Email <input id="invEmail" type="email" placeholder="name@company.com" style="padding:8px;min-width:240px"></label> ' +
+          '<label>Role <select id="invRole" style="padding:8px">' + roleOptions + "</select></label> " +
+          '<label>Link expires in <select id="invExpiry" style="padding:8px">' +
+          '<option value="1">1 day</option><option value="7" selected>7 days</option>' +
+          '<option value="14">14 days</option><option value="30">30 days</option></select></label> ' +
+          '<button type="button" class="btn btn-primary btn-small" id="invCreateBtn">Create invite link</button></p>' +
+          '<p class="result-note">Inviting someone as Admin gives them full access to ' + esc(biz) + ".</p></section>" +
+          linkBox +
+          '<section class="exp-panel"><h3 class="section-title">Pending invites</h3>' +
+          '<p class="result-note">New link mints a fresh link and stops the old one at once. Copy the new link and send it yourself. Revoke kills the link for good.</p>' +
+          pendingHtml + historyHtml + "</section>";
+        bindInvitesPage();
+      }
+      function bindInvitesPage() {
+        var createBtn = $("invCreateBtn");
+        if (createBtn) createBtn.addEventListener("click", function () {
+          var email = ($("invEmail") || {}).value || "";
+          var role = ($("invRole") || {}).value || "";
+          var expiryDays = Number(($("invExpiry") || {}).value || 7);
+          invPost({ action: "create", email: email.trim(), role: role, expiryDays: expiryDays }).then(function (json) {
+            if (json && json.ok) {
+              invShowLink(json, email.trim());
+              toast("Invite link created. Copy it and send it to " + ((json.invite && json.invite.email) || email.trim()) + ".");
+              refreshInvites();
+            }
+          });
+        });
+        var copyBtn = $("invCopyBtn");
+        if (copyBtn) copyBtn.addEventListener("click", function () {
+          var input = $("invLinkInput");
+          if (!input) return;
+          input.select();
+          var done = function () { toast("Invite link copied. Send it to the person yourself."); };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(input.value).then(done).catch(function () {
+              document.execCommand("copy");
+              done();
+            });
+          } else {
+            document.execCommand("copy");
+            done();
+          }
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-inv-resend]"), function (btn) {
+          btn.addEventListener("click", function () {
+            invPost({ action: "resend", inviteId: btn.getAttribute("data-inv-resend") }).then(function (json) {
+              if (json && json.ok) {
+                invShowLink(json);
+                toast("New invite link created. The old link no longer works. Copy the new link and send it yourself.");
+                refreshInvites();
+              }
+            });
+          });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-inv-revoke]"), function (btn) {
+          btn.addEventListener("click", function () {
+            var invite = INV.invites.filter(function (i) { return i.id === btn.getAttribute("data-inv-revoke"); })[0];
+            var label = invite ? invite.email : "this person";
+            if (!window.confirm("Revoke the invite for " + label + "? The link stops working at once.")) return;
+            invPost({ action: "revoke", inviteId: btn.getAttribute("data-inv-revoke") }).then(function (json) {
+              if (json && json.ok) {
+                if (INV.lastLink && invite && INV.lastLink.email === invite.email) INV.lastLink = null;
+                toast("Invite revoked for " + label + ".");
+                refreshInvites();
+              }
+            });
+          });
+        });
+      }
+
       function renderSubPage() {
         var m = moduleById(state.module);
         var s = findSub(state.module, state.sub);
@@ -18710,6 +19135,7 @@ export function initCrmApp(data, session) {
         if (!s || s.db) { state.sub = null; renderPage(); return; }
         var dbKey = currentDbKey();
         if (dbKey === "channels:team-channels") { renderChannelsPage(); if (CH.entity !== state.activeEntity) refreshChannels(); return; }
+        if (dbKey === "users:team-invites") { renderInvitesPage(); refreshInvites(); return; }
         if (state.module === "website" && state.sub === "website-editor") { renderWebsiteEditorList(); return; }
         if (state.module === "accounting" && ACCT_REPORTS[state.sub]) { renderAcctReport(state.sub); return; }
         /* CUSTOM PAGES - ACCOUNTING (Dec 11, 2026): the 12 accounting lists
@@ -18780,6 +19206,7 @@ export function initCrmApp(data, session) {
            computed page, not a database table. */
         if (state.module === "website" && state.sub === "wb-dashboard") { renderWebsiteDashboard(); return; }
         var mapTotal = dbKey === "workflows:process-maps" ? userMapCount() : 0;
+        if (dbKey === "workflows:process-maps" && !sd) { renderProcessTreesList(s); return; }
         if (!sd || (!sd.rows.length && !mapTotal)) {
           if (sd) {
             /* A real database with no rows yet (a brand-new database, or one
@@ -18803,7 +19230,7 @@ export function initCrmApp(data, session) {
         }
         var view = activeView(dbKey);
         var rows = seedVisibleRows(dbKey, sd);
-        if (dbKey === "workflows:process-maps") rows = rows.concat(userMapRows());
+        if (dbKey === "workflows:process-maps") rows = rows.concat(userMapRows(rows));
         var catStrip = categoryStripHtml(dbKey, rows);
         rows = applyViewLimit(rows, view);
         /* MULTI-ENTITY (Part 3): say why a table is empty when entity
@@ -18866,7 +19293,7 @@ export function initCrmApp(data, session) {
           el.addEventListener("click", function (e) { e.stopPropagation(); openMap(el.getAttribute("data-map-open")); });
         });
         var nm = $("newMapBtn");
-        if (nm) nm.addEventListener("click", function () { openMap(null); });
+        if (nm) nm.addEventListener("click", function () { createProcessTreeFlow({}); });
         var nsb = $("newSeedBtn");
         if (nsb) nsb.addEventListener("click", function () { addSeedRecord(dbKey); });
         var rrb = $("recurRunBtn");
@@ -20477,15 +20904,25 @@ export function initCrmApp(data, session) {
          the active entity. */
       function mapSelectOptions(current) {
         var opts = "";
+        var seen = {};
         var seedMaps = SEED["workflows:process-maps"];
         if (seedMaps) seedMaps.rows.forEach(function (r) {
           if ((cellText(r[5]) || "Entity 1") !== state.activeEntity) return;
+          seen[r[0]] = true;
           opts += '<option value="' + esc(r[0]) + '"' + (current === r[0] ? " selected" : "") + ">" + esc(cellText(r[1])) + "</option>";
         });
+        /* Saved trees belong in the picker even when their list row is
+           missing from this install. The list and the picker read the
+           same saved trees for the active business. */
         for (var id in MAPS) {
-          if (MAPS[id].seedKey) continue;
-          if (mapEntity(MAPS[id]) !== state.activeEntity) continue;
-          opts += '<option value="' + esc(id) + '"' + (current === id ? " selected" : "") + ">" + esc(MAPS[id].title) + "</option>";
+          if (seen[id]) continue;
+          if (mapEntity(MAPS[id]) !== state.activeEntity && current !== id) continue;
+          seen[id] = true;
+          var suffix = mapEntity(MAPS[id]) !== state.activeEntity ? " (" + entityDisplayName(mapEntity(MAPS[id])) + ")" : "";
+          opts += '<option value="' + esc(id) + '"' + (current === id ? " selected" : "") + ">" + esc(MAPS[id].title + suffix) + "</option>";
+        }
+        if (current && !seen[current]) {
+          opts += '<option value="' + esc(current) + '" selected>' + esc(mapTitle(current)) + "</option>";
         }
         return opts;
       }
@@ -20528,23 +20965,181 @@ export function initCrmApp(data, session) {
         return n;
       }
       function userMapCount() {
+        var sd = SEED["workflows:process-maps"];
+        var listed = {};
+        if (sd) sd.rows.forEach(function (r) {
+          if ((cellText(r[5]) || "Entity 1") === state.activeEntity) listed[r[0]] = true;
+        });
         var n = 0;
-        for (var id in MAPS) if (!MAPS[id].seedKey && mapEntity(MAPS[id]) === state.activeEntity) n++;
+        for (var id in MAPS) if (!listed[id] && mapEntity(MAPS[id]) === state.activeEntity) n++;
         return n;
       }
-      function userMapRows() {
+      /* Saved process trees for the active business that the list rows
+         do not already carry. A saved tree can outlive its list row in
+         an older install, and it still belongs on the list, in the
+         category strip, and in the workflow picker. */
+      function userMapRows(listedRows) {
         var q = state.query.trim().toLowerCase();
+        var listed = {};
+        (listedRows || []).forEach(function (r) { listed[r[0]] = true; });
         var rows = [];
         for (var id in MAPS) {
           var mp = MAPS[id];
-          if (mp.seedKey) continue;
-          /* ENTITY SCOPING (Stream 3): a saved tree only lists in
-             its own entity. */
+          if (listed[id]) continue;
           if (mapEntity(mp) !== state.activeEntity) continue;
           if (q && mp.title.toLowerCase().indexOf(q) === -1) continue;
-          rows.push([id, mp.title, String(mapTaskCount(mp.current)), "", mp.updatedAt || ""]);
+          rows.push([id, mp.title, String(mapTaskCount(mp.current)), "", mp.updatedAt || "", mapEntity(mp)]);
         }
         return rows;
+      }
+      function processTreeRoleOptions(entity) {
+        var seen = {};
+        var roles = [];
+        function add(role) {
+          var name = String(role || "").trim();
+          if (!name || seen[name]) return;
+          seen[name] = true;
+          roles.push(name);
+        }
+        var roleRows = SEED["users:roles-and-permissions"] ? SEED["users:roles-and-permissions"].rows : [];
+        roleRows.forEach(function (r) { add(cellText(r[1])); });
+        var flows = SEED["workflows:workflows"] ? SEED["workflows:workflows"].rows : [];
+        flows.forEach(function (r) {
+          if ((cellText(r[7]) || "Entity 1") === entity) add(cellText(r[6]));
+        });
+        return roles.sort();
+      }
+      function createTreeCategoryPickerHtml(selected) {
+        return '<div class="tree-cat-picker" role="radiogroup" aria-label="Category">' +
+          PROCESS_CATEGORIES.map(function (c) {
+            return '<label class="tree-cat-option" style="--tree-cat:' + c.color + '">' +
+              '<input type="radio" name="mTreeCategory" value="' + c.name + '"' + (selected === c.name ? " checked" : "") + ">" +
+              '<span class="cat-dot" style="background:' + c.color + '"></span>' +
+              "<span><strong>" + c.name + "</strong><small>" + esc(c.meaning) + "</small></span></label>";
+          }).join("") + "</div>";
+      }
+      /* Create a process tree with its name and category picked up
+         front, plus a first step already linked to its canvas node.
+         From a workflow, the tree takes the workflow business, the
+         first step takes the workflow role, and the workflow links to
+         the new tree. Saving lands on the tree page. */
+      function createProcessTreeFlow(opts) {
+        opts = opts || {};
+        if (!canEditDb("workflows:process-maps")) { toast("Your role can view process trees. Creating one needs edit access."); return; }
+        var entity = opts.entity || state.activeEntity;
+        var business = entityDisplayName(entity);
+        var selectedCategory = PROCESS_CATEGORIES.some(function (c) { return c.name === opts.category; }) ? opts.category : "Operations";
+        var treeId = mapUid("map");
+        var committing = false;
+        var roleOpts = processTreeRoleOptions(entity).map(function (r) {
+          return '<option value="' + esc(r) + '"></option>';
+        }).join("");
+        var sub = opts.workflowId
+          ? "Steps for " + (opts.workflowName || "this workflow") + " will live on this tree in " + business + ". The workflow will link to the new tree."
+          : "The new tree belongs to " + business + ". Its first step starts on the canvas, assigned to a role.";
+        openModal("Create process tree", sub,
+          '<div class="m-field"><label for="mTreeName">Process tree name</label><input id="mTreeName" type="text" value="' + esc(opts.name || "") + '" placeholder="Name the process"></div>' +
+          '<div class="m-field"><label>Category</label>' + createTreeCategoryPickerHtml(selectedCategory) + "</div>" +
+          '<div class="m-field"><label for="mTreeStep">First step</label><input id="mTreeStep" type="text" value="First step" placeholder="Name the first step"></div>' +
+          '<div class="m-field"><label for="mTreeRole">Step role</label><input id="mTreeRole" type="text" list="mTreeRoles" value="' + esc(opts.role || "") + '" placeholder="Role that owns this step"><datalist id="mTreeRoles">' + roleOpts + "</datalist></div>",
+          "Create process tree", function () {
+            if (committing) return false;
+            var name = $("mTreeName").value.trim();
+            if (!name) { toast("Give the process tree a name first."); $("mTreeName").focus(); return false; }
+            var picked = document.querySelector('input[name="mTreeCategory"]:checked');
+            var category = picked ? picked.value : "";
+            if (!PROCESS_CATEGORIES.some(function (c) { return c.name === category; })) {
+              toast("Pick a category for the process tree.");
+              return false;
+            }
+            var stepTitle = $("mTreeStep").value.trim() || "First step";
+            var stepRole = $("mTreeRole").value.trim();
+            committing = true;
+            var saveBtn = $("modalSave");
+            if (saveBtn) saveBtn.disabled = true;
+            var graph = mapDefaultGraph();
+            var step = mapNewStep();
+            step.title = stepTitle;
+            step.role = stepRole;
+            graph.steps.push(step);
+            var startNode = graph.nodes.filter(function (n) { return n.kind === "start"; })[0];
+            var endNode = graph.nodes.filter(function (n) { return n.kind === "end"; })[0];
+            var node = mapNewTaskNode(step, 380, ALIGN_ROW_MIDDLE);
+            graph.nodes.push(node);
+            graph.edges = graph.edges.filter(function (e) { return !(e.from === startNode.id && e.to === endNode.id); });
+            graph.edges.push({ id: mapUid("e"), from: startNode.id, to: node.id });
+            graph.edges.push({ id: mapUid("e"), from: node.id, to: endNode.id });
+            endNode.x = node.x + 320;
+            endNode.y = node.y;
+            var today = new Date().toISOString().slice(0, 10);
+            var map = { id: treeId, title: name, seedKey: treeId, seedSteps: 1, current: graph, afterA: null, afterB: null, afterC: null, updatedAt: today, entity: entity };
+            api.saveMap(map).then(function (res) {
+              if (!res || res.ok === false || res.error) {
+                committing = false;
+                if (saveBtn) saveBtn.disabled = false;
+                return;
+              }
+              MAPS[treeId] = JSON.parse(JSON.stringify(map));
+              setSeedCustomValue("workflows:process-maps", "category", treeId, category);
+              var sd = SEED["workflows:process-maps"];
+              var writes = [];
+              if (sd) {
+                var cells = [treeId];
+                sd.cols.forEach(function (col) {
+                  var label = col[0];
+                  if (label === "Process tree") cells.push(name);
+                  else if (label === "Steps") cells.push("1");
+                  else if (label === "Updated") cells.push(today);
+                  else if (label === "Entity") cells.push(entity);
+                  else cells.push("");
+                });
+                if (!sd.rows.some(function (r) { return r[0] === treeId; })) sd.rows.push(cells);
+                writes.push(api.createSeedRowWith("workflows:process-maps", treeId, cells, { category: category }));
+              } else {
+                writes.push(api.saveSeedCustomValue("workflows:process-maps", "category", treeId, category));
+              }
+              if (opts.workflowId) {
+                setSeedCustomValue("workflows:workflows", "map", opts.workflowId, treeId);
+                writes.push(api.saveSeedCustomValue("workflows:workflows", "map", opts.workflowId, treeId));
+                if (!processCategoryOf("workflows:workflows", opts.workflowId)) {
+                  saveProcessCategory("workflows:workflows", opts.workflowId, category);
+                }
+              }
+              Promise.all(writes).then(function () {
+                if (saveBtn) saveBtn.disabled = false;
+                closeModal();
+                openMap(treeId);
+                toast("Process tree created in " + business + ". Add the next step on the canvas, then save.");
+              });
+            });
+            return false;
+          });
+      }
+      /* The process trees list for an install whose list database is
+         missing. Saved trees still list for the active business, with
+         the category strip and the create route. */
+      function renderProcessTreesList(s) {
+        var rows = userMapRows([]);
+        var editable = canEditDb("workflows:process-maps");
+        var body = rows.length
+          ? '<div class="tree-list">' + rows.map(function (r) {
+              var cat = processCategoryOf("workflows:process-maps", r[0]);
+              var catDef = PROCESS_CATEGORIES.filter(function (c) { return c.name === cat; })[0];
+              return '<div class="tree-list-row"><div><strong>' + esc(r[1]) + '</strong><div class="result-note">' +
+                esc(r[2]) + " step" + (r[2] === "1" ? "" : "s") + (r[4] ? " · Updated " + esc(r[4]) : "") + "</div></div>" +
+                (catDef ? '<span class="tree-cat-chip"><span class="cat-dot" style="background:' + catDef.color + '"></span>' + catDef.name + "</span>" : '<span class="rel-empty">Uncategorized</span>') +
+                '<button type="button" class="btn" data-map-open="' + esc(r[0]) + '">Open process tree</button></div>';
+            }).join("") + "</div>"
+          : '<p class="result-note">No process trees for ' + esc(entityDisplayName(state.activeEntity)) + " yet. Create the first one and its steps will start on the canvas.</p>";
+        $("pageInner").innerHTML =
+          '<div class="toolbar"><span class="spacer"></span>' +
+          (editable ? '<button type="button" class="btn btn-primary" id="newMapBtn">+ New process tree</button>' : readOnlyTagHtml()) +
+          "</div>" + categoryStripHtml("workflows:process-maps", rows) + body;
+        var nm = $("newMapBtn");
+        if (nm) nm.addEventListener("click", function () { createProcessTreeFlow({}); });
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-map-open]"), function (el) {
+          el.addEventListener("click", function () { openMap(el.getAttribute("data-map-open")); });
+        });
       }
       function mapStepCost(step) {
         var hours = ((Number(step.minutesPerRun) || 0) + (Number(step.reworkMinutesPerRun) || 0)) / 60 * (Number(step.timesPerMonth) || 0);
@@ -21995,7 +22590,8 @@ export function initCrmApp(data, session) {
         var entityOpts = entityList().map(function (e) { return '<option value="' + esc(e.tag) + '"' + (entity === e.tag ? " selected" : "") + ">" + esc(e.legalName) + "</option>"; }).join("");
         var stepsHtml = "";
         if (!mp) {
-          stepsHtml = '<p class="result-note">No process tree linked yet. Pick one above: the workflow\'s steps are the task blocks on its tree.</p>';
+          stepsHtml = '<p class="result-note">No process tree linked yet, so steps have nowhere to live. Create a process tree for ' + esc(entityDisplayName(entity)) + ' and the first step will start on its canvas, assigned to the workflow role.</p>' +
+            '<div class="meetings-actions"><button type="button" class="btn btn-primary" id="wfCreateTree2"' + dis + '>Create process tree</button></div>';
         } else if (!taskNodes.length) {
           stepsHtml = '<p class="result-note">This tree has no steps on its canvas yet. <button type="button" class="btn btn-small" id="wfOpenTree2">Open the process tree</button> and place its recorded steps, or add the first step below.</p>';
         } else {
@@ -22005,7 +22601,7 @@ export function initCrmApp(data, session) {
             return '<div class="wf-step" data-step-row="' + esc(n.stepId || "") + '">' +
               '<span class="wf-step-num">' + (i + 1) + '</span>' +
               '<input class="wf-step-title" data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="title" type="text" value="' + esc(n.title) + '" aria-label="Step title"' + dis + '>' +
-              '<input class="wf-step-role" data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="role" type="text" value="' + esc(step ? step.role : "") + '" placeholder="Role" aria-label="Step role"' + dis + '>' +
+              '<input class="wf-step-role" data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="role" type="text" list="wfRoleOptions" value="' + esc(step ? step.role : "") + '" placeholder="Role" aria-label="Step role"' + dis + '>' +
               '<label class="wf-step-lbl">Min/run<input data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="minutesPerRun" type="number" min="0" step="1" value="' + (step ? Number(step.minutesPerRun) || 0 : 0) + '"' + dis + '></label>' +
               '<label class="wf-step-lbl">Runs/mo<input data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="timesPerMonth" type="number" min="0" step="1" value="' + (step ? Number(step.timesPerMonth) || 0 : 0) + '"' + dis + '></label>' +
               '<label class="wf-step-lbl">Rate $/hr<input data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="hourlyRate" type="number" min="0" step="1" value="' + (step ? Number(step.hourlyRate) || 0 : 0) + '"' + dis + '></label>' +
@@ -22040,7 +22636,10 @@ export function initCrmApp(data, session) {
           '<p class="result-note">The workflow\'s steps live on its tree. Open the tree to move blocks on the canvas; edit the steps below to change what they say and cost.</p>' +
           '<div class="wf-tree-row"><select class="map-f wf-tree-select" id="wfTreeSelect" aria-label="Linked process tree"' + dis + '><option value="">No process tree</option>' + mapSelectOptions(mapId) + "</select>" +
           (mp ? '<button type="button" class="btn" id="wfOpenTree3">Open process tree</button>' : "") +
-          "</div></section>" +
+          '<button type="button" class="btn' + (mp ? "" : " btn-primary") + '" id="wfCreateTree"' + dis + '>' + (mp ? "Create a new process tree" : "Create process tree") + "</button>" +
+          "</div>" +
+          (mp && mapEntity(mp) !== entity ? '<p class="result-note">The linked tree belongs to ' + esc(entityDisplayName(mapEntity(mp))) + ". This workflow belongs to " + esc(entityDisplayName(entity)) + ". Create a process tree here to link a tree from this business.</p>" : "") +
+          '<datalist id="wfRoleOptions">' + processTreeRoleOptions(entity).map(function (r) { return '<option value="' + esc(r) + '"></option>'; }).join("") + "</datalist></section>" +
           '<section class="wf-section"><h3>Steps' + (taskNodes.length ? " (" + taskNodes.length + ")" : "") + '</h3>' +
           (mp ? '<p class="result-note">Total cost: <strong id="wfTotal">' + money(total) + '/mo</strong> from the time and rate on each step.</p>' : "") +
           stepsHtml +
@@ -22088,6 +22687,20 @@ export function initCrmApp(data, session) {
           setSeedCustomValue(dbKey, "owner", wfId, own.value.trim());
           api.saveSeedCustomValue(dbKey, "owner", wfId, own.value.trim());
           toast("Saved.");
+        });
+        ["wfCreateTree", "wfCreateTree2"].forEach(function (id) {
+          var cb = $(id);
+          if (cb) cb.addEventListener("click", function () {
+            var wfRow = seedRow("workflows", "workflows", wfId);
+            createProcessTreeFlow({
+              workflowId: wfId,
+              workflowName: wfRow ? cellText(wfRow[1]) : "",
+              name: wfRow ? cellText(wfRow[1]) : "",
+              role: wfRow ? cellText(wfRow[6]) : "",
+              entity: wfRow ? (cellText(wfRow[7]) || state.activeEntity) : state.activeEntity,
+              category: processCategoryOf("workflows:workflows", wfId)
+            });
+          });
         });
         var tsel = $("wfTreeSelect");
         if (tsel) tsel.addEventListener("change", function () {

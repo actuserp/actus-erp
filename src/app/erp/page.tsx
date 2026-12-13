@@ -3,6 +3,7 @@ import { getDb, getMapsDb } from "@/lib/db";
 import { getOnboardingStatus } from "@/lib/company-onboarding";
 import { getSessionUserFromHeaders } from "@/lib/auth";
 import { loadMaps, loadState } from "@/lib/state";
+import { ensureProcessCategoryColumns } from "@/lib/process-categories";
 import versionInfo from "@/lib/version.json";
 import CrmApp from "./CrmApp";
 
@@ -31,6 +32,10 @@ export default async function CrmPage() {
   // enforce per column for any identified caller.
   const session = await getSessionUserFromHeaders().catch(() => null);
   const caller = session ? { name: session.name, role: session.role, userId: session.userId } : undefined;
+  // Restore the process list databases and Category columns on older
+  // installs before the boot payload loads. Idempotent, and a value a
+  // user set stays as set.
+  await ensureProcessCategoryColumns(getDb());
   const data = { ...await loadState(getDb(), caller), maps: await loadMaps(getMapsDb()), version: versionInfo };
   return <CrmApp initialData={data} />;
 }

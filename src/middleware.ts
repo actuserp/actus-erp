@@ -24,7 +24,9 @@
 //   /api/esign/view + /api/esign/sign (POST, signing-link token),
 //   /api/uploads/* (GET, public media), /api/docs (GET, allowlisted
 //   repo doc), /api/demo (GET), /api/social/auth/* (OAuth start and
-//   callback), /api/onboarding (first-run wizard), /api/social/tick
+//   callback), /api/onboarding (first-run wizard, gated in the
+//   handler), /api/waitlist (POST joins the public waitlist; GET is
+//   admin only in the handler), /api/social/tick
 //   and /api/automations/tick (each validates CRON_SECRET itself).
 // Plus a Bearer <redacted> pass-through (Dec 10, 2026, item 2): a request to a
 // website REST route that validates its own MCP Bearer <redacted> token
@@ -122,6 +124,10 @@ function isPublicApi(request: NextRequest): boolean {
   if (path === "/api/social/tick" || path === "/api/automations/tick") return true;
   // Public signing links: the envelope token is the credential.
   if ((path === "/api/esign/view" || path === "/api/esign/sign") && method === "POST") return true;
+  // Public invite links: the invite token is the credential. Only
+  // the view and accept calls are public. Invite management under
+  // /api/invites stays behind the session gate and its admin check.
+  if ((path === "/api/invites/view" || path === "/api/invites/accept") && method === "POST") return true;
   // Public media files.
   if (path.startsWith("/api/uploads/") && method === "GET") return true;
   // Allowlisted repo doc (mcp.md) for the in-app doc viewer.
@@ -136,6 +142,9 @@ function isPublicApi(request: NextRequest): boolean {
   // apply-start is first-run-only by design and refuses once the
   // profile is done.
   if (path === "/api/onboarding" || path.startsWith("/api/onboarding/")) return true;
+  // Public waitlist join from the landing page. The GET list checks
+  // for a signed-in admin in its handler.
+  if (path === "/api/waitlist" && method === "POST") return true;
   return false;
 }
 
@@ -202,9 +211,9 @@ export async function middleware(request: NextRequest) {
   }
 
   // --- Public pages: website redirects before 404. ---
-  // App pages (/erp, /onboarding) are not public site pages; the
-  // redirect table has nothing for them.
-  if (path === "/" || path === "/erp" || path.startsWith("/erp/") || path.startsWith("/onboarding")) {
+  // App pages (/erp, /onboarding, /invite, /waitlist) are not
+  // public site pages; the redirect table has nothing for them.
+  if (path === "/" || path === "/erp" || path.startsWith("/erp/") || path.startsWith("/onboarding") || path.startsWith("/invite/") || path.startsWith("/waitlist")) {
     return NextResponse.next();
   }
   try {

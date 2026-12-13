@@ -10,6 +10,9 @@ export const dynamic = "force-dynamic";
 // it on a schedule, sending the CRON_SECRET as the Authorization Bearer
 // token. A manual or external caller may send the same secret as the
 // x-cron-secret header instead.
+// Vercel Cron triggers GET requests, so GET is the scheduled entry point;
+// POST is kept as well for a manual or external run. Both methods share
+// the authorization check below.
 // Every action is deduped to once per day per target, so repeated ticks
 // are harmless. Without CRON_SECRET set, or with a wrong secret, the
 // route answers 401 and runs nothing.
@@ -36,10 +39,18 @@ function cronAuthorized(request: Request): boolean {
   return matches(request.headers.get("x-cron-secret"));
 }
 
-export async function POST(request: Request) {
+async function runTick(request: Request) {
   if (!cronAuthorized(request)) return jsonResponse({ error: "unauthorized" }, 401);
   const db = getDb();
   const results = await tickAutomations(db);
   const effects = results.flatMap((r) => r.effects);
   return jsonResponse({ ok: true, results, effects });
+}
+
+export async function GET(request: Request) {
+  return runTick(request);
+}
+
+export async function POST(request: Request) {
+  return runTick(request);
 }

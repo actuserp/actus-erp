@@ -46,4 +46,6 @@ The doctor never reseeds. It never writes to `data/` or to any environment file.
 
 ## Expectations
 
-`scripts/doctor-expectations.json` holds the known good anchor values for the install the delivery process maintains. Update it in the same batch that intentionally moves an anchor, including the `updatedAt` date and the `period` month. When the current month moves past `period`, the doctor flags the expectations as stale instead of comparing a new month against an old month's numbers. A different install can keep its own file and pass it with the expectations flag.
+`scripts/doctor-expectations.json` holds the known good anchor values for the install the delivery process maintains. Update it in the same batch that intentionally moves an anchor, including the `updatedAt` date and the `period` month. When the current month moves past `period`, the doctor flags the expectations as stale instead of comparing a new month against an old month's numbers.
+
+`scripts/doctor-expectations-fresh.json` holds the known good values for a fresh public install: the public seed only, Demo Company as Entity 1, nine untagged sample bank feed rows. A first run on a new install passes it with the expectations flag, `npm run doctor -- --expectations scripts/doctor-expectations-fresh.json`, so the maintainer values never read as false alarms there. Keep the fresh file in step with the default file in any batch that moves a shared anchor. A different install can copy either file, update the values, and pass its own copy with the expectations flag.

@@ -16,9 +16,9 @@ Download it, run it, deploy your own copy. Actus is open source and a la carte. 
 
 ## Prerequisites
 
-- Node.js LTS (version 20 or later)
+- Node.js version 22
 - Docker Desktop (for the local Supabase stack)
-- Supabase CLI
+- Supabase CLI (for the local Supabase stack)
 - Git
 
 ## Run it locally
@@ -26,21 +26,26 @@ Download it, run it, deploy your own copy. Actus is open source and a la carte. 
 Full Windows walkthrough: [docs/local-supabase-setup.md](docs/local-supabase-setup.md).
 
 ```sh
+git clone https://github.com/actuserp/actus-erp.git
+cd actus-erp
 supabase start
-copy .env.example .env.local
-npm install
+cp .env.example .env.local
+npm ci
 npm run db:migrate
 npm run seed
+npm run doctor -- --expectations scripts/doctor-expectations-fresh.json
 npm run dev
 ```
 
-Then open http://localhost:3000 and create the first admin account on the first-run setup screen.
+Fill in `.env.local` from the `supabase start` output before the migrate step, as covered in the walkthrough. On Windows Command Prompt, copy the template with `copy .env.example .env.local`.
 
-To check an install end to end, run `npm run doctor` in the install folder. It applies pending migrations, runs the health checks, previews the data repair without applying it, verifies the accounting anchors, and writes one report file. See [docs/doctor.md](docs/doctor.md).
+Then open http://localhost:3000/erp and choose "Set up your sign-in". Enter your email, a password of at least 8 characters, and the `ACTUS_BOOTSTRAP_SECRET` value from `.env.local`. The seed loads one company, Demo Company, and it opens in the starter workspace with CRM, Processes and process trees, Projects, Meetings, My Day, and the Library.
+
+To check a fresh install end to end, run `npm run doctor -- --expectations scripts/doctor-expectations-fresh.json` in the install folder. It applies pending migrations, runs the health checks, previews the data repair without applying it, verifies the accounting anchors, and writes one report file. See [docs/doctor.md](docs/doctor.md).
 
 ## Deploy your own copy
 
-Self-deploy guide: [docs/deploy.md](docs/deploy.md). Import the repo into Vercel, create your own Supabase project and run the migrations there, set the env vars from `.env.example`, and deploy.
+Self-deploy guide: [docs/deploy.md](docs/deploy.md). The short version: create your own Supabase project, run `npm run db:migrate`, `npm run seed`, and `npm run doctor` from your computer against that project, set the environment variables in Vercel, then import your copy of the repo and deploy. Open your Vercel address with `/erp` at the end and set up your sign-in with the bootstrap secret.
 
 ## License
 

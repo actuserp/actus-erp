@@ -1,0 +1,52 @@
+{
+  "_notes": [
+    "Known good anchor values for a fresh public Actus install: the public seed only, Demo Company as Entity 1, no other companies.",
+    "Run it with: npm run doctor -- --expectations scripts/doctor-expectations-fresh.json",
+    "The default scripts/doctor-expectations.json describes the maintainer install, with extra companies and tagged bank feed rows, so a fresh install flags count mismatches against it. This file removes that false alarm on a first run.",
+    "Profit and loss, pipeline, customer relationship management counts, and bank feed counts move with time and normal use. A mismatch there is an attention item for a human to judge. It is not an automatic failure.",
+    "Structural anchors are hard checks: the trial balance must balance and the balance sheet must balance on every run, whatever the totals are.",
+    "The public seed ships nine untagged sample bank feed rows, so bankFeeds.untagged expects nine here. The Murphy Bed Plans and Business Process Improvement Consultant tags below name companies a fresh install does not have, so their counts expect zero.",
+    "Period is the month the profit and loss and balance sheet expectations belong to. When the current month moves past period, the doctor flags the expectations as stale instead of comparing a new month against an old month's numbers. Once the install holds real data, copy this file, update the values, updatedAt, and period, and pass your copy with the expectations flag."
+  ],
+  "apAging": {
+    "bills": 5,
+    "total": 8450
+  },
+  "balanceSheet": {
+    "assets": 133489,
+    "equity": 122369,
+    "liabilities": 11120
+  },
+  "bankFeeds": {
+    "bpic": 0,
+    "demo": 0,
+    "mbp": 0,
+    "untagged": 9
+  },
+  "demoCrm": {
+    "companies": 35,
+    "contacts": 87,
+    "deals": 29
+  },
+  "entityTags": {
+    "bpic": "Entity 2",
+    "demo": "Entity 1",
+    "mbp": "Entity 5"
+  },
+  "period": "2026-12",
+  "pipeline": {
+    "open": 26,
+    "value": 266200,
+    "winRate": "67%"
+  },
+  "profitAndLoss": {
+    "expenses": 2407,
+    "income": 75606,
+    "net": 73199
+  },
+  "trialBalance": {
+    "credits": 241138.5,
+    "debits": 241138.5
+  },
+  "updatedAt": "2026-12-12"
+}

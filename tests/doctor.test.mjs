@@ -547,12 +547,13 @@ liveTest("live doctor applies a pending migration, previews repair, and verifies
     await seedDatabase(dbMod.getDb());
     await dbMod.closeDb();
 
-    // Public seed expectations: Demo is Entity 1, there are no tagged
-    // bank feed rows, and the seed ships nine untagged sample bank
-    // feed rows. Every other anchor is the same known good book.
-    const expectations = JSON.parse(JSON.stringify(EXPECTATIONS));
-    expectations.entityTags = { demo: "Entity 1", mbp: "Entity 5", bpic: "Entity 2" };
-    expectations.bankFeeds = { demo: 0, mbp: 0, bpic: 0, untagged: 9 };
+    // Public seed expectations, loaded from the shipped fresh-install
+    // file a stranger runs: Demo is Entity 1, there are no tagged bank
+    // feed rows, and the seed ships nine untagged sample bank feed
+    // rows. Every other anchor is the same known good book.
+    const expectations = JSON.parse(
+      fs.readFileSync(path.join(root, "scripts", "doctor-expectations-fresh.json"), "utf8")
+    );
 
     const result = await runDoctor(
       { out: path.join(outDir, "actus-report-2026-12-12-2105.md") },

@@ -2,8 +2,9 @@
 // document that can be sent for online signature and accepted online.
 //
 // The page loads from GET /api/proposals/<id> and never touches the
-// database directly. Draft proposals show a send form (signer name and
-// email); sent ones show the token signing link to copy; signed ones
+// database directly. Draft proposals show a draft and send form (signer name and
+// email); sent ones show status, expiry, and a reminder action;
+// the copyable link appears after a send or reminder. Signed ones
 // show who signed and when, the acceptance hash, and the audit trail.
 // No PDF download and no payment collection here: acceptance only
 // flips the quote to Accepted.
@@ -28,6 +29,7 @@ type Quote = {
   location: string;
   department: string;
   project: string;
+  entity: string;
 };
 
 type Line = { id: string; name: string; product: string };
@@ -36,15 +38,19 @@ type Envelope = {
   id: string;
   title: string;
   status: string;
+  businessName: string;
   signerName: string | null;
   signerEmail: string | null;
   createdAt: string;
   sentAt: string | null;
   viewedAt: string | null;
   signedAt: string | null;
-  signerIp: string | null;
+  declinedAt: string | null;
+  declineReason: string | null;
+  expiresAt: string | null;
+  lastRemindedAt: string | null;
+  reminderCount: number;
   contentHash: string | null;
-  signingUrl: string;
 };
 
 type AuditEvent = { event: string; actor: string; detail: string; createdAt: string };
@@ -65,6 +71,8 @@ export default function ProposalPage({ params }: { params: Promise<{ id: string 
   const [sending, setSending] = useState(false);
   const [sendNote, setSendNote] = useState("");
   const [copied, setCopied] = useState(false);
+  const [signingUrl, setSigningUrl] = useState("");
+  const [expiryDays, setExpiryDays] = useState("14");
 
   const load = useCallback(() => {
     setLoading(true);
@@ -99,7 +107,12 @@ export default function ProposalPage({ params }: { params: Promise<{ id: string 
     fetch("/api/proposals/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ quoteId: id, signerName: signerName.trim(), signerEmail: signerEmail.trim() }),
+      body: JSON.stringify({
+        quoteId: id,
+        signerName: signerName.trim(),
+        signerEmail: signerEmail.trim(),
+        expiryDays: Number(expiryDays) || 14,
+      }),
     })
       .then((r) => r.json())
       .then((j) => {
@@ -108,12 +121,81 @@ export default function ProposalPage({ params }: { params: Promise<{ id: string 
           setSendNote(j.error ?? "Could not send that proposal.");
           return;
         }
-        setSendNote(j.alreadySent ? "This proposal was already sent. Here is the signing link." : "Signing link created. Copy it below and send it to the signer.");
+        if (j.signingUrl) setSigningUrl(j.signingUrl);
+        setSendNote(
+          j.alreadySent
+            ? "A fresh reminder link is ready below. The earlier link no longer works."
+            : "Signing link created. Copy it below and send it to the signer."
+        );
         load();
       })
       .catch(() => {
         setSending(false);
         setSendNote("Could not reach the server to send that proposal.");
+      });
+  };
+
+  const saveDraft = () => {
+    if (!signerName.trim() || !signerEmail.trim()) {
+      setSendNote("Add the recipient name and email first.");
+      return;
+    }
+    setSending(true);
+    setSendNote("");
+    fetch("/api/esign/draft", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        source: "quote",
+        entity: quote?.entity || "",
+        quoteId: id,
+        signerName: signerName.trim(),
+        signerEmail: signerEmail.trim(),
+      }),
+    })
+      .then((r) => r.json())
+      .then((j) => {
+        setSending(false);
+        if (!j.ok) {
+          setSendNote(j.error ?? "Could not save that draft.");
+          return;
+        }
+        setSendNote("Draft saved. Send it when you are ready.");
+        load();
+      })
+      .catch(() => {
+        setSending(false);
+        setSendNote("Could not reach the server to save that draft.");
+      });
+  };
+
+  const remind = () => {
+    if (!envelope) return;
+    setSending(true);
+    setSendNote("");
+    fetch("/api/esign/remind", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        envelopeId: envelope.id,
+        entity: quote?.entity || "",
+        expiryDays: Number(expiryDays) || 14,
+      }),
+    })
+      .then((r) => r.json())
+      .then((j) => {
+        setSending(false);
+        if (!j.ok) {
+          setSendNote(j.error ?? "Could not create that reminder link.");
+          return;
+        }
+        if (j.signingUrl) setSigningUrl(j.signingUrl);
+        setSendNote("Reminder link ready below. Copy it and send it to the signer. The earlier link no longer works.");
+        load();
+      })
+      .catch(() => {
+        setSending(false);
+        setSendNote("Could not reach the server to create that reminder link.");
       });
   };
 
@@ -199,9 +281,10 @@ export default function ProposalPage({ params }: { params: Promise<{ id: string 
           ) : null}
 
           <h3>Online signing</h3>
+          {envelope?.businessName ? <p>Business: {envelope.businessName}</p> : null}
           {!envelope && quote.status === "Draft" ? (
             <div>
-              <p>Send this proposal for signature. The signer opens the link in the browser with no account and accepts it online.</p>
+              <p>Save a signing draft, or send this proposal for signature now. The signer opens the link in the browser with no account and accepts it online.</p>
               <p>
                 <label>
                   Signer name{" "}
@@ -210,9 +293,20 @@ export default function ProposalPage({ params }: { params: Promise<{ id: string 
                 <label>
                   Signer email{" "}
                   <input type="email" value={signerEmail} onChange={(e) => setSignerEmail(e.target.value)} placeholder="signer@example.com" style={{ padding: "0.25rem" }} />
+                </label>{" "}
+                <label>
+                  Link expires in{" "}
+                  <select value={expiryDays} onChange={(e) => setExpiryDays(e.target.value)} style={{ padding: "0.25rem" }}>
+                    <option value="7">7 days</option>
+                    <option value="14">14 days</option>
+                    <option value="30">30 days</option>
+                  </select>
                 </label>
               </p>
               <p>
+                <button type="button" onClick={saveDraft} disabled={sending} style={{ padding: "0.5rem 1rem", marginRight: "0.5rem" }}>
+                  Save signing draft
+                </button>
                 <button type="button" onClick={send} disabled={sending} style={{ padding: "0.5rem 1rem" }}>
                   {sending ? "Sending…" : "Send for signature"}
                 </button>
@@ -223,24 +317,67 @@ export default function ProposalPage({ params }: { params: Promise<{ id: string 
           {!envelope && quote.status !== "Draft" ? (
             <p>This proposal was never sent for signature. Its status is {quote.status}.</p>
           ) : null}
-          {envelope && !signed ? (
+          {envelope && envelope.status === "Draft" ? (
+            <div>
+              <p>
+                Status: <strong>Draft</strong>
+                {envelope.signerName ? <> · Signer: {envelope.signerName}</> : null}
+                {envelope.signerEmail ? <> · {envelope.signerEmail}</> : null}
+              </p>
+              <p>
+                <label>
+                  Link expires in{" "}
+                  <select value={expiryDays} onChange={(e) => setExpiryDays(e.target.value)} style={{ padding: "0.25rem" }}>
+                    <option value="7">7 days</option>
+                    <option value="14">14 days</option>
+                    <option value="30">30 days</option>
+                  </select>
+                </label>{" "}
+                <button type="button" onClick={send} disabled={sending} style={{ padding: "0.5rem 1rem" }}>
+                  {sending ? "Sending…" : "Send for signature"}
+                </button>
+              </p>
+              {sendNote ? <p>{sendNote}</p> : null}
+            </div>
+          ) : null}
+          {envelope && !signed && envelope.status !== "Draft" ? (
             <div>
               <p>
                 Status: <strong>{envelope.status}</strong>
                 {envelope.signerName ? <> · Signer: {envelope.signerName}</> : null}
                 {envelope.sentAt ? <> · Sent {envelope.sentAt.slice(0, 10)}</> : null}
                 {envelope.viewedAt ? <> · Viewed {envelope.viewedAt.slice(0, 10)}</> : null}
+                {envelope.expiresAt ? <> · Link expires {envelope.expiresAt.slice(0, 10)}</> : null}
+                {envelope.lastRemindedAt ? <> · Last reminded {envelope.lastRemindedAt.slice(0, 10)}</> : null}
               </p>
-              <p>
-                Signing link:{" "}
-                <a href={envelope.signingUrl} target="_blank" rel="noreferrer">
-                  {envelope.signingUrl}
-                </a>{" "}
-                <button type="button" onClick={() => copyLink(envelope.signingUrl)} style={{ padding: "0.25rem 0.5rem" }}>
-                  {copied ? "Copied" : "Copy link"}
-                </button>
+              {envelope.status === "Declined" ? (
+                <p>
+                  Declined{envelope.declinedAt ? " on " + envelope.declinedAt.slice(0, 10) : ""}.
+                  {envelope.declineReason ? " Reason: " + envelope.declineReason : ""}
+                </p>
+              ) : null}
+              {signingUrl ? (
+                <p>
+                  Signing link:{" "}
+                  <a href={signingUrl} target="_blank" rel="noreferrer">
+                    {signingUrl}
+                  </a>{" "}
+                  <button type="button" onClick={() => copyLink(signingUrl)} style={{ padding: "0.25rem 0.5rem" }}>
+                    {copied ? "Copied" : "Copy link"}
+                  </button>
+                </p>
+              ) : null}
+              {envelope.status === "Sent" || envelope.status === "Viewed" || envelope.status === "Expired" ? (
+                <p>
+                  <button type="button" onClick={remind} disabled={sending} style={{ padding: "0.5rem 1rem" }}>
+                    {envelope.status === "Expired" ? "Send a fresh link" : "Create reminder link"}
+                  </button>
+                </p>
+              ) : null}
+              <p style={{ fontSize: "0.85rem", color: "#6b7280" }}>
+                Copy the link and send it to the signer. Actus stores only a hash of each link, so a
+                fresh link is made for each reminder and the earlier link stops working.
               </p>
-              <p style={{ fontSize: "0.85rem", color: "#6b7280" }}>Not signed yet. Send the link above; the signer needs no account.</p>
               {sendNote ? <p>{sendNote}</p> : null}
             </div>
           ) : null}

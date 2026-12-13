@@ -167,7 +167,7 @@ test.after(async () => {
 const liveTest = live ? test : test.skip;
 
 liveTest("automations tick: wrong or missing secret runs nothing, either secret form runs it", async () => {
-  const { POST } = await import("../src/app/api/automations/tick/route.ts");
+  const { GET, POST } = await import("../src/app/api/automations/tick/route.ts");
   const saved = process.env.CRON_SECRET;
   process.env.CRON_SECRET = "test-cron-secret";
   try {
@@ -205,6 +205,16 @@ liveTest("automations tick: wrong or missing secret runs nothing, either secret 
     );
     assert.equal(viaBearer.status, 200);
     assert.equal((await viaBearer.json()).ok, true);
+    // GET is what Vercel Cron sends: same guard, same run.
+    const getNoHeader = await GET(new Request("http://localhost/api/automations/tick"));
+    assert.equal(getNoHeader.status, 401);
+    const getViaBearer = await GET(
+      new Request("http://localhost/api/automations/tick", {
+        headers: { Authorization: "Bearer test-cron-secret" },
+      })
+    );
+    assert.equal(getViaBearer.status, 200);
+    assert.equal((await getViaBearer.json()).ok, true);
   } finally {
     if (saved === undefined) delete process.env.CRON_SECRET;
     else process.env.CRON_SECRET = saved;
