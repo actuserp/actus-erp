@@ -75,6 +75,8 @@ test("defect 4: hidden tab opens from search click and Enter", () => {
   assert.match(crm, /state\.hiddenPageKey = "crm:" \+ r\.db;/);
   assert.match(crm, /state\.hiddenPageKey !== state\.module \+ ":" \+ \(state\.sub \|\| state\.db\)/);
   assert.match(crm, /e\.key === "Enter"\) \{ e\.preventDefault\(\); e\.stopPropagation\(\);/);
+  // Hidden non-database pages open too, not only seeded databases.
+  assert.match(crm, /state\.hiddenPageKey === state\.module \+ ":" \+ state\.sub/);
 });
 
 test("defect 5: dashboard widget edit copies a shared chart", () => {
