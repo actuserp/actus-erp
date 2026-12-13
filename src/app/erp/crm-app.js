@@ -17725,7 +17725,7 @@ export function initCrmApp(data, session) {
            subpage entry (label and icon) instead of bouncing back to
            the first visible module. CRM database entries (s.db) still
            take the CRM path below. */
-        if (!s && seedDb(state.module, state.sub)) {
+        if (!s && (seedDb(state.module, state.sub) || state.hiddenPageKey === state.module + ":" + state.sub)) {
           var customOwner = customTabForDbKey(state.module + ":" + state.sub);
           s = rawSub(state.module, state.sub) || { key: state.sub, label: customOwner ? customOwner.label : state.sub.replace(/-/g, " ").replace(/\b\w/g, function (c) { return c.toUpperCase(); }), icon: customOwner ? customOwner.icon : "table", desc: "" };
         }
