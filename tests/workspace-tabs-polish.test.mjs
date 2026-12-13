@@ -178,3 +178,27 @@ test("configure turns an untitled tab into each kind in place", async () => {
   await assert.rejects(wt.configureWorkspaceTab(db, "Other Entity", created.id, { kind: "page" }, "Tester"));
   await assert.rejects(wt.configureWorkspaceTab(db, "Demo Company", created.id, { kind: "database", template: "bogus" }, "Tester"));
 });
+
+test("rail active state reflects the current page only", () => {
+  // Meetings microphone entry: active only on the Meetings module
+  // page itself, never on Account or Add or hide tabs.
+  assert.match(crm, /item\("meetings", "mic", "Meetings", "[^"]*", !state\.page && state\.module === "meetings"\)/);
+  assert.match(crm, /!state\.page && sidebarGroupFor\(\) === "library"/);
+  // Add or hide tabs highlights on the customization sub-page;
+  // the account button highlights on the account sub-page.
+  assert.match(crm, /state\.page === "account" && ACCOUNT_TAB === "customization"/);
+  assert.match(crm, /state\.page === "account" && ACCOUNT_TAB !== "customization"/);
+  // Custom tab pages highlight their own rail tab.
+  assert.match(crm, /state\.selected === t\.id \|\| state\.customTabId === t\.id/);
+});
+
+test("entity labels show the business name without entity numbers", () => {
+  assert.match(crm, /function entityDisplayName\(tag\)/);
+  assert.match(crm, /var label = cur \? cur\.legalName : entityDisplayName\(state\.activeEntity\);/);
+  assert.doesNotMatch(crm, /entity-opt-tag/);
+  assert.doesNotMatch(crm, /esc\(state\.activeEntity\)/);
+  assert.doesNotMatch(crm, /cur\.tag \+ " · " \+ cur\.legalName/);
+  assert.doesNotMatch(crm, /esc\(e\.tag \+ " · " \+ e\.legalName\)/);
+  // Internal tag values stay in data attributes and APIs.
+  assert.match(crm, /data-entity-pick="' \+ esc\(e\.tag\)/);
+});

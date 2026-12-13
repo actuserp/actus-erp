@@ -1875,7 +1875,7 @@ export function initCrmApp(data, session) {
         if (app === "gmail") return emailSyncConnected("Gmail") ? "Connected" : "Not connected";
         if (app === "outlook") return (calendarSyncConnected("Outlook") || emailSyncConnected("Outlook")) ? "Connected" : "Not connected";
         if (app === "plaid") {
-          if (PLAID.entity && PLAID.entity !== state.activeEntity) return "Connected in " + PLAID.entity;
+          if (PLAID.entity && PLAID.entity !== state.activeEntity) return "Connected in " + entityDisplayName(PLAID.entity);
           return PLAID.connected ? "Connected" : (PLAID.configured ? "Keys saved, no bank connected" : "Not connected");
         }
         return null;
@@ -2623,7 +2623,7 @@ export function initCrmApp(data, session) {
           var b = byVendor[v];
           return "<tr><td>" + esc(v) + "</td>" + b.slice(0, 5).map(function (x) { return "<td>" + (x ? acctMoney(x) : "—") + "</td>"; }).join("") + "<td>" + acctMoney(b[5]) + "</td></tr>";
         }).join("") : '<tr><td colspan="7">Nothing owed: every vendor bill is paid.</td></tr>';
-        var foot = '<tr class="acct-total"><td>Totals (' + esc(state.activeEntity) + ")</td>" + totals.map(function (x) { return "<td>" + acctMoney(x) + "</td>"; }).join("") + "<td>" + acctMoney(grand) + "</td></tr>";
+        var foot = '<tr class="acct-total"><td>Totals (' + esc(entityDisplayName(state.activeEntity)) + ")</td>" + totals.map(function (x) { return "<td>" + acctMoney(x) + "</td>"; }).join("") + "<td>" + acctMoney(grand) + "</td></tr>";
         return '<p class="result-note">Aged from each open bill\u2019s due date against today (' + esc(fmtDate(TODAY)) + "). Current means not yet due. Paid bills are excluded; only the amount still owed ages. " + billCount + " open bill" + (billCount === 1 ? "" : "s") + " totalling " + moneyFmt(grand, "2") + ".</p>" +
           '<div class="table-wrap"><table class="db"><thead>' + head + "</thead><tbody>" + body + foot + "</tbody></table></div>";
       }
@@ -3265,7 +3265,7 @@ export function initCrmApp(data, session) {
           return "This database belongs to Entity 5 (" + esc("Murphy Bed Plans") + "). Switch entities above to see its records.";
         }
         if (isEntityScopedDb(dbKey)) {
-          return "No records for " + esc(state.activeEntity) + " in this database. Switch entities above to see the other entity's records.";
+          return "No records for " + esc(entityDisplayName(state.activeEntity)) + " in this database. Switch entities above to see the other entity's records.";
         }
         return "";
       }
@@ -3297,6 +3297,13 @@ export function initCrmApp(data, session) {
          entity. Never persisted here: the server default is repaired by
          the demo removal, which is what makes the fallback stick across
          reloads. */
+      /* Business name only in the interface. Entity numbers stay
+         in data, APIs, audit detail, and the doctor report. */
+      function entityDisplayName(tag) {
+        var ent = entityList().filter(function (e) { return e.tag === tag; })[0];
+        if (ent && ent.legalName) return ent.legalName;
+        return String(tag || "").replace(/^Entity \d+\s*·?\s*/, "");
+      }
       function resolveActiveEntity() {
         var ents = entityList();
         if (!ents.length) return;
@@ -3316,7 +3323,7 @@ export function initCrmApp(data, session) {
       function entityDropdownHtml(prefix) {
         resolveActiveEntity();
         var cur = entityList().filter(function (e) { return e.tag === state.activeEntity; })[0];
-        var label = cur ? cur.tag + " · " + cur.legalName : state.activeEntity;
+        var label = cur ? cur.legalName : entityDisplayName(state.activeEntity);
         var open = ENTITY_MENU_OPEN === prefix;
         var h = '<button type="button" class="entity-menu-btn" id="' + prefix + 'MenuBtn" aria-haspopup="listbox" aria-expanded="' + (open ? "true" : "false") + '" aria-label="Active entity">' +
           '<span class="entity-ic" aria-hidden="true">' + (ICONS.companies || ICONS.table).replace('width="20" height="20"', 'width="16" height="16"') + '</span>' +
@@ -3328,7 +3335,7 @@ export function initCrmApp(data, session) {
             '<div class="entity-menu" role="listbox" aria-label="Choose entity">' +
             ents.map(function (e) {
               return '<button type="button" class="entity-opt' + (e.tag === state.activeEntity ? " selected" : "") + '" role="option" aria-selected="' + (e.tag === state.activeEntity ? "true" : "false") + '" data-entity-pick="' + esc(e.tag) + '">' +
-                '<span class="entity-opt-tag">' + esc(e.tag) + '</span><span class="entity-opt-name">' + esc(e.legalName) + "</span>" +
+                '<span class="entity-opt-name">' + esc(e.legalName) + "</span>" +
                 (e.tag === state.activeEntity ? '<span class="entity-opt-check" aria-hidden="true">✓</span>' : "") + "</button>";
             }).join("") + "</div>";
         }
@@ -3370,7 +3377,7 @@ export function initCrmApp(data, session) {
             }
             renderPage();
             var cur = entityList().filter(function (e) { return e.tag === state.activeEntity; })[0];
-            toast("Now working in " + state.activeEntity + (cur ? " (" + cur.legalName + ")" : "") + ". New records default to it.");
+            toast("Now working in " + (cur ? cur.legalName : entityDisplayName(state.activeEntity)) + ". New records default to it.");
           });
         });
         var scrim = host.querySelector("[data-entity-menu-close]");
@@ -3533,7 +3540,7 @@ export function initCrmApp(data, session) {
           current = found.rows;
           activeIdx = current.length ? 0 : -1;
           var html = "";
-          if (!current.length) html = '<div class="top-search-empty">No records match "' + esc(q.trim()) + '" in ' + esc(state.activeEntity) + ".</div>";
+          if (!current.length) html = '<div class="top-search-empty">No records match "' + esc(q.trim()) + '" in ' + esc(entityDisplayName(state.activeEntity)) + ".</div>";
           else {
             html = current.map(function (r, i) {
               return '<button type="button" class="top-search-result' + (i === activeIdx ? " active" : "") + '" data-ts-idx="' + i + '"><span class="tsr-title">' + esc(r.title) + '</span><span class="tsr-db">' + esc(r.dbLabel) + "</span></button>";
@@ -3585,10 +3592,10 @@ export function initCrmApp(data, session) {
           h += moneyCell(get(rep.balanceSheet.total)) + "</tr>";
           return h;
         }
-        var cols = "<tr><th></th>" + ents.map(function (e) { return "<th>" + esc(e.tag) + "<br><span class=\"tbl-sub\">" + esc(e.legalName) + "</span></th>"; }).join("") + "<th>Total</th></tr>";
+        var cols = "<tr><th></th>" + ents.map(function (e) { return "<th>" + esc(e.legalName) + "</th>"; }).join("") + "<th>Total</th></tr>";
         var entSummary = '<div class="table-wrap"><table class="report-table"><thead><tr><th>Entity</th><th>Legal name</th><th>Base currency</th><th>Fiscal year-end</th><th>Invoice prefix</th></tr></thead><tbody>' +
           ents.map(function (e) {
-            return "<tr><td>" + esc(e.tag) + "</td><td>" + esc(e.legalName) + "</td><td>" + esc(e.currency) + "</td><td>" + esc(e.fiscalYearEnd) + "</td><td>" + esc(e.invoicePrefix) + "</td></tr>";
+            return "<tr><td>" + esc(e.legalName) + "</td><td>" + esc(e.currency) + "</td><td>" + esc(e.fiscalYearEnd) + "</td><td>" + esc(e.invoicePrefix) + "</td></tr>";
           }).join("") + "</tbody></table></div>";
         var pl = '<h2 class="report-h">Profit &amp; loss (year to date through ' + esc(fmtDate(TODAY, "long")) + ')</h2><div class="table-wrap"><table class="report-table"><thead>' + cols + "</thead><tbody>" +
           plRow("Income", function (p) { return p.income; }) +
@@ -3603,7 +3610,7 @@ export function initCrmApp(data, session) {
           bsRow("Difference (assets minus liabilities + equity)", function (b) { return b.difference; }) + "</tbody></table></div>";
         var balanceNote = ents.map(function (e) {
           var b = rep.balanceSheet[e.tag];
-          return esc(e.tag) + ": " + (b.balanced ? "balances." : "out of balance by " + money(b.difference) + ". The sample opening balances are incomplete (no opening equity to match the assets), so the difference is shown instead of forced to zero.");
+          return esc(e.legalName) + ": " + (b.balanced ? "balances." : "out of balance by " + money(b.difference) + ". The sample opening balances are incomplete (no opening equity to match the assets), so the difference is shown instead of forced to zero.");
         }).join(" ");
         var notes = '<div class="result-note"><p><strong>Balance check.</strong> ' + balanceNote + "</p>" +
           rep.notes.map(function (n) { return "<p>" + esc(n) + "</p>"; }).join("") +
@@ -3868,14 +3875,14 @@ export function initCrmApp(data, session) {
         var dbKey = "reporting:job-costing-and-profitability";
         var sub = findSub("reporting", "job-costing-and-profitability");
         var head = '<div class="page-head"><span class="page-icon">' + (ICONS.accounting || ICONS.table) + '</span><div><h1>' + esc(sub ? sub.label : "Job costing and profitability") + '</h1>' +
-          '<p class="page-sub">What each job actually cost against what it was sold for. Revenue is the job\u2019s linked invoices; cost is time at each person\u2019s cost rate plus linked expenses. Computed live from the jobs, time, expenses, and invoices in ' + esc(state.activeEntity) + '.</p></div></div>';
+          '<p class="page-sub">What each job actually cost against what it was sold for. Revenue is the job\u2019s linked invoices; cost is time at each person\u2019s cost rate plus linked expenses. Computed live from the jobs, time, expenses, and invoices in ' + esc(entityDisplayName(state.activeEntity)) + '.</p></div></div>';
         var jobs = profitJobs();
         var unattributed = profitUnattributed();
         var totals = jobs.reduce(function (a, j) { return { revenue: a.revenue + j.revenue, timeCost: a.timeCost + j.timeCost, expenseCost: a.expenseCost + j.expenseCost, cost: a.cost + j.totalCost, profit: a.profit + j.profit }; }, { revenue: 0, timeCost: 0, expenseCost: 0, cost: 0, profit: 0 });
-        var summary = '<div class="result-note"><strong>' + jobs.length + ' job' + (jobs.length === 1 ? "" : "s") + ' in ' + esc(state.activeEntity) + '.</strong> Revenue ' + moneyFmt(totals.revenue) + ' · Cost ' + moneyFmt(totals.cost) + ' · Profit ' + moneyFmt(totals.profit) + (totals.revenue > 0 ? ' · Margin ' + profitMarginText(totals.profit / totals.revenue) : "") + '.</div>';
+        var summary = '<div class="result-note"><strong>' + jobs.length + ' job' + (jobs.length === 1 ? "" : "s") + ' in ' + esc(entityDisplayName(state.activeEntity)) + '.</strong> Revenue ' + moneyFmt(totals.revenue) + ' · Cost ' + moneyFmt(totals.cost) + ' · Profit ' + moneyFmt(totals.profit) + (totals.revenue > 0 ? ' · Margin ' + profitMarginText(totals.profit / totals.revenue) : "") + '.</div>';
         var body;
         if (!jobs.length) {
-          body = '<div class="empty-state"><p>No jobs in ' + esc(state.activeEntity) + ' yet.</p></div>';
+          body = '<div class="empty-state"><p>No jobs in ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</p></div>';
         } else {
           var rowsHtml = jobs.map(function (j) {
             return '<tr><td data-lbl="Job"><button type="button" class="linklike" data-profit-job="' + esc(j.id) + '">' + esc(j.title) + '</button></td>' +
@@ -3910,13 +3917,13 @@ export function initCrmApp(data, session) {
         var dbKey = "reporting:client-profitability";
         var sub = findSub("reporting", "client-profitability");
         var head = '<div class="page-head"><span class="page-icon">' + (ICONS.dollar || ICONS.table) + '</span><div><h1>' + esc(sub ? sub.label : "Client profitability") + '</h1>' +
-          '<p class="page-sub">Revenue and cost by client, so the best customers stand out. Revenue is every invoice for the client in ' + esc(state.activeEntity) + ', including invoices with no job linked; cost is the time plus expenses on that client\u2019s jobs. Computed live.</p></div></div>';
+          '<p class="page-sub">Revenue and cost by client, so the best customers stand out. Revenue is every invoice for the client in ' + esc(entityDisplayName(state.activeEntity)) + ', including invoices with no job linked; cost is the time plus expenses on that client\u2019s jobs. Computed live.</p></div></div>';
         var clients = profitClients();
         var totals = clients.reduce(function (a, c) { return { revenue: a.revenue + c.revenue, cost: a.cost + c.cost, profit: a.profit + c.profit }; }, { revenue: 0, cost: 0, profit: 0 });
-        var summary = '<div class="result-note"><strong>' + clients.length + ' client' + (clients.length === 1 ? "" : "s") + ' in ' + esc(state.activeEntity) + '.</strong> Revenue ' + moneyFmt(totals.revenue) + ' · Cost ' + moneyFmt(totals.cost) + ' · Profit ' + moneyFmt(totals.profit) + (totals.revenue > 0 ? ' · Margin ' + profitMarginText(totals.profit / totals.revenue) : "") + '.</div>';
+        var summary = '<div class="result-note"><strong>' + clients.length + ' client' + (clients.length === 1 ? "" : "s") + ' in ' + esc(entityDisplayName(state.activeEntity)) + '.</strong> Revenue ' + moneyFmt(totals.revenue) + ' · Cost ' + moneyFmt(totals.cost) + ' · Profit ' + moneyFmt(totals.profit) + (totals.revenue > 0 ? ' · Margin ' + profitMarginText(totals.profit / totals.revenue) : "") + '.</div>';
         var body;
         if (!clients.length) {
-          body = '<div class="empty-state"><p>No client revenue in ' + esc(state.activeEntity) + ' yet.</p></div>';
+          body = '<div class="empty-state"><p>No client revenue in ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</p></div>';
         } else {
           var rowsHtml = clients.map(function (c) {
             return '<tr><td data-lbl="Client"><button type="button" class="linklike" data-profit-client="' + esc(c.id) + '">' + esc(c.name) + '</button></td>' +
@@ -5869,7 +5876,7 @@ export function initCrmApp(data, session) {
         }
         api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, position: tab.position });
         renderPage();
-        toast("Tab order saved for " + state.activeEntity + ".");
+        toast("Tab order saved for " + entityDisplayName(state.activeEntity) + ".");
         return true;
       }
       function customTabById(id) {
@@ -6330,7 +6337,7 @@ export function initCrmApp(data, session) {
               tab.position = mod.key - 1;
               api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, position: tab.position });
               renderPage();
-              toast("Tab order saved for " + state.activeEntity + ".");
+              toast("Tab order saved for " + entityDisplayName(state.activeEntity) + ".");
             });
           });
         }
@@ -6357,7 +6364,7 @@ export function initCrmApp(data, session) {
             });
             api.workspaceTab({ action: "reorder", entity: state.activeEntity, parentKey: parentKey, ids: ids });
             renderPage();
-            toast("Tab order saved for " + state.activeEntity + ".");
+            toast("Tab order saved for " + entityDisplayName(state.activeEntity) + ".");
           });
         });
       }
@@ -6433,7 +6440,7 @@ export function initCrmApp(data, session) {
         api.workspaceTab(body).then(function (res) {
           if (!res || !res.ok || !res.tab) { toast("Could not add that tab."); return; }
           WORKSPACE_TABS.push(res.tab);
-          toast("Tab added to " + state.activeEntity + ". Pick what it shows on its page.");
+          toast("Tab added to " + entityDisplayName(state.activeEntity) + ". Pick what it shows on its page.");
           openCustomTab(res.tab.id);
         });
       }
@@ -6476,7 +6483,7 @@ export function initCrmApp(data, session) {
             var sd = SEED[target];
             var preview = sd ? sd.cols.map(function (c) { return c[0]; }).slice(0, 6).join(" · ") : "";
             sources += setupCardHtml('data-setup-link="' + esc(target) + '"', sub.icon || "table",
-              (m ? m.label : moduleId) + ": " + label, "Existing database or page in " + state.activeEntity + ".", preview);
+              (m ? m.label : moduleId) + ": " + label, "Existing database or page in " + entityDisplayName(state.activeEntity) + ".", preview);
           });
         });
         visibleDashboards().forEach(function (l) {
@@ -6491,7 +6498,7 @@ export function initCrmApp(data, session) {
         });
         return '<section class="tab-setup" aria-label="Set up this tab">' +
           '<h2>Set up this tab</h2>' +
-          '<p class="result-note">Entity: <strong>' + esc(state.activeEntity) + '</strong>. This tab already exists in the sidebar. Pick what it shows, or leave it and come back. Nothing here is required.</p>' +
+          '<p class="result-note">Entity: <strong>' + esc(entityDisplayName(state.activeEntity)) + '</strong>. This tab already exists in the sidebar. Pick what it shows, or leave it and come back. Nothing here is required.</p>' +
           '<div class="m-field"><label for="setupTabName">Tab name</label>' +
           '<input id="setupTabName" type="text" value="' + esc(tab.label) + '" placeholder="Untitled tab"></div>' +
           iconPickerHtml(tab.icon) +
@@ -6531,7 +6538,7 @@ export function initCrmApp(data, session) {
             ];
             ACTIVE_VIEW[res.tab.target] = "v-table";
           }
-          toast("Tab set up: " + res.tab.label + " in " + state.activeEntity + ".");
+          toast("Tab set up: " + res.tab.label + " in " + entityDisplayName(state.activeEntity) + ".");
           openCustomTab(res.tab.id);
         });
       }
@@ -6597,7 +6604,7 @@ export function initCrmApp(data, session) {
       function customTabMenuFlow(id) {
         var tab = customTabById(id);
         if (!tab) return;
-        openModal("Tab options", "\"" + tab.label + "\" in " + state.activeEntity + ". Rename it, change its icon, hide it, or delete it. Hiding keeps every record.",
+        openModal("Tab options", "\"" + tab.label + "\" in " + entityDisplayName(state.activeEntity) + ". Rename it, change its icon, hide it, or delete it. Hiding keeps every record.",
           '<div class="m-field"><label for="mTabName">Tab name</label><input id="mTabName" type="text" value="' + esc(tab.label) + '"></div>' +
           iconPickerHtml(tab.icon) +
           '<p><button type="button" class="btn" id="mTabHideBtn">' + (tab.visible ? "Hide this tab" : "Show this tab") + "</button> " +
@@ -6628,7 +6635,7 @@ export function initCrmApp(data, session) {
         if (tab.kind === "database") {
           var sd = SEED[tab.target];
           var count = sd ? sd.rows.filter(function (r) { return seedRowVisible(tab.target, r); }).length : 0;
-          openModal("Delete this tab?", "\"" + tab.label + "\" holds a database with " + count + " record" + (count === 1 ? "" : "s") + " in " + state.activeEntity + "." + childNote,
+          openModal("Delete this tab?", "\"" + tab.label + "\" holds a database with " + count + " record" + (count === 1 ? "" : "s") + " in " + entityDisplayName(state.activeEntity) + "." + childNote,
             '<div class="m-field"><label for="mTabDataChoice">What happens to the data?</label><select id="mTabDataChoice">' +
               '<option value="keep">Keep the data. The tab goes away and the database stays hidden from the sidebar, still listed in All databases.</option>' +
               '<option value="delete">Delete the data too. The database and its records are removed. This cannot be undone.</option>' +
@@ -6640,7 +6647,7 @@ export function initCrmApp(data, session) {
             });
           return;
         }
-        openModal("Delete this tab?", "\"" + tab.label + "\" goes away from " + state.activeEntity + "." + childNote + " The thing it points at stays exactly as it is.",
+        openModal("Delete this tab?", "\"" + tab.label + "\" goes away from " + entityDisplayName(state.activeEntity) + "." + childNote + " The thing it points at stays exactly as it is.",
           '<p class="m-sub" style="margin:0">You can add the tab again later.</p>',
           "Delete tab", function () {
             closeModal();
@@ -6672,17 +6679,17 @@ export function initCrmApp(data, session) {
       function renderCustomTabPage() {
         var tab = customTabById(state.customTabId);
         if (!tab) {
-          $("pageInner").innerHTML = '<div class="placeholder-box"><h2>That tab does not exist in ' + esc(state.activeEntity) + '</h2><p>Pick a tab from the sidebar, or add one with + Add tab.</p></div>';
+          $("pageInner").innerHTML = '<div class="placeholder-box"><h2>That tab does not exist in ' + esc(entityDisplayName(state.activeEntity)) + '</h2><p>Pick a tab from the sidebar, or add one with + Add tab.</p></div>';
           return;
         }
         var head = '<div class="page-head"><span class="page-icon">' + smallIcon(tab.icon) + '</span><div><h1>' + esc(tab.label) + '</h1>' +
-          '<p class="page-sub">' + esc(state.activeEntity) + " · " + esc(tab.kind) + " tab</p></div></div>";
+          '<p class="page-sub">' + esc(entityDisplayName(state.activeEntity)) + " · " + esc(tab.kind) + " tab</p></div></div>";
         var subs = customTabsFor(tab.id).filter(function (t) { return t.visible; });
         var subHtml = "";
         if (!tab.parentKey || subs.length) {
           subHtml = '<div class="sub-list">' + subs.map(function (t) {
             return '<button type="button" class="sub-row" data-open-custom="' + esc(t.id) + '"><span class="sr-ic">' + smallIcon(t.icon) + '</span>' +
-              '<span class="sr-main"><span class="sr-name">' + esc(t.label) + '</span><div class="sr-desc">' + esc(t.kind) + " tab in " + esc(state.activeEntity) + "</div></span>" +
+              '<span class="sr-main"><span class="sr-name">' + esc(t.label) + '</span><div class="sr-desc">' + esc(t.kind) + " tab in " + esc(entityDisplayName(state.activeEntity)) + "</div></span>" +
               '<span class="sr-chev" aria-hidden="true">›</span></button>';
           }).join("") + "</div>" +
           (canChangeTabs() ? '<button type="button" class="btn" id="customAddSubBtn" style="margin-top:12px">+ Add sub-tab</button>' : "");
@@ -6718,9 +6725,9 @@ export function initCrmApp(data, session) {
           if (String(tab.target).indexOf("dashboard:") === 0) {
             var dashId = String(tab.target).slice("dashboard:".length);
             var layout = visibleDashboards().filter(function (l) { return l.id === dashId; })[0] || null;
-            if (!layout) body = '<div class="empty-state"><p><strong>That dashboard is not in ' + esc(state.activeEntity) + '.</strong></p><p>Pick a dashboard from this entity, or switch entity in the sidebar.</p></div>';
+            if (!layout) body = '<div class="empty-state"><p><strong>That dashboard is not in ' + esc(entityDisplayName(state.activeEntity)) + '.</strong></p><p>Pick a dashboard from this entity, or switch entity in the sidebar.</p></div>';
             else {
-              body = '<p class="result-note">Dashboard: <strong>' + esc(layout.name) + "</strong>. Charts read " + esc(state.activeEntity) + " records.</p>" +
+              body = '<p class="result-note">Dashboard: <strong>' + esc(layout.name) + "</strong>. Charts read " + esc(entityDisplayName(state.activeEntity)) + " records.</p>" +
                 '<div class="dash-grid">' + layout.blocks.map(function (block) {
                   var search = savedSearchById(block.chartId);
                   return search ? chartCardHtml(search, null, block) : "";
@@ -6730,7 +6737,7 @@ export function initCrmApp(data, session) {
             var chartId = String(tab.target).slice("chart:".length);
             var chart = savedSearchById(chartId);
             body = chart
-              ? '<p class="result-note">Chart reads ' + esc(state.activeEntity) + ' records.</p><div class="dash-grid">' + chartCardHtml(chart, null, null) + "</div>"
+              ? '<p class="result-note">Chart reads ' + esc(entityDisplayName(state.activeEntity)) + ' records.</p><div class="dash-grid">' + chartCardHtml(chart, null, null) + "</div>"
               : '<div class="empty-state"><p><strong>That chart no longer exists.</strong></p><p>Delete this tab or point a new report tab at a saved chart.</p></div>';
           }
           $("pageInner").innerHTML = head + body + subHtml;
@@ -6814,7 +6821,7 @@ export function initCrmApp(data, session) {
             '<span class="ic">' + smallIcon(t.icon) + '</span><span class="lbl">' + esc(t.label) + "</span></button>";
         }).join("");
         if (canChangeTabs()) {
-          railHtml += '<button type="button" class="side-item side-add-tab" id="railAddTabBtn" title="Add a tab to ' + esc(state.activeEntity) + '" aria-label="Add a tab"><span class="ic">' + smallIcon("grid") + '</span><span class="lbl">+ Add tab</span></button>';
+          railHtml += '<button type="button" class="side-item side-add-tab" id="railAddTabBtn" title="Add a tab to ' + esc(entityDisplayName(state.activeEntity)) + '" aria-label="Add a tab"><span class="ic">' + smallIcon("grid") + '</span><span class="lbl">+ Add tab</span></button>';
         }
         $("moduleNav").innerHTML = railHtml;
         var addTabBtn = $("railAddTabBtn");
@@ -6850,14 +6857,14 @@ export function initCrmApp(data, session) {
             '<span class="ic">' + smallIcon(icon) + '</span><span class="lbl">' + esc(label) + "</span></button>";
         }
         host.innerHTML =
-          (sidebarTabVisible("side:library") ? item("library", "folder", "Library", "Meetings, recordings, and transcripts", sidebarGroupFor() === "library" && state.module !== "meetings") : "") +
+          (sidebarTabVisible("side:library") ? item("library", "folder", "Library", "Meetings, recordings, and transcripts", !state.page && sidebarGroupFor() === "library" && state.module !== "meetings") : "") +
           /* MEETINGS (Batch 3, Dec 11, 2026): Meetings had no sidebar
              button of its own, only the Library group that contains
              it. The button opens the meetings group directly; it shows
              only while the Meetings module (m97) is on. */
-          (sidebarTabVisible("side:meetings") && researchModuleEnabled("m97") ? item("meetings", "mic", "Meetings", "Meeting notes, recordings, and transcripts", state.module === "meetings") : "") +
+          (sidebarTabVisible("side:meetings") && researchModuleEnabled("m97") ? item("meetings", "mic", "Meetings", "Meeting notes, recordings, and transcripts", !state.page && state.module === "meetings") : "") +
           (sidebarTabVisible("side:mytasks") ? item("mytasks", "checksq", "My Tasks", "Your tasks for today (My Day)") : "") +
-          item("customize", "sliders", "Add or hide tabs", "Add tabs, hide tabs, or switch this entity between the starter and full workspace") +
+          item("customize", "sliders", "Add or hide tabs", "Add tabs, hide tabs, or switch this entity between the starter and full workspace", state.page === "account" && ACCOUNT_TAB === "customization") +
           '<div class="side-sep" aria-hidden="true"></div>' +
           /* The account button is a circle with the person's initials,
              first and last (RB for Ron Burgundy). Clicking it opens the
@@ -6866,7 +6873,7 @@ export function initCrmApp(data, session) {
              of navigating straight to the Account page. The account item
              is never hidden by Customization, so the page the toggles
              live on is always reachable. */
-          '<button type="button" class="side-item' + (state.page === "account" ? " active" : "") + '" id="sideAccountBtn" data-side="account" title="Account — signed in as ' + esc(user) + '" aria-label="Account menu, signed in as ' + esc(user) + '" aria-haspopup="menu" aria-pressed="' + (state.page === "account" ? "true" : "false") + '">' +
+          '<button type="button" class="side-item' + (state.page === "account" && ACCOUNT_TAB !== "customization" ? " active" : "") + '" id="sideAccountBtn" data-side="account" title="Account — signed in as ' + esc(user) + '" aria-label="Account menu, signed in as ' + esc(user) + '" aria-haspopup="menu" aria-pressed="' + (state.page === "account" && ACCOUNT_TAB !== "customization" ? "true" : "false") + '">' +
             '<span class="acct-avatar" aria-hidden="true">' + esc(initials(user)) + '</span><span class="lbl">' + esc(user) + "</span></button>";
       }
       /* ChatGPT-style account menu under the bottom-left account button:
@@ -8291,8 +8298,8 @@ export function initCrmApp(data, session) {
           var totalVisible = d.records.filter(function (r) { return crmRecordVisible(d.id, r); }).length;
           var filtering = !!state.query.trim() || (FILTERS[dbKey] || []).some(function (f) { return f.value !== "" && f.value != null; });
           var msg = filtering && totalVisible
-            ? '<div class="empty-state"><p><strong>No records match your search or filter.</strong></p><p>' + totalVisible + " record" + (totalVisible === 1 ? "" : "s") + " exist in " + esc(state.activeEntity) + ". Clear the search or filter to see them.</p></div>"
-            : '<div class="empty-state"><p><strong>No records in ' + esc(state.activeEntity) + ' yet.</strong></p><p>Add the first ' + d.kind.toLowerCase() + " with + New record, or switch entity in the left rail.</p></div>";
+            ? '<div class="empty-state"><p><strong>No records match your search or filter.</strong></p><p>' + totalVisible + " record" + (totalVisible === 1 ? "" : "s") + " exist in " + esc(entityDisplayName(state.activeEntity)) + ". Clear the search or filter to see them.</p></div>"
+            : '<div class="empty-state"><p><strong>No records in ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>Add the first ' + d.kind.toLowerCase() + " with + New record, or switch entity in the left rail.</p></div>";
           return '<div class="table-wrap"><table class="db"><thead><tr>' + eHead2 + '</tr></thead><tbody><tr><td colspan="' + (cols.length + 1) + '">' + msg + "</td></tr></tbody></table></div>";
         }
         var av = activeView(currentDbKey());
@@ -8516,7 +8523,7 @@ export function initCrmApp(data, session) {
         }).join("") + customTabsFor(m.id).map(function (t) {
           return '<button type="button" class="sub-row" data-open-custom="' + esc(t.id) + '">' +
             '<span class="sr-ic">' + smallIcon(t.icon) + '</span>' +
-            '<span class="sr-main"><span class="sr-name">' + esc(t.label) + '</span><div class="sr-desc">Your ' + esc(t.kind) + ' tab in ' + esc(state.activeEntity) + '</div></span>' +
+            '<span class="sr-main"><span class="sr-name">' + esc(t.label) + '</span><div class="sr-desc">Your ' + esc(t.kind) + ' tab in ' + esc(entityDisplayName(state.activeEntity)) + '</div></span>' +
             '<span class="sr-chev" aria-hidden="true">›</span></button>';
         }).join("");
         /* Module overview title (Batch 3, Dec 11, 2026): the page used
@@ -8527,11 +8534,11 @@ export function initCrmApp(data, session) {
           '<div class="page-head"><span class="page-icon">' + smallIcon(m.icon) + '</span><div><h1>' + esc(m.label) + '</h1>' +
           (m.desc ? '<p class="page-sub">' + esc(m.desc) + '</p>' : '') + '</div></div>' +
           '<div class="summary-strip"><div class="stat"><div class="stat-num">' + subs.length + '</div><div class="stat-lbl">sub-pages and databases</div></div>' +
-          '<div class="stat"><div class="stat-num">' + subs.reduce(function (t, x) { return t + (x.count || 0); }, 0) + '</div><div class="stat-lbl">records in ' + esc(state.activeEntity) + ' across these pages</div></div></div>' +
+          '<div class="stat"><div class="stat-num">' + subs.reduce(function (t, x) { return t + (x.count || 0); }, 0) + '</div><div class="stat-lbl">records in ' + esc(entityDisplayName(state.activeEntity)) + ' across these pages</div></div></div>' +
           '<div class="sub-list">' + rows + "</div>" +
           (canEditDb(m.id) ? '<button type="button" class="btn" id="newDbBtn" style="margin-top:12px">+ New database</button>' : (isPreviewing() ? '<p class="result-note role-readonly-note">Previewing: editing is disabled</p>' : '<p class="result-note role-readonly-note">Read-only for your role</p>')) +
           (canChangeTabs() && !isPreviewing() ? ' <button type="button" class="btn" id="overviewAddSubBtn" style="margin-top:12px">+ Add sub-tab</button>' : "") +
-          '<p class="result-note" style="margin-top:12px">Counts show records in ' + esc(state.activeEntity) + '. Open a page below to work with its records.</p>';
+          '<p class="result-note" style="margin-top:12px">Counts show records in ' + esc(entityDisplayName(state.activeEntity)) + '. Open a page below to work with its records.</p>';
         var ndb = $("newDbBtn");
         if (ndb) ndb.addEventListener("click", function () { newDatabaseFlow(m.id); });
         var oas = $("overviewAddSubBtn");
@@ -8640,8 +8647,8 @@ export function initCrmApp(data, session) {
           var filtering = !!state.query.trim() || (FILTERS[dbKey] || []).some(function (f) { return f.value !== "" && f.value != null; });
           var totalVisible = sd.rows.filter(function (row) { return seedRowVisible(dbKey, row); }).length;
           var msg = filtering
-            ? "<strong>No records match your search or filter.</strong> " + totalVisible + " record" + (totalVisible === 1 ? "" : "s") + " exist in " + esc(state.activeEntity) + ". Clear the search or filter to see them."
-            : "<strong>No records in " + esc(state.activeEntity) + " yet.</strong> Add the first record with + New record. The columns above are ready to rename, hide, or delete.";
+            ? "<strong>No records match your search or filter.</strong> " + totalVisible + " record" + (totalVisible === 1 ? "" : "s") + " exist in " + esc(entityDisplayName(state.activeEntity)) + ". Clear the search or filter to see them."
+            : "<strong>No records in " + esc(entityDisplayName(state.activeEntity)) + " yet.</strong> Add the first record with + New record. The columns above are ready to rename, hide, or delete.";
           return '<div class="table-wrap"><table class="db"><thead><tr>' + eHead + '</tr></thead><tbody><tr><td colspan="' + (schema.length + 1) + '">' + msg + "</td></tr></tbody></table></div>" +
             tableFooter(dbKey, rows, totalVisible, schema, function () { return null; });
         }
@@ -10362,7 +10369,7 @@ export function initCrmApp(data, session) {
         }).join("");
         var note = reg.hidden
           ? reg.hidden + " databases are hidden because their module is switched off. Their data is still in the database; switch the module back on in Settings, Modules to see them again."
-          : "Databases for " + state.activeEntity + ", with live counts for this entity. Click a row to open it. Core databases cannot be deleted here.";
+          : "Databases for " + entityDisplayName(state.activeEntity) + ", with live counts for this entity. Click a row to open it. Core databases cannot be deleted here.";
         $("pageInner").innerHTML =
           '<div class="table-wrap"><table class="db"><thead><tr><th>Database</th><th>Module</th><th>Records</th><th>Updated</th><th></th></tr></thead><tbody>' + body + "</tbody></table></div>" +
           '<div class="table-footer"><span class="tf-count">' + rows.length + " databases</span></div>" +
@@ -11373,7 +11380,7 @@ export function initCrmApp(data, session) {
           var txSd = seedDb("accounting", "bank-transactions");
           var txCount = txSd ? txSd.rows.filter(function (r) { return seedRowVisible("accounting:bank-transactions", r); }).length : 0;
           var cashBal = acctBS(TODAY.slice(0, 7)).assets.filter(function (x) { return acctCashIds().indexOf(x.id) !== -1; }).reduce(function (sum, x) { return sum + x.amount; }, 0);
-          body = '<div class="empty-state"><p><strong>No bank accounts set up for ' + esc(state.activeEntity) + ' yet.</strong></p><p>The books still carry cash of ' + moneyFmt(cashBal, "2") + ' in the chart of accounts and ' + txCount + ' bank transaction' + (txCount === 1 ? "" : "s") + '. Add a bank account with + New record and link it to a cash chart account so reconciliation and bank feeds have an account to work against.</p></div>';
+          body = '<div class="empty-state"><p><strong>No bank accounts set up for ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>The books still carry cash of ' + moneyFmt(cashBal, "2") + ' in the chart of accounts and ' + txCount + ' bank transaction' + (txCount === 1 ? "" : "s") + '. Add a bank account with + New record and link it to a cash chart account so reconciliation and bank feeds have an account to work against.</p></div>';
         } else {
           body = '<div class="table-wrap"><table class="db"><thead><tr><th>Account</th><th>Bank</th><th class="num">Balance</th><th>Status</th><th>Reconciled</th><th>Chart account</th><th></th></tr></thead><tbody>' +
             rows.map(function (r) {
@@ -11624,7 +11631,7 @@ export function initCrmApp(data, session) {
         if (!rows.length) {
           var hrExp = seedDb("hr", "expense-reports");
           var hrCount = hrExp ? hrExp.rows.filter(function (r) { return seedRowVisible("hr:expense-reports", r); }).length : 0;
-          body = '<div class="empty-state"><p><strong>No accounting expenses for ' + esc(state.activeEntity) + ' yet.</strong></p><p>' + (hrCount ? "HR holds " + hrCount + " expense report" + (hrCount === 1 ? "" : "s") + " for this entity. Approved reports post here once recorded as accounting expenses. " : "") + 'Add one with + New record, or open <button type="button" class="btn btn-small" data-goto-sub="hr:expense-reports">Expense reports</button>.</p></div>';
+          body = '<div class="empty-state"><p><strong>No accounting expenses for ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>' + (hrCount ? "HR holds " + hrCount + " expense report" + (hrCount === 1 ? "" : "s") + " for this entity. Approved reports post here once recorded as accounting expenses. " : "") + 'Add one with + New record, or open <button type="button" class="btn btn-small" data-goto-sub="hr:expense-reports">Expense reports</button>.</p></div>';
         }
         var note = '<p class="result-note">Receipts are not stored on accounting expenses yet: no receipt file is attached to any of these rows. An expense counts as posted once it has a journal entry.</p>';
         $("pageInner").innerHTML = acctCustomShell(dbKey, sd, rows, body + note,
@@ -12013,7 +12020,7 @@ export function initCrmApp(data, session) {
         return '<p class="result-note">Debits and credits are shown gross: an Asset or Expense account carries its opening balance in Debit plus every debit journal line; a Liability, Equity, or Income account carries its opening in Credit plus every credit line. Totals tie to the accounting checks. ' + esc(acctAllEntriesNote()) +
           " Retained earnings opens at " + moneyFmt(reOpening, "2") + " here. The balance sheet folds the year-to-date profit and loss net into Retained earnings, so the two pages differ for this account by the year-to-date net. Accounts at $0.00 have an opening balance of zero and no journal lines yet. Sales tax payable is one of them: invoice tax is included in revenue and no tax liability is posted, so the Tax page estimate is the figure to plan around.</p>" +
           '<div class="table-wrap"><table class="db"><thead><tr><th>Account</th><th>Code</th><th>Type</th><th>Debit</th><th>Credit</th></tr></thead><tbody>' + rowsHtml +
-          '<tr class="acct-total"><td>Totals (' + esc(state.activeEntity) + ')</td><td></td><td></td><td>' + acctMoney(drTotal) + "</td><td>" + acctMoney(crTotal) + "</td></tr></tbody></table></div>" +
+          '<tr class="acct-total"><td>Totals (' + esc(entityDisplayName(state.activeEntity)) + ')</td><td></td><td></td><td>' + acctMoney(drTotal) + "</td><td>" + acctMoney(crTotal) + "</td></tr></tbody></table></div>" +
           (balanced
             ? '<p class="acct-ok">Balanced: debits ' + moneyFmt(drTotal, "2") + " = credits " + moneyFmt(crTotal, "2") + ".</p>"
             : '<p class="acct-bad">Out of balance by ' + moneyFmt(drTotal - crTotal, "2") + ". Check the journal entries.</p>");
@@ -12115,7 +12122,7 @@ export function initCrmApp(data, session) {
           return tag === state.activeEntity;
         }) : [];
         var names = bankRows.map(function (b) { return b[1]; });
-        if (!names.length) return '<div class="empty-state"><p><strong>No bank accounts for ' + esc(state.activeEntity) + ' yet, so there is nothing to reconcile.</strong></p><p>Set one up on <button type="button" class="btn btn-small" data-goto-sub="accounting:bank-accounts">Bank accounts</button> first, then come back here. Statement lines already in Bank transactions stay untouched.</p></div>';
+        if (!names.length) return '<div class="empty-state"><p><strong>No bank accounts for ' + esc(entityDisplayName(state.activeEntity)) + ' yet, so there is nothing to reconcile.</strong></p><p>Set one up on <button type="button" class="btn btn-small" data-goto-sub="accounting:bank-accounts">Bank accounts</button> first, then come back here. Statement lines already in Bank transactions stay untouched.</p></div>';
         if (names.indexOf(ACCT.recAccount) === -1) ACCT.recAccount = names[0];
         var acctOpts = names.map(function (n) { return '<option value="' + esc(n) + '"' + (n === ACCT.recAccount ? " selected" : "") + ">" + esc(n) + "</option>"; }).join("");
         /* Rolling months (Batch 2): from the earliest statement month
@@ -12375,7 +12382,7 @@ export function initCrmApp(data, session) {
           '</div>';
         var plMine = !PLAID.entity || PLAID.entity === state.activeEntity;
         var plStatus = !plMine
-          ? "Connected in " + PLAID.entity + ". Switch to that entity to manage it, or set up Plaid for " + state.activeEntity + " here after a refresh."
+          ? "Connected in " + entityDisplayName(PLAID.entity) + ". Switch to that entity to manage it, or set up Plaid for " + entityDisplayName(state.activeEntity) + " here after a refresh."
           : PLAID.connected
           ? (PLAID.lastError ? "Connected, but the last sync failed: " + PLAID.lastError : "Connected" + (PLAID.lastSyncAt ? " · last synced " + fmtDate(String(PLAID.lastSyncAt).slice(0, 10)) : " · never synced yet"))
           : PLAID.configured ? "Keys saved, no bank connected yet" : "Not set up";
@@ -12386,7 +12393,7 @@ export function initCrmApp(data, session) {
         var plPanel = '<div class="rel-section"><h3>Plaid bank feed</h3><p>Status: <strong>' + esc(plStatus) + '</strong>' + (plMine && PLAID.institution ? " · " + esc(PLAID.institution) : "") + '</p>' +
           '<p class="result-note">Plaid connects your bank account directly: Actus pulls balances and transactions into the inbox below, with the same suggestions as a CSV import. You bring your own Plaid account and keys; the Sandbox is free for testing. Actus never sees your bank login, and your keys and bank token are stored encrypted. Sandbox only for now; Production comes after the Plaid production application.</p>' +
           (!plMine
-            ? '<p class="result-note" id="plNote">Checking Plaid for ' + esc(state.activeEntity) + '…</p>'
+            ? '<p class="result-note" id="plNote">Checking Plaid for ' + esc(entityDisplayName(state.activeEntity)) + '…</p>'
             : PLAID.connected
             ? (plAccounts ? '<p>' + plAccounts + '</p>' : "") +
               '<p><button type="button" class="btn btn-primary" id="plSync">Sync now</button> ' + (PLAID.needsReconnect ? '<button type="button" class="btn" id="plReconnect">Reconnect bank</button> ' : "") + '<button type="button" class="btn" id="plDisconnect">Disconnect</button></p><p class="result-note" id="plNote">Sync pulls new transactions into the inbox below. Rows already imported are skipped. Pending transactions show with (pending) on the description.</p>'
@@ -13087,7 +13094,7 @@ export function initCrmApp(data, session) {
         var xCol = cfg.xCol ? colById(dbKey, cfg.xCol) : null;
         var agg = aggregateChartClient(savedRowsFor(dbKey), cfg, !!(xCol && xCol.type === "date"));
         if (!agg.recordCount) {
-          return '<div class="empty-state"><p><strong>No records to chart.</strong></p><p>No records in ' + esc(state.activeEntity) + " match this chart yet.</p></div>";
+          return '<div class="empty-state"><p><strong>No records to chart.</strong></p><p>No records in ' + esc(entityDisplayName(state.activeEntity)) + " match this chart yet.</p></div>";
         }
         if (!agg.points.length) {
           return '<div class="empty-state"><p><strong>Nothing to show.</strong></p><p>Every value is zero and this chart omits zero values. Turn that setting off to see the empty groups.</p></div>';
@@ -13095,7 +13102,7 @@ export function initCrmApp(data, session) {
         var fmt = function (v) { return chartFmtValue(dbKey, cfg, v); };
         var head = '<p class="result-note chart-measure">' + esc(chartMeasureLabel(dbKey, cfg)) +
           (xCol ? " by " + esc(xCol.label) : "") + " · " + agg.recordCount + " record" + (agg.recordCount === 1 ? "" : "s") +
-          " in " + esc(state.activeEntity) + "</p>";
+          " in " + esc(entityDisplayName(state.activeEntity)) + "</p>";
         if (cfg.chartType === "number") {
           return head + '<div class="chart-number"><div class="chart-number-big">' + esc(fmt(agg.total)) + "</div>" +
             '<div class="chart-number-sub">' + esc(chartMeasureLabel(dbKey, cfg)) + (xCol ? " across " + agg.points.length + " values of " + esc(xCol.label) : "") + "</div></div>";
@@ -13309,7 +13316,7 @@ export function initCrmApp(data, session) {
           });
           /* The dialog header follows the database pick. It used to
              keep naming the first database after a switch. */
-          if ($("modalSub")) $("modalSub").textContent = "The chart reads live records from " + dbLabelFor(state2.dbKey) + " in " + state.activeEntity + ".";
+          if ($("modalSub")) $("modalSub").textContent = "The chart reads live records from " + dbLabelFor(state2.dbKey) + " in " + entityDisplayName(state.activeEntity) + ".";
           $("modalBody").innerHTML = bodyHtml();
           bind();
         }
@@ -13338,7 +13345,7 @@ export function initCrmApp(data, session) {
             });
           });
         }
-        openModal(opts.title || "Chart settings", "The chart reads live records from " + dbLabelFor(state2.dbKey) + " in " + state.activeEntity + ".",
+        openModal(opts.title || "Chart settings", "The chart reads live records from " + dbLabelFor(state2.dbKey) + " in " + entityDisplayName(state.activeEntity) + ".",
           bodyHtml(), opts.saveLabel || "Save chart", function () {
             readForm();
             state2.cfg.filters = state2.cfg.filters.filter(function (f) {
@@ -13447,17 +13454,17 @@ export function initCrmApp(data, session) {
         var dashRows = layouts.map(function (l) {
           return '<tr><td class="cell-main">' + esc(l.name) + "</td><td>" + esc(l.owner || "") + "</td><td>" +
             (l.blocks ? l.blocks.length : 0) + "</td><td>" + esc(l.entity || "Shared with every entity") + "</td></tr>";
-        }).join("") || '<tr><td colspan="4">No dashboards in ' + esc(state.activeEntity) + ' yet.</td></tr>';
+        }).join("") || '<tr><td colspan="4">No dashboards in ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</td></tr>';
         $("pageInner").innerHTML =
           '<div class="dash-tabs" role="tablist" aria-label="Dashboards">' + tabs +
           '<button type="button" class="btn" id="dashNewBtn">+ New dashboard</button></div>' +
           (layout
             ? '<div class="dash-head"><p class="result-note">Dashboard: <strong>' + esc(layout.name) + "</strong> · Owner " + esc(layout.owner) +
               (layout.entity ? " · " + esc(layout.entity) : " · Shared with every entity") +
-              '. Charts read ' + esc(state.activeEntity) + " records. Move blocks with ↑ ↓, resize them, edit them, or remove them with ✕. Editing a chart that also sits on another dashboard saves a copy for this dashboard, so the shared chart stays unchanged. Changes save.</p>" +
+              '. Charts read ' + esc(entityDisplayName(state.activeEntity)) + " records. Move blocks with ↑ ↓, resize them, edit them, or remove them with ✕. Editing a chart that also sits on another dashboard saves a copy for this dashboard, so the shared chart stays unchanged. Changes save.</p>" +
               '<span class="dash-card-ctl"><button type="button" class="btn btn-small" id="dashRenameBtn">Rename</button>' +
               '<button type="button" class="btn btn-small" id="dashDeleteBtn">Delete dashboard</button></span></div>'
-            : '<div class="empty-state"><p><strong>No dashboards in ' + esc(state.activeEntity) + ' yet.</strong></p><p>Create one with + New dashboard, then add chart blocks from any database.</p></div>') +
+            : '<div class="empty-state"><p><strong>No dashboards in ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>Create one with + New dashboard, then add chart blocks from any database.</p></div>') +
           '<div class="dash-grid">' + widgets + "</div>" +
           (layout
             ? '<section class="dash-builder"><h2>Add a chart block</h2>' +
@@ -13476,7 +13483,7 @@ export function initCrmApp(data, session) {
         });
         var newBtn = $("dashNewBtn");
         if (newBtn) newBtn.addEventListener("click", function () {
-          openModal("New dashboard", "The dashboard belongs to " + state.activeEntity + " and holds chart blocks from any database.",
+          openModal("New dashboard", "The dashboard belongs to " + entityDisplayName(state.activeEntity) + " and holds chart blocks from any database.",
             '<div class="m-field"><label for="mDashName">Dashboard name</label><input id="mDashName" type="text" placeholder="e.g. Weekly numbers"></div>',
             "Create dashboard", function () {
               var name = $("mDashName").value.trim();
@@ -13485,7 +13492,7 @@ export function initCrmApp(data, session) {
               DASH_LAYOUTS.push(dash);
               state.dashLayout = dash.id;
               saveDashboard(dash);
-              closeModal(); renderPage(); toast("Dashboard \u201C" + name + "\u201D created in " + state.activeEntity + ".");
+              closeModal(); renderPage(); toast("Dashboard \u201C" + name + "\u201D created in " + entityDisplayName(state.activeEntity) + ".");
             });
         });
         var renameBtn = $("dashRenameBtn");
@@ -14013,7 +14020,7 @@ export function initCrmApp(data, session) {
         var opts = scoped.map(function (d) { return '<option value="' + d.dbKey + '">' + esc(d.module + " · " + d.label) + "</option>"; }).join("");
         var impOpts = opts;
         return '<section class="exp-panel"><h2>Exports and imports</h2>' +
-          '<div class="exp-cols"><div><h3>Export a database</h3><p class="result-note">Downloads the whole database as a CSV file, with linked records shown by name. Databases from other entities are not listed while you are in ' + esc(state.activeEntity) + '.</p>' +
+          '<div class="exp-cols"><div><h3>Export a database</h3><p class="result-note">Downloads the whole database as a CSV file, with linked records shown by name. Databases from other entities are not listed while you are in ' + esc(entityDisplayName(state.activeEntity)) + '.</p>' +
           '<div class="builder-row"><label>Database <select id="expDb">' + opts + '</select></label>' +
           '<button type="button" class="btn btn-primary" id="expDownload">Download CSV</button></div></div>' +
           '<div><h3>Import a CSV file</h3><p class="result-note">Pick a database, choose a CSV file, map its columns, preview what will happen, then import. Rows are appended with fresh ids, duplicates and invalid rows are skipped, and the import is logged below.</p>' +
@@ -14175,7 +14182,7 @@ export function initCrmApp(data, session) {
         var acc = entityAccessFor(name);
         var entRows = entityList().map(function (e) {
           var can = acc.allowed.indexOf(e.tag) !== -1;
-          return "<tr><td>" + esc(e.tag) + "</td><td>" + esc(e.legalName) + "</td><td>" + (can ? "Can access" + (e.tag === acc.def ? " (default)" : "") : "No access") + "</td><td>" + (e.tag === state.activeEntity ? "Active now" : "") + "</td></tr>";
+          return "<tr><td>" + esc(e.legalName) + "</td><td>" + (can ? "Can access" + (e.tag === acc.def ? " (default)" : "") : "No access") + "</td><td>" + (e.tag === state.activeEntity ? "Active now" : "") + "</td></tr>";
         }).join("");
         var userOpts = usersList().map(function (u) {
           return '<option value="' + esc(u[1]) + '"' + (u[1] === name ? " selected" : "") + ">" + esc(u[1]) + " (" + esc(u[2]) + ")</option>";
@@ -14236,7 +14243,7 @@ export function initCrmApp(data, session) {
           var parent = !t.parentKey ? "Left rail" : (moduleById(t.parentKey) ? moduleById(t.parentKey).label : (customTabById(t.parentKey) ? customTabById(t.parentKey).label : t.parentKey));
           return '<div class="module-row"><div class="module-main">' +
             '<div class="module-name">' + esc(t.label) + '</div>' +
-            '<div class="result-note">' + esc(t.kind) + " tab under " + esc(parent) + " in " + esc(state.activeEntity) + ".</div></div>" +
+            '<div class="result-note">' + esc(t.kind) + " tab under " + esc(parent) + " in " + esc(entityDisplayName(state.activeEntity)) + ".</div></div>" +
             '<span class="custom-tab-controls">' +
             '<button type="button" class="btn btn-small" data-workspace-move="' + esc(t.id) + ':-1" aria-label="Move tab ' + esc(t.label) + ' up">Up</button>' +
             '<button type="button" class="btn btn-small" data-workspace-move="' + esc(t.id) + ':1" aria-label="Move tab ' + esc(t.label) + ' down">Down</button>' +
@@ -14244,7 +14251,7 @@ export function initCrmApp(data, session) {
             toggleHtml(t.visible, t.label, 'data-workspace-toggle="' + esc(t.id) + '"', isPreviewing() || !canChangeTabs()) +
             "</div>";
         }).join("");
-        return '<section><h2 class="section-title">Your tabs in ' + esc(state.activeEntity) + '</h2>' +
+        return '<section><h2 class="section-title">Your tabs in ' + esc(entityDisplayName(state.activeEntity)) + '</h2>' +
           (rows || '<p class="result-note">No custom tabs yet. Add a database, page, report, or link tab and it appears here and in the sidebar.</p>') +
           (canChangeTabs() && !isPreviewing() ? '<p><button type="button" class="btn" id="customAddTabBtn">+ Add tab</button></p>' : "") +
           "</section>";
@@ -14312,14 +14319,14 @@ export function initCrmApp(data, session) {
             ids.forEach(function (id, i) { var t = customTabById(id); if (t) t.position = i; });
             api.workspaceTab({ action: "reorder", entity: state.activeEntity, parentKey: tab.parentKey || "", ids: ids });
             renderPage();
-            toast("Tab order saved for " + state.activeEntity + ".");
+            toast("Tab order saved for " + entityDisplayName(state.activeEntity) + ".");
           });
         });
       }
       function renderCustomizationTab() {
         var name = effectiveUserName();
         var cur = entityList().filter(function (e) { return e.tag === state.activeEntity; })[0];
-        var entLabel = cur ? cur.tag + " · " + cur.legalName : state.activeEntity;
+        var entLabel = cur ? cur.legalName : entityDisplayName(state.activeEntity);
         var list = customizationList();
         var total = 0, shown = 0;
         function effOn(group, sub) {
@@ -14340,7 +14347,7 @@ export function initCrmApp(data, session) {
           viewAsControlHtml() +
           '<p><strong>For ' + esc(name) + ' in ' + esc(entLabel) + '.</strong> ' + shown + " of " + total + ' tabs shown.</p>' +
           '<p class="result-note">The starter workspace shows CRM, Processes, Projects, Tasks, Meetings, and Library, plus My Day and Settings. Everything else exists and starts hidden. Turn any tab on below to add it back, or switch the whole entity to the full workspace. Hiding a tab never deletes its data. A module switched off in Settings, Modules stays hidden no matter what you pick here.' + (isPreviewing() ? " You are previewing as " + esc(name) + ": these toggles show that user's settings and are disabled until you exit the preview." : "") + "</p>" +
-          '<section><h2 class="section-title">Workspace for ' + esc(state.activeEntity) + '</h2>' +
+          '<section><h2 class="section-title">Workspace for ' + esc(entityDisplayName(state.activeEntity)) + '</h2>' +
           '<p><strong>' + (mode === "starter" ? "Starter workspace" : "Full workspace") + '.</strong> ' +
           (mode === "starter" ? "Only the standard tabs show, plus any tab you added or switched on." : "Every tab shows, subject to the toggles below.") + "</p>" +
           '<p><button type="button" class="btn" id="customModeStarter"' + (isPreviewing() || !canChangeTabs() || mode === "starter" ? " disabled" : "") + '>Use starter workspace</button> ' +
@@ -14426,7 +14433,7 @@ export function initCrmApp(data, session) {
             changed++;
           }
           renderPage();
-          toast(changed ? "All tabs shown again for " + name + " in " + state.activeEntity + "." : "Every tab was already on.");
+          toast(changed ? "All tabs shown again for " + name + " in " + entityDisplayName(state.activeEntity) + "." : "Every tab was already on.");
         });
       }
       /* ORPHAN ENTITY TAGS (Dec 10, 2026): "Entity N" tags that still
@@ -16993,8 +17000,8 @@ export function initCrmApp(data, session) {
         else if (kind === "forecast") body = salesForecastBodyHtml(dbKey, sd, rows, TODAY, sort);
         var scopeNote = entityScopeNote(dbKey, sd, rows);
         var scopeHtml = scopeNote ? '<div class="result-note"><p>' + scopeNote + "</p></div>" : "";
-        var forecastNote = kind === "forecast" ? '<p class="result-note">Live open deals in ' + esc(state.activeEntity) + ": " + pipelineLiveStats().open + " deals worth " + moneyFmt(pipelineLiveStats().value, "2") + ". The forecast rows above are stored monthly figures.</p>" : "";
-        $("pageInner").innerHTML = '<p class="result-note">Showing ' + esc(state.activeEntity) + ' records.</p><div class="viewbar-sticky">' + seedToolbarHtml(dbKey, rows.length, sd.rows.length, null, true) + "</div>" + scopeHtml + body + forecastNote +
+        var forecastNote = kind === "forecast" ? '<p class="result-note">Live open deals in ' + esc(entityDisplayName(state.activeEntity)) + ": " + pipelineLiveStats().open + " deals worth " + moneyFmt(pipelineLiveStats().value, "2") + ". The forecast rows above are stored monthly figures.</p>" : "";
+        $("pageInner").innerHTML = '<p class="result-note">Showing ' + esc(entityDisplayName(state.activeEntity)) + ' records.</p><div class="viewbar-sticky">' + seedToolbarHtml(dbKey, rows.length, sd.rows.length, null, true) + "</div>" + scopeHtml + body + forecastNote +
           '<p class="result-note" style="margin-top:10px">Sample records. Click a row to open the record; relation chips jump to the linked record. Sort by clicking a column header. Filter from the toolbar to narrow the list; totals follow the rows shown.</p>';
         bindSeedPageEvents(dbKey, sd, view);
         bindSalesSort(dbKey);
@@ -17194,11 +17201,11 @@ export function initCrmApp(data, session) {
         var visible = sd ? sd.rows.filter(function (r) { return seedRowVisible(dbKey, r); }).length : 0;
         var filtering = !!state.query.trim() || (FILTERS[dbKey] || []).some(function (f) { return f.value !== "" && f.value != null; });
         if (filtering && visible) {
-          return '<div class="empty-state"><p><strong>No records match your search or filter.</strong></p><p>' + visible + " record" + (visible === 1 ? "" : "s") + " exist in " + esc(state.activeEntity) + ". Clear the search or filter to see them.</p></div>";
+          return '<div class="empty-state"><p><strong>No records match your search or filter.</strong></p><p>' + visible + " record" + (visible === 1 ? "" : "s") + " exist in " + esc(entityDisplayName(state.activeEntity)) + ". Clear the search or filter to see them.</p></div>";
         }
         var parts = dbKey.split(":");
         var sub = findSub(parts[0], parts[1]);
-        return '<div class="placeholder-box"><span class="ph-ic">' + (ICONS[(sub && sub.icon) || "table"] || ICONS.table) + '</span><h2>No records in ' + esc(state.activeEntity) + ' yet</h2>' +
+        return '<div class="placeholder-box"><span class="ph-ic">' + (ICONS[(sub && sub.icon) || "table"] || ICONS.table) + '</span><h2>No records in ' + esc(entityDisplayName(state.activeEntity)) + ' yet</h2>' +
           "<p>" + esc(sub ? sub.label : dbKey) + " has no records in this entity. Add the first record with + New record, or switch entity in the left rail.</p></div>";
       }
       /* A stat card in the MBP dashboard's shape (bordered box, big
@@ -17802,7 +17809,7 @@ export function initCrmApp(data, session) {
             $("pageInner").innerHTML = (dbKey === SOCIAL_DB_KEY ? socialHeaderHtml() : "") + '<div class="viewbar-sticky">' + viewBar(null) + seedToolbarHtml(dbKey, 0, 0) + "</div>" +
               categoryStripHtml(dbKey, []) +
               (emptyView.type === "chart" ? chartViewHtml(dbKey, emptyView) : seedTableView(dbKey, sd, [])) +
-              '<p class="result-note" style="margin-top:10px">' + esc(s.label) + " has 0 records in " + esc(state.activeEntity) + ". Add the first record with + New record, or shape the columns first with + Column.</p>";
+              '<p class="result-note" style="margin-top:10px">' + esc(s.label) + " has 0 records in " + esc(entityDisplayName(state.activeEntity)) + ". Add the first record with + New record, or shape the columns first with + Column.</p>";
             bindSeedPageEvents(dbKey, sd, emptyView);
             if (emptyView.type === "chart") bindChartView(dbKey, emptyView);
             if (dbKey === SOCIAL_DB_KEY) bindSocialHeader();
@@ -19763,7 +19770,7 @@ export function initCrmApp(data, session) {
              Draft status, an empty body, and the active entity, so
              the page shows in Pages and search right away with no
              blank row and no raw id title. */
-          openModal("New page", "Give the page a name first. It starts as a draft in " + state.activeEntity + ".",
+          openModal("New page", "Give the page a name first. It starts as a draft in " + entityDisplayName(state.activeEntity) + ".",
             '<div class="m-field"><label for="mNewPageName">Page name</label><input id="mNewPageName" type="text" placeholder="Type a page name"></div>',
             "Create page", function () {
               var name = $("mNewPageName").value.trim();
@@ -21003,7 +21010,7 @@ export function initCrmApp(data, session) {
         var g = mp ? mp.current : null;
         var taskNodes = g ? g.nodes.filter(function (n) { return n.kind === "task"; }) : [];
         var total = g ? mapPhaseTotal(g) : 0;
-        var entityOpts = entityList().map(function (e) { return '<option value="' + esc(e.tag) + '"' + (entity === e.tag ? " selected" : "") + ">" + esc(e.tag + " · " + e.legalName) + "</option>"; }).join("");
+        var entityOpts = entityList().map(function (e) { return '<option value="' + esc(e.tag) + '"' + (entity === e.tag ? " selected" : "") + ">" + esc(e.legalName) + "</option>"; }).join("");
         var stepsHtml = "";
         if (!mp) {
           stepsHtml = '<p class="result-note">No process tree linked yet. Pick one above: the workflow\'s steps are the task blocks on its tree.</p>';
