@@ -11,7 +11,7 @@
 // is missing.
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
-import { analyzeConstraints } from "@/lib/constraints";
+import { analyzeConstraints, resolveConstraintEntity } from "@/lib/constraints";
 import { ensureProcessCategoryColumns } from "@/lib/process-categories";
 import { isItemVisible } from "@/lib/visibility";
 
@@ -22,12 +22,16 @@ export async function GET(request: Request) {
   const session = await getSessionUser(request);
   if (!session) return authJson({ error: "Not signed in" }, 401);
   const db = getDb();
-  const visible = await isItemVisible(db, session.defaultEntity, "constraints", session.role, session.userId);
+  // The active entity is the ERP switcher pick, stored in the browser
+  // and sent as ?entity=. It is validated against the entities this
+  // user may access; anything else falls back to the default entity.
+  const entity = resolveConstraintEntity(session, new URL(request.url).searchParams.get("entity"));
+  const visible = await isItemVisible(db, entity, "constraints", session.role, session.userId);
   if (!visible) return authJson({ error: "Constraints is not visible for your role." }, 403);
   try {
     await ensureProcessCategoryColumns(db);
-    const analysis = await analyzeConstraints(db, session.defaultEntity);
-    return authJson(analysis);
+    const analysis = await analyzeConstraints(db, entity);
+    return authJson({ ...analysis, entity });
   } catch (err) {
     return authJson({ error: err instanceof Error ? err.message : "Could not read the business data." }, 502);
   }

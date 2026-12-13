@@ -54,7 +54,7 @@ export async function POST(request: Request) {
   if (!sets.length) return jsonResponse({ error: "nothing to update" }, 400);
   await db.prepare(`UPDATE views SET ${sets.join(", ")} WHERE db_key = ? AND view_id = ?`).run(...values, parsed.key, body.viewId);
   const session = await getSessionUser(request);
-  const actor = actorName(await resolveActingUser(db, session, body.actor));
+  const actor = actorName(await resolveActingUser(db, session, body.actor), body.actor);
   const auditId = await logAuditEvent(db, {
     detail: `Updated view "${body.patch.name ?? body.viewId}" in ${auditDbLabel(body.dbKey)}`,
     dbKey: body.dbKey,

@@ -209,7 +209,16 @@ export function dateBucketLabel(key: string, bucket: DateBucket): string {
   return bucket === "week" ? "Week of " + base : base;
 }
 
+/** A filter row with no value yet is still being typed: it must not
+ * filter anything. Only the explicit empty checks act on emptiness. */
+export function isActiveChartFilter(f: ChartFilter): boolean {
+  if (f.op === "is_empty" || f.op === "is_not_empty") return true;
+  if (f.op === "lt_col" || f.op === "gt_col") return !!f.valueCol;
+  return typeof f.value === "string" && f.value !== "";
+}
+
 function matchChartFilter(row: ChartRow, f: ChartFilter, today: string): boolean {
+  if (!isActiveChartFilter(f)) return true;
   const v = String(row.values[f.colId] ?? "");
   const fv = f.value === "$today" ? today : f.value ?? "";
   const vl = v.toLowerCase();
@@ -340,6 +349,54 @@ export function aggregateChart(
     ? points[points.length - 1].total
     : points.reduce((t, p) => t + p.total, 0);
   return { points, series: seriesSet.length ? seriesSet : [""], total, recordCount: filtered.length };
+}
+
+/**
+ * Whole-percent shares that always sum to 100 (largest remainder).
+ * Rounding each share on its own gave category strips and donut
+ * legends that summed to 101 or 99. Zero and negative values get 0.
+ */
+export function percentShares(values: number[]): number[] {
+  const clean = values.map((v) => (Number.isFinite(v) && v > 0 ? v : 0));
+  const total = clean.reduce((t, v) => t + v, 0);
+  if (!total) return clean.map(() => 0);
+  const exact = clean.map((v) => (v / total) * 100);
+  const shares = exact.map((v) => Math.floor(v));
+  let left = 100 - shares.reduce((t, v) => t + v, 0);
+  const order = exact
+    .map((v, i) => ({ i, rem: v - Math.floor(v), v: clean[i] }))
+    .sort((a, b) => b.rem - a.rem || b.v - a.v || a.i - b.i);
+  for (const o of order) {
+    if (left <= 0) break;
+    if (clean[o.i] > 0) { shares[o.i] += 1; left -= 1; }
+  }
+  return shares;
+}
+
+/**
+ * Axis ticks between min and max with no duplicates once formatted
+ * as whole numbers. A small count range (0 to 2) used to tick at
+ * 0, 0.5, 1, 1.5, 2 and print 0, 1, 1, 2, 2. Integer ranges tick
+ * on integers; larger ranges use a 1/2/5 step.
+ */
+export function chartAxisTicks(min: number, max: number): number[] {
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return [min || 0];
+  const range = max - min;
+  let step: number;
+  if (range <= 8) step = Math.max(1, Math.ceil(range / 4));
+  else {
+    const raw = range / 4;
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    step = [1, 2, 5, 10].map((m) => m * mag).find((c) => c >= raw) ?? 10 * mag;
+  }
+  const ticks: number[] = [];
+  const start = Math.ceil(min / step) * step;
+  for (let v = start; v <= max + step * 0.001 && ticks.length < 8; v += step) {
+    ticks.push(Math.round(v * 1e6) / 1e6);
+  }
+  if (!ticks.length || ticks[0] > min) ticks.unshift(min);
+  if (ticks[ticks.length - 1] < max && ticks.length < 8) ticks.push(max);
+  return [...new Set(ticks)];
 }
 
 // ---------------------------------------------------------------------------

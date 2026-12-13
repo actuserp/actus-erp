@@ -133,19 +133,34 @@ export function initCrmApp(data, session) {
            exists. Without this, deletes, column and view changes
            fell back to the default actor name. */
         if (body && typeof body === "object" && !Array.isArray(body) && body.actor == null) {
-          try { body.actor = effectiveUserName(); } catch (e) { /* no user known yet */ }
+          try { body.actor = currentUserName(); } catch (e) { /* no user known yet */ }
         }
         return fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
-          .then(function (res) { if (!res.ok) throw new Error("Request failed: " + res.status); return res.json().catch(function () { return {}; }); })
-          .then(function (json) { noteAuditEntry(json); return json; })
-          .catch(function () { toast("Could not save that change. It will be lost if you reload."); });
+          .then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (json) {
+              if (res.ok) { noteAuditEntry(json); return json; }
+              /* A real failure with the server's own reason. The
+                 generic could-not-save toast fired for follow-up
+                 calls that raced a save that had already persisted
+                 (column order sent before the column existed), so
+                 the message now names the actual failure and the
+                 caller gets { ok: false } to react to. */
+              var msg = (json && json.error) || "Could not save that change. It will be lost if you reload.";
+              toast(msg);
+              return { ok: false, error: msg };
+            });
+          })
+          .catch(function () {
+            toast("Could not save that change. It will be lost if you reload.");
+            return { ok: false, error: "network" };
+          });
       }
       /* Per-column access (Dec 11, 2026): the write routes enforce
          per column for the acting user, so every save carries the
          signed-in (or previewed) user's name. The server resolves the
          role from users:users; a Supabase session, when one exists,
          wins over this field. */
-      function withActor(body) { body.actor = effectiveUserName(); return body; }
+      function withActor(body) { body.actor = currentUserName(); return body; }
       var api = {
         saveCrmRecords: function (touched) { return withAutomationEffects(apiCall("/api/records/batch", withActor({ records: touched }))); },
         createCrmRecord: function (db, record) { return withAutomationEffects(apiCall("/api/records", withActor({ db: db, record: record }))); },
@@ -164,7 +179,7 @@ export function initCrmApp(data, session) {
         deleteView: function (dbKey, viewId) { return apiCall("/api/views/delete", { dbKey: dbKey, viewId: viewId }); },
         setActiveView: function (dbKey, viewId) { return apiCall("/api/views/active", { dbKey: dbKey, viewId: viewId }); },
         saveMap: function (map) { return apiCall("/api/maps", { id: map.id, title: map.title, seedKey: map.seedKey || null, current: map.current, afterA: map.afterA, afterB: map.afterB, afterC: map.afterC, entity: map.entity || "Entity 1" }); },
-        createSeedRow: function (dbKey) { return withAutomationEffects(apiCall("/api/seed-rows", { dbKey: dbKey })); },
+        createSeedRow: function (dbKey, opts) { return withAutomationEffects(apiCall("/api/seed-rows", Object.assign({ dbKey: dbKey }, opts || {}))); },
         demoLoad: function (vertical) { return apiCall("/api/demo", { vertical: vertical }); },
         createSeedRowWith: function (dbKey, id, cells, customValues) { return withAutomationEffects(apiCall("/api/seed-rows/create", { dbKey: dbKey, id: id, cells: cells, customValues: customValues || {} })); },
         createDatabase: function (module, label) { return apiCall("/api/databases", { module: module, label: label }); },
@@ -183,13 +198,13 @@ export function initCrmApp(data, session) {
            on the server and are never returned; these calls only carry
            status, balances, and the short-lived link_token. */
         plaidKeyStatus: function () { return fetch("/api/plaid/key-status").then(function (r) { return r.json(); }); },
-        plaidSettingsSave: function (clientId, secret) { return apiCall("/api/plaid/settings", { clientId: clientId, secret: secret }); },
-        plaidSettingsRemove: function () { return fetch("/api/plaid/settings", { method: "DELETE" }).then(function (r) { return r.json(); }); },
-        plaidLinkToken: function (update) { return apiCall("/api/plaid/link-token", { update: !!update }); },
-        plaidExchange: function (publicToken, institutionId, institutionName) { return apiCall("/api/plaid/exchange", { public_token: publicToken, institution_id: institutionId, institution_name: institutionName }); },
-        plaidSync: function () { return apiCall("/api/plaid/sync", {}); },
-        plaidStatus: function () { return fetch("/api/plaid/status").then(function (r) { return r.json(); }); },
-        plaidDisconnect: function () { return apiCall("/api/plaid/disconnect", {}); },
+        plaidSettingsSave: function (clientId, secret) { return apiCall("/api/plaid/settings", { clientId: clientId, secret: secret, entity: state.activeEntity }); },
+        plaidSettingsRemove: function () { return fetch("/api/plaid/settings?entity=" + encodeURIComponent(state.activeEntity), { method: "DELETE" }).then(function (r) { return r.json(); }); },
+        plaidLinkToken: function (update) { return apiCall("/api/plaid/link-token", { update: !!update, entity: state.activeEntity }); },
+        plaidExchange: function (publicToken, institutionId, institutionName) { return apiCall("/api/plaid/exchange", { public_token: publicToken, institution_id: institutionId, institution_name: institutionName, entity: state.activeEntity }); },
+        plaidSync: function () { return apiCall("/api/plaid/sync", { entity: state.activeEntity }); },
+        plaidStatus: function () { return fetch("/api/plaid/status?entity=" + encodeURIComponent(state.activeEntity)).then(function (r) { return r.json(); }); },
+        plaidDisconnect: function () { return apiCall("/api/plaid/disconnect", { entity: state.activeEntity }); },
         bankFeedRuleDelete: function (id) { return apiCall("/api/bank-feed/rules", { action: "delete", id: id }); },
         updateColumn: function (dbKey, colId, patch) { return apiCall("/api/columns/update", withActor(Object.assign({ dbKey: dbKey, colId: colId }, patch))); },
         saveSearch: function (search) { return apiCall("/api/saved-searches", { action: "save-search", search: search }); },
@@ -494,7 +509,7 @@ export function initCrmApp(data, session) {
         });
       }
       function markerFor(dbKey, id) {
-        if (dbKey.indexOf("crm:") === 0) {
+        if (isCrm(dbKey)) {
           var db = dbKey.slice(4);
           return "@" + (db === "companies" ? "co" : db === "contacts" ? "ct" : "dl") + ":" + id;
         }
@@ -510,7 +525,7 @@ export function initCrmApp(data, session) {
         return names;
       }
       function recordsForTarget(dbKey) {
-        if (dbKey.indexOf("crm:") === 0) {
+        if (isCrm(dbKey)) {
           var d = DBS[dbKey.slice(4)];
           return d ? d.records.filter(function (r) { return crmRecordVisible(dbKey.slice(4), r); }).map(function (r) { return { id: r.id, name: r.name }; }) : [];
         }
@@ -590,6 +605,16 @@ export function initCrmApp(data, session) {
           if (col.label === "Account") { var ca2 = acctCoa().filter(function (c) { return c[0] === cell; })[0]; if (ca2) idName = ca2[1]; }
           else { var je2 = acctEntryById()[cell]; if (je2) idName = je2[1]; }
           if (idName) return '<span class="p-val-static">' + esc(idName) + "</span>";
+        }
+        /* Integration status is derived live, so the panel shows the
+           same value as the table and cannot be edited into a lie. */
+        if (col.label === "Status" && dbKey === "integrations:connected-apps") {
+          var derivedStatus = integrationStatusFor(row[1]);
+          if (derivedStatus != null) return '<span class="p-val-static">' + esc(derivedStatus) + "</span>";
+        }
+        if (col.label === "Status" && dbKey === "integrations:api-and-webhooks") {
+          var derivedWh = webhookStatusFor(row);
+          if (derivedWh != null) return '<span class="p-val-static">' + esc(derivedWh) + "</span>";
         }
         if (col.seedIdx === 0) return longTextControl(cellText(cell), col, 0);
         if (col.type === "status" || col.type === "select") {
@@ -722,6 +747,21 @@ export function initCrmApp(data, session) {
           });
         });
         Array.prototype.forEach.call($("panelBody").querySelectorAll("[data-seed-custom]"), function (el) {
+          /* Line total follows Quantity and Unit price as they are
+             typed (Dec 13, 2026 sweep: it read $0 until Enter). The
+             preview only paints the field; the change handler below
+             still owns saving and recomputing the parent document. */
+          el.addEventListener("input", function () {
+            var colId0 = el.getAttribute("data-seed-custom");
+            if (!Q2C_LINE_DBS[dbKey] || (colId0 !== "qty" && colId0 !== "unitprice")) return;
+            var qtyEl = $("panelBody").querySelector('[data-seed-custom="qty"]');
+            var priceEl = $("panelBody").querySelector('[data-seed-custom="unitprice"]');
+            var totalEl = $("panelBody").querySelector('[data-seed-custom="linetotal"]');
+            if (!qtyEl || !priceEl || !totalEl) return;
+            var qty = Number(String(qtyEl.value).replace(/[^0-9.\-]/g, "")) || 0;
+            var price = Number(String(priceEl.value).replace(/[^0-9.\-]/g, "")) || 0;
+            totalEl.value = money(Math.round(qty * price * 100) / 100);
+          });
           el.addEventListener("change", function () {
             var colId = el.getAttribute("data-seed-custom");
             var oldCustom = seedCustomValue(dbKey, colId, rowId);
@@ -1773,8 +1813,10 @@ export function initCrmApp(data, session) {
           return res.json().catch(function () { return null; });
         }).then(function (json) {
           if (json && json.ok) { q2cStripeStatus = json; return json; }
-          q2cStripeStatus = { configured: false, mode: "test" };
-          return q2cStripeStatus;
+          /* A failed check is unknown, not "not configured". Caching
+             it as false made Connected apps disagree with Stripe
+             settings for the rest of the session. */
+          return null;
         }).catch(function () { return null; });
       }
       /* The Connected apps Stripe row, from the same status: "Not
@@ -1787,15 +1829,57 @@ export function initCrmApp(data, session) {
          at render time, so the first visit paints the seeded text and
          re-renders once the status arrives. Later visits paint the
          cached value immediately. */
-      var connectedAppsStripeText = "Not connected";
       function refreshConnectedAppsStripe() {
+        if (q2cStripeStatus) return;
         fetchStripeStatus().then(function (status) {
-          var t = stripeStatusText(status);
-          if (connectedAppsStripeText !== t) {
-            connectedAppsStripeText = t;
-            if (currentDbKey() === "integrations:connected-apps") renderPage();
-          }
+          if (!status) return;
+          var k = currentDbKey();
+          if (k === "integrations:connected-apps" || k === "integrations:api-and-webhooks") renderPage();
         });
+      }
+      /* Integration status, one source of truth. Connected apps and
+         webhooks derive their status from the same state the sync
+         tables, Stripe settings, and the Plaid panel read, matched
+         by app name so a copied or retagged row still derives. The
+         derivation runs both ways: no connected source reads Not
+         connected even when the seeded row says Connected. */
+      function syncTableHas(provider, wantStatus, moduleId, key) {
+        var t = seedDb(moduleId, key);
+        if (!t) return false;
+        var dbKey = moduleId + ":" + key;
+        var pIdx = -1, sIdx = -1;
+        t.cols.forEach(function (c, i) {
+          if (c[0] === "Provider") pIdx = i;
+          if (c[0] === "Status") sIdx = i;
+        });
+        if (pIdx === -1) pIdx = 1;
+        if (sIdx === -1) sIdx = 3;
+        return t.rows.some(function (r) {
+          return seedRowVisible(dbKey, r) && String(r[pIdx + 1]) === provider && String(r[sIdx + 1]) === wantStatus;
+        });
+      }
+      function calendarSyncConnected(provider) { return syncTableHas(provider, "Synced", "integrations", "calendar-sync"); }
+      function emailSyncConnected(provider) { return syncTableHas(provider, "Connected", "integrations", "email-sync"); }
+      function integrationStatusFor(appName) {
+        var app = String(appName || "").trim().toLowerCase();
+        if (app === "stripe") return q2cStripeStatus ? stripeStatusText(q2cStripeStatus) : null;
+        if (app === "google calendar") return calendarSyncConnected("Google") ? "Connected" : "Not connected";
+        if (app === "gmail") return emailSyncConnected("Gmail") ? "Connected" : "Not connected";
+        if (app === "outlook") return (calendarSyncConnected("Outlook") || emailSyncConnected("Outlook")) ? "Connected" : "Not connected";
+        if (app === "plaid") {
+          if (PLAID.entity && PLAID.entity !== state.activeEntity) return "Connected in " + PLAID.entity;
+          return PLAID.connected ? "Connected" : (PLAID.configured ? "Keys saved, no bank connected" : "Not connected");
+        }
+        return null;
+      }
+      function webhookStatusFor(row) {
+        var target = String(row[2] || "").toLowerCase();
+        var name = String(row[1] || "").toLowerCase();
+        if (target.indexOf("stripe") === -1 && name.indexOf("payment") === -1) return null;
+        if (!q2cStripeStatus) return null;
+        if (!q2cStripeStatus.configured) return "Not connected";
+        var secret = q2cStripeStatus.webhookSecret;
+        return secret && secret !== "none" ? "Active" : "Needs webhook secret";
       }
       function q2cStripeNotSetupHtml() {
         return 'Stripe is not set up. <button type="button" class="btn" data-goto-sub="integrations:stripe-settings">Set up Stripe in Settings</button>';
@@ -2819,7 +2903,7 @@ export function initCrmApp(data, session) {
         var due = recurDueRetainers();
         if (!due.length) { toast("Recurring billing: nothing due right now."); return; }
         var list = due.map(function (r) { return "• " + String(r[1] || "Retainer") + " — " + money(recurMonthly(r) * recurFrequencyMonths(r)) + " (due " + recurRunDateOf(r) + ")"; }).join("<br>");
-        openModal("Run billing now?", due.length + " retainer" + (due.length === 1 ? "" : "s") + " due.",
+        openModal("Run billing now?", due.length + " retainer" + (due.length === 1 ? "" : "s") + " due now.",
           '<p class="m-sub" style="margin:0">' + list + "</p><p class=\"m-sub\">One invoice is generated per retainer, posted to the ledger, and the next run date advances. Invoices are left Sent for manual payment unless the retainer has Auto-charge on.</p>",
           "Run billing", function () {
             closeModal();
@@ -3116,10 +3200,21 @@ export function initCrmApp(data, session) {
         return null;
       }
       function seedRowVisible(dbKey, row) {
-        if (dbKey === "users:entities" || dbKey === "users:entity-access") return true;
+        /* The audit trail spans every entity, like the standalone
+           audit page. Scoping it to the active entity made the table,
+           its sidebar count, and the standalone total disagree. */
+        if (dbKey === "users:entities" || dbKey === "users:entity-access" || dbKey === "users:audit-trail") return true;
         var home = (dbKey.indexOf("bpic:") === 0 || dbKey.indexOf("research:") === 0 || dbKey === "projects:research-notes") ? "Entity 2" : (dbKey.indexOf("mbp:") === 0 ? "Entity 5" : null);
-        if (home && state.activeEntity !== home) return false;
         var tag = entityTagOf(dbKey, row);
+        /* Research notes carry an Entity column once repair has run.
+           An explicit tag governs visibility, so a note created while
+           working in Demo shows in Demo. The Entity 2 home only
+           scopes rows with no Entity column at all. A blank tag still
+           reads as Entity 1, which keeps stranded rows out of Demo. */
+        if (dbKey === "projects:research-notes" && tag) {
+          return canAccessEntity(tag) && tag === state.activeEntity;
+        }
+        if (home && state.activeEntity !== home) return false;
         if (!tag) return true;
         return canAccessEntity(tag) && tag === state.activeEntity;
       }
@@ -3236,6 +3331,7 @@ export function initCrmApp(data, session) {
           el.addEventListener("click", function () {
             ENTITY_MENU_OPEN = "";
             var picked = el.getAttribute("data-entity-pick");
+            hideToast();
             state.activeEntity = picked;
             try { window.localStorage.setItem("actus-entity-choice", picked); } catch (e3) { /* private mode */ }
             apiCall("/api/entity/active", withActor({ entity: picked })).catch(function () { /* local choice still saved */ });
@@ -4546,6 +4642,18 @@ export function initCrmApp(data, session) {
         if (/^[a-z][a-z0-9+.-]*:/i.test(u)) return u;
         return "https://" + u;
       }
+      /* Mirror of the email and url checks in src/lib/csv-import.ts.
+         An invalid stored value renders as plain text, never a link. */
+      function isValidEmail(v) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v || "").trim()); }
+      function isValidUrl(v) {
+        var u = String(v || "").trim();
+        if (!u || /\s/.test(u)) return false;
+        try {
+          var parsed = new URL(normalizeUrl(u));
+          return (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+            (parsed.hostname.indexOf(".") !== -1 || parsed.hostname === "localhost");
+        } catch (e) { return false; }
+      }
       function personChip(name) {
         if (!name) return '<span class="rel-empty">No person</span>';
         var o = null;
@@ -4988,6 +5096,23 @@ export function initCrmApp(data, session) {
       /* Summary strip for the workflows and process trees lists: count
          and share per category, so an operations-heavy tree reads at
          a glance. Counts only the rows on screen for this entity. */
+      /* Whole-percent shares that sum to 100 (largest remainder).
+         Rounding each share on its own summed to 101. Mirror of
+         percentShares in src/lib/charting.ts. */
+      function percentShares(values) {
+        var clean = values.map(function (v) { return isFinite(v) && v > 0 ? v : 0; });
+        var total = clean.reduce(function (t, v) { return t + v; }, 0);
+        if (!total) return clean.map(function () { return 0; });
+        var exact = clean.map(function (v) { return v / total * 100; });
+        var shares = exact.map(function (v) { return Math.floor(v); });
+        var left = 100 - shares.reduce(function (t, v) { return t + v; }, 0);
+        var order = exact.map(function (v, i) { return { i: i, rem: v - Math.floor(v), v: clean[i] }; })
+          .sort(function (a, b) { return b.rem - a.rem || b.v - a.v || a.i - b.i; });
+        for (var k = 0; k < order.length && left > 0; k++) {
+          if (clean[order[k].i] > 0) { shares[order[k].i] += 1; left -= 1; }
+        }
+        return shares;
+      }
       function categoryStripHtml(dbKey, rows) {
         if (dbKey !== "workflows:workflows" && dbKey !== "workflows:process-maps") return "";
         var counts = { Demand: 0, Supply: 0, Operations: 0, none: 0 };
@@ -4996,8 +5121,9 @@ export function initCrmApp(data, session) {
           if (c) counts[c] += 1; else counts.none += 1;
         });
         var categorized = counts.Demand + counts.Supply + counts.Operations;
-        var parts = PROCESS_CATEGORIES.map(function (c) {
-          var share = categorized ? Math.round(counts[c.name] / categorized * 100) : 0;
+        var shares = percentShares(PROCESS_CATEGORIES.map(function (c) { return counts[c.name]; }));
+        var parts = PROCESS_CATEGORIES.map(function (c, ci) {
+          var share = shares[ci];
           return '<span class="cat-strip-item" title="' + esc(c.meaning) + '"><span class="cat-dot" style="background:' + c.color + '"></span><strong>' + c.name + "</strong> " + counts[c.name] + (categorized ? " (" + share + "%)" : "") + "</span>";
         }).join("");
         var none = counts.none ? '<span class="cat-strip-none">' + counts.none + " uncategorized. Open one and set its Category.</span>" : "";
@@ -5066,6 +5192,13 @@ export function initCrmApp(data, session) {
           var jeRow = acctEntryById()[cell];
           if (jeRow) cell = jeRow[1];
         }
+        /* Account and Category columns can store a bare chart id
+           (ac26). Show the account name; an id with no account left
+           in the chart reads as unmatched, never as the raw id. */
+        if (["Account", "Category", "Files under"].indexOf(sd.cols[col.seedIdx][0]) !== -1 && typeof cell === "string" && /^ac\d+$/.test(cell)) {
+          var acct = acctCoa().filter(function (c) { return c[0] === cell; })[0];
+          cell = acct ? acct[1] : "Unmatched account";
+        }
         return renderSeedCell(sd.cols[col.seedIdx], cell, rowIsDone(sd, row));
       }
       function renderSeedCustomCell(sd, col, row) {
@@ -5088,8 +5221,8 @@ export function initCrmApp(data, session) {
         }
         if (col.type === "file") return fileThumb(v);
         if (col.type === "checkbox") return checkboxCell(dbKey, col, row[0], v === true || v === "true");
-        if (col.type === "url") return v ? '<a class="cell-link" href="' + esc(normalizeUrl(v)) + '" target="_blank" rel="noopener">' + esc(v) + "</a>" : "";
-        if (col.type === "email") return v ? '<a class="cell-link" href="mailto:' + esc(v) + '">' + esc(v) + "</a>" : "";
+        if (col.type === "url") return v ? (isValidUrl(v) ? '<a class="cell-link" href="' + esc(normalizeUrl(v)) + '" target="_blank" rel="noopener">' + esc(v) + "</a>" : esc(v)) : "";
+        if (col.type === "email") return v ? (isValidEmail(v) ? '<a class="cell-link" href="mailto:' + esc(v) + '">' + esc(v) + "</a>" : esc(v)) : "";
         if (col.type === "phone") return v ? '<a class="cell-link" href="tel:' + esc(String(v).replace(/[^0-9+]/g, "")) + '">' + esc(v) + "</a>" : "";
         if (col.type === "person") return personChip(String(v || ""));
         if (col.type === "date") return dateCell(String(v || ""), { deadline: isDeadlineLabel(col.label), done: rowIsDone(sd, row), format: colFormat(col) });
@@ -5102,6 +5235,10 @@ export function initCrmApp(data, session) {
         return '<input type="checkbox" class="cell-check" data-check-db="' + esc(dbKey) + '" data-check-col="' + esc(col.id) + '" data-check-row="' + esc(rowId) + '"' + (seedIdx != null ? ' data-check-seed-idx="' + seedIdx + '"' : "") + (checked ? " checked" : "") + ((canEditDb(dbKey) && colCanEdit(dbKey, col.id)) ? "" : " disabled") + ' aria-label="Toggle ' + esc(col.label) + '">';
       }
       function matchFilter(value, op, fv) {
+        /* A filter row with no value yet is still being typed: it
+           must not filter anything. Only the explicit empty checks
+           act on emptiness. */
+        if ((fv === "" || fv == null) && op !== "is_empty" && op !== "is_not_empty") return true;
         var v = String(value == null ? "" : value).toLowerCase();
         var f = String(fv == null ? "" : fv).toLowerCase();
         if (op === "is") return v === f;
@@ -5686,6 +5823,8 @@ export function initCrmApp(data, session) {
           : '<span class="result-note role-readonly-note">Read-only for your role</span>';
       }
       function applyPanelReadOnly(dbKey) {
+        var delBtn = $("panelDelete");
+        if (delBtn) delBtn.style.display = canEditDb(dbKey) ? "" : "none";
         if (canEditDb(dbKey)) return;
         var body = $("panelBody");
         if (!body) return;
@@ -5774,7 +5913,19 @@ export function initCrmApp(data, session) {
         "accounting:profit-and-loss": true,
         "accounting:balance-sheet": true,
         "reporting:job-costing-and-profitability": true,
-        "reporting:client-profitability": true
+        "reporting:client-profitability": true,
+        /* Custom and analytics pages: their seed tables are template
+           rows (often 8), so a badge counted template data, not
+           records. These pages show no count. */
+        "reporting:my-day": true,
+        "reporting:capacity-planning": true,
+        "reporting:ai-assistant": true,
+        "reporting:ai-insights": true,
+        "reporting:constraint-finder": true,
+        "crm:pipeline-analytics": true,
+        "marketing:marketing-analytics": true,
+        "integrations:stripe-settings": true,
+        "website:wb-dashboard": true
       };
       function subList(moduleId) {
         return (SUBPAGES[moduleId] || []).map(function (s) {
@@ -5789,6 +5940,11 @@ export function initCrmApp(data, session) {
           var dbKey = resolveDbKey(moduleId, key);
           var count = (seedDb(moduleId, key) && !COMPUTED_COUNT_DBKEYS[dbKey]) ? seedVisibleCount(moduleId, key) : null;
           if (moduleId === "databases" && key === "all-databases") count = visibleDatabaseCount();
+          /* Dashboards and reports are saved layouts and searches,
+             so their counts read those lists. The seed tables stayed
+             at 5 after a dashboard was created. */
+          if (dbKey === "reporting:dashboards") count = visibleDashboards().length;
+          if (dbKey === "reporting:reports") count = SAVED_SEARCHES.filter(function (x) { return x.kind === "report"; }).length;
           return { key: key, label: s.label, icon: s.icon, desc: s.desc, db: null, count: count, module: s.module || null };
         }).filter(function (s) {
           if (!subpageVisible(s, moduleId) || !sidebarTabVisible(moduleId + ":" + s.key)) return false;
@@ -6140,7 +6296,16 @@ export function initCrmApp(data, session) {
         /* WEBSITE EDITOR (V1): the Puck editor is a separate React root
            mounted into #pageInner. Leaving the editor unmounts it, so no
            stale editor (and no stale Puck store) survives navigation. */
-        if (!state.websitePageId && typeof window.__actusUnmountWebsiteEditor === "function") { window.__actusUnmountWebsiteEditor(); websiteEditorMountedId = null; }
+        if (!state.websitePageId && typeof window.__actusUnmountWebsiteEditor === "function") {
+          var wasInWebsiteEditor = !!websiteEditorMountedId;
+          window.__actusUnmountWebsiteEditor(); websiteEditorMountedId = null;
+          /* A rename or save inside the editor writes the server row;
+             refresh the in-memory Pages table so lists show the new
+             title, slug, and status right away. */
+          if (wasInWebsiteEditor) {
+            refreshSeedDb("website:pages").then(function () { if (!state.websitePageId) renderPage(); }).catch(function () {});
+          }
+        }
         /* The editor needs the full width: while it is open the second
            sidebar is hidden and the page padding shrinks (see .app.editor-open
            in crm.css), so Puck's docked sidebars leave a wide enough frame
@@ -6533,7 +6698,8 @@ export function initCrmApp(data, session) {
         var col = colById(dbKey, colId);
         if (!col) return;
         var opts = col.options ? col.options.slice() : [];
-        var newId = addColumnToDb(dbKey, col.label + " copy", col.type, opts, col.target || null);
+        var newId = null;
+        try { newId = addColumnToDb(dbKey, col.label + " copy", col.type, opts, col.target || null); } catch (e) { newId = null; }
         if (!newId) { toast("Could not duplicate the property."); return; }
         if (!isAutoType(col.type)) {
           if (isCrm(dbKey)) {
@@ -6590,10 +6756,19 @@ export function initCrmApp(data, session) {
         }
         return { value: "", lost: true };
       }
-      function isCrm(dbKey) { return typeof dbKey === "string" && dbKey.indexOf("crm:") === 0; }
+      /* Only deals, contacts, and companies are CRM record databases.
+         Other crm:* keys (crm:client-portal, crm:support-tickets)
+         are seeded databases. Treating every crm:* key as CRM made
+         addColumnToDb look up DBS["client-portal"], crash, and leave
+         the modal open so repeat clicks duplicated the column. The
+         server parseDbKey draws the same line. */
+      function isCrm(dbKey) {
+        return dbKey === "crm:deals" || dbKey === "crm:contacts" || dbKey === "crm:companies";
+      }
       function rowsForDb(dbKey) {
-        if (isCrm(dbKey)) return db().records;
-        var sd = seedDb(state.module, state.sub);
+        if (isCrm(dbKey)) return DBS[dbKey.split(":")[1]].records;
+        var parts = dbKey.split(":");
+        var sd = seedDb(parts[0], parts[1]);
         return sd ? sd.rows : [];
       }
       function rawValueForRow(dbKey, row, col) {
@@ -6938,7 +7113,7 @@ export function initCrmApp(data, session) {
           (!customPage && editable ? '<button type="button" class="btn" id="addColBtn">+ Column</button>' : "") +
           (customPage ? "" : countsBtnHtml(dbKey)) +
           (editable && dbKey === "workflows:process-maps" ? '<button type="button" class="btn btn-primary" id="newMapBtn">+ New process tree</button>' : "") +
-          (editable && dbKey === RECUR_DB ? '<button type="button" class="btn btn-primary" id="recurRunBtn">Run billing now · ' + recurDueRetainers().length + ' due</button>' : "") +
+          (editable && dbKey === RECUR_DB ? '<button type="button" class="btn btn-primary" id="recurRunBtn">Run billing now · ' + recurDueRetainers().length + ' due now</button>' : "") +
           (editable ? '<button type="button" class="btn btn-primary" id="newSeedBtn">+ New record</button>' : readOnlyTagHtml()) +
           '<span class="spacer"></span></div>';
       }
@@ -6999,9 +7174,12 @@ export function initCrmApp(data, session) {
           if (st === "Failed") social = '<button type="button" class="row-act" data-social-publish="' + id + '" title="Retry publishing this post">Retry</button>';
           else if (st === "Draft" || st === "Scheduled") social = '<button type="button" class="row-act" data-social-publish="' + id + '" title="Publish this post now">Publish now</button>';
         }
+        /* Audit entries are a record of what happened: View only,
+           never Edit or Delete. */
+        var audit = key === "users:audit-trail";
         return social + run +
-          '<button type="button" class="row-act" data-' + (isSeed ? "seed" : "crm") + '-row-edit="' + id + '" title="Edit this record">Edit</button>' +
-          (editable ? '<button type="button" class="row-act row-act-del" data-' + (isSeed ? "seed" : "crm") + '-row-del="' + id + '" title="Delete this record">Delete</button>' : "");
+          '<button type="button" class="row-act" data-' + (isSeed ? "seed" : "crm") + '-row-edit="' + id + '" title="' + (audit ? "View this audit entry" : "Edit this record") + '">' + (audit ? "View" : "Edit") + '</button>' +
+          (editable && !audit ? '<button type="button" class="row-act row-act-del" data-' + (isSeed ? "seed" : "crm") + '-row-del="' + id + '" title="Delete this record">Delete</button>' : "");
       }
       function confirmDeleteSeedRecord(dbKey, id) {
         var parts = dbKey.split(":");
@@ -7078,19 +7256,26 @@ export function initCrmApp(data, session) {
             });
           return;
         }
-        api.createSeedRow(dbKey).then(function (res) {
+        /* Title and active entity ride in the create call and land
+           in the first insert. Separate cell saves after creation
+           raced each other, and the losing save stranded the record
+           with a blank Entity tag, which reads as Entity 1. */
+        api.createSeedRow(dbKey, { title: preset.title, entity: state.activeEntity }).then(function (res) {
           if (!res || !res.ok || !res.id) { toast("Could not add a record."); return; }
           var parts = dbKey.split(":");
           var sd = seedDb(parts[0], parts[1]); if (!sd) return;
-          if (preset && preset.title) { res.cells[1] = preset.title; api.saveSeedCell(dbKey, res.id, 0, preset.title); }
+          if (res.cols) sd.cols = res.cols;
           sd.rows.push(res.cells);
-          /* MULTI-ENTITY (Part 3): a new record defaults to the active
-             entity, so it lands in the books the user is working in. */
-          var entIdx = -1;
-          for (var i = 0; i < sd.cols.length; i++) if (sd.cols[i][0] === "Entity") { entIdx = i; break; }
-          if (entIdx !== -1 && dbKey !== "users:entities" && dbKey !== "users:entity-access" && !res.cells[entIdx + 1]) {
-            res.cells[entIdx + 1] = state.activeEntity;
-            api.saveSeedCell(dbKey, res.id, entIdx, state.activeEntity);
+          /* A new quote starts as Draft (Dec 13, 2026 sweep: the
+             Status read blank until picked by hand). A grouped add
+             that presets a status still wins below. */
+          if (dbKey === "sales:quotes-and-proposals") {
+            var statusIdx = -1;
+            for (var si = 0; si < sd.cols.length; si++) if (sd.cols[si][0] === "Status") { statusIdx = si; break; }
+            if (statusIdx !== -1 && !res.cells[statusIdx + 1]) {
+              res.cells[statusIdx + 1] = "Draft";
+              api.saveSeedCell(dbKey, res.id, statusIdx, "Draft");
+            }
           }
           /* GROUPED NEW ROW: a record added from one group's "+ New …"
              row starts in that group: its group-column value is preset
@@ -7195,8 +7380,8 @@ export function initCrmApp(data, session) {
         if (col.type === "status") return chipFor(d, r[id] || "", optColor(col.options, String(r[id] || "")));
         if (col.type === "file") return fileThumb(r[id]);
         if (col.type === "checkbox") return checkboxCell(currentDbKey(), col, r.id, r[id] === true || r[id] === "true");
-        if (col.type === "url") return r[id] ? '<a class="cell-link" href="' + esc(normalizeUrl(r[id])) + '" target="_blank" rel="noopener">' + esc(r[id]) + "</a>" : "";
-        if (col.type === "email") return r[id] ? '<a class="cell-link" href="mailto:' + esc(r[id]) + '">' + esc(r[id]) + "</a>" : "";
+        if (col.type === "url") return r[id] ? (isValidUrl(r[id]) ? '<a class="cell-link" href="' + esc(normalizeUrl(r[id])) + '" target="_blank" rel="noopener">' + esc(r[id]) + "</a>" : esc(r[id])) : "";
+        if (col.type === "email") return r[id] ? (isValidEmail(r[id]) ? '<a class="cell-link" href="mailto:' + esc(r[id]) + '">' + esc(r[id]) + "</a>" : esc(r[id])) : "";
         if (col.type === "phone") return r[id] ? '<a class="cell-link" href="tel:' + esc(String(r[id]).replace(/[^0-9+]/g, "")) + '">' + esc(r[id]) + "</a>" : "";
         if (col.type === "person") return personChip(String(r[id] || ""));
         if (col.type === "place") return clampText(r[id] == null ? "" : String(r[id]));
@@ -7246,8 +7431,12 @@ export function initCrmApp(data, session) {
         var head = cols.map(function (c) { return thHtml(c); }).join("") + (canEditDb(dbKey) ? '<th class="th-add"><button type="button" class="add-col-btn" data-addcol="1" aria-label="Add a column" title="Add a column">+</button></th>' : '<th class="th-add"></th>');
         if (!rows.length) {
           var eHead2 = head;
-          return '<div class="table-wrap"><table class="db"><thead><tr>' + eHead2 + '</tr></thead><tbody><tr><td colspan="' + (cols.length + 1) + '">' + emptyState(d) + "</td></tr></tbody></table></div>" +
-            '<p class="result-note" style="margin-top:10px">0 records in ' + esc(state.activeEntity) + '. Use Filter above to loosen the filters, switch entity in the left rail, or add the first record.</p>';
+          var totalVisible = d.records.filter(function (r) { return crmRecordVisible(d.id, r); }).length;
+          var filtering = !!state.query.trim() || (FILTERS[dbKey] || []).some(function (f) { return f.value !== "" && f.value != null; });
+          var msg = filtering && totalVisible
+            ? '<div class="empty-state"><p><strong>No records match your search or filter.</strong></p><p>' + totalVisible + " record" + (totalVisible === 1 ? "" : "s") + " exist in " + esc(state.activeEntity) + ". Clear the search or filter to see them.</p></div>"
+            : '<div class="empty-state"><p><strong>No records in ' + esc(state.activeEntity) + ' yet.</strong></p><p>Add the first ' + d.kind.toLowerCase() + " with + New record, or switch entity in the left rail.</p></div>";
+          return '<div class="table-wrap"><table class="db"><thead><tr>' + eHead2 + '</tr></thead><tbody><tr><td colspan="' + (cols.length + 1) + '">' + msg + "</td></tr></tbody></table></div>";
         }
         var av = activeView(currentDbKey());
         var cg = tableColgroup(cols.map(function (c) { return c.id; }), av);
@@ -7503,6 +7692,17 @@ export function initCrmApp(data, session) {
         });
         rows = applyFilters(dbKey, rows, function (row, col) { return seedValueForCol(row, col); });
         var sort = typeof SEED_SORT !== "undefined" ? SEED_SORT[dbKey] : null;
+        /* Audit trail reads newest first, matching the standalone
+           audit page, until the user picks a sort. */
+        if (dbKey === "users:audit-trail" && !(sort && sort.colId)) {
+          var whenIdx = -1;
+          for (var wi = 0; wi < sd.cols.length; wi++) if (sd.cols[wi][0] === "When") whenIdx = wi;
+          rows = rows.map(function (r, i) { return { r: r, i: i }; }).sort(function (a, b) {
+            var wa = whenIdx >= 0 ? String(a.r[whenIdx + 1] || "") : "";
+            var wb = whenIdx >= 0 ? String(b.r[whenIdx + 1] || "") : "";
+            return wa === wb ? b.i - a.i : (wa < wb ? 1 : -1);
+          }).map(function (x) { return x.r; });
+        }
         if (sort && sort.colId) {
           var sCol = colById(dbKey, sort.colId);
           if (sCol) rows = rows.slice().sort(function (a, b) {
@@ -7518,13 +7718,6 @@ export function initCrmApp(data, session) {
          live from the same source the other page reads, so the two
          views cannot disagree. The stored seed rows stay as they are;
          only the displayed value is derived. */
-      function syncTableHas(provider, wantStatus, moduleId, key) {
-        var t = seedDb(moduleId, key);
-        if (!t) return false;
-        return t.rows.some(function (r) { return r[2] === provider && r[4] === wantStatus; });
-      }
-      function calendarSyncConnected(provider) { return syncTableHas(provider, "Synced", "integrations", "calendar-sync"); }
-      function emailSyncConnected(provider) { return syncTableHas(provider, "Connected", "integrations", "email-sync"); }
       function usersWithRoleCount(role) {
         return usersList().filter(function (u) { return u[2] === role; }).length;
       }
@@ -7599,13 +7792,14 @@ export function initCrmApp(data, session) {
                connected" text, so the row agrees with the invoice panel
                and Stripe settings. The override applies only while the
                status has been fetched; before that the seeded text shows. */
-            if (dbKey === "integrations:connected-apps" && row[0] === "ca4" && col.label === "Status" && q2cStripeStatus) val = stripeStatusText(q2cStripeStatus);
-            /* Connected apps (Batch 5): Google Calendar and Gmail are
-               live state from their sync tables, the same pattern as
-               Stripe above. A synced calendar or a connected mailbox
-               means the app is connected, whatever the seeded row says. */
-            if (dbKey === "integrations:connected-apps" && row[0] === "ca1" && col.label === "Status" && calendarSyncConnected("Google")) val = "Connected";
-            if (dbKey === "integrations:connected-apps" && row[0] === "ca2" && col.label === "Status" && emailSyncConnected("Gmail")) val = "Connected";
+            if (dbKey === "integrations:connected-apps" && col.label === "Status") {
+              var derived = integrationStatusFor(row[1]);
+              if (derived != null) val = esc(derived);
+            }
+            if (dbKey === "integrations:api-and-webhooks" && col.label === "Status") {
+              var wh = webhookStatusFor(row);
+              if (wh != null) val = esc(wh);
+            }
             /* Roles and permissions (Batch 5): the Members count is
                counted live from users:users, so it agrees with the
                Users list instead of the seeded count. */
@@ -7902,6 +8096,7 @@ export function initCrmApp(data, session) {
             PLAID = {
               configured: !!res.configured,
               connected: !!res.connected,
+              entity: res.entity || state.activeEntity,
               institution: res.institution || null,
               lastSyncAt: res.lastSyncAt || null,
               lastError: res.lastError || null,
@@ -9380,7 +9575,25 @@ export function initCrmApp(data, session) {
           var ok = "";
           acctCoaForEntity().forEach(function (c) { if (c[0] === saved) ok = c[0]; });
           if (ok) return ok;
+          /* The seeded mapping names Entity 1 chart ids (ba2 to ac6).
+             On an install whose Demo chart carries suffixed ids, that
+             id is absent from the active chart, so resolve by the
+             saved account's code instead. Falling back to checking
+             for every account is what linked Savings reserve and
+             Petty cash to Business checking (Dec 13, 2026 sweep). */
+          var savedCode = "";
+          acctCoa().forEach(function (c) { if (c[0] === saved) savedCode = String(c[2] || ""); });
+          if (!savedCode) {
+            var base = String(saved).replace(/-ent\d+$/, "");
+            acctCoa().forEach(function (c) { if (String(c[0]).replace(/-ent\d+$/, "") === base) savedCode = String(c[2] || ""); });
+          }
+          if (savedCode && acctCodeId(savedCode)) return acctCodeId(savedCode);
         }
+        /* No usable saved mapping: link by account name, so savings
+           and petty cash land on their own chart accounts. */
+        var name = String(bankRow[1] || "").toLowerCase();
+        if (name.indexOf("saving") !== -1) return acctCodeId("1010") || acctCodeId("1000") || "";
+        if (name.indexOf("petty") !== -1) return acctCodeId("1020") || acctCodeId("1000") || "";
         return acctCodeId("1000") || "";
       }
       /* MULTI-ENTITY (Part 3, bug fix Dec 2026): the native accounting
@@ -10046,6 +10259,40 @@ export function initCrmApp(data, session) {
         });
         return map;
       }
+      /* As-of wording shared by the chart, trial balance, and balance
+         sheet (Dec 13, 2026 sweep): the chart and trial balance count
+         every posted entry, including future-dated ones (the seeded
+         Jan 4, 2027 payroll and vendor bills), while the period
+         reports stop at the selected period end. The labels say so,
+         with the latest entry date named. */
+      function acctLatestEntryDate() {
+        var byId = acctEntryById(), latest = "";
+        Object.keys(byId).forEach(function (id) {
+          var e = byId[id];
+          if (acctEntityOfEntry(e) !== state.activeEntity) return;
+          if (e[2] && String(e[2]) > latest) latest = String(e[2]);
+        });
+        return latest;
+      }
+      function acctAllEntriesNote() {
+        var latest = acctLatestEntryDate();
+        return "Balances count every posted journal entry" + (latest ? ", latest dated " + fmtDate(latest, "long") : "") +
+          ", including entries dated after today. The Profit and loss and Balance sheet pages stop at the selected period end, so their figures differ while future-dated entries exist.";
+      }
+      /* Entries dated after a period end, for the balance sheet note:
+         the seeded Jan 4, 2027 pay run posts a $560 payroll liability
+         that a December balance sheet correctly leaves out. */
+      function acctEntriesAfterPeriod(period) {
+        var byId = acctEntryById(), count = 0, latest = "";
+        Object.keys(byId).forEach(function (id) {
+          var e = byId[id];
+          if (acctEntityOfEntry(e) !== state.activeEntity) return;
+          if (!e[2] || acctUpTo(e[2], period)) return;
+          count++;
+          if (String(e[2]) > latest) latest = String(e[2]);
+        });
+        return { count: count, latest: latest };
+      }
       /* 1. CHART OF ACCOUNTS - grouped by type with opening and current
          balances, like QuickBooks. Each account links into its ledger.
          The chart comes from the repaired books, so a live install whose
@@ -10079,7 +10326,9 @@ export function initCrmApp(data, session) {
         if (!rows.length) {
           body = acctCustomNoMatch();
         } else {
-          body = '<div class="table-wrap"><table class="db"><thead><tr><th>Code</th><th>Account</th><th class="num">Opening balance</th><th class="num">Current balance</th><th></th></tr></thead><tbody>' +
+          body = '<p class="result-note">' + esc(acctAllEntriesNote()) +
+            " Opening balance is the start-of-year figure. Income and expense openings are year-to-date activity. Retained earnings opens at its chart figure here; the balance sheet folds the year-to-date profit and loss net into it. Accounts at $0.00, including Owner's equity and Sales tax payable, have a zero opening balance and no journal lines yet. Invoice tax is included in revenue and no tax liability is posted, so the Tax page estimate is the figure to plan around.</p>" +
+            '<div class="table-wrap"><table class="db"><thead><tr><th>Code</th><th>Account</th><th class="num">Opening balance</th><th class="num">Current balance</th><th></th></tr></thead><tbody>' +
             groups.map(function (g) {
               var sub = 0;
               var acctRows = g.rows.map(function (c) {
@@ -10858,13 +11107,10 @@ export function initCrmApp(data, session) {
       /* Trial balance: every account in the active entity's chart, with
          its debits and credits shown GROSS (opening balance plus all
          journal lines, un-netted), exactly as scripts/check-accounting.mjs
-         computes them. A per-account net balance would total $276,086:
-         retained earnings opens at -$90,750 (the plug balancing the
-         opening trial balance), and netting flips it to the debit side.
-         Gross, the totals tie to the script: $241,998.50 = $241,998.50 on
-         the seeded books, $0 = $0 for Entity 2. Runtime entries (a recorded
-         payment, a generated invoice) post balanced, so the view stays
-         balanced as the books grow. */
+         computes them. Gross, the totals tie to the script:
+         $241,138.50 = $241,138.50 on the seeded books. Runtime entries
+         (a recorded payment, a generated invoice) post balanced, so
+         the view stays balanced as the books grow. */
       function acctTBHtml() {
         var byId = acctEntryById();
         var totals = {};
@@ -10888,7 +11134,11 @@ export function initCrmApp(data, session) {
           return "<tr><td>" + esc(c[1]) + "</td><td>" + esc(String(c[2] || "")) + "</td><td>" + esc(c[3]) + "</td><td>" + (t.debit ? acctMoney(t.debit) : "—") + "</td><td>" + (t.credit ? acctMoney(t.credit) : "—") + "</td></tr>";
         }).join("");
         var balanced = Math.abs(drTotal - crTotal) < 0.01;
-        return '<p class="result-note">Debits and credits are shown gross: an Asset or Expense account carries its opening balance in Debit plus every debit journal line; a Liability, Equity, or Income account carries its opening in Credit plus every credit line. Totals tie to the accounting checks. Retained earnings opens at -$90,750.00 (the plug that balances the opening trial balance), so it shows as a negative credit.</p>' +
+        var reRow = null;
+        acctReportCoaForEntity().forEach(function (c) { if (String(c[2]) === "3010") reRow = c; });
+        var reOpening = reRow ? Number(reRow[4]) || 0 : 0;
+        return '<p class="result-note">Debits and credits are shown gross: an Asset or Expense account carries its opening balance in Debit plus every debit journal line; a Liability, Equity, or Income account carries its opening in Credit plus every credit line. Totals tie to the accounting checks. ' + esc(acctAllEntriesNote()) +
+          " Retained earnings opens at " + moneyFmt(reOpening, "2") + " here. The balance sheet folds the year-to-date profit and loss net into Retained earnings, so the two pages differ for this account by the year-to-date net. Accounts at $0.00 have an opening balance of zero and no journal lines yet. Sales tax payable is one of them: invoice tax is included in revenue and no tax liability is posted, so the Tax page estimate is the figure to plan around.</p>" +
           '<div class="table-wrap"><table class="db"><thead><tr><th>Account</th><th>Code</th><th>Type</th><th>Debit</th><th>Credit</th></tr></thead><tbody>' + rowsHtml +
           '<tr class="acct-total"><td>Totals (' + esc(state.activeEntity) + ')</td><td></td><td></td><td>' + acctMoney(drTotal) + "</td><td>" + acctMoney(crTotal) + "</td></tr></tbody></table></div>" +
           (balanced
@@ -10918,9 +11168,17 @@ export function initCrmApp(data, session) {
            the same account because they mean different things. */
         var re = null;
         bs.equity.forEach(function (x) { if (x.code === "3010") re = x; });
-        var reNote = re ? " Retained earnings opens at " + moneyFmt(re.amount - bs.ytdNet, "2") + " and folds in the year-to-date net " + moneyFmt(bs.ytdNet, "2") + ", giving " + moneyFmt(re.amount, "2") + "." : "";
+        var reNote = re ? " Retained earnings opens at " + moneyFmt(re.amount - bs.ytdNet, "2") + " and folds in the year-to-date net " + moneyFmt(bs.ytdNet, "2") + ", giving " + moneyFmt(re.amount, "2") + ". The trial balance shows the opening figure plus journal lines only, so the two pages differ for this account by the year-to-date net." : "";
+        var after = acctEntriesAfterPeriod(ACCT.period);
+        var afterNote = after.count ? " " + after.count + " journal entr" + (after.count === 1 ? "y is" : "ies are") + " dated after this period end (latest " + fmtDate(after.latest, "long") + ") and " + (after.count === 1 ? "is" : "are") + " left out here. The chart of accounts and trial balance count every posted entry, so balances such as Payroll liabilities can read higher there until the period catches up." : "";
+        var shownIds = {};
+        bs.assets.concat(bs.liabilities).concat(bs.equity).forEach(function (x) { shownIds[x.id] = true; });
+        var zeroNames = acctReportCoaForEntity().filter(function (c) {
+          return (c[3] === "Asset" || c[3] === "Liability" || c[3] === "Equity") && !shownIds[c[0]];
+        }).map(function (c) { return c[1]; });
+        var zeroNote = zeroNames.length ? " Balance-sheet accounts at $0.00 are omitted from the tables: " + zeroNames.join(", ") + ". Sales tax payable reads $0.00 because invoice tax is included in revenue and no tax liability is posted. The Tax page shows the estimated tax collected." : "";
         return '<div class="toolbar">' + acctPeriodSelect(ACCT.period) + "</div>" +
-          '<p class="result-note">Computed from the journal as of the end of ' + esc(acctPeriodLabel(ACCT.period)) + ". The year-to-date profit and loss net is folded into Retained earnings, so the sheet balances." + reNote + "</p>" +
+          '<p class="result-note">Computed from the journal as of the end of ' + esc(acctPeriodLabel(ACCT.period)) + ". The year-to-date profit and loss net is folded into Retained earnings, so the sheet balances." + reNote + afterNote + zeroNote + "</p>" +
           sec("Assets", bs.assets, bs.assetTotal) + sec("Liabilities", bs.liabilities, bs.liabilityTotal) + sec("Equity", bs.equity, bs.equityTotal) +
           (bs.balanced
             ? '<p class="acct-ok">Balanced: assets ' + moneyFmt(bs.assetTotal, "2") + " = liabilities " + moneyFmt(bs.liabilityTotal, "2") + " + equity " + moneyFmt(bs.equityTotal, "2") + ".</p>"
@@ -11102,7 +11360,8 @@ export function initCrmApp(data, session) {
            (the rules were seeded under Entity 1): fall back to the full
            chart so the name still resolves instead of showing the ID. */
         if (!found) acctCoa().forEach(function (c) { if (c[0] === id) found = c[1]; });
-        return found || id;
+        if (found) return found;
+        return /^ac\d+$/.test(String(id || "")) ? "Unmatched account" : id;
       }
       /* The journal entry number an accepted transaction posted as, when
          it posted one. The number rides on the row right after accept;
@@ -11241,16 +11500,21 @@ export function initCrmApp(data, session) {
             ? '<p><button type="button" class="btn btn-primary" id="sfSync">Sync now</button> <button type="button" class="btn" id="sfDisconnect">Disconnect</button></p><p class="result-note" id="sfNote">Sync pulls the last 30 days into the inbox below, with the same suggestions as a CSV import. Rows already imported are skipped.</p>'
             : '<p><label class="acct-label">SimpleFIN token <input type="text" id="sfToken" placeholder="Paste the token from bridge.simplefin.org" aria-label="SimpleFIN token" style="width:320px"></label> <button type="button" class="btn btn-primary" id="sfConnect">Connect SimpleFIN</button></p><p class="result-note">Create the token at <a href="https://bridge.simplefin.org/simplefin/create" target="_blank" rel="noreferrer">bridge.simplefin.org/simplefin/create</a>, then paste it here. Actus claims an Access URL from it and stores that URL encrypted on this computer.</p>') +
           '</div>';
-        var plStatus = PLAID.connected
+        var plMine = !PLAID.entity || PLAID.entity === state.activeEntity;
+        var plStatus = !plMine
+          ? "Connected in " + PLAID.entity + ". Switch to that entity to manage it, or set up Plaid for " + state.activeEntity + " here after a refresh."
+          : PLAID.connected
           ? (PLAID.lastError ? "Connected, but the last sync failed: " + PLAID.lastError : "Connected" + (PLAID.lastSyncAt ? " · last synced " + fmtDate(String(PLAID.lastSyncAt).slice(0, 10)) : " · never synced yet"))
           : PLAID.configured ? "Keys saved, no bank connected yet" : "Not set up";
         var plAccounts = (PLAID.accounts || []).map(function (a) {
           var bal = a.balanceCurrent === null || a.balanceCurrent === undefined ? "balance unknown" : acctMoney(a.balanceCurrent) + (a.currency ? " " + esc(a.currency) : "");
           return esc(a.name) + (a.mask ? " ····" + esc(a.mask) : "") + " · " + bal;
         }).join("<br>");
-        var plPanel = '<div class="rel-section"><h3>Plaid bank feed</h3><p>Status: <strong>' + esc(plStatus) + '</strong>' + (PLAID.institution ? " · " + esc(PLAID.institution) : "") + '</p>' +
+        var plPanel = '<div class="rel-section"><h3>Plaid bank feed</h3><p>Status: <strong>' + esc(plStatus) + '</strong>' + (plMine && PLAID.institution ? " · " + esc(PLAID.institution) : "") + '</p>' +
           '<p class="result-note">Plaid connects your bank account directly: Actus pulls balances and transactions into the inbox below, with the same suggestions as a CSV import. You bring your own Plaid account and keys; the Sandbox is free for testing. Actus never sees your bank login, and your keys and bank token are stored encrypted. Sandbox only for now; Production comes after the Plaid production application.</p>' +
-          (PLAID.connected
+          (!plMine
+            ? '<p class="result-note" id="plNote">Checking Plaid for ' + esc(state.activeEntity) + '…</p>'
+            : PLAID.connected
             ? (plAccounts ? '<p>' + plAccounts + '</p>' : "") +
               '<p><button type="button" class="btn btn-primary" id="plSync">Sync now</button> ' + (PLAID.needsReconnect ? '<button type="button" class="btn" id="plReconnect">Reconnect bank</button> ' : "") + '<button type="button" class="btn" id="plDisconnect">Disconnect</button></p><p class="result-note" id="plNote">Sync pulls new transactions into the inbox below. Rows already imported are skipped. Pending transactions show with (pending) on the description.</p>'
             : PLAID.configured
@@ -11276,6 +11540,9 @@ export function initCrmApp(data, session) {
           (filedRows || '<tr><td colspan="7">Nothing filed yet.</td></tr>') + "</tbody></table></div>";
       }
       function bindAcctFeed() {
+        if (PLAID.entity && PLAID.entity !== state.activeEntity) {
+          refreshPlaidStatus().then(function () { renderPage(); });
+        }
         /* PLAID BANK FEED (Dec 10, 2026): keys form, Connect with
            Plaid, Sync now, Reconnect, Disconnect. Keys and tokens stay
            on the server; the browser only ever sees status and the
@@ -11288,6 +11555,7 @@ export function initCrmApp(data, session) {
           api.plaidSettingsSave(clientId, secret).then(function (res) {
             if (!res || !res.configured) { toast((res && res.error) || "Could not save the Plaid keys."); return; }
             PLAID.configured = true;
+            PLAID.entity = state.activeEntity;
             renderPage();
             toast("Plaid keys saved. Connect a bank to start the feed.");
           });
@@ -11296,7 +11564,7 @@ export function initCrmApp(data, session) {
         if (plRemoveKeys) plRemoveKeys.addEventListener("click", function () {
           api.plaidSettingsRemove().then(function (res) {
             if (!res || !res.ok) { toast("Could not remove the Plaid keys."); return; }
-            PLAID = { configured: false, connected: false, institution: null, lastSyncAt: null, lastError: null, lastPullCount: 0, accounts: [], needsReconnect: false };
+            PLAID = { configured: false, connected: false, entity: state.activeEntity, institution: null, lastSyncAt: null, lastError: null, lastPullCount: 0, accounts: [], needsReconnect: false };
             renderPage();
             toast("Plaid keys removed.");
           });
@@ -11326,7 +11594,7 @@ export function initCrmApp(data, session) {
         if (plDisconnect) plDisconnect.addEventListener("click", function () {
           api.plaidDisconnect().then(function (res) {
             if (!res || !res.ok) { toast("Could not disconnect the bank."); return; }
-            PLAID = { configured: PLAID.configured, connected: false, institution: null, lastSyncAt: null, lastError: null, lastPullCount: 0, accounts: [], needsReconnect: false };
+            PLAID = { configured: PLAID.configured, connected: false, entity: state.activeEntity, institution: null, lastSyncAt: null, lastError: null, lastPullCount: 0, accounts: [], needsReconnect: false };
             renderPage();
             toast("Bank disconnected. The Plaid keys stay saved.");
           });
@@ -11685,11 +11953,25 @@ export function initCrmApp(data, session) {
         }
         return matchFilter(v, f.op, fv);
       }
-      function runSavedSearchClient(def) {
+      /* Pipeline means open deals. A saved definition from before
+         the open-only filters existed still runs open-only, so the
+         report agrees with the pipeline snapshot. */
+      function pipelineOpenFilters(def, name) {
+        var filters = (def.filters || []).slice();
+        var isPipeline = def.dbKey === "crm:deals" &&
+          (def.groupBy === "stage" || /pipeline/i.test(name || ""));
+        var hasStage = filters.some(function (f) { return f.colId === "stage"; });
+        if (isPipeline && !hasStage) {
+          filters.push({ colId: "stage", op: "is_not", value: "Won" });
+          filters.push({ colId: "stage", op: "is_not", value: "Lost" });
+        }
+        return filters;
+      }
+      function runSavedSearchClient(def, name) {
         var schema = schemaFor(def.dbKey);
         if (!schema.length) return null;
         var items = savedRowsFor(def.dbKey);
-        var filters = def.filters || [];
+        var filters = pipelineOpenFilters(def, name);
         var filtered = items.filter(function (it) {
           return filters.every(function (f) { return matchSavedFilterClient(it, f, TODAY); });
         });
@@ -11889,10 +12171,25 @@ export function initCrmApp(data, session) {
           return '<li><span class="pie-dot" style="background:' + chartSeriesColor(cfg, i) + '"></span>' + esc(s) + "</li>";
         }).join("") + "</ul>";
       }
-      function chartAxisTicks(max) {
+      /* Axis ticks with no duplicates once formatted. A count range
+         of 0 to 2 used to tick every 0.5 and print 0, 1, 1, 2, 2.
+         Mirror of chartAxisTicks in src/lib/charting.ts. */
+      function chartAxisTicks(min, max) {
+        if (!isFinite(min) || !isFinite(max) || max <= min) return [min || 0];
+        var range = max - min, step;
+        if (range <= 8) step = Math.max(1, Math.ceil(range / 4));
+        else {
+          var raw = range / 4;
+          var mag = Math.pow(10, Math.floor(Math.log10(raw)));
+          step = [1, 2, 5, 10].map(function (m) { return m * mag; }).filter(function (c) { return c >= raw; })[0] || 10 * mag;
+        }
         var ticks = [];
-        for (var i = 0; i <= 4; i++) ticks.push((max * i) / 4);
-        return ticks;
+        for (var v = Math.ceil(min / step) * step; v <= max + step * 0.001 && ticks.length < 8; v += step) {
+          ticks.push(Math.round(v * 1e6) / 1e6);
+        }
+        if (!ticks.length || ticks[0] > min) ticks.unshift(min);
+        if (ticks[ticks.length - 1] < max && ticks.length < 8) ticks.push(max);
+        return ticks.filter(function (t, i) { return ticks.indexOf(t) === i; });
       }
       /* Render one chart from a config and its source database. Reads
          the active entity's records exactly like the database page
@@ -11939,10 +12236,11 @@ export function initCrmApp(data, session) {
             var to = (acc / total) * 360;
             return chartSeriesColor(cfg, i) + " " + from.toFixed(1) + "deg " + to.toFixed(1) + "deg";
           }).join(", ");
+          var shares = percentShares(agg.points.map(function (p) { return Math.max(0, p.total); }));
           var legend = agg.points.map(function (p, i) {
-            var pct = Math.round((Math.max(0, p.total) / total) * 100);
+            if (cfg.omitZero && p.total === 0) return "";
             return '<li><span class="pie-dot" style="background:' + chartSeriesColor(cfg, i) + '"></span>' + esc(p.label) +
-              '<span class="pie-val">' + esc(fmt(p.total)) + " · " + pct + "%</span></li>";
+              '<span class="pie-val">' + esc(fmt(p.total)) + " · " + shares[i] + "%</span></li>";
           }).join("");
           return head + '<div class="pie-wrap"><div class="pie-chart donut-chart" style="background:conic-gradient(' + stops + ')" role="img" aria-label="' + esc(title || "Donut chart") + '">' +
             '<span class="donut-hole">' + esc(fmt(total)) + '</span></div><ul class="pie-legend">' + legend + "</ul></div>";
@@ -11951,8 +12249,9 @@ export function initCrmApp(data, session) {
           var maxH = Math.max.apply(null, agg.points.map(function (p) { return p.total; }).concat([0]));
           var rowsH = agg.points.map(function (p) {
             var segs = p.values.map(function (v, i) {
+              if (cfg.omitZero && v === 0) return "";
               var w = maxH > 0 ? Math.max(0, (v / maxH) * 100) : 0;
-              return '<span class="bar-seg" style="width:' + w.toFixed(1) + "%;background:" + chartSeriesColor(cfg, i) + '" title="' + esc(p.label + (agg.series[i] ? " · " + agg.series[i] : "") + ": " + fmt(v)) + '"></span>';
+              return '<span class="bar-seg" style="width:' + w.toFixed(1) + "%;background:" + chartSeriesColor(cfg, i) + (v > 0 ? ";min-width:2px" : "") + '" title="' + esc(p.label + (agg.series[i] ? " · " + agg.series[i] : "") + ": " + fmt(v)) + '"></span>';
             }).join("");
             return '<div class="bar-row"><span class="bar-lbl" title="' + esc(p.label) + '">' + esc(p.label) + '</span><span class="bar-track bar-stack">' + segs + '</span><span class="bar-val">' + esc(fmt(p.total)) + "</span></div>";
           }).join("");
@@ -11967,8 +12266,8 @@ export function initCrmApp(data, session) {
         var minV = Math.min.apply(null, allVals.concat([0]));
         if (maxV === minV) maxV = minV + 1;
         var yOf = function (v) { return padT + plotH - ((v - minV) / (maxV - minV)) * plotH; };
-        var grid = chartAxisTicks(maxV - minV).map(function (t) {
-          var v = minV + t, y = yOf(v);
+        var grid = chartAxisTicks(minV, maxV).map(function (v) {
+          var y = yOf(v);
           return '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" class="chart-grid"/>' +
             '<text x="' + (padL - 8) + '" y="' + (y + 4).toFixed(1) + '" class="chart-axis" text-anchor="end">' + esc(fmt(v)) + "</text>";
         }).join("");
@@ -11988,6 +12287,7 @@ export function initCrmApp(data, session) {
             }).join(" ");
             body += '<polyline points="' + pts + '" fill="none" stroke="' + chartSeriesColor(cfg, si) + '" stroke-width="2.5"/>';
             body += agg.points.map(function (p, i) {
+              if (cfg.omitZero && p.values[si] === 0) return "";
               return '<circle cx="' + (padL + slot * i + slot / 2).toFixed(1) + '" cy="' + yOf(p.values[si]).toFixed(1) + '" r="4" fill="' + chartSeriesColor(cfg, si) + '"><title>' +
                 esc(p.label + (s ? " · " + s : "") + ": " + fmt(p.values[si])) + "</title></circle>";
             }).join("");
@@ -11999,6 +12299,7 @@ export function initCrmApp(data, session) {
             var groupW = barW * seriesN;
             var startX = padL + slot * i + (slot - groupW) / 2;
             p.values.forEach(function (v, si) {
+              if (cfg.omitZero && v === 0) return;
               var y = yOf(Math.max(v, minV)), y0 = yOf(Math.max(0, minV));
               var h = Math.max(0, Math.abs(y0 - y));
               body += '<rect x="' + (startX + barW * si).toFixed(1) + '" y="' + Math.min(y, y0).toFixed(1) + '" width="' + Math.max(2, barW - 2).toFixed(1) + '" height="' + h.toFixed(1) +
@@ -12015,17 +12316,12 @@ export function initCrmApp(data, session) {
       }
       function chartHtml(search) {
         var def = search.def;
-        if (def.chartType === "table" && !def.chart) {
-          var res = runSavedSearchClient(def);
-          if (!res) return '<p class="result-note">This chart points at a database that no longer exists.</p>';
-          if (!def.groupBy || !res.groups.length) return '<p class="result-note">No records match this chart yet.</p>';
-          var trows = res.groups.map(function (g) {
-            return '<tr><td class="cell-main">' + esc(g.label) + "</td><td>" + esc(chartValueFmt(def, g.value)) + "</td><td>" + g.count + "</td></tr>";
-          }).join("");
-          return '<div class="table-wrap"><table class="db"><thead><tr><th>Group</th><th>' + esc(def.metric === "count" ? "Records" : "Total") + "</th><th>Records</th></tr></thead><tbody>" + trows +
-            '</tbody></table></div><p class="result-note">Total: ' + esc(chartValueFmt(def, res.total)) + "</p>";
-        }
-        return chartRenderHtml(def.dbKey, chartCfgForDef(def), search.name);
+        /* A legacy "table" chart is a horizontal bar chart in the
+           current chart types. Rendering it as a table made Pipeline
+           value by owner a list of numbers with no bars. */
+        var cfg = chartCfgForDef(def);
+        cfg.filters = pipelineOpenFilters({ dbKey: def.dbKey, groupBy: cfg.xCol, filters: cfg.filters }, search.name);
+        return chartRenderHtml(def.dbKey, cfg, search.name);
       }
       /* Chart settings panel, shared by the Chart view, dashboard chart
          blocks, and the chart builder. opts: {title, name, dbKey,
@@ -12114,7 +12410,11 @@ export function initCrmApp(data, session) {
             var opEl = document.querySelector('[data-cf-op="' + i + '"]');
             var valEl = document.querySelector('[data-cf-val="' + i + '"]');
             return { colId: colEl ? colEl.value : f.colId, op: opEl ? opEl.value : f.op, value: valEl ? valEl.value : f.value };
-          }).filter(function (f) { return f.colId && (f.value !== "" || f.op === "is_empty" || f.op === "is_not_empty"); });
+          }).filter(function (f) { return !!f.colId; });
+          /* Empty filter rows stay while editing. Dropping them here
+             deleted the row the moment its column changed, before a
+             value could be typed. They filter nothing (matchFilter)
+             and are stripped on save. */
           state2.cfg = normalizeChartCfg(cfg);
         }
         function rerender() {
@@ -12130,6 +12430,13 @@ export function initCrmApp(data, session) {
             state2.cfg.yCol = firstY ? firstY.id : null;
             if (!firstY) state2.cfg.measure = "count";
           }
+          if (state2.cfg.groupCol && !cols.some(function (c) { return c.id === state2.cfg.groupCol; })) state2.cfg.groupCol = null;
+          state2.cfg.filters = state2.cfg.filters.map(function (f) {
+            return cols.some(function (c) { return c.id === f.colId; }) ? f : { colId: cols.length ? cols[0].id : f.colId, op: f.op, value: "" };
+          });
+          /* The dialog header follows the database pick. It used to
+             keep naming the first database after a switch. */
+          if ($("modalSub")) $("modalSub").textContent = "The chart reads live records from " + dbLabelFor(state2.dbKey) + " in " + state.activeEntity + ".";
           $("modalBody").innerHTML = bodyHtml();
           bind();
         }
@@ -12161,6 +12468,9 @@ export function initCrmApp(data, session) {
         openModal(opts.title || "Chart settings", "The chart reads live records from " + dbLabelFor(state2.dbKey) + " in " + state.activeEntity + ".",
           bodyHtml(), opts.saveLabel || "Save chart", function () {
             readForm();
+            state2.cfg.filters = state2.cfg.filters.filter(function (f) {
+              return f.value !== "" || f.op === "is_empty" || f.op === "is_not_empty";
+            });
             if (!state2.name.trim()) { toast("Give the chart a name first."); return false; }
             if (state2.cfg.chartType !== "number" && !state2.cfg.xCol) { toast("Pick what to show on the X axis first."); return false; }
             opts.onSave(state2.name.trim(), state2.dbKey, state2.cfg);
@@ -12252,11 +12562,13 @@ export function initCrmApp(data, session) {
           return '<tr><td class="cell-main">' + esc(s.name) + "</td><td>" + esc(dbLabelFor(s.def.dbKey)) + "</td><td>" + esc(CHART_TYPE_LABELS[cfg.chartType] || cfg.chartType) +
             '</td><td><button type="button" class="btn btn-small" data-chart-del="' + s.id + '">Delete</button></td></tr>';
         }).join("");
-        var dashRows = (SEED["reporting:dashboards"] ? SEED["reporting:dashboards"].rows : []).filter(function (r) {
-          return seedRowVisible("reporting:dashboards", r);
-        }).map(function (r) {
-          return '<tr><td class="cell-main">' + esc(cellText(r[1])) + "</td><td>" + esc(cellText(r[2])) + "</td><td>" + esc(String(r[3])) + "</td><td>" + esc(fmtDate(r[4])) + "</td></tr>";
-        }).join("");
+        /* Dashboard records read the layouts themselves, so a
+           dashboard created a minute ago is in the list. The seed
+           table is template data and never gained the new row. */
+        var dashRows = layouts.map(function (l) {
+          return '<tr><td class="cell-main">' + esc(l.name) + "</td><td>" + esc(l.owner || "") + "</td><td>" +
+            (l.blocks ? l.blocks.length : 0) + "</td><td>" + esc(l.entity || "Shared with every entity") + "</td></tr>";
+        }).join("") || '<tr><td colspan="4">No dashboards in ' + esc(state.activeEntity) + ' yet.</td></tr>';
         $("pageInner").innerHTML =
           '<div class="dash-tabs" role="tablist" aria-label="Dashboards">' + tabs +
           '<button type="button" class="btn" id="dashNewBtn">+ New dashboard</button></div>' +
@@ -12278,7 +12590,7 @@ export function initCrmApp(data, session) {
               "</div><p class=\"result-note\">A chart block picks its own database and settings: chart type, what to show, measure, grouping, filter, and color. Blocks from different databases sit side by side on one dashboard.</p></section>"
             : "") +
           '<section class="dash-lists"><h2>All charts</h2><div class="table-wrap"><table class="db"><thead><tr><th>Chart</th><th>Database</th><th>Type</th><th></th></tr></thead><tbody>' + allCharts + "</tbody></table></div>" +
-          '<h2>Dashboard records</h2><div class="table-wrap"><table class="db"><thead><tr><th>Dashboard</th><th>Owner</th><th>Views this month</th><th>Updated</th></tr></thead><tbody>' + dashRows + "</tbody></table></div></section>";
+          '<h2>Dashboard records</h2><div class="table-wrap"><table class="db"><thead><tr><th>Dashboard</th><th>Owner</th><th>Charts</th><th>Entity</th></tr></thead><tbody>' + dashRows + "</tbody></table></div></section>";
         /* ---- Bindings ---- */
         Array.prototype.forEach.call(document.querySelectorAll("[data-dash-tab]"), function (b) {
           b.addEventListener("click", function () { state.dashLayout = b.getAttribute("data-dash-tab"); renderPage(); });
@@ -12421,7 +12733,15 @@ export function initCrmApp(data, session) {
         var cards = reports.map(function (rep) {
           var run = REPORT_RUNS[rep.id];
           var tableHtml = "";
-          if (run) {
+          if (run && rep.def.groupBy && run.groups && run.groups.length) {
+            var gLabel = (colById(rep.def.dbKey, rep.def.groupBy) || {}).label || rep.def.groupBy;
+            var gBody = run.groups.map(function (g) {
+              return '<tr><td class="cell-main">' + esc(g.label) + "</td><td>" + esc(chartValueFmt(rep.def, g.value)) + "</td><td>" + g.count + "</td></tr>";
+            }).join("");
+            var gRecords = run.groups.reduce(function (t, g) { return t + g.count; }, 0);
+            tableHtml = '<div class="table-wrap"><table class="db"><thead><tr><th>' + esc(gLabel) + "</th><th>Total</th><th>Records</th></tr></thead><tbody>" + gBody + "</tbody></table></div>" +
+              '<div class="table-footer"><span class="tf-count">' + gRecords + " record" + (gRecords === 1 ? "" : "s") + '</span><span class="tf-sums">Total: ' + esc(chartValueFmt(rep.def, run.total)) + "</span></div>";
+          } else if (run) {
             var head = run.cols.map(function (c) { return "<th>" + esc(c.label) + "</th>"; }).join("");
             var body = run.rows.map(function (it) {
               return "<tr>" + run.cols.map(function (c) {
@@ -12441,7 +12761,7 @@ export function initCrmApp(data, session) {
             if (!run.rows.length) tableHtml = '<p class="result-note">This report returns no rows right now. That is the live answer, not an error: nothing matches its saved search.</p>';
           }
           return '<article class="report-card"><header class="report-head"><div><h3>' + esc(rep.name) + '</h3>' +
-            '<p class="result-note">' + esc(dbLabelFor(rep.def.dbKey)) + (rep.def.groupBy ? " · grouped by " + esc((colById(rep.def.dbKey, rep.def.groupBy) || {}).label || rep.def.groupBy) : "") + "</p></div>" +
+            '<p class="result-note">' + esc(dbLabelFor(rep.def.dbKey)) + (rep.def.groupBy ? " · grouped by " + esc((colById(rep.def.dbKey, rep.def.groupBy) || {}).label || rep.def.groupBy) : "") + (/pipeline/i.test(rep.name) ? " · open deals only" : "") + "</p></div>" +
             '<span class="report-actions"><button type="button" class="btn btn-primary" data-report-run="' + rep.id + '">Run</button>' +
             '<button type="button" class="btn" data-report-csv="' + rep.id + '">Download CSV</button></span></header>' +
             '<p class="report-meta">Schedule: <select data-report-schedule="' + rep.id + '" aria-label="Schedule for ' + esc(rep.name) + '">' +
@@ -12457,7 +12777,7 @@ export function initCrmApp(data, session) {
           b.addEventListener("click", function () {
             var rep = savedSearchById(b.getAttribute("data-report-run"));
             if (!rep) return;
-            var res = runSavedSearchClient(rep.def);
+            var res = runSavedSearchClient(rep.def, rep.name);
             if (!res) { toast("That report points at a database that no longer exists."); return; }
             REPORT_RUNS[rep.id] = res;
             renderPage();
@@ -15280,13 +15600,21 @@ export function initCrmApp(data, session) {
         return out;
       }
       function salesBillingSummary(rows, sd) {
-        var out = { runs: rows.length, generated: 0, failed: 0, invoices: 0, billed: 0, charged: 0 };
+        var out = { runs: rows.length, generated: 0, failed: 0, invoices: 0, billed: 0, charged: 0, unlinked: 0 };
         rows.forEach(function (r) {
           var st = String(salesVal(r, salesIdx(sd, "Status")) || "");
           var inv = String(salesVal(r, salesIdx(sd, "Invoice")) || "");
           var amt = salesNum(r, salesIdx(sd, "Amount"));
           if (inv) out.invoices++;
-          if (st === "Generated") { out.generated++; out.billed += amt; }
+          /* Seeded runs carry Status Completed. They billed their
+             amount even though no invoice row is linked, so the
+             cards count them and name the missing link instead of
+             reading 0 generated and $0 billed (Dec 13, 2026 sweep). */
+          if (st === "Generated" || st === "Completed") {
+            out.generated++;
+            out.billed += amt;
+            if (!inv) out.unlinked++;
+          }
           else if (st === "Failed") out.failed++;
           var note = String(salesVal(r, salesIdx(sd, "Note")) || "");
           if (note.indexOf("Charged via Stripe") !== -1) out.charged++;
@@ -15421,7 +15749,7 @@ export function initCrmApp(data, session) {
           ["Total quoted", moneyFmt(s.total, "2"), s.count + (s.count === 1 ? " quote" : " quotes")],
           ["Accepted", moneyFmt(s.accepted, "2"), s.acceptedCount + " accepted"],
           ["Sent", moneyFmt(s.sent, "2"), s.sentCount + " awaiting a decision"],
-          ["Expired", moneyFmt(s.expired, "2"), s.expiredCount + " past their valid date"]
+          ["Expired", moneyFmt(s.expired, "2"), s.expiredCount + " Sent or Draft past their valid date"]
         ]);
         if (!rows.length) {
           var ql = typeof seedDb === "function" ? seedDb("sales", "quote-lines") : null;
@@ -15489,14 +15817,26 @@ export function initCrmApp(data, session) {
       function salesBillingBodyHtml(dbKey, sd, rows, today, sort) {
         var s = salesBillingSummary(rows, sd);
         var due = recurDueRetainers().length;
+        var due30Note = "";
+        if (typeof seedDb === "function") {
+          var renSd = seedDb("sales", "renewals-and-retainers");
+          if (renSd) {
+            var renRows = renSd.rows.filter(function (r) {
+              return typeof seedRowVisible !== "function" || seedRowVisible("sales:renewals-and-retainers", r);
+            });
+            var ren = salesRenewalSummary(renRows, renSd, today);
+            due30Note = " " + ren.due30 + " more renew in the next 30 days (" + moneyFmt(ren.due30Monthly, "2") + " a month) and bill on their renewal dates. The Renewals page Due in 30 days card counts those.";
+          }
+        }
         var stats = salesStatsHtml([
           ["Billing runs", String(s.runs), s.generated + " generated · " + s.failed + " failed"],
-          ["Invoices created", String(s.invoices), "one per run that succeeded"],
-          ["Amount billed", moneyFmt(s.billed, "2"), "generated runs only"],
+          ["Invoices created", String(s.invoices), s.unlinked ? s.unlinked + " completed run" + (s.unlinked === 1 ? " has" : "s have") + " no linked invoice" : "one per run that succeeded"],
+          ["Amount billed", moneyFmt(s.billed, "2"), "generated and completed runs"],
           ["Charged", String(s.charged), "charged via Stripe"]
         ]);
-        var head = '<p class="result-note sales-note">Each run generates one invoice per due retainer, posts it to the ledger, and advances the next run date. Invoices are left Sent for manual payment unless the retainer has Auto-charge on.</p>' +
-          '<p><button type="button" class="btn btn-primary" id="recurRunBtn">Run billing now · ' + due + " due</button></p>";
+        var head = '<p class="result-note sales-note">Each run generates one invoice per retainer due today or earlier, posts it to the ledger, and advances the next run date. Invoices are left Sent for manual payment unless the retainer has Auto-charge on.' + due30Note +
+          (s.unlinked ? " Completed runs with no linked invoice are seeded history. Their amounts count above and no invoice row exists for them." : "") + "</p>" +
+          '<p><button type="button" class="btn btn-primary" id="recurRunBtn">Run billing now · ' + due + " due now</button></p>";
         if (!rows.length) return stats + head + salesEmptyHtml("No billing runs yet. Run billing to generate the first invoices.");
         var spec = [
           { label: "Run", sortable: false, cell: function (r) { return salesTitleCell(sd, r, "Run"); } },
@@ -15827,13 +16167,15 @@ export function initCrmApp(data, session) {
          when the database itself is empty, the "No records match"
          empty state when a search or filter hid every row. */
       function customEmptyBody(dbKey, sd) {
-        if (sd && sd.rows.length === 0) {
-          var parts = dbKey.split(":");
-          var sub = findSub(parts[0], parts[1]);
-          return '<div class="placeholder-box"><span class="ph-ic">' + (ICONS[(sub && sub.icon) || "table"] || ICONS.table) + '</span><h2>No records yet</h2>' +
-            "<p>" + esc(sub ? sub.label : dbKey) + " is empty. Add the first record with + New record, or shape it first with + Column.</p></div>";
+        var visible = sd ? sd.rows.filter(function (r) { return seedRowVisible(dbKey, r); }).length : 0;
+        var filtering = !!state.query.trim() || (FILTERS[dbKey] || []).some(function (f) { return f.value !== "" && f.value != null; });
+        if (filtering && visible) {
+          return '<div class="empty-state"><p><strong>No records match your search or filter.</strong></p><p>' + visible + " record" + (visible === 1 ? "" : "s") + " exist in " + esc(state.activeEntity) + ". Clear the search or filter to see them.</p></div>";
         }
-        return '<div class="empty-state"><p><strong>No records match.</strong></p><p>Try a different search or filter.</p></div>';
+        var parts = dbKey.split(":");
+        var sub = findSub(parts[0], parts[1]);
+        return '<div class="placeholder-box"><span class="ph-ic">' + (ICONS[(sub && sub.icon) || "table"] || ICONS.table) + '</span><h2>No records in ' + esc(state.activeEntity) + ' yet</h2>' +
+          "<p>" + esc(sub ? sub.label : dbKey) + " has no records in this entity. Add the first record with + New record, or switch entity in the left rail.</p></div>";
       }
       /* A stat card in the MBP dashboard's shape (bordered box, big
          number, small label and sub-line). */
@@ -16485,7 +16827,7 @@ export function initCrmApp(data, session) {
         openSeedRecord(state.module, state.sub, rowId);
       }
       function bindSeedPageEvents(dbKey, sd, view) {
-        if (dbKey === "integrations:connected-apps") refreshConnectedAppsStripe();
+        if (dbKey === "integrations:connected-apps" || dbKey === "integrations:api-and-webhooks") refreshConnectedAppsStripe();
         bindViewControls(dbKey);
         bindCellPickers();
         bindBoardColumnDrag(dbKey, view);
@@ -16942,7 +17284,7 @@ export function initCrmApp(data, session) {
         (COL_LABELS[dbKey] = COL_LABELS[dbKey] || {})[colId] = v;
         api.renameColumn(dbKey, colId, v);
         /* Keep seeded storage label in sync for panel titles */
-        if (dbKey.indexOf("crm:") !== 0) { var p = dbKey.split(":"); var sd = seedDb(p[0], p[1]); var c2 = colById(dbKey, colId); if (sd && c2 && !c2.custom && c2.seedIdx != null && sd.cols[c2.seedIdx]) sd.cols[c2.seedIdx][0] = v; }
+        if (!isCrm(dbKey)) { var p = dbKey.split(":"); var sd = seedDb(p[0], p[1]); var c2 = colById(dbKey, colId); if (sd && c2 && !c2.custom && c2.seedIdx != null && sd.cols[c2.seedIdx]) sd.cols[c2.seedIdx][0] = v; }
       }
       function renameColumnFlow(dbKey, colId) {
         var col = colById(dbKey, colId); if (!col) return;
@@ -17002,6 +17344,7 @@ export function initCrmApp(data, session) {
           return '<optgroup label="' + esc(mod) + '">' + byModule[mod].map(function (db) { return '<option value="' + esc(db.dbKey) + '">' + esc(db.label) + "</option>"; }).join("") + "</optgroup>";
         }).join("");
         var selectedType = "text";
+        var committing = false;
         openModal("Add a column", "Name the column, pick a type, then press Add column to confirm. Nothing is added until you confirm. Date columns can become calendar or timeline views, Status, Select and Multi-select columns can become board views, Files & media columns can become gallery views, and Place and Text columns can become map views.",
           '<div class="m-field"><label for="mName">Column name</label><input id="mName" type="text" placeholder="e.g. Due date, Priority, Budget"></div>' +
           '<div class="m-field"><label for="mTypeSearch">Type</label><input id="mTypeSearch" type="text" placeholder="Search types" aria-label="Search types"></div>' +
@@ -17041,6 +17384,9 @@ export function initCrmApp(data, session) {
           if (t === "status") { var mo2 = $("mOpts"); if (mo2.value === "Option 1, Option 2, Option 3") mo2.value = "To do, In progress, Done"; }
         }
         function commitAddColumn(dbKey2, type) {
+          /* One save per modal: a repeat click while the first save
+             runs must not create a second identical column. */
+          if (committing) return false;
           var name = $("mName") ? $("mName").value.trim() : "";
           if (!name) { toast("Give the column a name first, then press Add column."); if ($("mName")) $("mName").focus(); return false; }
           if (type === "relation" && (!$("mTarget") || !$("mTarget").value)) { toast("Choose which database this relation links to."); return false; }
@@ -17052,7 +17398,14 @@ export function initCrmApp(data, session) {
           }
           var target = type === "relation" && $("mTarget") ? $("mTarget").value : null;
           if (type === "formula") opts = [$("mFormula").value.trim()];
-          addColumnToDb(dbKey2, name, type, opts, target);
+          committing = true;
+          try {
+            addColumnToDb(dbKey2, name, type, opts, target);
+          } catch (err) {
+            committing = false;
+            toast("Could not add the column. " + (err && err.message ? err.message : "Try again."));
+            return false;
+          }
           closeModal(); renderPage();
           toast("Column \u201C" + name + "\u201D added." +
             (type === "date" ? " A calendar or timeline view is now available in + Add view." : "") +
@@ -17080,31 +17433,39 @@ export function initCrmApp(data, session) {
         api.setColumnOrder(dbKey, order);
       }
       function addColumnToDb(dbKey, name, type, opts, target) {
-        if (dbKey.indexOf("crm:") === 0) {
+        if (isCrm(dbKey)) {
+          var d = DBS[dbKey.split(":")[1]];
+          if (!d) throw new Error("That database is not loaded. Reload the app and try again.");
           var id = "custom_" + Date.now().toString(36);
           var entry = { id: id, label: name, type: type, options: opts };
           if (type === "relation" && target) entry.options = [target];
+          if (type === "formula") entry.formula = opts[0] || "";
           (CUSTOM_COLS[dbKey] = CUSTOM_COLS[dbKey] || []).push(entry);
-          var d = DBS[dbKey.split(":")[1]];
-          var firstOpt = opts[0];
-          var def = (type === "status" || type === "select") ? (typeof firstOpt === "string" ? firstOpt : (firstOpt && firstOpt.label) || "") : (type === "money" || type === "number" ? "" : (type === "person" ? OWNERS[0].name : (type === "checkbox" ? false : "")));
-          if (!isAutoType(type) && type !== "formula") d.records.forEach(function (r) { r[id] = def; });
-          api.addColumn(dbKey, { id: id, label: name, type: type, options: opts, target: target });
+          /* Existing records keep an empty value. Writing a type
+             default onto every row made a new Status column claim a
+             status nobody chose. */
+          api.addColumn(dbKey, { id: id, label: name, type: type, options: opts, target: target, formula: type === "formula" ? opts[0] : undefined }).then(function (res) {
+            /* Column order waits for the column to exist. Sending
+               both at once raced: the order call was rejected for an
+               unknown column and toasted could-not-save even though
+               the column had persisted. */
+            if (res && res.ok !== false) appendColumnOrder(dbKey, id);
+          });
           if (type === "date" || type === "status" || type === "select" || type === "tags") ensureViews(dbKey);
-          appendColumnOrder(dbKey, id);
           return id;
         }
         var p = dbKey.split(":");
-        var sd = seedDb(p[0], p[1]); if (!sd) return null;
+        var sd = seedDb(p[0], p[1]);
+        if (!sd) throw new Error("That database is not loaded. Reload the app and try again.");
         var sid = "custom_" + Date.now().toString(36);
         var entry2 = { id: sid, label: name, type: type, options: opts };
         if (type === "relation" && target) entry2.options = [target];
+        if (type === "formula") entry2.formula = opts[0] || "";
         (CUSTOM_COLS[dbKey] = CUSTOM_COLS[dbKey] || []).push(entry2);
-        var defCell = (type === "status" || type === "select") ? (typeof opts[0] === "string" ? opts[0] : (opts[0] && opts[0].label) || "") : (type === "checkbox" ? false : "");
-        if (!isAutoType(type) && type !== "formula") sd.rows.forEach(function (row) { setSeedCustomValue(dbKey, sid, row[0], defCell); });
-        api.addColumn(dbKey, { id: sid, label: name, type: type, options: opts, target: target });
+        api.addColumn(dbKey, { id: sid, label: name, type: type, options: opts, target: target, formula: type === "formula" ? opts[0] : undefined }).then(function (res) {
+          if (res && res.ok !== false) appendColumnOrder(dbKey, sid);
+        });
         if (type === "date" || type === "status" || type === "select" || type === "tags") ensureViews(dbKey);
-        appendColumnOrder(dbKey, sid);
         return sid;
       }
       function createView(dbKey, type, colId, suggestedName, extra) {
@@ -17453,16 +17814,8 @@ export function initCrmApp(data, session) {
         popHandlers.cmMap = function () { var v = createView(dbKey, "map", colId); renderPage(); toast("Map view \u201C" + v.name + "\u201D added, using \u201C" + col.label + "\u201D."); };
         popHandlers.cmDelete = function () { deleteColumnFlow(dbKey, col); };
         popHandlers.cmDuplicate = function () {
-          var newId = addColumnToDb(dbKey, col.label + " copy", col.type, (col.options || []).slice(), col.target || null);
-          if (newId) {
-            if (dbKey.indexOf("crm:") === 0) {
-              DBS[dbKey.split(":")[1]].records.forEach(function (r) { r[newId] = r[col.id]; });
-            } else {
-              var pp = dbKey.split(":"); var sd2 = seedDb(pp[0], pp[1]);
-              if (sd2) sd2.rows.forEach(function (row) { setSeedCustomValue(dbKey, newId, row[0], col.custom ? seedCustomValue(dbKey, col.id, row[0]) : row[col.seedIdx + 1]); });
-            }
-          }
-          renderPage(); toast("Column \u201C" + col.label + " copy\u201D added with the same values.");
+          duplicateProperty(dbKey, colId);
+          renderPage();
         };
         popHandlers.cmAccess = function () { columnAccessFlow(dbKey, colId); };
         /* A computed profitability column (feature f22) has no stored
@@ -17542,7 +17895,7 @@ export function initCrmApp(data, session) {
                splices the list, so later positional ids shift down one
                in the stored order, mirroring the server. */
             if (COLUMN_ACCESS[dbKey]) delete COLUMN_ACCESS[dbKey][col.id];
-            if (dbKey.indexOf("crm:") === 0) {
+            if (isCrm(dbKey)) {
               if (col.custom) removeColumnOrder(dbKey, col.id);
             } else if (col.custom) {
               removeColumnOrder(dbKey, col.id);
@@ -17558,7 +17911,7 @@ export function initCrmApp(data, session) {
               COLUMN_ORDERS[dbKey] = shiftedOrder;
               api.setColumnOrder(dbKey, shiftedOrder);
             }
-            if (dbKey.indexOf("crm:") === 0) {
+            if (isCrm(dbKey)) {
               CUSTOM_COLS[dbKey] = (CUSTOM_COLS[dbKey] || []).filter(function (c) { return c.id !== col.id; });
               var d = DBS[dbKey.split(":")[1]];
               /* Base columns keep their data but hide; custom columns are removed outright. */
@@ -17680,7 +18033,7 @@ export function initCrmApp(data, session) {
             if (col && v !== col.label) {
               (COL_LABELS[dbKey] = COL_LABELS[dbKey] || {})[id] = v;
               api.renameColumn(dbKey, id, v);
-              if (dbKey.indexOf("crm:") !== 0) { var p = dbKey.split(":"); var sd = seedDb(p[0], p[1]); var c2 = colById(dbKey, id); if (sd && c2 && !c2.custom && c2.seedIdx != null && sd.cols[c2.seedIdx]) sd.cols[c2.seedIdx][0] = v; }
+              if (!isCrm(dbKey)) { var p = dbKey.split(":"); var sd = seedDb(p[0], p[1]); var c2 = colById(dbKey, id); if (sd && c2 && !c2.custom && c2.seedIdx != null && sd.cols[c2.seedIdx]) sd.cols[c2.seedIdx][0] = v; }
               toast("Column renamed to \u201C" + v + "\u201D.");
             }
             renderPage();
@@ -18340,9 +18693,9 @@ export function initCrmApp(data, session) {
       var websiteEditorLoadingId = null; /* page id whose editor data is being fetched */
       function websitePageTitle(id) {
         var sd = seedDb("website", "pages");
-        if (!sd) return id;
+        if (!sd) return "Untitled page";
         var row = sd.rows.filter(function (r) { return r[0] === id; })[0];
-        return row ? String(row[1] || id) : id;
+        return row ? String(row[1] || "Untitled page") : "Untitled page";
       }
       function openWebsiteEditor(id) {
         state.notFound = null;
@@ -18360,7 +18713,10 @@ export function initCrmApp(data, session) {
         var sd = seedDb("website", "pages");
         var rows = sd ? sd.rows : [];
         var cards = rows.map(function (r) {
-          return '<div class="website-list-row"><div><strong>' + esc(String(r[1] || r[0])) + '</strong> <span class="website-editor-status">' + esc(String(r[3] || "Draft")) + '</span><br><span class="website-editor-slug">/' + esc(String(r[2] || "")) + '</span></div>' +
+          var title = String(wbCell(sd, r, "Page") || "Untitled page");
+          var slug = String(wbCell(sd, r, "Slug") || "");
+          var status = String(wbCell(sd, r, "Status") || "Draft");
+          return '<div class="website-list-row"><div><strong>' + esc(title) + '</strong> <span class="website-editor-status">' + esc(status) + '</span><br><span class="website-editor-slug">' + (slug ? "/" + esc(slug) : "No slug yet") + '</span></div>' +
             '<span style="flex:1"></span><a class="btn btn-primary" href="#/website/editor/' + esc(String(r[0])) + '">Open in editor</a></div>';
         }).join("");
         $("pageInner").innerHTML =
@@ -18370,10 +18726,38 @@ export function initCrmApp(data, session) {
           '<div class="meetings-actions" style="margin-top:14px"><button type="button" class="btn btn-primary" id="websiteNewPage">+ New page</button></div>';
         var nb = $("websiteNewPage");
         if (nb) nb.addEventListener("click", function () {
-          apiCall("/api/seed-rows", { dbKey: "website:pages" }).then(function (res) {
-            if (res && res.id) { location.hash = "#/website/editor/" + res.id; }
-            else toast("Could not create the page.");
-          }).catch(function () { toast("Could not create the page."); });
+          /* Name first, then one create call carries title, slug,
+             Draft status, an empty body, and the active entity, so
+             the page shows in Pages and search right away with no
+             blank row and no raw id title. */
+          openModal("New page", "Give the page a name first. It starts as a draft in " + state.activeEntity + ".",
+            '<div class="m-field"><label for="mNewPageName">Page name</label><input id="mNewPageName" type="text" placeholder="Type a page name"></div>',
+            "Create page", function () {
+              var name = $("mNewPageName").value.trim();
+              if (!name) { toast("Give the page a name first."); return false; }
+              if (nb.disabled) return false;
+              nb.disabled = true;
+              var slug = slugify(name) || "page";
+              var body = JSON.stringify({ root: { props: { title: name } }, content: [], zones: {} });
+              apiCall("/api/seed-rows", {
+                dbKey: "website:pages",
+                title: name,
+                entity: state.activeEntity,
+                fields: { Page: name, Slug: slug, Status: "Draft", Body: body }
+              }).then(function (res) {
+                nb.disabled = false;
+                if (res && res.id && res.cells) {
+                  var pages = seedDb("website", "pages");
+                  if (pages) {
+                    if (res.cols) pages.cols = res.cols;
+                    if (!pages.rows.some(function (r) { return r[0] === res.id; })) pages.rows.push(res.cells);
+                  }
+                  closeModal();
+                  location.hash = "#/website/editor/" + res.id;
+                } else toast("Could not create the page.");
+              }).catch(function () { nb.disabled = false; toast("Could not create the page."); });
+              return false;
+            });
         });
       }
       function renderWebsiteEditor() {
@@ -18413,12 +18797,17 @@ export function initCrmApp(data, session) {
           $("pageInner").innerHTML = "";
           $("pageInner").appendChild(host);
           websiteEditorMountedId = id;
+          var pageCols = pages.cols || [];
+          var cellByLabel = function (label) {
+            for (var i = 0; i < pageCols.length; i++) if (pageCols[i][0] === label) return String(row[i + 1] || "");
+            return "";
+          };
           mount(host, {
             pageId: String(row[0]),
-            pageTitle: String(row[1] || row[0]),
-            pageSlug: String(row[2] || ""),
-            pageStatus: String(row[3] || "Draft"),
-            initialBody: String(row[4] || ""),
+            pageTitle: cellByLabel("Page") || "Untitled page",
+            pageSlug: cellByLabel("Slug"),
+            pageStatus: cellByLabel("Status") || "Draft",
+            initialBody: cellByLabel("Body"),
             jobs: websiteJobsFromRows(jobs.rows),
             versions: versions
           });

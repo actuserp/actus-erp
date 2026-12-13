@@ -33,7 +33,7 @@ export async function POST(request: Request) {
     throw err;
   }
   const session = await getSessionUser(request);
-  const actor = actorName(await resolveActingUser(db, session, body.actor));
+  const actor = actorName(await resolveActingUser(db, session, body.actor), body.actor);
   const auditId = await logAuditEvent(db, {
     detail: `Deleted ${doomedView?.type ?? "table"} view "${doomedView?.name ?? body.viewId}" from ${auditDbLabel(body.dbKey)}`,
     dbKey: body.dbKey,

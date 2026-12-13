@@ -66,7 +66,7 @@ export async function POST(request: Request) {
     "INSERT INTO custom_values (db_key, col_id, row_id, value) VALUES (?, ?, ?, ?) " +
       "ON CONFLICT(db_key, col_id, row_id) DO UPDATE SET value = excluded.value"
   ).run(parsed.key, body.colId, body.rowId, JSON.stringify(storedValue));
-  const actor = actorName(caller);
+  const actor = actorName(caller, body.actor);
   await touchMeta(db, parsed.key, body.rowId, actor);
   let auditId: string | null = null;
   if (JSON.stringify(beforeValue) !== JSON.stringify(storedValue)) {

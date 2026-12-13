@@ -33,7 +33,7 @@ export async function POST(request: Request) {
   if (String(body.cells[1] ?? "").trim() === "") return jsonResponse({ error: "Title must not be blank." }, 400);
   const db = getDb();
   const session = await getSessionUser(request);
-  const actor = actorName(await resolveActingUser(db, session, body.actor));
+  const actor = actorName(await resolveActingUser(db, session, body.actor), body.actor);
   const parsed = await parseDbKey(db, body.dbKey);
   if (!parsed || parsed.kind !== "seed") return jsonResponse({ error: "unknown seeded database" }, 404);
   const dbRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(parsed.key)) as { cols: string } | undefined;

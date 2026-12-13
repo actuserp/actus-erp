@@ -653,7 +653,7 @@
       .rel-section h3 { margin: 0 0 8px; font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-faint); display: flex; align-items: center; gap: 6px; }
       .rel-section .rel-chips { gap: 6px; }
       td .rel-chips { flex-wrap: wrap; }
-      .empty-state { padding: 44px 20px; text-align: center; color: var(--text-soft); }
+      .empty-state { padding: 44px 20px; text-align: center; color: var(--text-soft); min-width: min(320px, 100%); }
       .empty-state p { margin: 4px 0; }
 
       /* ---------- Board view ---------- */
@@ -1179,14 +1179,15 @@
       .dash-tab.active { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
       .dash-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; margin: 12px 0 20px; }
       .dash-card { background: var(--card-bg); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
-      .dash-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 10px; }
+      .dash-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+      .dash-card-head > div { flex: 1 1 180px; min-width: min(220px, 100%); }
       .dash-card-head h3 { margin: 0; font-size: 15px; }
       .dash-card-head .result-note { margin: 2px 0 0; }
-      .dash-card-ctl { display: flex; gap: 4px; flex: 0 0 auto; }
+      .dash-card-ctl { display: flex; gap: 4px; flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; }
       .chart-bars { display: flex; flex-direction: column; gap: 8px; }
-      .bar-row { display: grid; grid-template-columns: minmax(90px, 150px) 1fr auto; gap: 8px; align-items: center; }
+      .bar-row { display: grid; grid-template-columns: minmax(70px, 150px) minmax(80px, 1fr) auto; gap: 8px; align-items: center; }
       .bar-lbl { font-size: 12.5px; color: var(--text-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .bar-track { background: var(--chip-bg); border-radius: 4px; height: 12px; overflow: hidden; }
+      .bar-track { background: var(--chip-bg); border-radius: 4px; height: 12px; overflow: hidden; min-width: 80px; }
       .bar-fill { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
       .bar-val { font-weight: 600; font-size: 12.5px; white-space: normal; overflow-wrap: break-word; text-align: right; }
       .pie-wrap { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }

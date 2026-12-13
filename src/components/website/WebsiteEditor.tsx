@@ -46,16 +46,32 @@ export type WebsiteEditorProps = {
 };
 
 // website:pages columns: 0 Page, 1 Slug, 2 Status, 3 Body.
+const TITLE_SEED_IDX = 0;
 const BODY_SEED_IDX = 3;
 const STATUS_SEED_IDX = 2;
 
-async function savePageBody(pageId: string, data: PuckData): Promise<void> {
+function puckTitle(data: PuckData): string {
+  const title = (data.root?.props as { title?: unknown } | undefined)?.title;
+  return typeof title === "string" ? title.trim() : "";
+}
+
+async function savePageCell(pageId: string, seedIdx: number, value: string): Promise<void> {
   const res = await fetch("/api/seed-rows/cell", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ dbKey: "website:pages", rowId: pageId, seedIdx: BODY_SEED_IDX, value: stringifyPuckBody(data) }),
+    body: JSON.stringify({ dbKey: "website:pages", rowId: pageId, seedIdx, value }),
   });
   if (!res.ok) throw new Error(`Save failed (${res.status}).`);
+}
+
+async function savePageBody(pageId: string, data: PuckData): Promise<void> {
+  // A rename in the editor root title saves to the Page title cell
+  // too, before the body, one save at a time. Saving only the body
+  // left Pages and search showing the old name. Sequential saves
+  // matter: each cell save rewrites the whole row on the server.
+  const title = puckTitle(data);
+  if (title !== "") await savePageCell(pageId, TITLE_SEED_IDX, title);
+  await savePageCell(pageId, BODY_SEED_IDX, stringifyPuckBody(data));
 }
 
 async function savePageStatus(pageId: string, status: string): Promise<void> {
@@ -95,6 +111,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
   );
   const [versions, setVersions] = useState<WebsiteVersion[]>(props.versions);
   const [status, setStatus] = useState(props.pageStatus);
+  const [title, setTitle] = useState(props.pageTitle);
   const [aiPrompt, setAiPrompt] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
   const [aiMode, setAiMode] = useState<"generate" | "refine">("refine");
@@ -122,6 +139,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
       try {
         const data = dataRef.current;
         await savePageBody(props.pageId, data);
+        if (puckTitle(data)) setTitle(puckTitle(data));
         const version = await createVersion(props.pageId, nextStatus === "Published" ? "publish" : "manual", data);
         setVersions((v) => [version, ...v]);
         if (nextStatus) {
@@ -168,6 +186,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
       const version = await createVersion(props.pageId, "ai", next);
       setVersions((v) => [version, ...v]);
       await savePageBody(props.pageId, next);
+      if (puckTitle(next)) setTitle(puckTitle(next));
       setAiNote(
         `Done (${json.provider === "groq" ? "Groq" : "template fallback"}). Undo reverses it, or restore any version below.`
       );
@@ -192,6 +211,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
         const saved = await createVersion(props.pageId, "restore", data);
         setVersions((v) => [saved, ...v]);
         await savePageBody(props.pageId, data);
+        if (puckTitle(data)) setTitle(puckTitle(data));
         setSaveNote(`Restored ${version.label} and saved.`);
       } catch (err) {
         setSaveNote(err instanceof Error ? err.message : "Restore saved the page but the version row failed.");
@@ -206,7 +226,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
         <a className="website-editor-back" href="#/website/wb-pages">
           ← Pages
         </a>
-        <span className="website-editor-title">{props.pageTitle}</span>
+        <span className="website-editor-title">{title}</span>
         <span className="website-editor-status">{status}</span>
         <span className="website-editor-slug">/{props.pageSlug}</span>
         <span style={{ flex: 1 }} />
@@ -295,9 +315,11 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
             data={initialData as unknown as Data}
             onChange={(data) => {
               dataRef.current = data as unknown as PuckData;
+              const nextTitle = puckTitle(dataRef.current);
+              if (nextTitle && nextTitle !== title) setTitle(nextTitle);
             }}
             onPublish={handlePublish}
-            headerTitle={props.pageTitle}
+            headerTitle={title}
             headerPath={`/website/${props.pageSlug}`}
             viewports={WEBSITE_VIEWPORTS}
             renderHeaderActions={() => <DispatchCapture onDispatch={onDispatch} />}

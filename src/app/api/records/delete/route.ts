@@ -21,7 +21,7 @@ export async function POST(request: Request) {
   }
   const db = getDb();
   const session = await getSessionUser(request);
-  const actor = actorName(await resolveActingUser(db, session, body.actor));
+  const actor = actorName(await resolveActingUser(db, session, body.actor), body.actor);
   // Audit trail (bug 8): capture the name before the delete removes it.
   const doomed = await db.prepare("SELECT data FROM crm_records WHERE db = ? AND id = ?").get(body.db, body.id) as
     | { data: string }

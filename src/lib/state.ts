@@ -301,12 +301,15 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
         balance: typeof r[coaIdx("Balance") + 1] === "number" ? (r[coaIdx("Balance") + 1] as number) : 0,
         entity: String(r[coaIdx("Entity") + 1] ?? ""),
       }));
+      const entryDates = new Map<string, string>();
+      for (const e of repaired.entries as unknown[][]) entryDates.set(String(e[0]), String(e[2] ?? ""));
       const lines: JournalLine[] = (repaired.lines as unknown[][]).map((r) => ({
         id: String(r[0]),
         entry: String(r[lineIdx("Entry") + 1] ?? ""),
         account: String(r[lineIdx("Account") + 1] ?? ""),
         debit: typeof r[lineIdx("Debit") + 1] === "number" ? (r[lineIdx("Debit") + 1] as number) : 0,
         credit: typeof r[lineIdx("Credit") + 1] === "number" ? (r[lineIdx("Credit") + 1] as number) : 0,
+        date: entryDates.get(String(r[lineIdx("Entry") + 1] ?? "")) || "",
       }));
       const entities: EntityInfo[] = (entDb.rows as unknown[][]).map((r) => ({
         tag: String(r[entIdx("Entity") + 1] ?? ""),
@@ -315,7 +318,12 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
         fiscalYearEnd: String(r[entIdx("Fiscal year-end") + 1] ?? ""),
         invoicePrefix: String(r[entIdx("Invoice prefix") + 1] ?? ""),
       }));
-      entityReports = computeCombinedReports(coa, lines, entities);
+      // As of today, matching the page label (year to date through
+      // today): future-dated entries stay out of the combined figures.
+      const now = new Date();
+      const pad = (n: number) => (n < 10 ? "0" : "") + n;
+      const asOf = now.getFullYear() + "-" + pad(now.getMonth() + 1) + "-" + pad(now.getDate());
+      entityReports = computeCombinedReports(coa, lines, entities, asOf);
     }
   } catch {
     entityReports = null;
@@ -451,9 +459,10 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
   // whether a bank is connected, the bank name, and the last sync.
   // No credential is ever included: keys and access tokens stay
   // encrypted in the database.
-  let plaid: { configured: boolean; connected: boolean; institution: string | null; lastSyncAt: string | null; lastError: string | null; lastPullCount: number; accounts: { id: string; name: string; mask: string | null; balanceCurrent: number | null; balanceAvailable: number | null; currency: string | null }[] } = {
+  let plaid: { configured: boolean; connected: boolean; entity: string | null; institution: string | null; lastSyncAt: string | null; lastError: string | null; lastPullCount: number; accounts: { id: string; name: string; mask: string | null; balanceCurrent: number | null; balanceAvailable: number | null; currency: string | null }[] } = {
     configured: false,
     connected: false,
+    entity: null,
     institution: null,
     lastSyncAt: null,
     lastError: null,
@@ -461,15 +470,20 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
     accounts: [],
   };
   try {
+    // Plaid keys and the bank Item belong to one entity. The payload
+    // names that entity so the panel only shows the connection in
+    // its own entity instead of identical in every entity.
     const plSettings = (await db
-      .prepare("SELECT id FROM plaid_settings ORDER BY updated_at DESC LIMIT 1")
-      .get()) as { id: string } | undefined;
-    if (plSettings) plaid.configured = true;
+      .prepare("SELECT id, entity FROM plaid_settings ORDER BY updated_at DESC LIMIT 1")
+      .get()) as { id: string; entity: string } | undefined;
+    if (plSettings) { plaid.configured = true; plaid.entity = plSettings.entity; }
     const plConn = (await db
       .prepare("SELECT entity, institution_name, last_sync_at, last_error, last_pull_count FROM plaid_connections ORDER BY created_at DESC LIMIT 1")
       .get()) as { entity: string; institution_name: string | null; last_sync_at: string | null; last_error: string | null; last_pull_count: number } | undefined;
     if (plConn) {
       plaid.connected = true;
+      plaid.entity = plConn.entity;
+      plaid.configured = true;
       plaid.institution = plConn.institution_name;
       plaid.lastSyncAt = plConn.last_sync_at;
       plaid.lastError = plConn.last_error;
@@ -487,7 +501,7 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
       }));
     }
   } catch {
-    plaid = { configured: false, connected: false, institution: null, lastSyncAt: null, lastError: null, lastPullCount: 0, accounts: [] };
+    plaid = { configured: false, connected: false, entity: null, institution: null, lastSyncAt: null, lastError: null, lastPullCount: 0, accounts: [] };
   }
 
   return {

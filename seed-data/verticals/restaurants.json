@@ -673,6 +673,26 @@
         "module:integrations",
         "Off"
       ]
+    ],
+    "sales:quote-lines": [
+      [
+        "ql-rt1",
+        "Holiday catering, per guest",
+        "@sb:sales:quotes-and-proposals:q-rt1",
+        "@sb:purchasing:products-and-stock:pd-rt6"
+      ],
+      [
+        "ql-rt2",
+        "Private dining room buyout",
+        "@sb:sales:quotes-and-proposals:q-rt2",
+        "@sb:purchasing:products-and-stock:pd-rt5"
+      ],
+      [
+        "ql-rt3",
+        "Food and beverage minimum",
+        "@sb:sales:quotes-and-proposals:q-rt2",
+        "@sb:purchasing:products-and-stock:pd-rt6"
+      ]
     ]
   },
   "customValues": {
@@ -724,6 +744,23 @@
       "taxrate": {
         "q-rt1": 7,
         "q-rt2": 7
+      }
+    },
+    "sales:quote-lines": {
+      "qty": {
+        "ql-rt1": 120,
+        "ql-rt2": 1,
+        "ql-rt3": 1
+      },
+      "unitprice": {
+        "ql-rt1": 35,
+        "ql-rt2": 4500,
+        "ql-rt3": 2000
+      },
+      "linetotal": {
+        "ql-rt1": 4200,
+        "ql-rt2": 4500,
+        "ql-rt3": 2000
       }
     }
   },

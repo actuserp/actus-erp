@@ -92,7 +92,7 @@ export function parseAuditEntry(id: string, cells: unknown[]): AuditViewerEntry 
 
 function matches(entry: AuditViewerEntry, f: AuditFilters): boolean {
   if (f.actor && !entry.by.toLowerCase().includes(f.actor.toLowerCase())) return false;
-  if (f.entity && entry.entity !== f.entity) return false;
+  if (f.entity && (entry.entity || "(No entity)") !== f.entity) return false;
   if (f.action && entry.action !== f.action) return false;
   if (f.from && entry.when < f.from) return false;
   if (f.to && entry.when > f.to) return false;
@@ -104,7 +104,48 @@ function matches(entry: AuditViewerEntry, f: AuditFilters): boolean {
   return true;
 }
 
-/** Newest first (the trail appends at the end). Returns the page and the filtered total. */
+/** Human label for a stored record marker, resolved to the record
+ * title where the record still exists. The viewer used to print the
+ * raw marker (@sb:accounting:invoices-and-payments:in2). */
+async function resolveRecordLabel(db: ActusDb, marker: string): Promise<string> {
+  const m = /^@(co|ct|dl):(.+)$/.exec(marker);
+  if (m) {
+    const table = m[1] === "co" ? "companies" : m[1] === "ct" ? "contacts" : "deals";
+    try {
+      const row = (await db.prepare("SELECT data FROM crm_records WHERE db = ? AND id = ?").get(table, m[2])) as
+        | { data: string }
+        | undefined;
+      if (row) {
+        const rec = JSON.parse(row.data) as { name?: string };
+        if (rec.name) return rec.name;
+      }
+    } catch { /* fall through to the plain label */ }
+    return (table === "companies" ? "Company" : table === "contacts" ? "Contact" : "Deal") + " (deleted)";
+  }
+  const sb = /^@sb:([^:]+):([^:]+):(.+)$/.exec(marker);
+  if (sb) {
+    try {
+      const row = (await db
+        .prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?")
+        .get(sb[1] + ":" + sb[2], sb[3])) as { cells: string } | undefined;
+      if (row) {
+        const cells = JSON.parse(row.cells) as unknown[];
+        if (cells[1] != null && String(cells[1]) !== "") return String(cells[1]);
+      }
+    } catch { /* fall through */ }
+    return sb[2].replace(/-/g, " ") + " record (deleted)";
+  }
+  return marker;
+}
+
+/**
+ * Newest first, sorted in code by date then position: position alone
+ * is not a reliable clock on an install where rows were repaired or
+ * reseeded, which left today's activity buried under older entries
+ * and the standalone count disagreeing with the Audit trail table.
+ * Every row is read, so the total is the whole trail, the same
+ * number the in-app table and its sidebar count show.
+ */
 export async function listAuditEntries(
   db: ActusDb,
   filters: AuditFilters,
@@ -112,19 +153,25 @@ export async function listAuditEntries(
   offset = 0
 ): Promise<{ entries: AuditViewerEntry[]; total: number }> {
   const rows = (await db
-    .prepare("SELECT id, cells FROM seed_rows WHERE db_key = ? ORDER BY position DESC LIMIT 5000")
-    .all(AUDIT_DB_KEY)) as { id: string; cells: string }[];
-  const entries = rows
+    .prepare("SELECT id, cells, position FROM seed_rows WHERE db_key = ?")
+    .all(AUDIT_DB_KEY)) as { id: string; cells: string; position: number }[];
+  const parsed = rows
     .map((r) => {
       try {
-        return parseAuditEntry(r.id, JSON.parse(r.cells) as unknown[]);
+        return { entry: parseAuditEntry(r.id, JSON.parse(r.cells) as unknown[]), position: Number(r.position) || 0 };
       } catch {
         return null;
       }
     })
-    .filter((e): e is AuditViewerEntry => e !== null)
+    .filter((e): e is { entry: AuditViewerEntry; position: number } => e !== null)
+    .sort((a, b) => (a.entry.when === b.entry.when ? b.position - a.position : a.entry.when < b.entry.when ? 1 : -1))
+    .map((x) => x.entry)
     .filter((e) => matches(e, filters));
-  return { entries: entries.slice(offset, offset + limit), total: entries.length };
+  const page = parsed.slice(offset, offset + limit);
+  for (const e of page) {
+    if (e.record) e.record = await resolveRecordLabel(db, e.record);
+  }
+  return { entries: page, total: parsed.length };
 }
 
 /** Distinct actors and entities in the trail, for the filter dropdowns. */
@@ -138,7 +185,7 @@ export async function auditFilterOptions(db: ActusDb): Promise<{ actors: string[
     try {
       const e = parseAuditEntry("", JSON.parse(r.cells) as unknown[]);
       if (e.by) actors.add(e.by);
-      if (e.entity) entities.add(e.entity);
+      entities.add(e.entity || "(No entity)");
     } catch {
       // One malformed row must not empty the whole viewer.
     }

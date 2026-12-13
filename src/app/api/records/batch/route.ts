@@ -1,9 +1,9 @@
 import { getDb } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
-import { jsonResponse, touchMeta } from "@/lib/crm-server";
+import { fullSchema, jsonResponse, parseDbKey, touchMeta } from "@/lib/crm-server";
 import { firstDeniedWriteColumn, resolveActingUser, restoreHiddenValues } from "@/lib/column-access";
 import { AUDIT_DB_KEY, actorName, auditDbLabel, logAudit } from "@/lib/audit";
-import { normalizeCellValue, relationSelfLinkError } from "@/lib/csv-import";
+import { cellValueError, normalizeCellValue, relationSelfLinkError } from "@/lib/csv-import";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 
 export const dynamic = "force-dynamic";
@@ -47,9 +47,20 @@ export async function POST(request: Request) {
   // Server-side validation (Dec 12, 2026 sweep): an existing record
   // may not have its name cleared to blank, a relation may not link a
   // record to itself, and money fields round to cents.
+  const schemaByDb = new Map<string, { id: string; type: string }[]>();
   for (const item of body.records) {
     if (!item || typeof item.db !== "string" || !item.rec || typeof item.rec.id !== "string") continue;
     if (item.db !== "deals" && item.db !== "contacts" && item.db !== "companies") continue;
+    if (!schemaByDb.has(item.db)) {
+      const parsed = await parseDbKey(db, "crm:" + item.db);
+      schemaByDb.set(item.db, parsed ? await fullSchema(db, parsed) : []);
+    }
+    for (const col of schemaByDb.get(item.db) || []) {
+      if ((col.type === "email" || col.type === "url") && item.rec[col.id] != null && String(item.rec[col.id]) !== "") {
+        const err = cellValueError(col.type, item.rec[col.id]);
+        if (err) return jsonResponse({ error: "Invalid " + col.type + ": " + String(item.rec[col.id]) }, 400);
+      }
+    }
     const before = beforeById.get(item.rec.id);
     if (before && "name" in item.rec && String(item.rec.name ?? "").trim() === "") {
       return jsonResponse({ error: "Name must not be blank." }, 400);
@@ -79,7 +90,7 @@ export async function POST(request: Request) {
       const next = (positions.get(item.db) ?? -1) + 1;
       await upsert.run(item.db, item.rec.id, JSON.stringify(item.rec), next);
       positions.set(item.db, next);
-      await touchMeta(db, "crm:" + item.db, item.rec.id, actorName(caller));
+      await touchMeta(db, "crm:" + item.db, item.rec.id, actorName(caller, body.actor));
     }
     await db.exec("COMMIT");
   } catch (err) {
@@ -98,7 +109,7 @@ export async function POST(request: Request) {
     if (before && JSON.stringify(before) === JSON.stringify(item.rec)) continue;
     const logged = await logAudit(db, {
       action: before ? "edited" : "created",
-      actor: actorName(caller),
+      actor: actorName(caller, body.actor),
       dbKey: "crm:" + item.db,
       dbLabel: auditDbLabel("crm:" + item.db),
       rowId: item.rec.id,

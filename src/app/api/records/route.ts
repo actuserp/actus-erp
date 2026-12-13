@@ -36,7 +36,7 @@ export async function POST(request: Request) {
       body.record.id,
       JSON.stringify(body.record)
     );
-    const by = actorName(caller);
+    const by = actorName(caller, body.actor);
     const dateProps: Record<string, string> = { deals: "next", contacts: "follow", companies: "review" };
     const d = typeof body.record[dateProps[body.db]] === "string" && body.record[dateProps[body.db]] ? String(body.record[dateProps[body.db]]) : localToday();
     await insertMeta(db, "crm:" + body.db, body.record.id, d, by);
@@ -49,7 +49,7 @@ export async function POST(request: Request) {
   // can never roll back the record itself.
   const auditId = await logAudit(db, {
     action: "created",
-    actor: actorName(caller),
+    actor: actorName(caller, body.actor),
     dbKey: "crm:" + body.db,
     dbLabel: auditDbLabel("crm:" + body.db),
     rowId: body.record.id,

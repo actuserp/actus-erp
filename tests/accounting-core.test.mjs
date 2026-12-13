@@ -811,3 +811,29 @@ test("entity removal collects the books before deleting the headers", () => {
   const loopAt = body.indexOf("for (const sdb of dbs)");
   assert.ok(collectAt > 0 && loopAt > 0 && collectAt < loopAt, "books are collected before the Entity-column loop deletes the headers");
 });
+
+test("combined reports: as-of cutoff excludes future-dated entries and ties to year-to-date P&L", () => {
+  const entryDate = new Map(entries.map((e) => [e[0], e[2]]));
+  const dated = lines.map((r) => ({
+    id: String(r[0]), entry: String(r[2]), account: String(r[3]),
+    debit: Number(r[4]) || 0, credit: Number(r[5]) || 0, date: entryDate.get(r[2]) || "",
+  }));
+  const toCoa = (rows) => rows.map((r) => ({ id: String(r[0]), name: String(r[1]), code: String(r[2]), type: String(r[3]), balance: Number(r[4]) || 0, entity: String(r[5]) }));
+  const ent = [{ tag: "Entity 1", legalName: "Demo Company", currency: "USD", fiscalYearEnd: "December 31", invoicePrefix: "DEMO-" }];
+  const dec = computeCombinedReports(toCoa(coa), dated, ent, "2026-12-13");
+  assert.ok(close(dec.profitAndLoss["Entity 1"].net, 122869), `combined Dec net ${dec.profitAndLoss["Entity 1"].net} ties to the 2026 year-to-date P&L`);
+  assert.ok(close(dec.balanceSheet["Entity 1"].assets, 133489), `combined Dec assets ${dec.balanceSheet["Entity 1"].assets} tie to the December balance sheet`);
+  assert.ok(dec.balanceSheet["Entity 1"].balanced);
+  assert.ok(dec.notes.some((n) => n.includes("2026-12-13")), "the as-of date is named in the notes");
+  const jan = computeCombinedReports(toCoa(coa), dated, ent, "2027-01-31");
+  assert.ok(close(jan.profitAndLoss["Entity 1"].net, 32617.5), "January counts January lines plus the chart opening activity, the native full-year convention");
+});
+
+test("accounting copy: as-of labels and one retained earnings story", () => {
+  assert.ok(clientJs.includes("function acctAllEntriesNote"), "chart and trial balance carry the all-entries as-of label");
+  assert.ok(clientJs.includes("function acctEntriesAfterPeriod"), "balance sheet names entries after the period end");
+  assert.ok(!clientJs.includes("-$90,750"), "the stale retained earnings plug figure is gone");
+  assert.ok(clientJs.includes("Sales tax payable reads $0.00"), "sales tax payable zero is explained");
+  assert.ok(clientJs.includes('name.indexOf("saving")'), "savings bank account links to its own chart account by name");
+  assert.ok(clientJs.includes('name.indexOf("petty")'), "petty cash links to its own chart account by name");
+});

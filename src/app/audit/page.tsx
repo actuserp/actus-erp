@@ -237,7 +237,7 @@ function AuditInner() {
       ) : null}
       {loaded ? (
         <p>
-          {total} {total === 1 ? "entry" : "entries"}
+          {total} {total === 1 ? "entry" : "entries"} across all entities, newest first
           {entries.length < total ? ` · showing ${entries.length}` : ""}.
         </p>
       ) : loading ? (

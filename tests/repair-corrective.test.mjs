@@ -272,7 +272,7 @@ test("corrective repair: live-shape fixture restores anchors and counts", () => 
     const values = customColumns.values[dbKey].linetotal;
     return demoRows(tables, dbKey).reduce((s, r) => s + Number(values[r[0]] || 0), 0);
   };
-  assert.equal(demoRows(tables, "sales:quote-lines").length, 22);
+  assert.equal(demoRows(tables, "sales:quote-lines").length, 30, "22 base lines plus 8 vertical lines for Q-2001 to Q-3002");
   assert.equal(lineTotal("sales:quote-lines"), 78036);
   assert.equal(lineTotal("accounting:invoice-lines"), 75606, "invoice lines match invoices");
   assert.equal(lineTotal("sales:order-lines"), 75606, "order lines match orders");

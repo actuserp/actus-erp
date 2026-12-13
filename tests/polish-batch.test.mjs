@@ -97,7 +97,7 @@ test("toast dismisses on navigation and after 2.4 seconds", () => {
 
 test("every apiCall carries the signed-in user as audit actor", () => {
   const apiCall = sliceBetween("function apiCall(path, body) {", "function withActor(body)");
-  assert.ok(apiCall.includes("body.actor = effectiveUserName()"), "actor defaults to the signed-in user");
+  assert.ok(apiCall.includes("body.actor = currentUserName()"), "actor defaults to the signed-in user");
   assert.ok(apiCall.includes("body.actor == null"), "an explicit actor is kept");
   // The fallback name itself is untouched (declined cleanup, Dec 9).
   const audit = fs.readFileSync(path.join(root, "src/lib/audit.ts"), "utf8");

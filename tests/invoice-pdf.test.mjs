@@ -34,7 +34,7 @@ test("source: the invoice panel, Stripe settings, and Connected apps all read /a
   assert.ok(clientJs.includes('fetch("/api/stripe/status")'), "nothing fetches the Stripe status route");
   assert.ok(clientJs.includes("fetchStripeStatus"), "no shared Stripe status fetch exists");
   assert.ok(clientJs.includes("Set via environment."), "Stripe settings never marks env-supplied keys");
-  assert.ok(clientJs.includes('row[0] === "ca4"'), "Connected apps never overrides the Stripe row");
+  assert.ok(clientJs.includes('app === "stripe"'), "Connected apps never derives the Stripe row");
   assert.ok(clientJs.includes("stripeStatusText"), "no Stripe status text helper exists");
   assert.ok(!clientJs.includes('fetch("/api/stripe/publishable-key")'), "the invoice panel still reads the publishable-key route instead of the status route");
 });

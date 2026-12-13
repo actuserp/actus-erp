@@ -176,7 +176,7 @@ test("billing runs: seeded runs exist, and a run log sums correctly", () => {
   const g = loadSales();
   assert.equal(BILLING.rows.length, 4, "December retainer runs are seeded (Dec 12 sweep fix)");
   const empty = g.salesBillingSummary([], BILLING);
-  assert.deepEqual(empty, { runs: 0, generated: 0, failed: 0, invoices: 0, billed: 0, charged: 0 });
+  assert.deepEqual(empty, { runs: 0, generated: 0, failed: 0, invoices: 0, billed: 0, charged: 0, unlinked: 0 });
   const runs = [
     ["brun1", "Maintenance retainer · 2027-01-05", "@sb:sales:renewals-and-retainers:rn1", "2027-01-05", "@sb:accounting:invoices-and-payments:in1", 800, "Generated", "Invoice left Sent for manual payment."],
     ["brun2", "Legal support retainer · 2027-01-09", "@sb:sales:renewals-and-retainers:rn2", "2027-01-09", "", 1500, "Failed", "no company set on the retainer"],
@@ -360,4 +360,52 @@ test("sales CSS: stat tiles, sortable headers, due flags exist", () => {
   for (const cls of [".sales-stats", ".sales-stat", ".sales-stat-val", ".sales-sec", ".sales-sortable", ".sales-due", ".sales-due-over"]) {
     assert.ok(crmCss.includes(cls), "missing CSS " + cls);
   }
+});
+
+test("billing runs: seeded Completed runs count as billed with no linked invoice", () => {
+  const g = loadSales();
+  const s = g.salesBillingSummary(BILLING.rows, BILLING);
+  assert.equal(s.runs, 4);
+  assert.equal(s.generated, 3, "the three seeded Completed runs count");
+  assert.equal(s.billed, 3250, "800 + 1500 + 950");
+  assert.equal(s.invoices, 0);
+  assert.equal(s.unlinked, 3, "completed runs carry no linked invoice and say so");
+  const html = g.salesBillingBodyHtml("sales:billing-runs", BILLING, BILLING.rows, TODAY, g.salesSortFor("sales:billing-runs"));
+  assert.ok(html.includes("due now"), "the button counts retainers due today or earlier");
+  assert.ok(html.includes("no linked invoice"), "the missing invoice link is named");
+});
+
+test("quote lines: all 14 seeded quotes reconcile lines to subtotal, tax, and total", () => {
+  const custom = JSON.parse(fs.readFileSync(path.join(root, "seed-data", "custom-columns.json"), "utf8"));
+  const agency = JSON.parse(fs.readFileSync(path.join(root, "seed-data", "verticals", "agency.json"), "utf8"));
+  const restaurants = JSON.parse(fs.readFileSync(path.join(root, "seed-data", "verticals", "restaurants.json"), "utf8"));
+  const quotes = [...QUOTES.rows, ...agency.seedRows["sales:quotes-and-proposals"], ...restaurants.seedRows["sales:quotes-and-proposals"]];
+  const lines = [
+    ...seed["sales:quote-lines"].rows,
+    ...agency.seedRows["sales:quote-lines"],
+    ...restaurants.seedRows["sales:quote-lines"],
+  ];
+  const values = {
+    qty: { ...custom.values["sales:quote-lines"].qty, ...agency.customValues["sales:quote-lines"].qty, ...restaurants.customValues["sales:quote-lines"].qty },
+    unitprice: { ...custom.values["sales:quote-lines"].unitprice, ...agency.customValues["sales:quote-lines"].unitprice, ...restaurants.customValues["sales:quote-lines"].unitprice },
+    linetotal: { ...custom.values["sales:quote-lines"].linetotal, ...agency.customValues["sales:quote-lines"].linetotal, ...restaurants.customValues["sales:quote-lines"].linetotal },
+  };
+  assert.equal(quotes.length, 14);
+  for (const q of quotes) {
+    const mine = lines.filter((l) => l[2] === "@sb:sales:quotes-and-proposals:" + q[0]);
+    assert.ok(mine.length > 0, q[1] + " has quote lines");
+    let subtotal = 0;
+    for (const l of mine) {
+      assert.equal(values.linetotal[l[0]], values.qty[l[0]] * values.unitprice[l[0]], l[1] + " line total is qty times unit price");
+      subtotal += values.linetotal[l[0]];
+    }
+    assert.equal(subtotal, q[5], q[1] + " lines sum to the subtotal");
+    assert.equal(q[5] + q[6], q[7], q[1] + " subtotal plus tax is the total");
+  }
+});
+
+test("quotes body: Expired card names the open statuses it counts", () => {
+  const g = loadSales();
+  const html = g.salesQuotesBodyHtml("sales:quotes-and-proposals", QUOTES, QUOTES.rows, "2026-12-13", g.salesSortFor("sales:quotes-and-proposals"));
+  assert.ok(html.includes("Sent or Draft past their valid date"));
 });

@@ -110,15 +110,16 @@ liveTest("the seeded master is a real customer, vendor, and product master", asy
   // Counts are the public seed plus the two Demo verticals, which
   // seedDatabase appends: agency adds 4 companies, 6 contacts, 3 quotes,
   // 3 jobs; restaurants adds 5 companies, 5 contacts, 4 suppliers,
-  // 6 products, 2 quotes, 2 jobs. Neither vertical adds quote lines,
-  // invoices, invoice lines, or vendor bills.
+  // 6 products, 2 quotes, 2 jobs. The verticals add 8 quote lines
+  // for their 5 quotes (Dec 13, 2026 sweep) and no invoices, invoice
+  // lines, or vendor bills.
   const result = await chain.checkQuoteToCashChain(liveDb);
   assert.equal(result.counts.companies, 35, "seeded companies");
   assert.equal(result.counts.contacts, 87, "seeded contacts");
   assert.equal(result.counts.suppliers, 12, "seeded suppliers");
   assert.equal(result.counts.products, 19, "seeded products including 5 service products (Dec 12 sweep)");
   assert.equal(result.counts.quotes, 14, "seeded quotes");
-  assert.equal(result.counts.quoteLines, 22, "seeded quote lines");
+  assert.equal(result.counts.quoteLines, 30, "seeded quote lines, vertical lines included");
   assert.equal(result.counts.invoices, 6, "seeded invoices");
   assert.equal(result.counts.invoiceLines, 22, "seeded invoice lines, sales tax lines included");
   assert.equal(result.counts.vendorBills, 6, "seeded vendor bills");
@@ -131,7 +132,7 @@ liveTest("the quote-to-cash chain links end to end on the seeded install", async
   assert.equal(result.ok, true);
 });
 
-liveTest("the 22 quote lines are worth the quotes they belong to, not orphans", async () => {
+liveTest("the quote lines are worth the quotes they belong to, not orphans", async () => {
   const seed = JSON.parse(fs.readFileSync(path.join(root, "seed-data", "seed.json"), "utf8"));
   const subtotal = seed["sales:quotes-and-proposals"].rows.reduce((s, r) => s + Number(r[5] || 0), 0);
   assert.equal(subtotal, 78036, "the nine quotes subtotal $78,036, the figure the audit read as orphan lines");

@@ -32,6 +32,10 @@ export type JournalLine = {
   account: string;
   debit: number;
   credit: number;
+  /** Entry date (YYYY-MM-DD) when known. Lines dated after the
+   *  report as-of date are excluded, and the P&L only counts lines
+   *  dated in the as-of year. */
+  date?: string;
 };
 
 export type EntityInfo = {
@@ -63,7 +67,21 @@ export type CombinedReports = {
 
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
-export function computeCombinedReports(coa: CoaRow[], lines: JournalLine[], entities: EntityInfo[]): CombinedReports {
+export function computeCombinedReports(
+  coa: CoaRow[],
+  lines: JournalLine[],
+  entities: EntityInfo[],
+  asOf?: string
+): CombinedReports {
+  // As-of cutoff (Dec 13, 2026 sweep): the page labels these figures
+  // year to date through today, so future-dated entries (the seeded
+  // Jan 4, 2027 payroll and vendor bills) stay out until their date
+  // arrives. Without the cutoff the combined net read $102,146.50
+  // against the year-to-date P&L net of $122,869. Lines with no
+  // known date still count, matching the old whole-book behaviour
+  // for callers that cannot supply dates.
+  const cutoff = asOf && /^\d{4}-\d{2}-\d{2}$/.test(asOf) ? asOf : "";
+  const cutoffYear = cutoff.slice(0, 4);
   const byId = new Map(coa.map((a) => [a.id, a]));
   const tags = entities.length ? entities.map((e) => e.tag) : [...new Set(coa.map((a) => a.entity))];
   const pl: Record<string, EntityPL> = {};
@@ -89,6 +107,8 @@ export function computeCombinedReports(coa: CoaRow[], lines: JournalLine[], enti
   }
   let unmappedLines = 0;
   for (const l of lines) {
+    const date = typeof l.date === "string" ? l.date : "";
+    if (cutoff && date && date > cutoff) continue;
     const a = byId.get(l.account);
     if (!a) { unmappedLines += 1; continue; }
     const p = pl[a.entity];
@@ -96,8 +116,11 @@ export function computeCombinedReports(coa: CoaRow[], lines: JournalLine[], enti
     if (!p || !b) continue;
     const d = num(l.debit);
     const c = num(l.credit);
-    if (a.type === "Income") p.income += c - d;
-    else if (a.type === "Expense") p.expenses += d - c;
+    // The P&L is year to date in the as-of year. Balance-sheet
+    // accounts take every line up to the cutoff, any year.
+    const inPlYear = !cutoff || !date || date.slice(0, 4) === cutoffYear;
+    if (a.type === "Income") { if (inPlYear) p.income += c - d; }
+    else if (a.type === "Expense") { if (inPlYear) p.expenses += d - c; }
     else if (a.type === "Asset") b.assets += d - c;
     else if (a.type === "Liability") b.liabilities += c - d;
     else if (a.type === "Equity") b.equity += c - d;
@@ -135,7 +158,9 @@ export function computeCombinedReports(coa: CoaRow[], lines: JournalLine[], enti
     notes: [
       "Intercompany balances are NOT eliminated. A sale from one entity to another counts in both entities' figures, so the total double-counts internal trade.",
       "Consolidation assumes the same fiscal calendar in all entities (v1). Fiscal year-end is stored per entity; different calendars are not reconciled.",
-      "P&L is year-to-date: opening Income/Expense activity on the chart of accounts plus all journal lines, the same convention as the native full-year P&L.",
+      cutoff
+        ? "P&L is year to date through " + cutoff + ": opening Income/Expense activity on the chart of accounts plus journal lines dated in " + cutoffYear + " up to that date, the same convention as the native full-year P&L. Entries dated after " + cutoff + " are excluded from both statements."
+        : "P&L is year-to-date: opening Income/Expense activity on the chart of accounts plus all journal lines, the same convention as the native full-year P&L.",
     ],
   };
 }

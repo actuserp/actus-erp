@@ -18,16 +18,24 @@ const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const versionPath = join(root, "src", "lib", "version.json");
 
 let commit = "dev";
+let shippedBuildDate = "";
 try {
   commit = execSync("git rev-parse --short HEAD", { cwd: root, encoding: "utf8" }).trim();
 } catch {
   // Not a git checkout: keep the shipped commit when it looks real,
-  // so a zip built from a clean checkout keeps its provenance.
+  // so a zip built from a clean checkout keeps its provenance. The
+  // Actus icon launcher writes version.json with PowerShell Out-File,
+  // which prepends a UTF-8 byte order mark; JSON.parse rejects that,
+  // which used to discard the launcher commit and write "dev" over
+  // it at prebuild while the pill still showed the right commit.
   try {
     if (existsSync(versionPath)) {
-      const shipped = JSON.parse(readFileSync(versionPath, "utf8"));
-      if (typeof shipped.commit === "string" && /^[0-9a-f]{7,40}$/.test(shipped.commit)) {
+      const shipped = JSON.parse(readFileSync(versionPath, "utf8").replace(/^\uFEFF/, ""));
+      if (typeof shipped.commit === "string" && /^[0-9a-f]{7,40}$/i.test(shipped.commit)) {
         commit = shipped.commit;
+        if (typeof shipped.buildDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(shipped.buildDate)) {
+          shippedBuildDate = shipped.buildDate;
+        }
       }
     }
   } catch {
@@ -47,7 +55,9 @@ function localDateString() {
 
 const out = {
   version: pkg.version || "0.1.0",
-  buildDate: localDateString(),
+  // A preserved launcher commit keeps its shipped date too, so a
+  // rebuild in the install folder leaves version.json unchanged.
+  buildDate: shippedBuildDate || localDateString(),
   commit,
 };
 

@@ -692,6 +692,38 @@
         "module:hr",
         "Off"
       ]
+    ],
+    "sales:quote-lines": [
+      [
+        "ql-ag1",
+        "Q1 retainer, per month",
+        "@sb:sales:quotes-and-proposals:q-ag1",
+        "@sb:purchasing:products-and-stock:pd10"
+      ],
+      [
+        "ql-ag2",
+        "Listing campaign setup",
+        "@sb:sales:quotes-and-proposals:q-ag2",
+        "@sb:purchasing:products-and-stock:pd10"
+      ],
+      [
+        "ql-ag3",
+        "Photography and listing copy",
+        "@sb:sales:quotes-and-proposals:q-ag2",
+        "@sb:purchasing:products-and-stock:pd10"
+      ],
+      [
+        "ql-ag4",
+        "Launch strategy",
+        "@sb:sales:quotes-and-proposals:q-ag3",
+        "@sb:purchasing:products-and-stock:pd10"
+      ],
+      [
+        "ql-ag5",
+        "Creative production",
+        "@sb:sales:quotes-and-proposals:q-ag3",
+        "@sb:purchasing:products-and-stock:pd10"
+      ]
     ]
   },
   "customValues": {
@@ -754,6 +786,29 @@
         "q-ag1": 7,
         "q-ag2": 7,
         "q-ag3": 7
+      }
+    },
+    "sales:quote-lines": {
+      "qty": {
+        "ql-ag1": 3,
+        "ql-ag2": 1,
+        "ql-ag3": 1,
+        "ql-ag4": 1,
+        "ql-ag5": 1
+      },
+      "unitprice": {
+        "ql-ag1": 1800,
+        "ql-ag2": 2400,
+        "ql-ag3": 1400,
+        "ql-ag4": 3200,
+        "ql-ag5": 4000
+      },
+      "linetotal": {
+        "ql-ag1": 5400,
+        "ql-ag2": 2400,
+        "ql-ag3": 1400,
+        "ql-ag4": 3200,
+        "ql-ag5": 4000
       }
     }
   },

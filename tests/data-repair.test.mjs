@@ -265,9 +265,11 @@ test("source: the payroll page shows bare journal-entry ids as their entry numbe
 });
 
 test("source: connected-apps Google Calendar and Gmail read their sync tables", () => {
-  assert.ok(clientJs.includes('row[0] === "ca1"') && clientJs.includes('calendarSyncConnected("Google")'), "ca1 is not derived from calendar-sync");
-  assert.ok(clientJs.includes('row[0] === "ca2"') && clientJs.includes('emailSyncConnected("Gmail")'), "ca2 is not derived from email-sync");
-  assert.ok(clientJs.includes('r[2] === provider && r[4] === wantStatus'), "the sync check does not match provider and status");
+  // Derived by app name in both directions (Dec 13 sweep), so a
+  // copied or retagged row still agrees with the sync tables.
+  assert.ok(clientJs.includes('app === "google calendar"') && clientJs.includes('calendarSyncConnected("Google")'), "Google Calendar is not derived from calendar-sync");
+  assert.ok(clientJs.includes('app === "gmail"') && clientJs.includes('emailSyncConnected("Gmail")'), "Gmail is not derived from email-sync");
+  assert.ok(clientJs.includes('seedRowVisible(dbKey, r)'), "the sync check does not scope to visible rows");
 });
 
 test("source: roles members and the pipeline snapshot are computed live from their sources", () => {
@@ -535,4 +537,14 @@ liveTest("live: onboarding reads the live sources", async () => {
     .prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?)")
     .run("users:entities", "ent2", JSON.stringify(["ent2", "Entity 2", "Business Process Improvement Consultant", "", "", "", "", "", "Active"]), 1);
   assert.equal(await resolveWorkingEntity(liveDb, "Demo Admin"), "Entity 2", "the working entity follows the live entity");
+});
+
+test("repair summary: every planned write kind names itself in the summary", () => {
+  const src = fs.readFileSync(path.join(root, "src", "lib", "data-repair.ts"), "utf8");
+  assert.ok(src.includes("payroll.statusesFixed.length"), "pay-run status fixes reach the summary");
+  assert.ok(src.includes("sweep.customValueInserts.length"), "custom value restores reach the summary");
+  assert.ok(src.includes("sweep.customColInserts.length"), "custom column restores reach the summary");
+  assert.ok(src.includes("sweep.colUpdates.length"), "column upgrades reach the summary");
+  assert.ok(src.includes("changed && !parts.length"), "a changed preview always lists at least one part");
+  assert.ok(src.includes("sweep.updates = sweep.updates.filter"), "no-op writes are dropped before the changed flag is computed");
 });

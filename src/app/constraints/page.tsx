@@ -48,6 +48,7 @@ type Analysis = {
   operationsProcesses: CategorizedProcess[];
   categoryCounts: { Demand: number; Supply: number; Operations: number; uncategorized: number; total: number };
   coverage: { deals: number; quotes: number; orders: number; invoices: number; tickets: number; tasks: number };
+  entity?: string;
 };
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
@@ -87,7 +88,16 @@ export default function ConstraintsPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch("/api/constraints");
+      // Read the entity the ERP switcher last picked, so the verdict
+      // matches the books on screen. The server validates the pick
+      // against the entities this user may access.
+      let picked = "";
+      try {
+        picked = window.localStorage.getItem("actus-entity-choice") || "";
+      } catch {
+        picked = "";
+      }
+      const res = await fetch("/api/constraints" + (picked ? "?entity=" + encodeURIComponent(picked) : ""));
       const body = (await res.json()) as Analysis & { error?: string };
       if (!res.ok) {
         setAnalysis(null);
@@ -164,7 +174,8 @@ export default function ConstraintsPage() {
         <>
           <h2>{verdictTitle(analysis.verdict)}</h2>
           <p>
-            {analysis.verdictReason} Confidence: {analysis.confidence}. Measured {analysis.measuredAt} from{" "}
+            {analysis.verdictReason} Confidence: {analysis.confidence}. Measured {analysis.measuredAt}
+            {analysis.entity ? ` in ${analysis.entity}` : ""} from{" "}
             {analysis.coverage.deals} deals, {analysis.coverage.quotes} quotes, {analysis.coverage.orders} orders,{" "}
             {analysis.coverage.invoices} invoices, {analysis.coverage.tickets} support tickets, and{" "}
             {analysis.coverage.tasks} tasks.
