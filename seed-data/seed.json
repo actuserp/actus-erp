@@ -16455,7 +16455,7 @@
         "",
         800,
         "Completed",
-        "Auto-charged to the card on file.",
+        "Seeded completed run. No invoice is linked in the sample data.",
         "Entity 1"
       ],
       [
@@ -16466,7 +16466,7 @@
         "",
         1500,
         "Completed",
-        "Auto-charged to the card on file.",
+        "Seeded completed run. No invoice is linked in the sample data.",
         "Entity 1"
       ],
       [
@@ -16477,7 +16477,7 @@
         "",
         950,
         "Completed",
-        "Invoice sent for manual payment.",
+        "Seeded completed run. No invoice is linked in the sample data.",
         "Entity 1"
       ],
       [

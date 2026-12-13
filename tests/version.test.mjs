@@ -16,7 +16,8 @@
 //   ACTUS_GIT_ROOT     - repo root to run git rev-parse in (default this repo)
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execSync } from "node:child_process";
+import { execSync, execFileSync } from "node:child_process";
+import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -58,4 +59,27 @@ test("version pill version matches package.json", () => {
     return;
   }
   assert.equal(version.version, pkg.version);
+});
+
+test("write-version preserves a launcher commit behind a byte order mark", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "actus-write-version-"));
+  try {
+    fs.mkdirSync(path.join(dir, "scripts"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "src", "lib"), { recursive: true });
+    fs.copyFileSync(path.join(root, "scripts", "write-version.mjs"), path.join(dir, "scripts", "write-version.mjs"));
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ version: "0.1.0" }));
+    // The Actus icon launcher writes version.json with PowerShell
+    // Out-File: UTF-8 with a byte order mark, full commit included.
+    fs.writeFileSync(
+      path.join(dir, "src", "lib", "version.json"),
+      "\uFEFF" + JSON.stringify({ version: "0.1.0", buildDate: "2026-12-12", commit: "3a395d3f2c4b2221d656126b942dcf3cf9f30591" }),
+      "utf8"
+    );
+    execFileSync(process.execPath, [path.join(dir, "scripts", "write-version.mjs")], { encoding: "utf8" });
+    const out = JSON.parse(fs.readFileSync(path.join(dir, "src", "lib", "version.json"), "utf8"));
+    assert.equal(out.commit, "3a395d3f2c4b2221d656126b942dcf3cf9f30591", "git unavailable keeps the launcher commit");
+    assert.equal(out.buildDate, "2026-12-12", "the shipped build date is kept with it");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

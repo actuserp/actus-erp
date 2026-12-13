@@ -343,9 +343,18 @@ export async function logAuditExported(db: ActusDb, actor: string): Promise<stri
  * rename it was declined Dec 9, 2026); it simply stops being used
  * for actions a real signed-in user took.
  */
-export function actorName(caller: { name: string } | null | undefined): string {
+export function actorName(
+  caller: { name: string } | null | undefined,
+  fallbackName?: string | null
+): string {
   const name = caller?.name?.trim();
-  return name ? name : AUDIT_ACTOR;
+  if (name) return name;
+  // The client always sends the signed-in name as `actor`. When that
+  // name has no users:users profile row (a renamed admin, a profile
+  // that was never seeded), the lookup resolves nobody and the entry
+  // used to credit the fallback name instead of the signed-in user.
+  const sent = typeof fallbackName === "string" ? fallbackName.trim() : "";
+  return sent ? sent : AUDIT_ACTOR;
 }
 
 /** Audit records are immutable: no route may edit or delete one. */

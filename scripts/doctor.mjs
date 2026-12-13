@@ -338,7 +338,13 @@ export async function latestGreenMain(fetchImpl, repo = GITHUB_REPO) {
 
 export function readInstalledVersion(root) {
   try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(root, "src", "lib", "version.json"), "utf8"));
+    // The Actus icon launcher writes version.json with PowerShell
+    // Out-File, which prepends a UTF-8 byte order mark. Strip it or
+    // JSON.parse fails and the doctor reports the commit unknown
+    // while the version pill shows it correctly.
+    const parsed = JSON.parse(
+      fs.readFileSync(path.join(root, "src", "lib", "version.json"), "utf8").replace(/^\uFEFF/, "")
+    );
     return {
       version: String(parsed.version || ""),
       commit: String(parsed.commit || ""),

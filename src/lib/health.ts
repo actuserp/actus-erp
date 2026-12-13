@@ -19,7 +19,7 @@
 //                 sign-in failing on a fresh setup because SUPABASE_URL
 //                 and SUPABASE_ANON_KEY were missing)
 //   seed        - live counts match what seed-data/ should produce:
-//                 151 CRM records, 1,870 seeded rows, 179 databases
+//                 151 CRM records, 1,878 seeded rows, 179 databases
 //                 (Demo-only public seed, Dec 9, 2026; a private install
 //                 adds the private seed on top: 153 CRM records, about 2,714
 //                 seeded rows, 196 databases)
@@ -71,7 +71,7 @@ function errorMessage(err: unknown): string {
 //   CRM records - crm.json deals + contacts + companies, plus each demo
 //                vertical's CRM records
 // On the Dec 9 Demo-only seed files this returns exactly the recorded
-// baseline: 151 CRM records, 1,870 seeded rows, 179 databases.
+// baseline: 151 CRM records, 1,878 seeded rows, 179 databases.
 //
 // Private seed (Dec 9, 2026): when seed-data-private/ exists next to
 // seed-data/, its rows count too, with the same merge rules the seeder

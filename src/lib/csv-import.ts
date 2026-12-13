@@ -72,6 +72,23 @@ export function cellValueError(type: string, value: unknown, options?: unknown[]
       const bad = values.filter((v) => !labels.includes(v));
       return bad.length ? "value must be one of: " + labels.join(", ") : null;
     }
+    case "email": {
+      const v = String(value).trim();
+      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? null : "value must be a valid email address";
+    }
+    case "url": {
+      const v = String(value).trim();
+      if (/\s/.test(v)) return "value must be a valid URL";
+      const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v : "https://" + v;
+      try {
+        const u = new URL(withScheme);
+        if (u.protocol !== "http:" && u.protocol !== "https:") return "value must be a valid URL";
+        if (!u.hostname.includes(".") && u.hostname !== "localhost") return "value must be a valid URL";
+        return null;
+      } catch {
+        return "value must be a valid URL";
+      }
+    }
     default:
       return null;
   }

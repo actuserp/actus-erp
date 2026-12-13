@@ -148,7 +148,7 @@ export async function POST(request: Request) {
   let auditId: string | null = null;
   if (newLabel !== null || typeChanged) {
     const session = await getSessionUser(request);
-    const actor = actorName(await resolveActingUser(db, session, body.actor));
+    const actor = actorName(await resolveActingUser(db, session, body.actor), body.actor);
     auditId = await logAuditEvent(db, {
       detail:
         `Changed column "${newLabel ?? existing?.label ?? body.colId}" in ${auditDbLabel(body.dbKey)}` +

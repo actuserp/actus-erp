@@ -262,8 +262,8 @@ export async function lookupUserByName(db: ActusDb, name: string): Promise<{ nam
     }[];
     for (const r of rows) {
       const cells = JSON.parse(r.cells) as unknown[];
-      if (String(cells[ni + 1] ?? "") === name) {
-        return { name, role: String(cells[ri + 1] ?? ""), userId: String(cells[0] ?? r.id ?? "") };
+      if (String(cells[ni + 1] ?? "").trim().toLowerCase() === name.trim().toLowerCase()) {
+        return { name: String(cells[ni + 1] ?? name).trim(), role: String(cells[ri + 1] ?? ""), userId: String(cells[0] ?? r.id ?? "") };
       }
     }
     return null;

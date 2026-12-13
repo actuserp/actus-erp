@@ -36,6 +36,7 @@ const {
   parseEnvFile,
   pendingMigrations,
   previewFileName,
+  readInstalledVersion,
   redactSecrets,
   renderReport,
   reportFileName,
@@ -603,5 +604,23 @@ liveTest("live doctor applies a pending migration, previews repair, and verifies
     else process.env.DATABASE_URL = previousDatabaseUrl;
     await admin.query(`DROP DATABASE IF EXISTS "${dbName}"`).catch(() => {});
     await admin.end();
+  }
+});
+
+test("installed version: a byte order mark from the launcher still reads", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "actus-doctor-version-"));
+  try {
+    fs.mkdirSync(path.join(dir, "src", "lib"), { recursive: true });
+    // PowerShell Out-File writes UTF-8 with a byte order mark.
+    fs.writeFileSync(
+      path.join(dir, "src", "lib", "version.json"),
+      "\uFEFF" + JSON.stringify({ version: "0.1.0", buildDate: "2026-12-12", commit: "3a395d3" }),
+      "utf8"
+    );
+    const installed = readInstalledVersion(dir);
+    assert.equal(installed.commit, "3a395d3", "the launcher commit reads instead of unknown");
+    assert.equal(installed.buildDate, "2026-12-12");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

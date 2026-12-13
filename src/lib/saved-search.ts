@@ -197,6 +197,9 @@ function filterValue(f: SavedFilter, row: DbRow, today: string): string {
 }
 
 export async function matchSavedFilter(db: ActusDb, row: DbRow, f: SavedFilter, today: string): Promise<boolean> {
+  // A filter row with no value yet is still being typed in the chart
+  // settings: it must not filter anything.
+  if (f.op !== "is_empty" && f.op !== "is_not_empty" && f.op !== "lt_col" && f.op !== "gt_col" && !f.value) return true;
   const col = f.colId;
   const raw = row.values[col];
   const v = await displayValue(db, raw);

@@ -209,6 +209,21 @@ export async function loadConstraintInput(db: ActusDb, entityLabel: string | nul
   };
 }
 
+/** The entity a constraints request reads: the requested active
+ *  entity when the user may access it, else their default entity.
+ *  The ERP entity switcher stores the active pick in the browser, so
+ *  the page sends it and the server validates it here. Reading the
+ *  session default instead showed an empty entity while the user was
+ *  working in Demo. */
+export function resolveConstraintEntity(
+  session: { entities: string[]; defaultEntity: string },
+  requested: string | null | undefined
+): string {
+  const want = typeof requested === "string" ? requested.trim() : "";
+  if (want && session.entities.includes(want)) return want;
+  return session.defaultEntity;
+}
+
 export async function analyzeConstraints(db: ActusDb, entityLabel: string | null = null, asOf: string = localToday()): Promise<ConstraintAnalysis> {
   const input = await loadConstraintInput(db, entityLabel);
   input.processes = await loadCategorizedProcesses(db, entityLabel);
@@ -386,12 +401,14 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
       label: "Lead generation",
       measured: `${openDeals.length} open deals, ${newLeads.length} of them new leads`,
       detail:
-        openDeals.length === 0
-          ? "Nothing is in the pipeline."
-          : newLeads.length === 0
-            ? "No new leads in the pipeline; everything open is already partway through."
-            : "New leads are coming in.",
-      health: openDeals.length < 3 || newLeads.length === 0 ? "weak" : "good",
+        input.deals.length === 0
+          ? "No deals recorded yet, so lead generation cannot be judged."
+          : openDeals.length === 0
+            ? "Nothing is in the pipeline."
+            : newLeads.length === 0
+              ? "No new leads in the pipeline; everything open is already partway through."
+              : "New leads are coming in.",
+      health: input.deals.length === 0 ? "unknown" : openDeals.length < 3 || newLeads.length === 0 ? "weak" : "good",
     },
     {
       stage: "conversion",
@@ -413,32 +430,38 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
       label: "Fulfilment",
       measured: `${deliveredOrders.length} orders delivered, ${overdueOrders.length} overdue, ${awaitingParts.length} waiting on parts`,
       detail:
-        overdueOrders.length > 0
-          ? "Orders are missing their delivery dates."
-          : awaitingParts.length > 0
-            ? "Orders are waiting on parts before they can move."
-            : "Orders are moving on time.",
-      health: overdueOrders.length > 0 || awaitingParts.length > 0 ? "weak" : "good",
+        input.orders.length === 0
+          ? "No orders recorded yet, so fulfilment cannot be judged."
+          : overdueOrders.length > 0
+            ? "Orders are missing their delivery dates."
+            : awaitingParts.length > 0
+              ? "Orders are waiting on parts before they can move."
+              : "Orders are moving on time.",
+      health: input.orders.length === 0 ? "unknown" : overdueOrders.length > 0 || awaitingParts.length > 0 ? "weak" : "good",
     },
     {
       stage: "collection",
       label: "Invoices and cash",
       measured: `${paidInvoices.length} of ${input.invoices.length} invoices fully paid, ${money(overdueInvoices.reduce((s, i) => s + i.owed, 0))} overdue`,
       detail:
-        overdueInvoices.length > 0
-          ? "Cash is stuck in invoices that are past due."
-          : "Invoices are being paid on time.",
-      health: overdueInvoices.length > 0 ? "weak" : "good",
+        input.invoices.length === 0
+          ? "No invoices recorded yet, so collection cannot be judged."
+          : overdueInvoices.length > 0
+            ? "Cash is stuck in invoices that are past due."
+            : "Invoices are being paid on time.",
+      health: input.invoices.length === 0 ? "unknown" : overdueInvoices.length > 0 ? "weak" : "good",
     },
     {
       stage: "support",
       label: "Support and retention",
       measured: `${openTickets.length} open tickets, ${overdueTickets.length} of them overdue`,
       detail:
-        overdueTickets.length > 0
-          ? "Customers are waiting past the date they were promised."
-          : "Tickets are being answered on time.",
-      health: overdueTickets.length > 0 ? "weak" : "good",
+        input.tickets.length === 0
+          ? "No support tickets recorded yet, so support cannot be judged."
+          : overdueTickets.length > 0
+            ? "Customers are waiting past the date they were promised."
+            : "Tickets are being answered on time.",
+      health: input.tickets.length === 0 ? "unknown" : overdueTickets.length > 0 ? "weak" : "good",
     },
   ];
 

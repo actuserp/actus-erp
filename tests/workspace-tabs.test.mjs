@@ -97,7 +97,7 @@ test("category strip counts the process trees on screen", () => {
   const categories = { pm1: "Demand", pm2: "Supply", pm3: "Supply", pm4: "Operations" };
   const src =
     'var PROCESS_CATEGORIES = [{name:"Demand",color:"#0072b2",meaning:"d"},{name:"Supply",color:"#d55e00",meaning:"s"},{name:"Operations",color:"#009e73",meaning:"o"}];\n' +
-    extract("esc") + "\n" + extract("categoryStripHtml") + "\nreturn categoryStripHtml;";
+    extract("esc") + "\n" + extract("percentShares") + "\n" + extract("categoryStripHtml") + "\nreturn categoryStripHtml;";
   const strip = new Function("processCategoryOf", src)((dbKey, id) => categories[id] || "");
   const rows = [["pm1"], ["pm2"], ["pm3"], ["pm4"], ["pm5"]];
   const html = strip("workflows:process-maps", rows);

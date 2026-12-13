@@ -12,7 +12,10 @@ export type BuildVersion = { version: string; commit: string; date: string };
 
 export function readBuildVersion(root: string = process.cwd()): BuildVersion {
   try {
-    const raw = fs.readFileSync(path.join(root, "src", "lib", "version.json"), "utf8");
+    // Strip a UTF-8 byte order mark: the Actus icon launcher writes
+    // this file with PowerShell Out-File, which prepends one, and
+    // JSON.parse rejects it.
+    const raw = fs.readFileSync(path.join(root, "src", "lib", "version.json"), "utf8").replace(/^\uFEFF/, "");
     const parsed = JSON.parse(raw) as Partial<BuildVersion> & { buildDate?: string };
     if (parsed.version) {
       return {

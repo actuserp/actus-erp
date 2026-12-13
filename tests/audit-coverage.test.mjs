@@ -118,7 +118,7 @@ liveTest("a social publish is logged as an audit event", async () => {
   const entries = await otherEntries();
   const found = entries.find((e) => e.id === id);
   assert.match(found.change, /Published a social post to LinkedIn, Facebook/);
-  assert.equal(found.record, "@sb:marketing:social-media:sm1");
+  assert.equal(found.record, "Fold-down bed demo at the Harborline workshop", "marker resolves to the record title, not a raw id");
 });
 
 liveTest("applyImportPreview logs the import in the audit trail", async () => {
@@ -233,5 +233,5 @@ liveTest("a scheduled social publish is logged in the audit trail", async () => 
   const entries = await otherEntries();
   const found = entries.find((e) => /Published a social post to LinkedIn/.test(e.change) && e.by === "Scheduler");
   assert.ok(found, "expected a Scheduler audit entry for the published post");
-  assert.equal(found.record, "@sb:marketing:social-media:sm-audit-test");
+  assert.equal(found.record, "Audit coverage post", "marker resolves to the record title, not a raw id");
 });

@@ -54,7 +54,7 @@ export async function POST(request: Request) {
     throw err;
   }
   const session = await getSessionUser(request);
-  const actor = actorName(await resolveActingUser(db, session, body.actor));
+  const actor = actorName(await resolveActingUser(db, session, body.actor), body.actor);
   const auditId = await logAuditEvent(db, {
     detail: `Renamed a column to "${body.label}" in ${auditDbLabel(body.dbKey)}`,
     dbKey: body.dbKey,

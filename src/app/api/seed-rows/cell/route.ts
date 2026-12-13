@@ -80,7 +80,7 @@ export async function POST(request: Request) {
     parsed.key,
     body.rowId
   );
-  const actor = actorName(caller);
+  const actor = actorName(caller, body.actor);
   await touchMeta(db, parsed.key, body.rowId, actor);
   // Audit trail (bug 8): a no-op write (same value) logs nothing.
   // The before/after values ride on the entry so the audit viewer can

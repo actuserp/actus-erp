@@ -527,8 +527,9 @@ export type SweepRepairPlan = {
   updates: { dbKey: string; id: string; cells: unknown[] }[];
   /** Rows to insert (entity-access completion, restored demo rows). */
   inserts: { dbKey: string; id: string; cells: unknown[] }[];
-  /** Rows to delete: duplicated chart rows and closed seeded bank
-   *  accounts only. Nothing else is ever deleted by the repair. */
+  /** Rows to delete: duplicated chart rows, closed seeded bank
+   *  accounts, and the stranded TEST Alpha and TEST Beta research
+   *  notes only. Nothing else is ever deleted by the repair. */
   deletes: { dbKey: string; id: string }[];
   /** seed_dbs column additions (research-notes Entity column). */
   colUpdates: { dbKey: string; cols: [string, string?][] }[];
@@ -559,6 +560,7 @@ export type SweepRepairPlan = {
   restoredCrm: number;
   chartDuplicatesRemoved: number;
   bankAccountsRemoved: number;
+  strandedTestNotesRemoved: number;
   demoTag: string;
 };
 
@@ -720,6 +722,7 @@ export function planSweepRepair(
     restoredCrm: 0,
     chartDuplicatesRemoved: 0,
     bankAccountsRemoved: 0,
+    strandedTestNotesRemoved: 0,
     demoTag: "",
   };
   const dirty = new Map<string, { dbKey: string; id: string; cells: unknown[] }>();
@@ -756,6 +759,31 @@ export function planSweepRepair(
   const orphanDemo = demoTag !== "" && demoTag !== "Entity 1" && !entityTags.includes("Entity 1");
 
   plan.demoTag = demoTag;
+
+  // Stranded sweep test notes (Dec 13, 2026). TEST Alpha and TEST
+  // Beta were created in Research notes while working in Demo, but a
+  // racing entity save left them with a blank or Entity 1 tag, so no
+  // entity could see or delete them. Remove exactly those titles in
+  // exactly that database when the tag is blank or Entity 1 (a table
+  // with no Entity column reads the same way). A note with either
+  // title in any other entity is left alone. This runs before the
+  // orphan retag and the research scoping below, which would
+  // otherwise re-home the test rows into Demo or Entity 2.
+  {
+    const notes = tables.get("projects:research-notes");
+    if (notes) {
+      const entityIdx = colIdx(notes, "Entity");
+      for (const [id, cells] of [...notes.rows]) {
+        const title = String(cells[1] || "");
+        if (title !== "TEST Alpha" && title !== "TEST Beta") continue;
+        const tag = entityIdx >= 0 ? String(cells[entityIdx + 1] || "") : "";
+        if (tag !== "" && tag !== "Entity 1") continue;
+        plan.deletes.push({ dbKey: "projects:research-notes", id });
+        notes.rows.delete(id);
+        plan.strandedTestNotesRemoved += 1;
+      }
+    }
+  }
 
   // 0. Corrective pass (Dec 12, 2026, second repair). Root cause of
   //    the first repair's failure: an earlier entity cleanup deleted
@@ -1607,6 +1635,7 @@ export type DataRepairReport = {
     restoredCrm: number;
     chartDuplicatesRemoved: number;
     bankAccountsRemoved: number;
+    strandedTestNotesRemoved: number;
   };
   bankFeed: { tagged: number; entity: string };
   summary: string;
@@ -1616,7 +1645,8 @@ export type DataRepairReport = {
  * Apply the data repair to this database. Idempotent: a second call
  * on a healthy install changes nothing. With dryRun, compute the
  * report without writing anything. Never reseeds; the only deletions
- * are duplicated chart rows and closed seeded bank accounts.
+ * are duplicated chart rows, closed seeded bank accounts, and the
+ * stranded TEST Alpha and TEST Beta research notes.
  */
 export async function applyDataRepair(
   db: ActusDb,
@@ -1780,6 +1810,27 @@ export async function applyDataRepair(
     bankFeedEntity = "";
   }
 
+  // Changed/summary computation (Dec 13, 2026 doctor fix, separable
+  // from the sweep planning above): drop planned writes that match
+  // the current rows exactly, so the preview flag only rises on a
+  // real change. A no-op write here previously set changed with no
+  // summary part to name, and the doctor printed "Would repair: .".
+  sweep.updates = sweep.updates.filter((u) => {
+    const before = tablesBefore.get(u.dbKey)?.rows.get(u.id);
+    return !before || JSON.stringify(before) !== JSON.stringify(u.cells);
+  });
+  sweep.inserts = sweep.inserts.filter((i) => !tablesBefore.get(i.dbKey)?.rows.has(i.id));
+  sweep.deletes = sweep.deletes.filter((d) => tablesBefore.get(d.dbKey)?.rows.has(d.id));
+  sweep.colUpdates = sweep.colUpdates.filter((c) => {
+    const before = tablesBefore.get(c.dbKey)?.cols;
+    return !before || JSON.stringify(before) !== JSON.stringify(c.cols);
+  });
+  sweep.crmUpdates = sweep.crmUpdates.filter((c) => {
+    const before = crmBefore.get(c.db)?.get(c.id);
+    return !before || JSON.stringify(before) !== JSON.stringify(c.data);
+  });
+  sweep.crmInserts = sweep.crmInserts.filter((c) => !crmBefore.get(c.db)?.has(c.id));
+
   const sweepChanged =
     sweep.updates.length > 0 ||
     sweep.inserts.length > 0 ||
@@ -1892,7 +1943,31 @@ export async function applyDataRepair(
   if (sweep.restoredCrm) parts.push(`${sweep.restoredCrm} missing CRM records restored`);
   if (sweep.chartDuplicatesRemoved) parts.push(`${sweep.chartDuplicatesRemoved} duplicated chart rows removed`);
   if (sweep.bankAccountsRemoved) parts.push(`${sweep.bankAccountsRemoved} closed seeded bank accounts removed`);
+  if (sweep.strandedTestNotesRemoved)
+    parts.push(
+      `${sweep.strandedTestNotesRemoved} stranded test research note${sweep.strandedTestNotesRemoved === 1 ? "" : "s"} removed`
+    );
   if (bankFeedTagged) parts.push(`${bankFeedTagged} pooled bank feed rows tagged ${bankFeedEntity}`);
+  // Summary coverage (Dec 13, 2026 doctor fix): every planned write
+  // kind names itself here, so a changed preview always lists what
+  // would change. Pay-run status fixes, column upgrades, and custom
+  // column restores previously set changed with no part at all.
+  if (payroll.statusesFixed.length)
+    parts.push(`${payroll.statusesFixed.length} pay-run status${payroll.statusesFixed.length === 1 ? "" : "es"} corrected`);
+  if (sweep.colUpdates.length)
+    parts.push(`${sweep.colUpdates.length} table column set${sweep.colUpdates.length === 1 ? "" : "s"} upgraded`);
+  if (sweep.customColInserts.length)
+    parts.push(`${sweep.customColInserts.length} custom column${sweep.customColInserts.length === 1 ? "" : "s"} restored`);
+  if (sweep.customValueInserts.length)
+    parts.push(`${sweep.customValueInserts.length} custom value${sweep.customValueInserts.length === 1 ? "" : "s"} restored`);
+  if (changed && !parts.length) {
+    const writes =
+      sweep.updates.length + sweep.inserts.length + sweep.deletes.length + sweep.colUpdates.length +
+      sweep.crmUpdates.length + sweep.crmInserts.length + sweep.customValueInserts.length +
+      sweep.customColInserts.length + payroll.updates.length + payroll.stubInserts.length +
+      rolesUpdates.length + bugUpdates.length + bankFeedTagged;
+    parts.push(`${writes} row${writes === 1 ? "" : "s"} updated`);
+  }
   const summary = changed
     ? (dryRun ? "Would repair: " : "Repaired: ") + parts.join("; ") + "."
     : "Nothing to repair: pay runs, role counts, pipeline snapshot, bug notes, entity tags, and relation links already agree.";
@@ -1914,6 +1989,7 @@ export async function applyDataRepair(
       restoredCrm: sweep.restoredCrm,
       chartDuplicatesRemoved: sweep.chartDuplicatesRemoved,
       bankAccountsRemoved: sweep.bankAccountsRemoved,
+      strandedTestNotesRemoved: sweep.strandedTestNotesRemoved,
     },
     bankFeed: { tagged: bankFeedTagged, entity: bankFeedEntity },
     summary,

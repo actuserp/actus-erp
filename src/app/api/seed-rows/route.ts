@@ -49,20 +49,98 @@ export async function GET(request: Request) {
 // "+ New record" on seeded tables. Returns the new row id and cells so the
 // client can open the record right away.
 export async function POST(request: Request) {
-  const body = (await request.json()) as { dbKey?: string; actor?: string };
+  const body = (await request.json()) as {
+    dbKey?: string;
+    actor?: string;
+    title?: string;
+    entity?: string;
+    fields?: Record<string, string>;
+  };
   if (typeof body.dbKey !== "string") return jsonResponse({ error: "dbKey required" }, 400);
   if (isAuditTrailDb(body.dbKey)) return jsonResponse({ error: AUDIT_IMMUTABLE_ERROR }, 403);
   const db = getDb();
   const session = await getSessionUser(request);
-  const actor = actorName(await resolveActingUser(db, session, body.actor));
+  const actor = actorName(await resolveActingUser(db, session, body.actor), body.actor);
   const parsed = await parseDbKey(db, body.dbKey);
   if (!parsed || parsed.kind !== "seed") return jsonResponse({ error: "unknown seeded database" }, 404);
   const dbRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(parsed.key)) as { cols: string } | undefined;
   if (!dbRow) return jsonResponse({ error: "unknown seeded database" }, 404);
-  const cols = JSON.parse(dbRow.cols) as [string, string?][];
+  let cols = JSON.parse(dbRow.cols) as [string, string?][];
+  // Research notes ship without an Entity column, and the client
+  // scopes the untagged table to Entity 2. A note created in Demo
+  // then had nowhere to store its entity and stranded. Add the
+  // column on first creation through this route, backfilling the
+  // existing research to Entity 2 when that entity exists, the same
+  // scope the data repair applies. Idempotent: later creates see
+  // the column and skip this.
+  if (parsed.key === "projects:research-notes" && !cols.some((c) => c[0] === "Entity")) {
+    cols = [...cols, ["Entity", "chip"]];
+    await db.prepare("UPDATE seed_dbs SET cols = ? WHERE key = ?").run(JSON.stringify(cols), parsed.key);
+    const entityRows = (await db
+      .prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:entities'")
+      .all()) as { cells: string }[];
+    const tags = entityRows.map((r) => String((JSON.parse(r.cells) as unknown[])[1] || ""));
+    const backfill = tags.includes("Entity 2") ? "Entity 2" : "";
+    const existing = (await db
+      .prepare("SELECT id, cells FROM seed_rows WHERE db_key = ?")
+      .all(parsed.key)) as { id: string; cells: string }[];
+    for (const row of existing) {
+      const rowCells = JSON.parse(row.cells) as unknown[];
+      while (rowCells.length < cols.length + 1) rowCells.push("");
+      if (String(rowCells[cols.length] || "") === "") rowCells[cols.length] = backfill;
+      await db
+        .prepare("UPDATE seed_rows SET cells = ? WHERE db_key = ? AND id = ?")
+        .run(JSON.stringify(rowCells), parsed.key, row.id);
+    }
+  }
   const id = "r" + Date.now().toString(36);
   const cells: unknown[] = [id];
   for (let i = 0; i < cols.length; i++) cells.push(cols[i][1] === "money" ? 0 : "");
+  // Title, entity, and named fields land in the first insert. Setting
+  // them with separate cell saves after creation raced: each cell save
+  // rewrites the whole row, so the title save could overwrite the
+  // entity save and strand the record in Entity 1 (blank tag).
+  if (typeof body.title === "string" && body.title.trim() !== "" && cols.length > 0) {
+    cells[1] = body.title.trim();
+  }
+  const entity = typeof body.entity === "string" ? body.entity.trim() : "";
+  if (entity !== "") {
+    if (!/^Entity \d+$/.test(entity)) return jsonResponse({ error: "entity must look like Entity 8" }, 400);
+    if (session && session.entities.length > 0 && !session.entities.includes(entity)) {
+      return jsonResponse({ error: "You do not have access to " + entity + "." }, 403);
+    }
+    const entityIdx = cols.findIndex((c) => c[0] === "Entity");
+    if (entityIdx >= 0 && parsed.key !== "users:entities" && parsed.key !== "users:entity-access") {
+      cells[entityIdx + 1] = entity;
+    }
+  }
+  if (body.fields && typeof body.fields === "object") {
+    for (const [label, value] of Object.entries(body.fields)) {
+      if (typeof value !== "string") continue;
+      const idx = cols.findIndex((c) => c[0] === label);
+      if (idx >= 0) cells[idx + 1] = value;
+    }
+  }
+  // A website page or post slug stays unique: a taken slug gains a
+  // numeric suffix instead of colliding with the live page.
+  if (parsed.key === "website:pages" || parsed.key === "website:posts") {
+    const slugIdx = cols.findIndex((c) => c[0] === "Slug");
+    if (slugIdx >= 0 && String(cells[slugIdx + 1] || "") !== "") {
+      const taken = new Set(
+        ((await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ?").all(parsed.key)) as { cells: string }[]).map(
+          (r) => String((JSON.parse(r.cells) as unknown[])[slugIdx + 1] || "")
+        )
+      );
+      const base = String(cells[slugIdx + 1]);
+      let slug = base;
+      let n = 2;
+      while (taken.has(slug)) {
+        slug = base + "-" + n;
+        n += 1;
+      }
+      cells[slugIdx + 1] = slug;
+    }
+  }
   const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = ?").get(parsed.key)) as {
     m: number;
   };
@@ -111,5 +189,5 @@ export async function POST(request: Request) {
     rowId: id,
     title: String(cells[1] ?? "") || "Untitled",
   });
-  return jsonResponse({ ok: true, id, cells, effects, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
+  return jsonResponse({ ok: true, id, cells, cols, effects, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
 }
