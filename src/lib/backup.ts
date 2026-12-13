@@ -592,7 +592,8 @@ function isMissingColumnError(err: unknown): string | null {
  * of crashing, because a pre-0004 install backs up first, migrates,
  * then restores. The same tolerance covers page_visibility (migration
  * 0007) and the AI section's ai_* tables (migration 0006): a database
- * that predates those migrations reads them as empty. Any other
+ * that predates those migrations reads them as empty. The same
+ * covers waitlist_signups (migration 0016). Any other
  * missing table means the database is genuinely broken and still
  * fails loudly. Restore itself does NOT tolerate it (it deletes from
  * the table), so a restore onto a pre-migration database fails safely
@@ -616,7 +617,7 @@ async function selectTableRows(
   try {
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
-    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table.startsWith("team_channel")) && isMissingTableError(err)) return [];
+    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "waitlist_signups" || table.startsWith("team_channel")) && isMissingTableError(err)) return [];
     // A column added by a later migration (quote_id, migration 0008)
     // does not exist yet on an older database: retry without it and
     // read it as null, so export and counts keep working there. Only

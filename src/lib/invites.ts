@@ -689,13 +689,15 @@ export async function acceptInvite(
 
   // Claim the invite. One conditional update, so the same link can
   // never be accepted twice, even by two people at the same time.
+  // The token hash is part of the condition, so a link renewed
+  // after this accept started cannot be claimed with the old token.
   const userId = existingProfile ? existingProfile.id : "u-" + randomBytes(6).toString("hex");
   const claim = await db
     .prepare(
       "UPDATE team_invites SET status = 'accepted', accepted_at = ?, accepted_user_id = ?, accepted_user_name = ? " +
-        "WHERE id = ? AND status = 'pending' AND expires_at > ?"
+        "WHERE id = ? AND token_hash = ? AND status = 'pending' AND expires_at > ?"
     )
-    .run(now.toISOString(), userId, name, record.id, now.toISOString());
+    .run(now.toISOString(), userId, name, record.id, record.token_hash, now.toISOString());
   if (!claim.changes) {
     const fresh = await loadInvite(db, record.id);
     throw new Error(

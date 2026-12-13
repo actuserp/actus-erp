@@ -169,7 +169,7 @@ function fakeDb(options = {}) {
       }
       if (sql.startsWith("UPDATE team_invites SET status = 'accepted'")) {
         const row = invites.find(
-          (i) => i.id === params[3] && i.status === "pending" && Date.parse(i.expires_at) > Date.parse(params[4])
+          (i) => i.id === params[3] && i.token_hash === params[4] && i.status === "pending" && Date.parse(i.expires_at) > Date.parse(params[5])
         );
         if (!row) return { changes: 0 };
         row.status = "accepted"; row.accepted_at = params[0];
@@ -717,4 +717,12 @@ liveTest("live: migration 0017, invite accept, and channels on a seeded database
   await liveDb.exec(sql);
   const relist = await inv.listInvites(liveDb, demoAdmin, E1);
   assert.equal(relist.invites[0].status, "accepted");
+});
+
+test("source: claiming an invite matches the presented token hash", () => {
+  const lib = fs.readFileSync(path.join(root, "src/lib/invites.ts"), "utf8");
+  assert.ok(
+    lib.includes("WHERE id = ? AND token_hash = ? AND status = 'pending'"),
+    "a renewed link could still be claimed with the old token"
+  );
 });

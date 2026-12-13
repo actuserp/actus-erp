@@ -553,3 +553,11 @@ liveTest("live migration 0018 applies twice without change", async () => {
     await client.end();
   }
 });
+
+test("source: middleware lets a signing-link recipient decline without a session", () => {
+  const middleware = read("src/middleware.ts");
+  assert.ok(
+    middleware.includes('path === "/api/esign/decline"'),
+    "decline route is behind the session gate, so external recipients cannot decline"
+  );
+});

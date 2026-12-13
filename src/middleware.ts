@@ -21,7 +21,8 @@
 //   /api/website/portal, /api/website/query (GET), /api/website/search
 //   (GET, public scope only), /api/website/forms/*/submit (POST),
 //   /api/website/newsletter (POST), /api/stripe/webhook (POST),
-//   /api/esign/view + /api/esign/sign (POST, signing-link token),
+//   /api/esign/view + /api/esign/sign + /api/esign/decline
+//   (POST, signing-link token),
 //   /api/uploads/* (GET, public media), /api/docs (GET, allowlisted
 //   repo doc), /api/demo (GET), /api/social/auth/* (OAuth start and
 //   callback), /api/onboarding (first-run wizard, gated in the
@@ -123,7 +124,7 @@ function isPublicApi(request: NextRequest): boolean {
   // automation tick never ran on a hosted deploy.
   if (path === "/api/social/tick" || path === "/api/automations/tick") return true;
   // Public signing links: the envelope token is the credential.
-  if ((path === "/api/esign/view" || path === "/api/esign/sign") && method === "POST") return true;
+  if ((path === "/api/esign/view" || path === "/api/esign/sign" || path === "/api/esign/decline") && method === "POST") return true;
   // Public invite links: the invite token is the credential. Only
   // the view and accept calls are public. Invite management under
   // /api/invites stays behind the session gate and its admin check.

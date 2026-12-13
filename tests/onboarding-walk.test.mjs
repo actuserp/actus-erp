@@ -306,3 +306,14 @@ liveTest("live: migration 0016 waitlist join, dedup, and list", async () => {
   const list = await waitlist.listWaitlistSignups(liveDb);
   assert.deepEqual(list.map((s) => s.email), ["first@example.com", "second@example.com"]);
 });
+
+test("source: /erp redirects into setup only when the setup gate allows it", () => {
+  const page = read("src/app/erp/page.tsx");
+  assert.ok(page.includes("decideOnboardingAccess"), "erp page does not consult the setup gate");
+  assert.ok(page.includes('if (access === "allow")'), "erp page redirects without the gate allowing it");
+  const backup = read("src/lib/backup.ts");
+  assert.ok(
+    backup.includes('table === "waitlist_signups"'),
+    "backup counts crash on a database that predates migration 0016"
+  );
+});
