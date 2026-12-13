@@ -156,7 +156,7 @@ type ColSpec = { name: string; json?: boolean; num?: boolean; nullable?: boolean
 
 type TableSpec = { cols: ColSpec[]; orderBy: string };
 
-/** The 27 backed-up tables, in export order. */
+/** The 29 backed-up tables, in export order. */
 export const BACKUP_TABLES: Record<string, TableSpec> = {
   seed_dbs: {
     cols: [{ name: "key" }, { name: "module" }, { name: "sub_key" }, { name: "cols", json: true }],
@@ -451,6 +451,31 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
     ],
     orderBy: "entity_id, item_key, subject_type, subject_id",
   },
+  // Custom tabs and workspace modes (Dec 13, 2026, migration 0014).
+  // A restore carries the tabs a user added and each entity starter
+  // or full choice with the rest of the install.
+  workspace_tabs: {
+    cols: [
+      { name: "id" },
+      { name: "entity" },
+      { name: "parent_key" },
+      { name: "kind" },
+      { name: "label" },
+      { name: "icon" },
+      { name: "target" },
+      { name: "config", json: true },
+      { name: "position", num: true },
+      { name: "visible", num: true },
+      { name: "created_by" },
+      { name: "created_at" },
+      { name: "updated_at" },
+    ],
+    orderBy: "entity, parent_key, position",
+  },
+  entity_workspace: {
+    cols: [{ name: "entity" }, { name: "mode" }, { name: "updated_at" }],
+    orderBy: "entity",
+  },
 };
 
 function parseJsonColumn(value: unknown): unknown {
@@ -514,7 +539,7 @@ async function selectTableRows(
   try {
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
-    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility") && isMissingTableError(err)) return [];
+    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace") && isMissingTableError(err)) return [];
     // A column added by a later migration (quote_id, migration 0008)
     // does not exist yet on an older database: retry without it and
     // read it as null, so export and counts keep working there. Only

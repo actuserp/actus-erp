@@ -117,6 +117,13 @@ export function initCrmApp(data, session) {
       var BANK_FEED = data.bankFeed || { txns: [], rules: [] }; /* Bank feed inbox (f21) and categorization rules, from /api/state */
       var SIMPLEFIN = data.simplefin || { connected: false, lastSyncAt: null, lastError: null, lastPullCount: 0 }; /* SimpleFIN live feed (Phase 2b): connection health only, never a credential */
       var PLAID = data.plaid || { configured: false, connected: false, institution: null, lastSyncAt: null, lastError: null, lastPullCount: 0, accounts: [], needsReconnect: false }; /* Plaid bank feed (Dec 10, 2026): connection health and balances only, never a key or token */
+      /* CUSTOM TABS AND STARTER WORKSPACE (Dec 13, 2026): tabs the
+         user added per entity, and explicit starter or full choices
+         per entity. Both come from the boot payload and persist
+         server-side (migration 0014). An entity with no explicit
+         choice uses the default rule in workspaceModeFor below. */
+      var WORKSPACE_TABS = data.workspaceTabs || [];
+      var WORKSPACE_MODES = data.workspaceModes || {};
 
       /* ---- Persistence: every mutation below writes through to the local
          SQLite database through these calls. The in-memory state stays the
@@ -168,6 +175,7 @@ export function initCrmApp(data, session) {
         demoLoad: function (vertical) { return apiCall("/api/demo", { vertical: vertical }); },
         createSeedRowWith: function (dbKey, id, cells, customValues) { return withAutomationEffects(apiCall("/api/seed-rows/create", { dbKey: dbKey, id: id, cells: cells, customValues: customValues || {} })); },
         createDatabase: function (module, label) { return apiCall("/api/databases", { module: module, label: label }); },
+        workspaceTab: function (body) { return apiCall("/api/workspace-tabs", body); },
         deleteDatabase: function (dbKey) { return apiCall("/api/databases/delete", { dbKey: dbKey }); },
         /* BANK FEEDS (f21/f24): statement import, accept/override, smart-match confirm/dismiss, rule management. */
         bankFeedImport: function (csvText, bankAccount) { return apiCall("/api/bank-feed/import", { csvText: csvText, bankAccount: bankAccount }); },
@@ -2976,6 +2984,8 @@ export function initCrmApp(data, session) {
         mapId: null, /* open process tree canvas, workflows:process-maps */
         workflowId: null, /* open workflow builder, #/workflows/workflows/:id */
         websitePageId: null, /* open website page in the Puck editor, #/website/editor/:pageId */
+        customTabId: null, /* open custom page, report, or top-level tab, #/custom/:id */
+        hiddenPageKey: null, /* hidden built-in tab opened from search or a deep link */
         activeEntity: "Entity 1", /* MULTI-ENTITY (Part 3): the entity new records default to; see renderEntitySwitcher */
         page: null, /* Utility page outside the module tree: "account" | "settings" | "help" | "whats-new" | null. See renderUtilityPage. */
         notFound: null /* { hash } when the hash route matches no real page */
@@ -3245,6 +3255,13 @@ export function initCrmApp(data, session) {
                render. Land on the CRM home instead, in the picked
                entity; the renderPage guard falls back further if CRM
                itself is switched off. */
+            /* Custom tabs belong to one entity. Switching entity
+               closes any custom tab from the entity being left. */
+            if (state.customTabId) {
+              state.customTabId = null;
+              state.page = null; state.module = "crm"; state.selected = "crm"; state.sub = null; state.db = "deals";
+              state.mapId = null; state.workflowId = null; state.websitePageId = null;
+            }
             var home = workspaceEntityFor(state.module);
             if (home && picked !== home) {
               state.page = null; state.module = "crm"; state.selected = "crm"; state.sub = null; state.db = "deals";
@@ -3321,6 +3338,27 @@ export function initCrmApp(data, session) {
         if (needle.length < 2) return { rows: [], more: 0 };
         var out = [];
         var role = currentUserRole(currentUserName());
+        /* Hidden built-in tabs stay reachable by search. The result
+           says the tab is hidden and opening it shows the page.
+           Restore it in Add or hide tabs to keep it in the sidebar. */
+        Object.keys(SUBPAGES).forEach(function (moduleId) {
+          (SUBPAGES[moduleId] || []).forEach(function (sub) {
+            var key = sub.db || sub.key || slugify(sub.label || "");
+            var label = sub.db && DBS[sub.db] ? DBS[sub.db].label : sub.label;
+            if (!label || label.toLowerCase().indexOf(needle) === -1) return;
+            if (!roleCanView(role, moduleId + ":" + key)) return;
+            var shown = sidebarTabVisible("module:" + moduleId) && sidebarTabVisible(moduleId + ":" + key) && starterSubVisible(moduleId, key);
+            var m = moduleById(moduleId);
+            out.push({
+              kind: "page", module: moduleId, key: key, db: sub.db || null, title: label,
+              dbLabel: (m ? m.label : moduleId) + (shown ? " tab" : " tab, hidden from the sidebar. Open it here, or restore it in Add or hide tabs.")
+            });
+          });
+        });
+        customTabsFor("").concat(WORKSPACE_TABS.filter(function (t) { return t.entity === state.activeEntity && t.parentKey; })).forEach(function (t) {
+          if (t.label.toLowerCase().indexOf(needle) === -1) return;
+          out.push({ kind: "custom", id: t.id, title: t.label, dbLabel: t.kind + " tab" + (t.visible ? "" : ", hidden from the sidebar. Open it here, or restore it in Add or hide tabs.") });
+        });
         ["deals", "contacts", "companies"].forEach(function (dbName) {
           var d = DBS[dbName];
           if (!d || !roleCanView(role, "crm:" + dbName)) return;
@@ -3356,7 +3394,7 @@ export function initCrmApp(data, session) {
         if (!host) return;
         host.innerHTML =
           '<label class="top-search-box">' + (ICONS.search || "") +
-          '<input id="topSearchInput" type="search" placeholder="Search records…" aria-label="Search records" autocomplete="off"></label>' +
+          '<input id="topSearchInput" type="search" placeholder="Search records and tabs…" aria-label="Search records and tabs" autocomplete="off"></label>' +
           '<div class="top-search-results" id="topSearchResults" style="display:none"></div>';
         var input = $("topSearchInput");
         var box = $("topSearchResults");
@@ -3375,6 +3413,15 @@ export function initCrmApp(data, session) {
           input.value = "";
           hideResults();
           if (r.kind === "crm") openRecordIn(r.db, r.id);
+          else if (r.kind === "custom") openCustomTab(r.id);
+          else if (r.kind === "page") {
+            if (r.db) {
+              state.notFound = null; state.page = null; state.customTabId = null;
+              state.module = "crm"; state.selected = "crm"; state.sub = null; state.db = r.db;
+              state.mapId = null; state.workflowId = null; state.websitePageId = null;
+              renderPage();
+            } else { state.hiddenPageKey = r.module + ":" + r.key; goToSub(r.module, r.key); }
+          }
           else openSeedRecord(r.module, r.key, r.id);
         }
         function renderResults() {
@@ -4599,6 +4646,10 @@ export function initCrmApp(data, session) {
       var hashPrimed = false;
       function hashForState() {
         if (state.page) return "#/" + state.page;
+        if (state.customTabId) {
+          var ct = customTabById(state.customTabId);
+          if (ct && (ct.kind === "page" || ct.kind === "report")) return "#/custom/" + ct.id;
+        }
         if (state.websitePageId) return "#/website/editor/" + state.websitePageId;
         if (state.mapId) return "#/workflows/process-maps/" + state.mapId;
         if (state.workflowId) return "#/workflows/workflows/" + state.workflowId;
@@ -4625,6 +4676,17 @@ export function initCrmApp(data, session) {
         }
         state.page = null;
         state.workflowId = null;
+        state.customTabId = null;
+        if (parts[0] === "custom" && parts[1]) {
+          var ctab = customTabById(parts[1]);
+          if (!ctab) { state.notFound = { hash: raw }; return true; }
+          state.customTabId = ctab.id;
+          state.selected = ctab.parentKey || ctab.id;
+          state.mapId = null;
+          state.websitePageId = null;
+          state.notFound = null;
+          return true;
+        }
         var m = moduleById(parts[0]);
         if (!m) { state.notFound = { hash: raw }; return true; }
         var mod = parts[0], page = parts[1];
@@ -4657,6 +4719,12 @@ export function initCrmApp(data, session) {
           else {
             var raw2 = rawSub(mod, page);
             if (seedDb(mod, page)) { state.sub = page; state.notFound = null; }
+            else if (raw2 && subpageVisible(raw2, mod)) {
+              /* A tab hidden by the starter workspace or by
+                 customization still opens from a deep link or
+                 search. The sidebar keeps hiding it. */
+              state.sub = page; state.hiddenPageKey = mod + ":" + page; state.notFound = null;
+            }
             else if (raw2 && !subpageVisible(raw2, mod)) { state.sub = page; state.notFound = null; }
             else { state.notFound = { hash: raw }; return true; }
           }
@@ -5453,6 +5521,89 @@ export function initCrmApp(data, session) {
         var v = row[idx + 1];
         return v == null || v === "" ? true : String(v) !== "Off";
       }
+      /* The explicit On or Off a user picked for one tab in this
+         entity, or null when they never picked. The starter
+         workspace needs the difference: no pick means the starter
+         set decides, an explicit On brings a hidden tab back, and
+         an explicit Off hides a starter tab. */
+      function sidebarTabExplicit(tabKey) {
+        var row = customizationRow(effectiveUserName(), state.activeEntity, tabKey);
+        if (!row) return null;
+        var idx = customizationCols().visible;
+        if (idx < 0) return null;
+        var v = row[idx + 1];
+        return v === "On" ? true : (v === "Off" ? false : null);
+      }
+      /* ================= Starter workspace (Dec 13, 2026) =============
+         A new user starts small: CRM, Processes with process trees
+         and Workflows, Projects with Tasks, Meetings, and Library,
+         plus My Day and Settings. Everything else exists and starts
+         hidden. An explicit choice in entity_workspace wins. With
+         no choice, a Demo entity uses the starter workspace and
+         every other entity keeps the full workspace, so Demo
+         Company opens small and an existing business keeps its
+         current view until someone switches it in Add or hide tabs
+         Mirrors src/lib/workspace-tabs.ts. */
+      var STARTER_MODULES = { crm: true, workflows: true, projects: true };
+      var STARTER_SUBS = {
+        crm: { deals: true, contacts: true, companies: true },
+        workflows: { "process-maps": true, workflows: true },
+        projects: { projects: true, tasks: true },
+        meetings: { meetings: true },
+        reporting: { "my-day": true }
+      };
+      function workspaceModeFor(entityTag) {
+        var stored = WORKSPACE_MODES[entityTag];
+        if (stored === "starter" || stored === "full") return stored;
+        var ent = entityList().filter(function (e) { return e.tag === entityTag; })[0];
+        return ent && ent.status === "Demo" ? "starter" : "full";
+      }
+      function inStarterWorkspace() { return workspaceModeFor(state.activeEntity) === "starter"; }
+      /* Whether one built-in sub-tab shows in the starter workspace:
+         starter tabs show unless switched off, other tabs show only
+         when the user switched the tab or its whole module on. */
+      function starterSubVisible(moduleId, key) {
+        if (!inStarterWorkspace()) return true;
+        var explicit = sidebarTabExplicit(moduleId + ":" + key);
+        if (explicit !== null) return explicit;
+        if (sidebarTabExplicit("module:" + moduleId) === true) return true;
+        return !!(STARTER_SUBS[moduleId] && STARTER_SUBS[moduleId][key]);
+      }
+      function starterModuleVisible(moduleId) {
+        if (!inStarterWorkspace()) return true;
+        var explicit = sidebarTabExplicit("module:" + moduleId);
+        if (explicit !== null) return explicit;
+        if (STARTER_MODULES[moduleId]) return true;
+        var subs = SUBPAGES[moduleId] || [];
+        return subs.some(function (sub) {
+          return sidebarTabExplicit(moduleId + ":" + (sub.db || sub.key || slugify(sub.label || ""))) === true;
+        });
+      }
+      /* ================= Custom tabs (Dec 13, 2026) ===================
+         Tabs the user added for the active entity. A tab with an
+         empty parentKey sits in the left rail. A tab whose parentKey
+         is a module id sits under that module. A tab whose parentKey
+         is another custom tab id sits under that tab. Kinds:
+         database, page, report, and link. */
+      var TAB_ICON_CHOICES = ["table", "doc", "pie", "folder", "checksq", "calendar", "contacts", "projects", "workflows", "star", "target", "book", "list", "grid", "map", "mic"];
+      function customTabsFor(parentKey) {
+        return WORKSPACE_TABS.filter(function (t) {
+          return t.entity === state.activeEntity && (t.parentKey || "") === (parentKey || "");
+        }).sort(function (a, b) { return (a.position - b.position) || a.label.localeCompare(b.label); });
+      }
+      function customTabById(id) {
+        return WORKSPACE_TABS.filter(function (t) { return t.id === id && t.entity === state.activeEntity; })[0] || null;
+      }
+      function customTabForDbKey(dbKey) {
+        return WORKSPACE_TABS.filter(function (t) {
+          return t.entity === state.activeEntity && t.kind === "database" && t.target === dbKey;
+        })[0] || null;
+      }
+      function canChangeTabs() {
+        if (isPreviewing()) return false;
+        var role = currentUserRole(effectiveUserName());
+        return role === "Admin" || role === "Finance" || role === "Manager" || role === "Field lead";
+      }
       /* The stable key for one sub-page entry from subpages.json, the
          same key subList derives when it renders the sidebar. */
       function customizationSubKey(moduleId, s) {
@@ -5665,6 +5816,10 @@ export function initCrmApp(data, session) {
         /* VIEW AS (f73): a preview is always read-only, whatever the
            previewed user's role allows. */
         if (isPreviewing()) return false;
+        /* A database created for a custom tab has no role matrix row
+           of its own. Editors of the workspace edit it. Column
+           access still applies column by column. */
+        if (customTabForDbKey(dbKey)) return canChangeTabs();
         return roleCanEdit(currentUserRole(effectiveUserName()), dbKey);
       }
       function canEditCurrentPage() {
@@ -5715,6 +5870,11 @@ export function initCrmApp(data, session) {
         /* CUSTOMIZATION (f71): a module the user hid for this entity
            leaves the rail even when its pages are on globally. */
         if (!sidebarTabVisible("module:" + m.id)) return false;
+        /* STARTER WORKSPACE: only the standard modules show until
+           the user adds more or switches to the full workspace. A
+           module with a visible custom sub-tab still shows, so a
+           tab the user added never strands its data. */
+        if (!starterModuleVisible(m.id) && !customTabsFor(m.id).some(function (t) { return t.visible; })) return false;
         /* WORKSPACE ENTITY: BPIC and MBP are workspaces that belong to
            one entity (Entity 2 / Entity 5). The workspace shows only
            while its home entity is active: the top-bar entity
@@ -5792,6 +5952,7 @@ export function initCrmApp(data, session) {
           return { key: key, label: s.label, icon: s.icon, desc: s.desc, db: null, count: count, module: s.module || null };
         }).filter(function (s) {
           if (!subpageVisible(s, moduleId) || !sidebarTabVisible(moduleId + ":" + s.key)) return false;
+          if (!starterSubVisible(moduleId, s.key)) return false;
           /* CONSTRAINT FINDER (Dec 10, 2026): the owner can hide this
              tab per role or per user in the visibility settings. The
              fetched CONSTRAINTS_VISIBLE is the server-side answer; the
@@ -5834,6 +5995,357 @@ export function initCrmApp(data, session) {
         "whats-new": { label: "What's new", icon: "sparkles" },
         modules: { label: "Modules", icon: "layers" }
       };
+      /* ================= Custom tab actions (Dec 13, 2026) ============
+         Add, open, rename, hide, delete, and drag to reorder. Every
+         change writes through POST /api/workspace-tabs for the
+         active entity, so it survives reload and restart. Deleting
+         a database tab asks plainly about the data. Keeping the
+         data is the default and the safe choice. */
+      function openCustomizeSidebar() {
+        ACCOUNT_TAB = "customization";
+        openUtilityPage("account");
+      }
+      function bindCustomTabDrag(host, parentKey) {
+        if (!host || !canChangeTabs()) return;
+        var dragId = null;
+        Array.prototype.forEach.call(host.querySelectorAll("[data-custom-tab]"), function (el) {
+          el.addEventListener("dragstart", function (e) {
+            dragId = el.getAttribute("data-custom-tab");
+            if (e.dataTransfer) e.dataTransfer.setData("text/plain", dragId);
+          });
+          el.addEventListener("dragover", function (e) { e.preventDefault(); });
+          el.addEventListener("drop", function (e) {
+            e.preventDefault();
+            var targetId = el.getAttribute("data-custom-tab");
+            var sourceId = dragId || (e.dataTransfer ? e.dataTransfer.getData("text/plain") : "");
+            if (!sourceId || sourceId === targetId) return;
+            var tabs = customTabsFor(parentKey);
+            var ids = tabs.map(function (t) { return t.id; });
+            var from = ids.indexOf(sourceId);
+            var to = ids.indexOf(targetId);
+            if (from < 0 || to < 0) return;
+            ids.splice(to, 0, ids.splice(from, 1)[0]);
+            ids.forEach(function (id, i) {
+              var t = customTabById(id);
+              if (t) t.position = i;
+            });
+            api.workspaceTab({ action: "reorder", entity: state.activeEntity, parentKey: parentKey, ids: ids });
+            renderPage();
+            toast("Tab order saved for " + state.activeEntity + ".");
+          });
+        });
+      }
+      function openCustomTab(id) {
+        var tab = customTabById(id);
+        if (!tab) return;
+        state.notFound = null;
+        state.page = null;
+        state.mapId = null;
+        state.workflowId = null;
+        state.websitePageId = null;
+        state.query = "";
+        state.groupFilter = "all";
+        if (tab.kind === "database" || tab.kind === "link") {
+          var parts = String(tab.target || "").split(":");
+          state.customTabId = tab.id;
+          state.selected = tab.parentKey || tab.id;
+          if (parts[0] === "crm" && DBS[parts[1]]) {
+            state.module = "crm";
+            state.sub = null;
+            state.db = parts[1];
+          } else {
+            state.module = parts[0];
+            state.sub = parts[1];
+            state.db = null;
+          }
+          closeSidebarMobile();
+          renderPage();
+          snapRailCollapsed();
+          return;
+        }
+        state.customTabId = tab.id;
+        state.selected = tab.parentKey || tab.id;
+        closeSidebarMobile();
+        renderPage();
+        snapRailCollapsed();
+      }
+      function tabTargetOptions(kind) {
+        if (kind === "report") {
+          var dashOpts = visibleDashboards().map(function (l) {
+            return '<option value="dashboard:' + esc(l.id) + '">Dashboard: ' + esc(l.name) + "</option>";
+          }).join("");
+          var chartOpts = SAVED_SEARCHES.filter(function (x) { return x.kind === "chart"; }).map(function (x) {
+            return '<option value="chart:' + esc(x.id) + '">Chart: ' + esc(x.name) + "</option>";
+          }).join("");
+          return dashOpts + chartOpts;
+        }
+        var opts = "";
+        Object.keys(SUBPAGES).forEach(function (moduleId) {
+          var m = moduleById(moduleId);
+          (SUBPAGES[moduleId] || []).forEach(function (sub) {
+            var key = sub.db || sub.key || slugify(sub.label || "");
+            var label = sub.db && DBS[sub.db] ? DBS[sub.db].label : sub.label;
+            var target = sub.db ? "crm:" + sub.db : moduleId + ":" + key;
+            opts += '<option value="' + esc(target) + '">' + esc((m ? m.label : moduleId) + ": " + label) + "</option>";
+          });
+        });
+        return opts;
+      }
+      function addTabFlow(parentKey, parentLabel) {
+        if (!canChangeTabs()) { toast("Your role cannot change tabs. Ask an admin or manager."); return; }
+        var where = parentKey ? "under " + parentLabel : "in the left rail";
+        var iconOpts = TAB_ICON_CHOICES.map(function (icon) {
+          return '<option value="' + icon + '">' + icon + "</option>";
+        }).join("");
+        openModal("Add a tab", "The new tab belongs to " + state.activeEntity + " and sits " + where + ". Other entities keep their own tabs.",
+          '<div class="m-field"><label for="mTabKind">Kind</label><select id="mTabKind">' +
+            '<option value="database">Database: a new table with Table, Board, Calendar, Map, and Chart views</option>' +
+            '<option value="page">Page: free-form blocks you write</option>' +
+            '<option value="report">Report: a dashboard or chart</option>' +
+            '<option value="link">Link: an existing database or page placed here</option>' +
+          "</select></div>" +
+          '<div class="m-field"><label for="mTabName">Tab name</label><input id="mTabName" type="text" placeholder="e.g. Vendor notes"></div>' +
+          '<div class="m-field"><label for="mTabIcon">Icon</label><select id="mTabIcon">' + iconOpts + "</select></div>" +
+          '<div class="m-field" id="mTabTargetWrap" style="display:none"><label for="mTabTarget">Shows</label><select id="mTabTarget"></select></div>' +
+          '<p class="m-sub">Entity: <strong>' + esc(state.activeEntity) + "</strong>. Switch entity in the sidebar first to add the tab somewhere else.</p>",
+          "Add tab", function () {
+            var kind = $("mTabKind").value;
+            var name = $("mTabName").value.trim();
+            if (!name) { toast("Give the tab a name first."); return false; }
+            var target = "";
+            if (kind === "link" || kind === "report") {
+              target = $("mTabTarget").value;
+              if (!target) { toast(kind === "report" ? "Pick a dashboard or chart first. Create one under Reporting, then add the tab." : "Pick the database or page first."); return false; }
+            }
+            var body = {
+              action: "create", entity: state.activeEntity, parentKey: parentKey || "",
+              kind: kind, label: name, icon: $("mTabIcon").value, target: target,
+              config: kind === "page" ? { blocks: [{ type: "heading", text: name }, { type: "text", text: "" }] } : {}
+            };
+            closeModal();
+            api.workspaceTab(body).then(function (res) {
+              if (!res || !res.ok || !res.tab) { toast("Could not add that tab."); return; }
+              WORKSPACE_TABS.push(res.tab);
+              if (res.tab.kind === "database" && res.tab.target) {
+                SEED[res.tab.target] = { cols: [["Title"], ["Status", "chip"], ["Due", "date"], ["Place", "place"], ["Entity", "chip"]], rows: [] };
+                VIEW_STORE[res.tab.target] = [
+                  { id: "v-table", name: "Table", type: "table" },
+                  { id: "v-board", name: "Board", type: "board", groupBy: "c1" },
+                  { id: "v-cal", name: "Calendar", type: "calendar", dateBy: "c2" },
+                  { id: "v-map", name: "Map", type: "map", addressBy: "c3" },
+                  { id: "v-chart", name: "Chart", type: "chart", settings: { chart: { chartType: "vbar", xCol: "c1", measure: "count", sort: "x-asc" } } }
+                ];
+                ACTIVE_VIEW[res.tab.target] = "v-table";
+              }
+              toast("Tab \"" + res.tab.label + "\" added to " + state.activeEntity + ".");
+              openCustomTab(res.tab.id);
+            });
+          });
+        function syncTarget() {
+          var kind = $("mTabKind").value;
+          var wrap = $("mTabTargetWrap");
+          if (kind === "link" || kind === "report") {
+            wrap.style.display = "block";
+            $("mTabTarget").innerHTML = tabTargetOptions(kind) || '<option value="">Nothing to pick yet</option>';
+          } else {
+            wrap.style.display = "none";
+          }
+        }
+        $("mTabKind").addEventListener("change", syncTarget);
+        syncTarget();
+      }
+      function customTabMenuFlow(id) {
+        var tab = customTabById(id);
+        if (!tab) return;
+        var iconOpts = TAB_ICON_CHOICES.map(function (icon) {
+          return '<option value="' + icon + '"' + (tab.icon === icon ? " selected" : "") + ">" + icon + "</option>";
+        }).join("");
+        openModal("Tab options", "\"" + tab.label + "\" in " + state.activeEntity + ". Rename it, change its icon, hide it, or delete it. Hiding keeps every record.",
+          '<div class="m-field"><label for="mTabName">Tab name</label><input id="mTabName" type="text" value="' + esc(tab.label) + '"></div>' +
+          '<div class="m-field"><label for="mTabIcon">Icon</label><select id="mTabIcon">' + iconOpts + "</select></div>" +
+          '<p><button type="button" class="btn" id="mTabHideBtn">' + (tab.visible ? "Hide this tab" : "Show this tab") + "</button> " +
+          '<button type="button" class="btn" id="mTabDeleteBtn">Delete this tab</button></p>',
+          "Save tab", function () {
+            var name = $("mTabName").value.trim();
+            if (!name) { toast("Give the tab a name first."); return false; }
+            tab.label = name;
+            tab.icon = $("mTabIcon").value;
+            api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, label: tab.label, icon: tab.icon });
+            closeModal();
+            renderPage();
+            toast("Tab saved: " + tab.label + ".");
+          });
+        $("mTabHideBtn").addEventListener("click", function () {
+          tab.visible = !tab.visible;
+          api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, visible: tab.visible });
+          closeModal();
+          renderPage();
+          toast(tab.visible ? "Tab shown: " + tab.label + "." : "Tab hidden: " + tab.label + ". Restore it in Add or hide tabs.");
+        });
+        $("mTabDeleteBtn").addEventListener("click", function () { deleteCustomTabFlow(tab); });
+      }
+      function deleteCustomTabFlow(tab) {
+        var childCount = customTabsFor(tab.id).length;
+        var childNote = childCount ? " Its " + childCount + " sub-tab" + (childCount === 1 ? "" : "s") + " go with it." : "";
+        if (tab.kind === "database") {
+          var sd = SEED[tab.target];
+          var count = sd ? sd.rows.filter(function (r) { return seedRowVisible(tab.target, r); }).length : 0;
+          openModal("Delete this tab?", "\"" + tab.label + "\" holds a database with " + count + " record" + (count === 1 ? "" : "s") + " in " + state.activeEntity + "." + childNote,
+            '<div class="m-field"><label for="mTabDataChoice">What happens to the data?</label><select id="mTabDataChoice">' +
+              '<option value="keep">Keep the data. The tab goes away and the database stays hidden from the sidebar, still listed in All databases.</option>' +
+              '<option value="delete">Delete the data too. The database and its records are removed. This cannot be undone.</option>' +
+            "</select></div>",
+            "Delete tab", function () {
+              var deleteData = $("mTabDataChoice").value === "delete";
+              closeModal();
+              finishDeleteCustomTab(tab, deleteData);
+            });
+          return;
+        }
+        openModal("Delete this tab?", "\"" + tab.label + "\" goes away from " + state.activeEntity + "." + childNote + " The thing it points at stays exactly as it is.",
+          '<p class="m-sub" style="margin:0">You can add the tab again later.</p>',
+          "Delete tab", function () {
+            closeModal();
+            finishDeleteCustomTab(tab, false);
+          });
+      }
+      function finishDeleteCustomTab(tab, deleteData) {
+        api.workspaceTab({ action: "delete", entity: state.activeEntity, id: tab.id, deleteData: deleteData }).then(function (res) {
+          if (!res || !res.ok) { toast("Could not delete that tab."); return; }
+          var gone = {};
+          gone[tab.id] = true;
+          (res.childIds || []).forEach(function (cid) { gone[cid] = true; });
+          WORKSPACE_TABS = WORKSPACE_TABS.filter(function (t) { return !gone[t.id]; });
+          if (deleteData && tab.kind === "database" && tab.target) {
+            delete SEED[tab.target];
+            delete VIEW_STORE[tab.target];
+            delete ACTIVE_VIEW[tab.target];
+          }
+          if (state.customTabId === tab.id) state.customTabId = null;
+          state.page = null;
+          state.module = "crm";
+          state.selected = "crm";
+          state.sub = null;
+          state.db = "deals";
+          renderPage();
+          toast(deleteData ? "Tab and its database deleted." : "Tab deleted. Its data was kept.");
+        });
+      }
+      function renderCustomTabPage() {
+        var tab = customTabById(state.customTabId);
+        if (!tab) {
+          $("pageInner").innerHTML = '<div class="placeholder-box"><h2>That tab does not exist in ' + esc(state.activeEntity) + '</h2><p>Pick a tab from the sidebar, or add one with + Add tab.</p></div>';
+          return;
+        }
+        var head = '<div class="page-head"><span class="page-icon">' + smallIcon(tab.icon) + '</span><div><h1>' + esc(tab.label) + '</h1>' +
+          '<p class="page-sub">' + esc(state.activeEntity) + " · " + esc(tab.kind) + " tab</p></div></div>";
+        var subs = customTabsFor(tab.id).filter(function (t) { return t.visible; });
+        var subHtml = "";
+        if (!tab.parentKey || subs.length) {
+          subHtml = '<div class="sub-list">' + subs.map(function (t) {
+            return '<button type="button" class="sub-row" data-open-custom="' + esc(t.id) + '"><span class="sr-ic">' + smallIcon(t.icon) + '</span>' +
+              '<span class="sr-main"><span class="sr-name">' + esc(t.label) + '</span><div class="sr-desc">' + esc(t.kind) + " tab in " + esc(state.activeEntity) + "</div></span>" +
+              '<span class="sr-chev" aria-hidden="true">›</span></button>';
+          }).join("") + "</div>" +
+          (canChangeTabs() ? '<button type="button" class="btn" id="customAddSubBtn" style="margin-top:12px">+ Add sub-tab</button>' : "");
+        }
+        if (tab.kind === "page") {
+          var blocks = (tab.config && Array.isArray(tab.config.blocks)) ? tab.config.blocks : [{ type: "text", text: "" }];
+          var editable = canChangeTabs();
+          var blocksHtml = blocks.map(function (b, i) {
+            if (!editable) {
+              if (b.type === "heading") return "<h2>" + esc(b.text) + "</h2>";
+              if (b.type === "todo") return '<p>' + (b.done ? "Done: " : "To do: ") + esc(b.text) + "</p>";
+              return "<p>" + esc(b.text) + "</p>";
+            }
+            return '<div class="custom-block-row">' +
+              '<select data-block-type="' + i + '" aria-label="Block type">' +
+                ["heading", "text", "todo"].map(function (t) {
+                  return '<option value="' + t + '"' + (b.type === t ? " selected" : "") + ">" + (t === "todo" ? "To do" : t) + "</option>";
+                }).join("") + "</select>" +
+              (b.type === "todo" ? '<input type="checkbox" data-block-done="' + i + '"' + (b.done ? " checked" : "") + ' aria-label="Done">' : "") +
+              '<textarea data-block-text="' + i + '" rows="2" aria-label="Block text" placeholder="Write here">' + esc(b.text) + "</textarea>" +
+              '<button type="button" class="btn btn-small" data-block-remove="' + i + '">Remove</button></div>';
+          }).join("");
+          $("pageInner").innerHTML = head + '<section class="custom-page-blocks">' + blocksHtml +
+            (editable ? '<p><button type="button" class="btn" id="customBlockAddBtn">+ Add block</button> <button type="button" class="btn btn-primary" id="customPageSaveBtn">Save page</button></p>' : '<p class="result-note">Read-only for your role.</p>') +
+            "</section>" + subHtml;
+          bindCustomTabPageButtons(tab);
+          return;
+        }
+        if (tab.kind === "report") {
+          var body = "";
+          if (String(tab.target).indexOf("dashboard:") === 0) {
+            var dashId = String(tab.target).slice("dashboard:".length);
+            var layout = visibleDashboards().filter(function (l) { return l.id === dashId; })[0] || null;
+            if (!layout) body = '<div class="empty-state"><p><strong>That dashboard is not in ' + esc(state.activeEntity) + '.</strong></p><p>Pick a dashboard from this entity, or switch entity in the sidebar.</p></div>';
+            else {
+              body = '<p class="result-note">Dashboard: <strong>' + esc(layout.name) + "</strong>. Charts read " + esc(state.activeEntity) + " records.</p>" +
+                '<div class="dash-grid">' + layout.blocks.map(function (block) {
+                  var search = savedSearchById(block.chartId);
+                  return search ? chartCardHtml(search, null, block) : "";
+                }).join("") + "</div>";
+            }
+          } else {
+            var chartId = String(tab.target).slice("chart:".length);
+            var chart = savedSearchById(chartId);
+            body = chart
+              ? '<p class="result-note">Chart reads ' + esc(state.activeEntity) + ' records.</p><div class="dash-grid">' + chartCardHtml(chart, null, null) + "</div>"
+              : '<div class="empty-state"><p><strong>That chart no longer exists.</strong></p><p>Delete this tab or point a new report tab at a saved chart.</p></div>';
+          }
+          $("pageInner").innerHTML = head + body + subHtml;
+          bindCustomTabPageButtons(tab);
+          return;
+        }
+        /* A top-level database or link tab with sub-tabs opens here
+           only when it has no target of its own on screen. The
+           overview lists its sub-tabs. */
+        $("pageInner").innerHTML = head +
+          (subs.length ? "" : '<p class="result-note">No sub-tabs yet. Add a database, page, report, or link under this tab.</p>') + subHtml;
+        bindCustomTabPageButtons(tab);
+      }
+      function bindCustomTabPageButtons(tab) {
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-open-custom]"), function (b) {
+          b.addEventListener("click", function () { openCustomTab(b.getAttribute("data-open-custom")); });
+        });
+        var addSub = $("customAddSubBtn");
+        if (addSub) addSub.addEventListener("click", function () { addTabFlow(tab.id, tab.label); });
+        var addBlock = $("customBlockAddBtn");
+        if (addBlock) addBlock.addEventListener("click", function () {
+          tab.config = tab.config || {};
+          tab.config.blocks = collectPageBlocks(tab).concat([{ type: "text", text: "" }]);
+          renderPage();
+        });
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-block-remove]"), function (b) {
+          b.addEventListener("click", function () {
+            var blocks = collectPageBlocks(tab);
+            blocks.splice(Number(b.getAttribute("data-block-remove")), 1);
+            tab.config = tab.config || {};
+            tab.config.blocks = blocks.length ? blocks : [{ type: "text", text: "" }];
+            renderPage();
+          });
+        });
+        var saveBtn = $("customPageSaveBtn");
+        if (saveBtn) saveBtn.addEventListener("click", function () {
+          tab.config = tab.config || {};
+          tab.config.blocks = collectPageBlocks(tab);
+          api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, config: tab.config }).then(function (res) {
+            toast(res && res.ok ? "Page saved." : "Could not save that page.");
+          });
+        });
+      }
+      function collectPageBlocks(tab) {
+        var blocks = [];
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-block-text]"), function (area) {
+          var i = area.getAttribute("data-block-text");
+          var typeSel = $("pageInner").querySelector('[data-block-type="' + i + '"]');
+          var doneBox = $("pageInner").querySelector('[data-block-done="' + i + '"]');
+          var block = { type: typeSel ? typeSel.value : "text", text: area.value };
+          if (block.type === "todo") block.done = !!(doneBox && doneBox.checked);
+          blocks.push(block);
+        });
+        return blocks.length ? blocks : ((tab.config && tab.config.blocks) || [{ type: "text", text: "" }]);
+      }
       function renderSidebar() {
         /* Left rail: the 12 modules that are on. Sub-pages live in the
            second sidebar. A module with every page switched off leaves the
@@ -5845,11 +6357,26 @@ export function initCrmApp(data, session) {
            it and were removed (Dec 11, 2026). The workspace pages are
            still reachable by hash route, All databases, and search. */
         var group = sidebarGroupFor();
-        $("moduleNav").innerHTML = MODULES.filter(moduleVisible).map(function (m) {
+        var railHtml = MODULES.filter(moduleVisible).map(function (m) {
           var isActive = !state.page && group !== "bpic" && group !== "mbp" && group !== "library" && state.selected === m.id;
           return '<button type="button" class="side-item' + (isActive ? " active" : "") + '" data-module="' + m.id + '" title="' + esc(m.label) + '" aria-label="' + esc(m.label) + '" aria-pressed="' + (isActive ? "true" : "false") + '">' +
             '<span class="ic">' + smallIcon(m.icon) + '</span><span class="lbl">' + esc(m.label) + "</span></button>";
         }).join("");
+        /* Custom top-level tabs sit under the built-in modules, in
+           the order the user dragged them into. The plus control
+           adds a tab to this entity. */
+        railHtml += customTabsFor("").filter(function (t) { return t.visible; }).map(function (t) {
+          var isActive = state.selected === t.id || state.customTabId === t.id;
+          return '<button type="button" class="side-item custom-tab-item' + (isActive ? " active" : "") + '" draggable="true" data-custom-tab="' + esc(t.id) + '" title="' + esc(t.label) + '" aria-label="' + esc(t.label) + '" aria-pressed="' + (isActive ? "true" : "false") + '">' +
+            '<span class="ic">' + smallIcon(t.icon) + '</span><span class="lbl">' + esc(t.label) + "</span></button>";
+        }).join("");
+        if (canChangeTabs()) {
+          railHtml += '<button type="button" class="side-item side-add-tab" id="railAddTabBtn" title="Add a tab to ' + esc(state.activeEntity) + '" aria-label="Add a tab"><span class="ic">' + smallIcon("grid") + '</span><span class="lbl">+ Add tab</span></button>';
+        }
+        $("moduleNav").innerHTML = railHtml;
+        var addTabBtn = $("railAddTabBtn");
+        if (addTabBtn) addTabBtn.addEventListener("click", function () { addTabFlow("", state.activeEntity); });
+        bindCustomTabDrag($("moduleNav"), "");
         renderSideBottom();
         renderSubSidebar();
       }
@@ -5865,7 +6392,7 @@ export function initCrmApp(data, session) {
          Left out on purpose: Trash (deletes here are permanent, there is
          no trash to open), Documentation (no user docs exist in the app;
          the how-to lives on the Help page), Get support (no support
-         channel exists yet), Customize sidebar (no such feature), and
+         channel exists yet), and
          Invite members / Add account / Upgrade (all need
          multi-account support, which has not landed yet). Sign out
          is in the menu: it ends the session and returns to the
@@ -5887,6 +6414,7 @@ export function initCrmApp(data, session) {
              only while the Meetings module (m97) is on. */
           (sidebarTabVisible("side:meetings") && researchModuleEnabled("m97") ? item("meetings", "mic", "Meetings", "Meeting notes, recordings, and transcripts", state.module === "meetings") : "") +
           (sidebarTabVisible("side:mytasks") ? item("mytasks", "checksq", "My Tasks", "Your tasks for today (My Day)") : "") +
+          item("customize", "sliders", "Add or hide tabs", "Add tabs, hide tabs, or switch this entity between the starter and full workspace") +
           '<div class="side-sep" aria-hidden="true"></div>' +
           /* The account button is a circle with the person's initials,
              first and last (RB for Ron Burgundy). Clicking it opens the
@@ -5961,9 +6489,16 @@ export function initCrmApp(data, session) {
            under them as a section; MBP lists its pages as one flat list;
            Library lists the SOP library page
            with Meetings nested under it as a section. */
-        var m = moduleById(group);
+        var customParent = customTabById(group);
+        var m = moduleById(group) || (customParent ? { id: customParent.id, icon: customParent.icon, label: customParent.label } : null);
+        if (!m) {
+          $("app").classList.remove("sub-open");
+          el.classList.remove("open");
+          el.innerHTML = "";
+          return;
+        }
         var sections = null;
-        var newDbModule = group;
+        var newDbModule = customParent ? null : group;
         function toItems(moduleId) {
           return subList(moduleId).concat(seedOnlySubs(moduleId)).map(function (s) {
             return { module: moduleId, key: s.key, label: s.label, icon: s.icon, desc: s.desc, db: s.db, count: s.count };
@@ -5992,6 +6527,8 @@ export function initCrmApp(data, session) {
              Murphy content lives in its own mbp:content database, and
              Research stays nested under BPIC only. */
           sections = [{ title: null, items: toItems("mbp") }];
+        } else if (customParent) {
+          sections = [{ title: null, items: [] }];
         } else if (group === "library") {
           /* ONE HOME (Stream 3): Library holds Meetings only. The SOP
              library lives under Processes now; it is no longer listed
@@ -6015,14 +6552,34 @@ export function initCrmApp(data, session) {
         var items = sections.map(function (sec) {
           return (sec.title ? '<div class="sub-section">' + esc(sec.title) + "</div>" : "") + sec.items.map(itemHtml).join("");
         }).join("");
+        /* Custom sub-tabs under this tab, in dragged order. The
+           menu button renames, hides, or deletes the tab. Dragging
+           a sub-tab onto another saves the new order. */
+        var customSubs = customTabsFor(group).filter(function (t) { return t.visible; });
+        if (customSubs.length) {
+          items += '<div class="sub-section">Your tabs</div>' + customSubs.map(function (t) {
+            var isActive = state.customTabId === t.id;
+            return '<span class="custom-sub-wrap"><button type="button" class="side-item custom-tab-item' + (isActive ? " active" : "") + '" draggable="true" data-custom-tab="' + esc(t.id) + '" title="' + esc(t.label) + '" aria-label="' + esc(t.label) + '">' +
+              '<span class="ic">' + smallIcon(t.icon) + '</span><span class="lbl">' + esc(t.label) + "</span></button>" +
+              (canChangeTabs() ? '<button type="button" class="custom-tab-menu" data-custom-menu="' + esc(t.id) + '" aria-label="Options for tab ' + esc(t.label) + '" title="Rename, hide, or delete this tab">...</button>' : "") +
+              "</span>";
+          }).join("");
+        }
         el.innerHTML =
           '<button type="button" class="sub-back" id="subBack" aria-label="Back to module list">' +
             '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>All modules</button>' +
           '<div class="sub-title"><span class="ic">' + smallIcon(m.icon) + "</span>" + esc(m.label) + "</div>" +
           '<nav class="sub-nav" aria-label="' + esc(m.label) + ' pages">' + items + "</nav>" +
-          (newDbModule ? '<button type="button" class="btn sub-new-db" id="subNewDbBtn">+ New database</button>' : "");
-        var sndb = $("subNewDbBtn");
-        if (sndb) sndb.addEventListener("click", function () { newDatabaseFlow(newDbModule); });
+          (canChangeTabs() ? '<button type="button" class="btn sub-new-db" id="subAddTabBtn">+ Add sub-tab</button>' : "") +
+          '<button type="button" class="btn sub-new-db" id="subCustomizeBtn">Add or hide tabs</button>';
+        var satb = $("subAddTabBtn");
+        if (satb) satb.addEventListener("click", function () { addTabFlow(group, m.label); });
+        var scb = $("subCustomizeBtn");
+        if (scb) scb.addEventListener("click", function () { openCustomizeSidebar(); });
+        bindCustomTabDrag(el, group);
+        Array.prototype.forEach.call(el.querySelectorAll("[data-custom-menu]"), function (b) {
+          b.addEventListener("click", function (e) { e.stopPropagation(); customTabMenuFlow(b.getAttribute("data-custom-menu")); });
+        });
         var back = $("subBack");
         if (back) back.addEventListener("click", function () { el.classList.remove("open"); });
       }
@@ -6038,7 +6595,15 @@ export function initCrmApp(data, session) {
             '<button type="button" class="crumb-link current" data-crumb="current" aria-current="page" title="Back to the ' + esc(up.label) + ' page">' + esc(up.label) + "</button>";
           return;
         }
-        if (state.websitePageId) {
+        if (state.customTabId && customTabById(state.customTabId)) {
+          var ctb = customTabById(state.customTabId);
+          var parentMod = ctb.parentKey ? moduleById(ctb.parentKey) : null;
+          var parentTab = ctb.parentKey ? customTabById(ctb.parentKey) : null;
+          $("crumb").innerHTML = home + sep +
+            (parentMod ? '<button type="button" class="crumb-link" data-crumb="module" title="Go to the ' + esc(parentMod.label) + ' module overview">' + esc(parentMod.label) + '</button>' + sep : "") +
+            (parentTab ? '<span class="crumb-link current">' + esc(parentTab.label) + '</span>' + sep : "") +
+            '<button type="button" class="crumb-link current" data-crumb="current" aria-current="page" title="Back to the ' + esc(ctb.label) + ' tab">' + esc(ctb.label) + '</button>';
+        } else if (state.websitePageId) {
           $("crumb").innerHTML = home + sep +
             '<button type="button" class="crumb-link" data-crumb="module" title="Go to the ' + esc(m.label) + ' module overview">' + esc(m.label) + '</button>' + sep +
             '<button type="button" class="crumb-link current" data-crumb="current" aria-current="page" title="Back to the ' + esc(websitePageTitle(state.websitePageId)) + ' page">' + esc(websitePageTitle(state.websitePageId)) + '</button>';
@@ -6093,7 +6658,7 @@ export function initCrmApp(data, session) {
       var pageNavFromHash = false;
       var pageNavFromHistory = false;
       function pageSnapshot() {
-        return { page: state.page, module: state.module, selected: state.selected, sub: state.sub, db: state.db, mapId: state.mapId, workflowId: state.workflowId, websitePageId: state.websitePageId };
+        return { page: state.page, module: state.module, selected: state.selected, sub: state.sub, db: state.db, mapId: state.mapId, workflowId: state.workflowId, websitePageId: state.websitePageId, customTabId: state.customTabId };
       }
       function updatePageBackBtn() {
         var b = $("pageBackBtn");
@@ -6105,7 +6670,7 @@ export function initCrmApp(data, session) {
         closePanel();
         pageNavFromHistory = true;
         state.page = prev.page; state.module = prev.module; state.selected = prev.selected; state.sub = prev.sub; state.db = prev.db;
-        state.mapId = prev.mapId; state.workflowId = prev.workflowId; state.websitePageId = prev.websitePageId;
+        state.mapId = prev.mapId; state.workflowId = prev.workflowId; state.websitePageId = prev.websitePageId; state.customTabId = prev.customTabId || null;
         state.notFound = null;
         renderPage();
         pageNavFromHistory = false;
@@ -6159,7 +6724,7 @@ export function initCrmApp(data, session) {
            reachability: a seeded database is never redirected to the
            first visible module (Accounting, Chart of accounts). A page
            with no seeded database still falls back as before. */
-        if (!state.page && !state.notFound && state.module) {
+        if (!state.page && !state.notFound && state.module && !state.customTabId && !(state.module === "reporting" && state.sub === "my-day") && state.hiddenPageKey !== state.module + ":" + state.sub) {
           var isSeedDbPage = !!(state.sub && seedDb(state.module, state.sub));
           var curMod = moduleById(state.module);
           if (!isSeedDbPage && curMod && !moduleVisible(curMod)) {
@@ -6192,7 +6757,7 @@ export function initCrmApp(data, session) {
         renderSidebar();
         renderPreviewBanner(); /* VIEW AS (f73): the banner rides above the page, every screen */
         syncPanelKind();
-        var pageKey = (state.page ? "page:" + state.page : (state.websitePageId ? "website-editor:" + state.websitePageId : (state.mapId ? "map:" + state.mapId : (state.workflowId ? "workflow:" + state.workflowId : state.module + ":" + (state.sub || "") + ":" + state.db))));
+        var pageKey = (state.page ? "page:" + state.page : (state.customTabId ? "custom:" + state.customTabId + ":" + state.module + ":" + (state.sub || "") : (state.websitePageId ? "website-editor:" + state.websitePageId : (state.mapId ? "map:" + state.mapId : (state.workflowId ? "workflow:" + state.workflowId : state.module + ":" + (state.sub || "") + ":" + state.db)))));
         if (pageKey !== lastPageKey) {
           /* PAGE BACK (Stream 3): remember the view being left, so
              Back returns to it. Not pushed for browser Back/forward
@@ -6220,6 +6785,11 @@ export function initCrmApp(data, session) {
             renderPage();
           });
           return;
+        }
+        if (state.customTabId) {
+          var openTab = customTabById(state.customTabId);
+          if (openTab && (openTab.kind === "page" || openTab.kind === "report")) { renderCustomTabPage(); return; }
+          if (!openTab) state.customTabId = null;
         }
         if (state.websitePageId) { renderWebsiteEditor(); return; }
         if (state.mapId) { renderMapBuilder(); return; }
@@ -7467,6 +8037,11 @@ export function initCrmApp(data, session) {
             '<span class="sr-main"><span class="sr-name">' + esc(s.label) + '</span><div class="sr-desc">' + esc(s.desc) + '</div></span>' +
             (s.count == null ? "" : '<span class="count">' + s.count + '</span>') +
             '<span class="sr-chev" aria-hidden="true">›</span></button>';
+        }).join("") + customTabsFor(m.id).map(function (t) {
+          return '<button type="button" class="sub-row" data-open-custom="' + esc(t.id) + '">' +
+            '<span class="sr-ic">' + smallIcon(t.icon) + '</span>' +
+            '<span class="sr-main"><span class="sr-name">' + esc(t.label) + '</span><div class="sr-desc">Your ' + esc(t.kind) + ' tab in ' + esc(state.activeEntity) + '</div></span>' +
+            '<span class="sr-chev" aria-hidden="true">›</span></button>';
         }).join("");
         /* Module overview title (Batch 3, Dec 11, 2026): the page used
            to open straight on the counts strip, with no title at all
@@ -7479,9 +8054,15 @@ export function initCrmApp(data, session) {
           '<div class="stat"><div class="stat-num">' + subs.reduce(function (t, x) { return t + (x.count || 0); }, 0) + '</div><div class="stat-lbl">records in ' + esc(state.activeEntity) + ' across these pages</div></div></div>' +
           '<div class="sub-list">' + rows + "</div>" +
           (canEditDb(m.id) ? '<button type="button" class="btn" id="newDbBtn" style="margin-top:12px">+ New database</button>' : (isPreviewing() ? '<p class="result-note role-readonly-note">Previewing: editing is disabled</p>' : '<p class="result-note role-readonly-note">Read-only for your role</p>')) +
+          (canChangeTabs() && !isPreviewing() ? ' <button type="button" class="btn" id="overviewAddSubBtn" style="margin-top:12px">+ Add sub-tab</button>' : "") +
           '<p class="result-note" style="margin-top:12px">Counts show records in ' + esc(state.activeEntity) + '. Open a page below to work with its records.</p>';
         var ndb = $("newDbBtn");
         if (ndb) ndb.addEventListener("click", function () { newDatabaseFlow(m.id); });
+        var oas = $("overviewAddSubBtn");
+        if (oas) oas.addEventListener("click", function () { addTabFlow(m.id, m.label); });
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-open-custom]"), function (b) {
+          b.addEventListener("click", function () { openCustomTab(b.getAttribute("data-open-custom")); });
+        });
       }
 
       function seedVisibleRows(dbKey, sd) {
@@ -12917,12 +13498,12 @@ export function initCrmApp(data, session) {
         if (document.activeElement && rail.contains(document.activeElement)) document.activeElement.blur();
       }
       function openUtilityPage(page) {
-        state.notFound = null; state.mapId = null; state.workflowId = null; state.websitePageId = null; state.page = page;
+        state.notFound = null; state.mapId = null; state.workflowId = null; state.websitePageId = null; state.customTabId = null; state.page = page;
         closeSidebarMobile(); renderPage();
         snapRailCollapsed();
       }
       function goToSub(moduleId, key) {
-        state.notFound = null; state.page = null; PROPS_OPEN = {};
+        state.notFound = null; state.page = null; state.customTabId = null; PROPS_OPEN = {};
         state.module = moduleId; state.selected = moduleId; state.sub = key; state.mapId = null; state.workflowId = null; state.websitePageId = null;
         state.query = ""; state.groupFilter = "all";
         closeSidebarMobile(); renderPage();
@@ -13004,6 +13585,71 @@ export function initCrmApp(data, session) {
          survives a reload. Switching entity (top bar) or local user
          (Account tab) switches which set of toggles applies. The Account
          item is listed but locked on: it holds these settings. */
+      function customTabsCustomizeHtml() {
+        var tabs = WORKSPACE_TABS.filter(function (t) { return t.entity === state.activeEntity; })
+          .sort(function (a, b) { return (a.parentKey || "").localeCompare(b.parentKey || "") || (a.position - b.position); });
+        var rows = tabs.map(function (t) {
+          var parent = !t.parentKey ? "Left rail" : (moduleById(t.parentKey) ? moduleById(t.parentKey).label : (customTabById(t.parentKey) ? customTabById(t.parentKey).label : t.parentKey));
+          return '<div class="module-row"><div class="module-main">' +
+            '<div class="module-name">' + esc(t.label) + '</div>' +
+            '<div class="result-note">' + esc(t.kind) + " tab under " + esc(parent) + " in " + esc(state.activeEntity) + ".</div></div>" +
+            '<span class="custom-tab-controls">' +
+            '<button type="button" class="btn btn-small" data-workspace-move="' + esc(t.id) + ':-1" aria-label="Move tab ' + esc(t.label) + ' up">Up</button>' +
+            '<button type="button" class="btn btn-small" data-workspace-move="' + esc(t.id) + ':1" aria-label="Move tab ' + esc(t.label) + ' down">Down</button>' +
+            '<button type="button" class="btn btn-small" data-workspace-menu="' + esc(t.id) + '">Rename or delete</button></span>' +
+            toggleHtml(t.visible, t.label, 'data-workspace-toggle="' + esc(t.id) + '"', isPreviewing() || !canChangeTabs()) +
+            "</div>";
+        }).join("");
+        return '<section><h2 class="section-title">Your tabs in ' + esc(state.activeEntity) + '</h2>' +
+          (rows || '<p class="result-note">No custom tabs yet. Add a database, page, report, or link tab and it appears here and in the sidebar.</p>') +
+          (canChangeTabs() && !isPreviewing() ? '<p><button type="button" class="btn" id="customAddTabBtn">+ Add tab</button></p>' : "") +
+          "</section>";
+      }
+      function bindWorkspaceCustomizeControls() {
+        function setMode(mode) {
+          WORKSPACE_MODES[state.activeEntity] = mode;
+          api.workspaceTab({ action: "set-mode", entity: state.activeEntity, mode: mode }).then(function (res) {
+            toast(res && res.ok ? state.activeEntity + " now uses the " + mode + " workspace." : "Could not switch the workspace.");
+          });
+          renderPage();
+        }
+        var starterBtn = $("customModeStarter");
+        if (starterBtn) starterBtn.addEventListener("click", function () { setMode("starter"); });
+        var fullBtn = $("customModeFull");
+        if (fullBtn) fullBtn.addEventListener("click", function () { setMode("full"); });
+        var addBtn = $("customAddTabBtn");
+        if (addBtn) addBtn.addEventListener("click", function () { addTabFlow("", state.activeEntity); });
+        Array.prototype.forEach.call($("pageInner").querySelectorAll(".toggle[data-workspace-toggle]"), function (btn) {
+          btn.addEventListener("click", function () {
+            var tab = customTabById(btn.getAttribute("data-workspace-toggle"));
+            if (!tab) return;
+            tab.visible = !tab.visible;
+            api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, visible: tab.visible });
+            renderPage();
+            toast(tab.visible ? "Tab shown: " + tab.label + "." : "Tab hidden: " + tab.label + ".");
+          });
+        });
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-workspace-menu]"), function (b) {
+          b.addEventListener("click", function () { customTabMenuFlow(b.getAttribute("data-workspace-menu")); });
+        });
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-workspace-move]"), function (b) {
+          b.addEventListener("click", function () {
+            var parts = b.getAttribute("data-workspace-move").split(":");
+            var tab = customTabById(parts[0]);
+            if (!tab) return;
+            var siblings = customTabsFor(tab.parentKey || "");
+            var ids = siblings.map(function (t) { return t.id; });
+            var from = ids.indexOf(tab.id);
+            var to = from + Number(parts[1]);
+            if (from < 0 || to < 0 || to >= ids.length) return;
+            ids.splice(to, 0, ids.splice(from, 1)[0]);
+            ids.forEach(function (id, i) { var t = customTabById(id); if (t) t.position = i; });
+            api.workspaceTab({ action: "reorder", entity: state.activeEntity, parentKey: tab.parentKey || "", ids: ids });
+            renderPage();
+            toast("Tab order saved for " + state.activeEntity + ".");
+          });
+        });
+      }
       function renderCustomizationTab() {
         var name = effectiveUserName();
         var cur = entityList().filter(function (e) { return e.tag === state.activeEntity; })[0];
@@ -13011,37 +13657,46 @@ export function initCrmApp(data, session) {
         var list = customizationList();
         var total = 0, shown = 0;
         function effOn(group, sub) {
-          return sidebarTabVisible(group.key) && sidebarTabVisible(sub.key) && sub.globalOn;
+          var subKey = sub.key.slice(group.moduleId.length + 1);
+          return sidebarTabVisible(group.key) && sidebarTabVisible(sub.key) && sub.globalOn && starterSubVisible(group.moduleId, subKey);
         }
         list.groups.forEach(function (g) {
           total += 1;
-          if (sidebarTabVisible(g.key) && g.subs.some(function (s) { return s.globalOn && sidebarTabVisible(s.key); })) shown += 1;
+          if (starterModuleVisible(g.moduleId) && sidebarTabVisible(g.key) && g.subs.some(function (s) { return effOn(g, s); })) shown += 1;
           g.subs.forEach(function (s) { total += 1; if (effOn(g, s)) shown += 1; });
         });
         list.bottom.forEach(function (b) { total += 1; if (sidebarTabVisible(b.key)) shown += 1; });
         total += 1; shown += 1; /* Account: always shown. */
-        var html = utilityHead("target", "Account", "Choose which sidebar tabs this user sees in this entity.") +
+        var mode = workspaceModeFor(state.activeEntity);
+        var html = utilityHead("target", "Account", "Add or hide tabs, and choose the starter or full workspace for this entity.") +
           accountTabsHtml("customization") +
           '<div class="settings-list">' +
           viewAsControlHtml() +
           '<p><strong>For ' + esc(name) + ' in ' + esc(entLabel) + '.</strong> ' + shown + " of " + total + ' tabs shown.</p>' +
-          '<p class="result-note">Hide the tabs you do not use and the sidebar shrinks to what matters. These settings are per user and per entity: switch entity in the left rail and a different set of tabs applies. A module switched off in Settings, Modules stays hidden no matter what you pick here; this tab can only hide further, never reveal one. Reseeding restores every tab: the default is all on.' + (isPreviewing() ? " You are previewing as " + esc(name) + ": these toggles show that user's settings and are disabled until you exit the preview." : "") + "</p>" +
-          '<p><button type="button" class="btn" id="customShowAll"' + (isPreviewing() ? " disabled" : "") + '>Show all tabs</button> <span class="result-note">Turn every tab back on for ' + esc(name) + ' in ' + esc(state.activeEntity) + '.</span></p>';
+          '<p class="result-note">The starter workspace shows CRM, Processes, Projects, Tasks, Meetings, and Library, plus My Day and Settings. Everything else exists and starts hidden. Turn any tab on below to add it back, or switch the whole entity to the full workspace. Hiding a tab never deletes its data. A module switched off in Settings, Modules stays hidden no matter what you pick here.' + (isPreviewing() ? " You are previewing as " + esc(name) + ": these toggles show that user's settings and are disabled until you exit the preview." : "") + "</p>" +
+          '<section><h2 class="section-title">Workspace for ' + esc(state.activeEntity) + '</h2>' +
+          '<p><strong>' + (mode === "starter" ? "Starter workspace" : "Full workspace") + '.</strong> ' +
+          (mode === "starter" ? "Only the standard tabs show, plus any tab you added or switched on." : "Every tab shows, subject to the toggles below.") + "</p>" +
+          '<p><button type="button" class="btn" id="customModeStarter"' + (isPreviewing() || !canChangeTabs() || mode === "starter" ? " disabled" : "") + '>Use starter workspace</button> ' +
+          '<button type="button" class="btn" id="customModeFull"' + (isPreviewing() || !canChangeTabs() || mode === "full" ? " disabled" : "") + '>Use full workspace</button> ' +
+          '<button type="button" class="btn" id="customShowAll"' + (isPreviewing() ? " disabled" : "") + '>Show all tabs</button></p>' +
+          '<p class="result-note">Switching workspace changes this entity only. Other entities keep their own workspace and tabs.</p></section>' +
+          customTabsCustomizeHtml();
         list.groups.forEach(function (g) {
           if (!g.subs.length) return;
-          var onSubs = g.subs.filter(function (s) { return sidebarTabVisible(s.key); }).length;
+          var onSubs = g.subs.filter(function (s) { return effOn(g, s); }).length;
           var allGlobalOff = g.subs.every(function (s) { return !s.globalOn; });
           html += '<section><h2 class="section-title">' + esc(g.label) + " · " + onSubs + " of " + g.subs.length + ' on</h2>';
           html += '<div class="module-row"><div class="module-main">' +
             '<div class="module-name">' + esc(g.label) + ' (whole module)</div>' +
             '<div class="result-note">Hiding the module hides all of its tabs at once.</div>' +
             (allGlobalOff ? '<div class="result-note">Every page here is off in Settings, Modules, so this module is hidden regardless.</div>' : "") +
-            '</div>' + toggleHtml(sidebarTabVisible(g.key), g.label + " module", 'data-custom-tab="' + g.key + '"', isPreviewing()) + '</div>';
+            '</div>' + toggleHtml(starterModuleVisible(g.moduleId) && sidebarTabVisible(g.key), g.label + " module", 'data-custom-tab="' + g.key + '"', isPreviewing()) + '</div>';
           g.subs.forEach(function (s) {
             html += '<div class="module-row custom-sub-row"><div class="module-main">' +
               '<div class="module-name">' + esc(s.label) + '</div>' +
               (s.globalOn ? "" : '<div class="result-note">Hidden by Settings, Modules: its module is off there, so this switch has no effect until it is back on.</div>') +
-              '</div>' + toggleHtml(sidebarTabVisible(s.key), s.label, 'data-custom-tab="' + s.key + '"', isPreviewing()) + '</div>';
+              '</div>' + toggleHtml(effOn(g, s), s.label, 'data-custom-tab="' + s.key + '"', isPreviewing()) + '</div>';
           });
           html += '</section>';
         });
@@ -13062,11 +13717,24 @@ export function initCrmApp(data, session) {
         Array.prototype.forEach.call($("pageInner").querySelectorAll(".toggle[data-custom-tab]"), function (btn) {
           btn.addEventListener("click", function () {
             var key = btn.getAttribute("data-custom-tab");
-            var on = !sidebarTabVisible(key);
+            var currentlyOn;
+            if (key.indexOf("module:") === 0) currentlyOn = starterModuleVisible(key.slice(7)) && sidebarTabVisible(key);
+            else if (key.indexOf("side:") === 0) currentlyOn = sidebarTabVisible(key);
+            else {
+              var parts = key.split(":");
+              currentlyOn = starterSubVisible(parts[0], parts.slice(1).join(":")) && sidebarTabVisible(key);
+            }
+            var on = !currentlyOn;
+            /* Turning one sub-tab on in the starter workspace also
+               turns its module on, so the tab has a home in the rail. */
+            if (on && key.indexOf("module:") !== 0 && key.indexOf("side:") !== 0) {
+              setSidebarTabVisible("module:" + key.split(":")[0], true);
+            }
             setSidebarTabVisible(key, on);
             toast((on ? "Tab shown: " : "Tab hidden: ") + key + ".");
           });
         });
+        bindWorkspaceCustomizeControls();
         var showAll = $("customShowAll");
         if (showAll) showAll.addEventListener("click", function () {
           if (isPreviewing()) { editBlockedToast(); return; }
@@ -13081,6 +13749,11 @@ export function initCrmApp(data, session) {
               changed++;
             }
           });
+          if (workspaceModeFor(state.activeEntity) !== "full" && canChangeTabs()) {
+            WORKSPACE_MODES[state.activeEntity] = "full";
+            api.workspaceTab({ action: "set-mode", entity: state.activeEntity, mode: "full" });
+            changed++;
+          }
           renderPage();
           toast(changed ? "All tabs shown again for " + name + " in " + state.activeEntity + "." : "Every tab was already on.");
         });
@@ -16350,7 +17023,10 @@ export function initCrmApp(data, session) {
            subpage entry (label and icon) instead of bouncing back to
            the first visible module. CRM database entries (s.db) still
            take the CRM path below. */
-        if (!s && seedDb(state.module, state.sub)) s = rawSub(state.module, state.sub) || { key: state.sub, label: state.sub.replace(/-/g, " ").replace(/\b\w/g, function (c) { return c.toUpperCase(); }), icon: "table", desc: "" };
+        if (!s && seedDb(state.module, state.sub)) {
+          var customOwner = customTabForDbKey(state.module + ":" + state.sub);
+          s = rawSub(state.module, state.sub) || { key: state.sub, label: customOwner ? customOwner.label : state.sub.replace(/-/g, " ").replace(/\b\w/g, function (c) { return c.toUpperCase(); }), icon: customOwner ? customOwner.icon : "table", desc: "" };
+        }
         if (!s || s.db) { state.sub = null; renderPage(); return; }
         var dbKey = currentDbKey();
         if (state.module === "website" && state.sub === "website-editor") { renderWebsiteEditorList(); return; }
@@ -16431,6 +17107,7 @@ export function initCrmApp(data, session) {
                the toolbar the page is a dead end. */
             var emptyView = activeView(dbKey);
             $("pageInner").innerHTML = (dbKey === SOCIAL_DB_KEY ? socialHeaderHtml() : "") + '<div class="viewbar-sticky">' + viewBar(null) + seedToolbarHtml(dbKey, 0, 0) + "</div>" +
+              categoryStripHtml(dbKey, []) +
               (emptyView.type === "chart" ? chartViewHtml(dbKey, emptyView) : seedTableView(dbKey, sd, [])) +
               '<p class="result-note" style="margin-top:10px">' + esc(s.label) + " has 0 records in " + esc(state.activeEntity) + ". Add the first record with + New record, or shape the columns first with + Column.</p>";
             bindSeedPageEvents(dbKey, sd, emptyView);
@@ -17857,6 +18534,8 @@ export function initCrmApp(data, session) {
 
       /* ================= Global events ================= */
       $("moduleNav").addEventListener("click", function (e) {
+        var ctb = e.target.closest("[data-custom-tab]");
+        if (ctb) { openCustomTab(ctb.getAttribute("data-custom-tab")); return; }
         var b = e.target.closest("[data-module]"); if (!b) return;
         var id = b.getAttribute("data-module");
         /* Safety net: opening a workspace switches to its home entity
@@ -17880,7 +18559,7 @@ export function initCrmApp(data, session) {
         state.notFound = null;
         state.page = null;
         PROPS_OPEN = {};
-        state.module = id; state.selected = id; state.sub = null; state.mapId = null; state.workflowId = null; state.websitePageId = null;
+        state.module = id; state.selected = id; state.sub = null; state.mapId = null; state.workflowId = null; state.websitePageId = null; state.customTabId = null;
         if (id === "crm") state.db = "deals";
         state.query = ""; state.groupFilter = "all";
         closeSidebarMobile(); renderPage();
@@ -17926,15 +18605,18 @@ export function initCrmApp(data, session) {
           return;
         }
         if (key === "mytasks") { goToSub("reporting", "my-day"); return; }
+        if (key === "customize") { openCustomizeSidebar(); return; }
         if (UTILITY_PAGES[key]) { openUtilityPage(key); return; }
       });
       $("subSidebar").addEventListener("click", function (e) {
+        var ctb2 = e.target.closest("[data-custom-tab]");
+        if (ctb2) { openCustomTab(ctb2.getAttribute("data-custom-tab")); return; }
         var dbBtn = e.target.closest("[data-db]");
         if (dbBtn) {
           state.notFound = null;
           state.page = null;
           PROPS_OPEN = {};
-          state.module = "crm"; state.selected = "crm"; state.sub = null; state.mapId = null; state.workflowId = null; state.websitePageId = null; state.db = dbBtn.getAttribute("data-db");
+          state.module = "crm"; state.selected = "crm"; state.sub = null; state.mapId = null; state.workflowId = null; state.websitePageId = null; state.customTabId = null; state.db = dbBtn.getAttribute("data-db");
           state.groupFilter = "all"; state.query = ""; closeSidebarMobile(); renderPage(); return;
         }
         var subBtn = e.target.closest("[data-sub]");
@@ -17943,7 +18625,7 @@ export function initCrmApp(data, session) {
           state.page = null;
           PROPS_OPEN = {};
           var parts = subBtn.getAttribute("data-sub").split(":");
-          state.module = parts[0]; state.selected = parts[0]; state.sub = parts[1]; state.mapId = null; state.workflowId = null; state.websitePageId = null;
+          state.module = parts[0]; state.selected = parts[0]; state.sub = parts[1]; state.mapId = null; state.workflowId = null; state.websitePageId = null; state.customTabId = null;
           state.query = ""; state.groupFilter = "all";
           closeSidebarMobile(); renderPage(); return;
         }
@@ -18154,7 +18836,7 @@ export function initCrmApp(data, session) {
       }
       function userMapCount() {
         var n = 0;
-        for (var id in MAPS) if (!MAPS[id].seedKey) n++;
+        for (var id in MAPS) if (!MAPS[id].seedKey && mapEntity(MAPS[id]) === state.activeEntity) n++;
         return n;
       }
       function userMapRows() {

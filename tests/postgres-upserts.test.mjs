@@ -55,12 +55,13 @@ const UPSERT_FILES = [
   "src/app/api/views/route.ts",
   "src/lib/crm-server.ts",
   "src/lib/onboarding.ts",
-  "src/app/api/databases/delete/route.ts",
+  "src/lib/delete-database.ts",
+  "src/lib/workspace-tabs.ts",
 ];
 
 // --- No-database guards (always run) --------------------------------------
 
-test("no INSERT OR REPLACE remains in the five upsert files", () => {
+test("no INSERT OR REPLACE remains in the upsert files", () => {
   for (const rel of UPSERT_FILES) {
     const src = fs.readFileSync(path.join(root, rel), "utf8");
     assert.doesNotMatch(src, /INSERT\s+OR\s+REPLACE/i, `${rel} still uses SQLite INSERT OR REPLACE`);

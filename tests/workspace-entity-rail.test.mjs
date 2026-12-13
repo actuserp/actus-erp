@@ -45,14 +45,16 @@ function workspaceFunctions(source, stubs) {
     assert.ok(depth === 0, `client function ${name} has unbalanced braces`);
     parts.push(source.slice(start, i + 1));
   }
-  const params = ["sidebarTabVisible", "researchModuleEnabled", "subList", "canAccessEntity", "state"];
+  const params = ["sidebarTabVisible", "researchModuleEnabled", "subList", "canAccessEntity", "state", "starterModuleVisible", "customTabsFor"];
   const src = parts.join("\n") + "\nreturn { " + names.join(", ") + " };";
   return new Function(...params, src)(
     stubs.sidebarTabVisible,
     stubs.researchModuleEnabled,
     stubs.subList,
     stubs.canAccessEntity,
-    stubs.state
+    stubs.state,
+    stubs.starterModuleVisible || (() => true),
+    stubs.customTabsFor || (() => [])
   );
 }
 

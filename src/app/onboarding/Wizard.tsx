@@ -646,7 +646,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
         {step === 5 ? (
           <section>
             <h2>5 · Modules</h2>
-            <p>Switch off the modules you do not need. They leave the sidebar; their data stays and comes back when switched on again.</p>
+            <p>Your workspace starts with the standard tabs: CRM, Processes, Projects, Tasks, Meetings, and Library, plus My Day and Settings. Switch off modules you do not need here, and add tabs back any time from Add or hide tabs. Hidden tabs keep their data.</p>
             <ul className="ob-modules">
               {data.modules.map((m) => (
                 <li key={m.id}>

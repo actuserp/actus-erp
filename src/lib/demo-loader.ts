@@ -38,6 +38,7 @@
 import type { ActusDb } from "./db";
 import { copyChartOfAccountsForEntity, insertVerticalDemo, readVerticalDemo, listVerticalDemos } from "./seed";
 import type { VerticalDemo } from "./seed";
+import { ensureStarterWorkspace } from "./workspace-tabs";
 
 export { readVerticalDemo, listVerticalDemos };
 export type { VerticalDemo };
@@ -273,6 +274,11 @@ export async function loadVerticalDemo(
       presetUsers: [user],
     });
     await db.exec("COMMIT");
+
+    // A demo entity is a starter account (Dec 13, 2026): standard
+    // tabs first, everything else added as the user goes. An
+    // existing choice for this entity is never overwritten.
+    await ensureStarterWorkspace(db, entityTag);
 
     // ---- Maps database: pre-drawn graphs for the demo process maps. ----
     // Same database, separate transaction; the ids were preflighted above.

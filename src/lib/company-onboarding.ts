@@ -68,6 +68,7 @@ import { ensureUsersEmailColumn, getEntityAccess } from "./auth";
 import { extendMultiEntityAccess, listVerticalDemos, loadVerticalDemo, nextEntity } from "./demo-loader";
 import { copyChartOfAccountsForEntity, seedDataDir } from "./seed";
 import { describeSettings } from "./stripe";
+import { ensureStarterWorkspace } from "./workspace-tabs";
 
 export const ONBOARDING_USER = "Demo Admin"; // Seeded admin, same default as the demo loader.
 
@@ -446,6 +447,11 @@ export async function renameWorkingEntity(db: ActusDb, legalName: string): Promi
   cells[6] = prefix;
   cells[8] = "Active";
   await db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = 'users:entities' AND id = 'ent1'").run(JSON.stringify(cells));
+  // Starter workspace (Dec 13, 2026): a business set up through
+  // onboarding starts with the standard tabs and adds more as it
+  // goes. The insert never overwrites an existing choice, so
+  // walking through setup again keeps a full workspace full.
+  await ensureStarterWorkspace(db, WORKING_ENTITY);
   return { tag: WORKING_ENTITY, legalName, invoicePrefix: prefix };
 }
 
@@ -940,6 +946,10 @@ export async function createEntity(
     }
     throw err;
   }
+  // A brand-new entity starts in the starter workspace. Existing
+  // entities are untouched, and Add or hide tabs switches any
+  // entity between starter and full at any time.
+  await ensureStarterWorkspace(db, tag);
   return { id, tag, legalName: name, status, chartRows };
 }
 

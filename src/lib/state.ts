@@ -14,6 +14,7 @@ import type { CoaRow, EntityInfo, JournalLine } from "./entity-reports";
 import { collectEntrySources, repairBooks, type RepairEntity } from "./journal-repair";
 import type { CoaRow as AcctCoaRow, EntryRow as AcctEntryRow, LineRow as AcctLineRow } from "./accounting";
 import { loadDashboards, loadSavedSearches } from "./saved-search";
+import { listWorkspaceModes, listWorkspaceTabs } from "./workspace-tabs";
 
 function readJson<T>(name: string): T {
   return JSON.parse(fs.readFileSync(path.join(seedDataDir(), name), "utf8")) as T;
@@ -328,6 +329,13 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
   const savedSearches = await loadSavedSearches(db);
   const dashboards = await loadDashboards(db);
 
+  // Custom tabs and explicit workspace modes (Dec 13, 2026). A
+  // database that predates migration 0014 reads as none of either,
+  // and the client default rule puts Demo entities in the starter
+  // workspace and every other entity in the full workspace.
+  const workspaceTabs = await listWorkspaceTabs(db);
+  const workspaceModes = await listWorkspaceModes(db);
+
   // Per-column access (Dec 11, 2026) and per-database column order, both
   // shipped to the client so it can hide columns and order them without
   // another round trip. An unidentified caller (no session, no actor)
@@ -512,6 +520,8 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
     activeViews,
     savedSearches,
     dashboards,
+    workspaceTabs,
+    workspaceModes,
     bankFeed,
     simplefin,
     plaid,

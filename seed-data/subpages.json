@@ -679,7 +679,8 @@
    "label": "Process trees",
    "icon": "map",
    "desc": "The mapped processes, the center of Actus. Every module's work shows up here as steps assigned to roles.",
-   "module": "m3"
+   "module": "m3",
+   "key": "process-maps"
   },
   {
    "label": "Workflows",

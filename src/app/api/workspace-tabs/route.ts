@@ -1,0 +1,155 @@
+import { getDb } from "@/lib/db";
+import { authJson, getSessionUser } from "@/lib/auth";
+import { resolveActingUser } from "@/lib/column-access";
+import { deleteDatabase } from "@/lib/delete-database";
+import {
+  createWorkspaceTab,
+  deleteWorkspaceTab,
+  isWorkspaceMode,
+  isWorkspaceTabKind,
+  listWorkspaceModes,
+  listWorkspaceTabs,
+  reorderWorkspaceTabs,
+  setWorkspaceMode,
+  updateWorkspaceTab,
+} from "@/lib/workspace-tabs";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+// Custom tabs and the starter workspace (Dec 13, 2026).
+//
+// GET returns every custom tab and every explicit workspace mode.
+// The boot payload carries the same data, so this route is for
+// checks and repairs rather than the first render.
+//
+// POST takes one action:
+//   create     { entity, parentKey, kind, label, icon, target, config }
+//   update     { entity, id, label, icon, visible, config }
+//   reorder    { entity, parentKey, ids }
+//   delete     { entity, id, deleteData }
+//   set-mode   { entity, mode }
+//
+// Delete keeps data by default. deleteData only removes the
+// database behind a database tab, through the same shared delete
+// path All databases uses, and only when the caller asks for it in
+// plain terms. A link, page, or report tab never deletes the thing
+// it points at.
+//
+// Changing tabs is an editor action: Admin, Finance, Manager, and
+// Field lead may do it. The entity must be a real entity, so a tab
+// can never land in a workspace that does not exist.
+
+const EDITOR_ROLES = ["Admin", "Finance", "Manager", "Field lead"];
+
+async function knownEntity(entity: string): Promise<boolean> {
+  const db = getDb();
+  const rows = (await db
+    .prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:entities'")
+    .all()) as { cells: string }[];
+  if (!rows.length) return true;
+  return rows.some((r) => {
+    try {
+      return String((JSON.parse(r.cells) as unknown[])[1] ?? "") === entity;
+    } catch {
+      return false;
+    }
+  });
+}
+
+export async function GET(request: Request) {
+  const session = await getSessionUser(request);
+  if (!session) return authJson({ error: "Not signed in" }, 401);
+  const db = getDb();
+  return authJson({ ok: true, tabs: await listWorkspaceTabs(db), modes: await listWorkspaceModes(db) });
+}
+
+export async function POST(request: Request) {
+  let body: Record<string, unknown>;
+  try {
+    body = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return authJson({ error: "Invalid JSON body" }, 400);
+  }
+  const db = getDb();
+  const session = await getSessionUser(request);
+  const actor = typeof body.actor === "string" ? body.actor : null;
+  const caller = await resolveActingUser(db, session, actor);
+  if (!caller) return authJson({ error: "Not signed in" }, 401);
+  if (!EDITOR_ROLES.includes(caller.role)) {
+    return authJson({ error: "Your role cannot change tabs. Ask an admin or manager." }, 403);
+  }
+  const entity = typeof body.entity === "string" ? body.entity.trim() : "";
+  if (!entity) return authJson({ error: "Pick an entity first." }, 400);
+  if (!(await knownEntity(entity))) return authJson({ error: "Unknown entity: " + entity }, 400);
+  const action = typeof body.action === "string" ? body.action : "";
+  try {
+    if (action === "set-mode") {
+      if (!isWorkspaceMode(body.mode)) return authJson({ error: "Workspace mode must be starter or full." }, 400);
+      const out = await setWorkspaceMode(db, entity, body.mode, caller.name);
+      return authJson({ ok: true, ...out });
+    }
+    if (action === "create") {
+      if (!isWorkspaceTabKind(body.kind)) return authJson({ error: "Pick a tab kind first." }, 400);
+      const tab = await createWorkspaceTab(db, {
+        entity,
+        parentKey: typeof body.parentKey === "string" ? body.parentKey : "",
+        kind: body.kind,
+        label: typeof body.label === "string" ? body.label : "",
+        icon: typeof body.icon === "string" ? body.icon : "table",
+        target: typeof body.target === "string" ? body.target : "",
+        config:
+          body.config && typeof body.config === "object" && !Array.isArray(body.config)
+            ? (body.config as Record<string, unknown>)
+            : {},
+        actor: caller.name,
+      });
+      return authJson({ ok: true, tab });
+    }
+    if (action === "update") {
+      const id = typeof body.id === "string" ? body.id : "";
+      if (!id) return authJson({ error: "Pick a tab first." }, 400);
+      const tab = await updateWorkspaceTab(
+        db,
+        entity,
+        id,
+        {
+          label: typeof body.label === "string" ? body.label : undefined,
+          icon: typeof body.icon === "string" ? body.icon : undefined,
+          visible: typeof body.visible === "boolean" ? body.visible : undefined,
+          config:
+            body.config && typeof body.config === "object" && !Array.isArray(body.config)
+              ? (body.config as Record<string, unknown>)
+              : undefined,
+        },
+        caller.name
+      );
+      return authJson({ ok: true, tab });
+    }
+    if (action === "reorder") {
+      const ids = Array.isArray(body.ids) ? body.ids.filter((x): x is string => typeof x === "string") : [];
+      const tabs = await reorderWorkspaceTabs(
+        db,
+        entity,
+        typeof body.parentKey === "string" ? body.parentKey : "",
+        ids,
+        caller.name
+      );
+      return authJson({ ok: true, tabs });
+    }
+    if (action === "delete") {
+      const id = typeof body.id === "string" ? body.id : "";
+      if (!id) return authJson({ error: "Pick a tab first." }, 400);
+      const { deleted, childIds } = await deleteWorkspaceTab(db, entity, id, caller.name);
+      let dataDeleted = false;
+      if (body.deleteData === true && deleted.kind === "database" && deleted.target) {
+        await deleteDatabase(db, deleted.target);
+        dataDeleted = true;
+      }
+      return authJson({ ok: true, deleted, childIds, dataDeleted });
+    }
+    return authJson({ error: "Unknown action: " + action }, 400);
+  } catch (err) {
+    return authJson({ error: err instanceof Error ? err.message : "Could not save that tab change." }, 400);
+  }
+}
