@@ -3046,6 +3046,11 @@ export function initCrmApp(data, session) {
       }
 
       function smallIcon(name) {
+        /* Emoji tab icons store as "emoji:<glyph>" in the same icon
+           field as named icons. Render the glyph at rail size. */
+        if (typeof name === "string" && name.indexOf("emoji:") === 0) {
+          return '<span class="emoji-icon" aria-hidden="true">' + esc(name.slice(6)) + "</span>";
+        }
         return (ICONS[name] || ICONS.table).replace('width="20" height="20"', 'width="16" height="16"');
       }
 
@@ -3513,6 +3518,7 @@ export function initCrmApp(data, session) {
           else if (r.kind === "page") {
             if (r.db) {
               state.notFound = null; state.page = null; state.customTabId = null;
+              state.hiddenPageKey = "crm:" + r.db;
               state.module = "crm"; state.selected = "crm"; state.sub = null; state.db = r.db;
               state.mapId = null; state.workflowId = null; state.websitePageId = null;
               renderPage();
@@ -3545,7 +3551,7 @@ export function initCrmApp(data, session) {
         input.addEventListener("focus", function () { if (input.value.trim().length >= 2) renderResults(); });
         input.addEventListener("keydown", function (e) {
           if (e.key === "Escape") { input.value = ""; hideResults(); input.blur(); }
-          else if (e.key === "Enter") { e.preventDefault(); if (current.length) openTopSearchResult(activeIdx < 0 ? 0 : activeIdx); }
+          else if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); if (current.length) openTopSearchResult(activeIdx < 0 ? 0 : activeIdx); }
           else if (e.key === "ArrowDown" && current.length) { e.preventDefault(); setActive((activeIdx + 1) % current.length); }
           else if (e.key === "ArrowUp" && current.length) { e.preventDefault(); setActive((activeIdx - 1 + current.length) % current.length); }
         });
@@ -4756,7 +4762,7 @@ export function initCrmApp(data, session) {
         if (state.page) return "#/" + state.page;
         if (state.customTabId) {
           var ct = customTabById(state.customTabId);
-          if (ct && (ct.kind === "page" || ct.kind === "report")) return "#/custom/" + ct.id;
+          if (ct) return "#/custom/" + ct.id;
         }
         if (state.websitePageId) return "#/website/editor/" + state.websitePageId;
         if (state.mapId) return "#/workflows/process-maps/" + state.mapId;
@@ -4786,13 +4792,21 @@ export function initCrmApp(data, session) {
         state.workflowId = null;
         state.customTabId = null;
         if (parts[0] === "custom" && parts[1]) {
-          var ctab = customTabById(parts[1]);
+          var ctab = customTabById(parts[1]) || customTabForDbKey("custom:" + parts[1]);
           if (!ctab) { state.notFound = { hash: raw }; return true; }
           state.customTabId = ctab.id;
           state.selected = ctab.parentKey || ctab.id;
           state.mapId = null;
           state.websitePageId = null;
           state.notFound = null;
+          if (ctab.kind === "database" || ctab.kind === "link") {
+            var tparts = String(ctab.target || "").split(":");
+            if (tparts[0] === "crm" && DBS[tparts[1]]) {
+              state.module = "crm"; state.sub = null; state.db = tparts[1];
+            } else {
+              state.module = tparts[0]; state.sub = tparts[1]; state.db = null;
+            }
+          }
           return true;
         }
         var m = moduleById(parts[0]);
@@ -5722,11 +5736,141 @@ export function initCrmApp(data, session) {
          is a module id sits under that module. A tab whose parentKey
          is another custom tab id sits under that tab. Kinds:
          database, page, report, and link. */
-      var TAB_ICON_CHOICES = ["table", "doc", "pie", "folder", "checksq", "calendar", "contacts", "projects", "workflows", "star", "target", "book", "list", "grid", "map", "mic"];
+      /* Visual icon picker, Notion-style: a filter box over a grid of
+         the actual rendered icons, plus a curated emoji set stored as
+         "emoji:<glyph>". Hover names each choice, the selected choice
+         is outlined, and arrow keys move through the grid. Upload is
+         deferred: no small per-tab image path exists yet. */
+      var TAB_ICON_CHOICES = [
+        ["table", "Table"], ["doc", "Document"], ["pie", "Chart"], ["folder", "Folder"],
+        ["checksq", "Checklist"], ["calendar", "Calendar"], ["contacts", "Contacts"],
+        ["projects", "Projects"], ["workflows", "Workflows"], ["star", "Star"],
+        ["target", "Target"], ["book", "Book"], ["list", "List"], ["grid", "Grid"],
+        ["map", "Map"], ["mic", "Microphone"]
+      ];
+      var TAB_EMOJI_CHOICES = [
+        ["\u{1F600}", "Grinning face"], ["\u{1F680}", "Rocket"], ["\u{1F525}", "Fire"],
+        ["\u{2B50}", "Star"], ["\u{1F4A1}", "Idea"], ["\u{1F3AF}", "Target"],
+        ["\u{1F4C8}", "Growth chart"], ["\u{1F4B0}", "Money bag"], ["\u{1F6E0}\uFE0F", "Tools"],
+        ["\u{1F3E0}", "House"], ["\u{1F697}", "Car"], ["\u{2708}\uFE0F", "Plane"],
+        ["\u{1F4DE}", "Phone"], ["\u{2709}\uFE0F", "Envelope"], ["\u{1F4C5}", "Calendar"],
+        ["\u{23F0}", "Alarm clock"], ["\u{1F4CB}", "Clipboard"], ["\u{2705}", "Check mark"],
+        ["\u{1F4CC}", "Pin"], ["\u{1F511}", "Key"], ["\u{1F512}", "Lock"],
+        ["\u{1F465}", "People"], ["\u{1F91D}", "Handshake"], ["\u{1F4BC}", "Briefcase"],
+        ["\u{1F3ED}", "Factory"], ["\u{1F6D2}", "Shopping cart"], ["\u{1F4E6}", "Package"],
+        ["\u{1F69A}", "Truck"], ["\u{1F527}", "Wrench"], ["\u{2699}\uFE0F", "Gear"],
+        ["\u{1F9EA}", "Test tube"], ["\u{1F4CA}", "Bar chart"], ["\u{1F4DD}", "Memo"],
+        ["\u{1F4DA}", "Books"], ["\u{1F393}", "Graduation cap"], ["\u{2764}\uFE0F", "Heart"],
+        ["\u{1F31F}", "Glowing star"], ["\u{26A1}", "Lightning"], ["\u{1F308}", "Rainbow"],
+        ["\u{1F333}", "Tree"], ["\u{2615}", "Coffee"], ["\u{1F355}", "Pizza"],
+        ["\u{1F3B5}", "Music note"], ["\u{1F3C6}", "Trophy"], ["\u{1F48E}", "Gem"],
+        ["\u{1F9ED}", "Compass"], ["\u{1F5FA}\uFE0F", "World map"], ["\u{1F916}", "Robot"]
+      ];
+      function iconPickerHtml(selected) {
+        var current = selected || "table";
+        function btn(value, label, inner) {
+          var isSel = value === current;
+          return '<button type="button" class="icon-pick' + (isSel ? " selected" : "") + '" data-icon-value="' + esc(value) +
+            '" data-icon-name="' + esc(label.toLowerCase()) + '" title="' + esc(label) + '" aria-label="' + esc(label) +
+            '" aria-pressed="' + (isSel ? "true" : "false") + '">' + inner + "</button>";
+        }
+        var icons = TAB_ICON_CHOICES.map(function (c) { return btn(c[0], c[1], smallIcon(c[0])); }).join("");
+        var emojis = TAB_EMOJI_CHOICES.map(function (c) {
+          return btn("emoji:" + c[0], c[1], '<span class="emoji-icon" aria-hidden="true">' + esc(c[0]) + "</span>");
+        }).join("");
+        return '<div class="m-field"><label for="mTabIconFilter">Icon</label>' +
+          '<input id="mTabIcon" type="hidden" value="' + esc(current) + '">' +
+          '<input id="mTabIconFilter" type="search" placeholder="Filter icons and emoji" aria-label="Filter icons and emoji" autocomplete="off">' +
+          '<div class="icon-picker" id="mTabIconPicker">' +
+          '<div class="icon-picker-head">Icons</div><div class="icon-grid">' + icons + "</div>" +
+          '<div class="icon-picker-head">Emoji</div><div class="icon-grid">' + emojis + "</div>" +
+          '<p class="icon-picker-empty" style="display:none">No icon matches that filter.</p>' +
+          "</div></div>";
+      }
+      function bindIconPicker() {
+        var picker = $("mTabIconPicker");
+        var hidden = $("mTabIcon");
+        var filter = $("mTabIconFilter");
+        if (!picker || !hidden) return;
+        function buttons() {
+          return Array.prototype.slice.call(picker.querySelectorAll("[data-icon-value]"));
+        }
+        buttons().forEach(function (b) {
+          b.addEventListener("click", function () {
+            hidden.value = b.getAttribute("data-icon-value");
+            buttons().forEach(function (x) {
+              var sel = x === b;
+              x.classList.toggle("selected", sel);
+              x.setAttribute("aria-pressed", sel ? "true" : "false");
+            });
+          });
+        });
+        if (filter) filter.addEventListener("input", function () {
+          var q = filter.value.trim().toLowerCase();
+          var anyVisible = false;
+          buttons().forEach(function (b) {
+            var show = !q || b.getAttribute("data-icon-name").indexOf(q) !== -1;
+            b.style.display = show ? "" : "none";
+            if (show) anyVisible = true;
+          });
+          var empty = picker.querySelector(".icon-picker-empty");
+          if (empty) empty.style.display = anyVisible ? "none" : "block";
+        });
+        picker.addEventListener("keydown", function (e) {
+          if (["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].indexOf(e.key) === -1) return;
+          var visible = buttons().filter(function (b) { return b.style.display !== "none"; });
+          var idx = visible.indexOf(document.activeElement);
+          if (idx === -1) return;
+          e.preventDefault();
+          var cols = 8;
+          var next = idx + (e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : e.key === "ArrowDown" ? cols : -cols);
+          if (next >= 0 && next < visible.length) visible[next].focus();
+        });
+      }
       function customTabsFor(parentKey) {
         return WORKSPACE_TABS.filter(function (t) {
           return t.entity === state.activeEntity && (t.parentKey || "") === (parentKey || "");
         }).sort(function (a, b) { return (a.position - b.position) || a.label.localeCompare(b.label); });
+      }
+      /* Rail order: built-in modules sit at visible-index times
+         1000. A custom rail tab with a legacy small position sits
+         after the modules. Moving a custom tab up or down past a
+         module stores a position just before or after that module,
+         so custom tabs interleave with built-ins and survive reload. */
+      function railCustomKey(tab) {
+        var pos = Number(tab.position) || 0;
+        return pos >= 1000 || pos < 0 ? pos : 900000 + pos;
+      }
+      function railItems() {
+        var mods = MODULES.filter(moduleVisible).map(function (m, i) {
+          return { kind: "module", id: m.id, module: m, key: i * 1000 };
+        });
+        var customs = customTabsFor("").filter(function (t) { return t.visible; }).map(function (t) {
+          return { kind: "custom", id: t.id, tab: t, key: railCustomKey(t) };
+        });
+        return mods.concat(customs).sort(function (a, b) { return a.key - b.key; });
+      }
+      function moveRailCustomTab(tab, dir) {
+        var items = railItems();
+        var idx = -1;
+        items.forEach(function (it, i) { if (it.kind === "custom" && it.id === tab.id) idx = i; });
+        var target = items[idx + dir];
+        if (idx === -1 || !target) {
+          toast(dir < 0 ? "That tab is already at the top of the rail." : "That tab is already at the bottom of the rail.");
+          return false;
+        }
+        if (target.kind === "custom") {
+          var other = target.tab;
+          var mine = railCustomKey(tab), theirs = railCustomKey(other);
+          tab.position = theirs; other.position = mine;
+          api.workspaceTab({ action: "update", entity: state.activeEntity, id: other.id, position: other.position });
+        } else {
+          tab.position = target.key + (dir < 0 ? -1 : 1);
+        }
+        api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, position: tab.position });
+        renderPage();
+        toast("Tab order saved for " + state.activeEntity + ".");
+        return true;
       }
       function customTabById(id) {
         return WORKSPACE_TABS.filter(function (t) { return t.id === id && t.entity === state.activeEntity; })[0] || null;
@@ -5755,7 +5899,7 @@ export function initCrmApp(data, session) {
         var cols = customizationCols();
         if (cols.visible < 0) return;
         var row = customizationRow(user, entity, tabKey);
-        var value = on ? "On" : "Off";
+        var value = on === null ? "" : (on ? "On" : "Off");
         if (row) {
           row[cols.visible + 1] = value;
           api.saveSeedCell(SIDEBAR_CUSTOM_DB, row[0], cols.visible, value);
@@ -5957,6 +6101,11 @@ export function initCrmApp(data, session) {
            of its own. Editors of the workspace edit it. Column
            access still applies column by column. */
         if (customTabForDbKey(dbKey)) return canChangeTabs();
+        /* A kept custom database whose tab was deleted has no role
+           matrix row. Editors of the workspace may still edit and
+           delete it from All databases. */
+        var dbParts = String(dbKey).split(":");
+        if (dbParts[0] === "custom" || !rawSub(dbParts[0], dbParts[1])) return canChangeTabs();
         return roleCanEdit(currentUserRole(effectiveUserName()), dbKey);
       }
       function canEditCurrentPage() {
@@ -6159,11 +6308,32 @@ export function initCrmApp(data, session) {
          data is the default and the safe choice. */
       function openCustomizeSidebar() {
         ACCOUNT_TAB = "customization";
+        try { localStorage.setItem("actus-account-tab", ACCOUNT_TAB); } catch (e) {}
         openUtilityPage("account");
       }
       function bindCustomTabDrag(host, parentKey) {
         if (!host || !canChangeTabs()) return;
         var dragId = null;
+        if (!parentKey) {
+          /* Dropping a custom rail tab on a built-in module places
+             it just before that module. */
+          Array.prototype.forEach.call(host.querySelectorAll("[data-module]"), function (el) {
+            el.addEventListener("dragover", function (e) { e.preventDefault(); });
+            el.addEventListener("drop", function (e) {
+              e.preventDefault();
+              var sourceId = dragId || (e.dataTransfer ? e.dataTransfer.getData("text/plain") : "");
+              var tab = customTabById(sourceId);
+              if (!tab || tab.parentKey) return;
+              var items = railItems();
+              var mod = items.filter(function (it) { return it.kind === "module" && it.id === el.getAttribute("data-module"); })[0];
+              if (!mod) return;
+              tab.position = mod.key - 1;
+              api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, position: tab.position });
+              renderPage();
+              toast("Tab order saved for " + state.activeEntity + ".");
+            });
+          });
+        }
         Array.prototype.forEach.call(host.querySelectorAll("[data-custom-tab]"), function (el) {
           el.addEventListener("dragstart", function (e) {
             dragId = el.getAttribute("data-custom-tab");
@@ -6247,78 +6417,189 @@ export function initCrmApp(data, session) {
         });
         return opts;
       }
+      /* Adding a tab adds the tab. No modal form first: the tab is
+         created untitled in this entity, placed in the sidebar, and
+         opened. Its page carries the inline setup panel, where the
+         title, icon, and kind are chosen. Walking away leaves a
+         usable untitled page tab that can be renamed, configured
+         later from the same panel, or deleted. */
       function addTabFlow(parentKey, parentLabel) {
         if (!canChangeTabs()) { toast("Your role cannot change tabs. Ask an admin or manager."); return; }
-        var where = parentKey ? "under " + parentLabel : "in the left rail";
-        var iconOpts = TAB_ICON_CHOICES.map(function (icon) {
-          return '<option value="' + icon + '">' + icon + "</option>";
-        }).join("");
-        openModal("Add a tab", "The new tab belongs to " + state.activeEntity + " and sits " + where + ". Other entities keep their own tabs.",
-          '<div class="m-field"><label for="mTabKind">Kind</label><select id="mTabKind">' +
-            '<option value="database">Database: a new table with Table, Board, Calendar, Map, and Chart views</option>' +
-            '<option value="page">Page: free-form blocks you write</option>' +
-            '<option value="report">Report: a dashboard or chart</option>' +
-            '<option value="link">Link: an existing database or page placed here</option>' +
-          "</select></div>" +
-          '<div class="m-field"><label for="mTabName">Tab name</label><input id="mTabName" type="text" placeholder="e.g. Vendor notes"></div>' +
-          '<div class="m-field"><label for="mTabIcon">Icon</label><select id="mTabIcon">' + iconOpts + "</select></div>" +
-          '<div class="m-field" id="mTabTargetWrap" style="display:none"><label for="mTabTarget">Shows</label><select id="mTabTarget"></select></div>' +
-          '<p class="m-sub">Entity: <strong>' + esc(state.activeEntity) + "</strong>. Switch entity in the sidebar first to add the tab somewhere else.</p>",
-          "Add tab", function () {
-            var kind = $("mTabKind").value;
-            var name = $("mTabName").value.trim();
-            if (!name) { toast("Give the tab a name first."); return false; }
-            var target = "";
-            if (kind === "link" || kind === "report") {
-              target = $("mTabTarget").value;
-              if (!target) { toast(kind === "report" ? "Pick a dashboard or chart first. Create one under Reporting, then add the tab." : "Pick the database or page first."); return false; }
-            }
-            var body = {
-              action: "create", entity: state.activeEntity, parentKey: parentKey || "",
-              kind: kind, label: name, icon: $("mTabIcon").value, target: target,
-              config: kind === "page" ? { blocks: [{ type: "heading", text: name }, { type: "text", text: "" }] } : {}
-            };
-            closeModal();
-            api.workspaceTab(body).then(function (res) {
-              if (!res || !res.ok || !res.tab) { toast("Could not add that tab."); return; }
-              WORKSPACE_TABS.push(res.tab);
-              if (res.tab.kind === "database" && res.tab.target) {
-                SEED[res.tab.target] = { cols: [["Title"], ["Status", "chip"], ["Due", "date"], ["Place", "place"], ["Entity", "chip"]], rows: [] };
-                VIEW_STORE[res.tab.target] = [
-                  { id: "v-table", name: "Table", type: "table" },
-                  { id: "v-board", name: "Board", type: "board", groupBy: "c1" },
-                  { id: "v-cal", name: "Calendar", type: "calendar", dateBy: "c2" },
-                  { id: "v-map", name: "Map", type: "map", addressBy: "c3" },
-                  { id: "v-chart", name: "Chart", type: "chart", settings: { chart: { chartType: "vbar", xCol: "c1", measure: "count", sort: "x-asc" } } }
-                ];
-                ACTIVE_VIEW[res.tab.target] = "v-table";
-              }
-              toast("Tab \"" + res.tab.label + "\" added to " + state.activeEntity + ".");
-              openCustomTab(res.tab.id);
-            });
+        var body = {
+          action: "create", entity: state.activeEntity, parentKey: parentKey || "",
+          kind: "page", label: "Untitled tab", icon: "table", target: "",
+          config: { setup: true, blocks: [{ type: "text", text: "" }] }
+        };
+        api.workspaceTab(body).then(function (res) {
+          if (!res || !res.ok || !res.tab) { toast("Could not add that tab."); return; }
+          WORKSPACE_TABS.push(res.tab);
+          toast("Tab added to " + state.activeEntity + ". Pick what it shows on its page.");
+          openCustomTab(res.tab.id);
+        });
+      }
+      var TAB_TEMPLATE_COLS = {
+        "task-tracker": [["Title"], ["Status", "chip"], ["Owner", "person"], ["Due", "date"], ["Priority", "chip"], ["Entity", "chip"]],
+        contacts: [["Title"], ["Email", "email"], ["Phone", "phone"], ["Company"], ["Status", "chip"], ["Entity", "chip"]],
+        inventory: [["Title"], ["SKU"], ["Quantity", "number"], ["Location", "place"], ["Status", "chip"], ["Entity", "chip"]],
+        "content-calendar": [["Title"], ["Status", "chip"], ["Channel", "chip"], ["Publish date", "date"], ["Owner", "person"], ["Entity", "chip"]]
+      };
+      function setupCardHtml(attrs, icon, title, desc, preview) {
+        return '<button type="button" class="setup-card" ' + attrs + ' data-setup-search="' + esc((title + " " + desc).toLowerCase()) + '">' +
+          '<span class="setup-card-ic">' + smallIcon(icon) + '</span><span class="setup-card-main">' +
+          '<span class="setup-card-title">' + esc(title) + '</span>' +
+          '<span class="setup-card-desc">' + esc(desc) + "</span>" +
+          (preview ? '<span class="setup-card-preview">' + esc(preview) + "</span>" : "") +
+          "</span></button>";
+      }
+      function tabSetupPanelHtml(tab) {
+        var blank = [
+          setupCardHtml('data-setup-kind="database"', "table", "Empty database", "A new table with Table, Board, Calendar, Map, and Chart views.", "Title · Status · Due · Place"),
+          setupCardHtml('data-setup-kind="page"', "doc", "Empty page", "Free-form blocks you write on this page.", "Heading · Text · To do"),
+          setupCardHtml('data-setup-kind="report-pick"', "pie", "Report or dashboard", "Show an existing dashboard or chart here. Search below to pick one.", ""),
+          setupCardHtml('data-setup-kind="link-pick"', "grid", "Link existing data source", "Place an existing database or page here. Search below to pick one.", "")
+        ].join("");
+        var templates = [
+          setupCardHtml('data-setup-template="task-tracker"', "checksq", "Task tracker", "Database template for work to do.", "Title · Status · Owner · Due · Priority"),
+          setupCardHtml('data-setup-template="contacts"', "contacts", "Contacts", "Database template for people.", "Title · Email · Phone · Company · Status"),
+          setupCardHtml('data-setup-template="inventory"', "folder", "Inventory", "Database template for stock.", "Title · SKU · Quantity · Location · Status"),
+          setupCardHtml('data-setup-template="content-calendar"', "calendar", "Content calendar", "Database template for publishing.", "Title · Status · Channel · Publish date · Owner"),
+          setupCardHtml('data-setup-template="sales-pipeline"', "target", "Sales pipeline chart", "Report template using your saved pipeline or deals chart.", ""),
+          setupCardHtml('data-setup-template="operations-dashboard"', "pie", "Operations dashboard", "Report template using your Leadership dashboard.", "")
+        ].join("");
+        var sources = "";
+        Object.keys(SUBPAGES).forEach(function (moduleId) {
+          var m = moduleById(moduleId);
+          (SUBPAGES[moduleId] || []).forEach(function (sub) {
+            var key = sub.db || sub.key || slugify(sub.label || "");
+            var label = sub.db && DBS[sub.db] ? DBS[sub.db].label : sub.label;
+            var target = sub.db ? "crm:" + sub.db : moduleId + ":" + key;
+            var sd = SEED[target];
+            var preview = sd ? sd.cols.map(function (c) { return c[0]; }).slice(0, 6).join(" · ") : "";
+            sources += setupCardHtml('data-setup-link="' + esc(target) + '"', sub.icon || "table",
+              (m ? m.label : moduleId) + ": " + label, "Existing database or page in " + state.activeEntity + ".", preview);
           });
-        function syncTarget() {
-          var kind = $("mTabKind").value;
-          var wrap = $("mTabTargetWrap");
-          if (kind === "link" || kind === "report") {
-            wrap.style.display = "block";
-            $("mTabTarget").innerHTML = tabTargetOptions(kind) || '<option value="">Nothing to pick yet</option>';
-          } else {
-            wrap.style.display = "none";
+        });
+        visibleDashboards().forEach(function (l) {
+          sources += setupCardHtml('data-setup-report="dashboard:' + esc(l.id) + '"', "pie",
+            "Dashboard: " + l.name, "Existing dashboard with " + (l.blocks ? l.blocks.length : 0) + " chart blocks.", "");
+        });
+        SAVED_SEARCHES.filter(function (x) { return x.kind === "chart"; }).forEach(function (x) {
+          var cfg = chartCfgForDef(x.def);
+          sources += setupCardHtml('data-setup-report="chart:' + esc(x.id) + '"', "pie",
+            "Chart: " + x.name, "Existing chart on " + dbLabelFor(x.def.dbKey) + ".",
+            (CHART_TYPE_LABELS[cfg.chartType] || cfg.chartType) + " chart");
+        });
+        return '<section class="tab-setup" aria-label="Set up this tab">' +
+          '<h2>Set up this tab</h2>' +
+          '<p class="result-note">Entity: <strong>' + esc(state.activeEntity) + '</strong>. This tab already exists in the sidebar. Pick what it shows, or leave it and come back. Nothing here is required.</p>' +
+          '<div class="m-field"><label for="setupTabName">Tab name</label>' +
+          '<input id="setupTabName" type="text" value="' + esc(tab.label) + '" placeholder="Untitled tab"></div>' +
+          iconPickerHtml(tab.icon) +
+          '<div class="m-field"><label for="setupSearch">Search choices and existing data sources</label>' +
+          '<input id="setupSearch" type="search" placeholder="Search databases, pages, dashboards, charts"></div>' +
+          '<h3>Start blank</h3><div class="setup-grid">' + blank + "</div>" +
+          '<h3>Preconfigured</h3><div class="setup-grid">' + templates + "</div>" +
+          '<h3>Existing data sources</h3><div class="setup-grid">' + sources + "</div>" +
+          '<p class="setup-empty result-note" style="display:none">No choices match that search.</p>' +
+          '<p><button type="button" class="btn" id="setupKeepPageBtn">Keep as a page</button> ' +
+          '<button type="button" class="btn" id="setupDeleteBtn">Delete this tab</button></p></section>';
+      }
+      function configureTabFromSetup(tab, choice) {
+        var nameInput = $("setupTabName");
+        var name = nameInput && nameInput.value.trim() ? nameInput.value.trim() : tab.label;
+        var iconInput = $("mTabIcon");
+        var body = {
+          action: "configure", entity: state.activeEntity, id: tab.id,
+          kind: choice.kind, label: name, icon: iconInput ? iconInput.value : tab.icon,
+          target: choice.target || "", template: choice.template || ""
+        };
+        api.workspaceTab(body).then(function (res) {
+          if (!res || !res.ok || !res.tab) { toast("Could not set up that tab."); return; }
+          var idx = WORKSPACE_TABS.findIndex(function (t) { return t.id === tab.id; });
+          if (idx !== -1) WORKSPACE_TABS[idx] = res.tab;
+          if (res.tab.kind === "database" && res.tab.target && !SEED[res.tab.target]) {
+            SEED[res.tab.target] = {
+              cols: TAB_TEMPLATE_COLS[choice.template] || [["Title"], ["Status", "chip"], ["Due", "date"], ["Place", "place"], ["Entity", "chip"]],
+              rows: []
+            };
+            VIEW_STORE[res.tab.target] = [
+              { id: "v-table", name: "Table", type: "table" },
+              { id: "v-board", name: "Board", type: "board", groupBy: "c1" },
+              { id: "v-cal", name: "Calendar", type: "calendar", dateBy: "c2" },
+              { id: "v-map", name: "Map", type: "map", addressBy: "c3" },
+              { id: "v-chart", name: "Chart", type: "chart", settings: { chart: { chartType: "vbar", xCol: "c1", measure: "count", sort: "x-asc" } } }
+            ];
+            ACTIVE_VIEW[res.tab.target] = "v-table";
           }
-        }
-        $("mTabKind").addEventListener("change", syncTarget);
-        syncTarget();
+          toast("Tab set up: " + res.tab.label + " in " + state.activeEntity + ".");
+          openCustomTab(res.tab.id);
+        });
+      }
+      function bindTabSetup(tab) {
+        bindIconPicker();
+        var search = $("setupSearch");
+        if (search) search.addEventListener("input", function () {
+          var q = search.value.trim().toLowerCase();
+          var any = false;
+          Array.prototype.forEach.call(document.querySelectorAll(".setup-card"), function (card) {
+            var show = !q || (card.getAttribute("data-setup-search") || "").indexOf(q) !== -1;
+            card.style.display = show ? "" : "none";
+            if (show) any = true;
+          });
+          var empty = document.querySelector(".setup-empty");
+          if (empty) empty.style.display = any ? "none" : "block";
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-setup-kind]"), function (b) {
+          b.addEventListener("click", function () {
+            var kind = b.getAttribute("data-setup-kind");
+            if (kind === "report-pick" || kind === "link-pick") {
+              if (search) { search.focus(); toast(kind === "report-pick" ? "Search below and pick a dashboard or chart." : "Search below and pick a database or page."); }
+              return;
+            }
+            configureTabFromSetup(tab, { kind: kind });
+          });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-setup-template]"), function (b) {
+          b.addEventListener("click", function () {
+            var tpl = b.getAttribute("data-setup-template");
+            if (tpl === "sales-pipeline") {
+              var chart = SAVED_SEARCHES.filter(function (x) {
+                return x.kind === "chart" && /pipeline|deals/i.test(x.name);
+              })[0];
+              if (!chart) { toast("No saved pipeline chart yet. Create one under Reporting, then pick it below."); return; }
+              configureTabFromSetup(tab, { kind: "report", target: "chart:" + chart.id });
+              return;
+            }
+            if (tpl === "operations-dashboard") {
+              var dash = visibleDashboards().filter(function (l) { return /leadership|operations/i.test(l.name); })[0] || visibleDashboards()[0];
+              if (!dash) { toast("No dashboard yet. Create one under Reporting, then pick it below."); return; }
+              configureTabFromSetup(tab, { kind: "report", target: "dashboard:" + dash.id });
+              return;
+            }
+            configureTabFromSetup(tab, { kind: "database", template: tpl });
+          });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-setup-link]"), function (b) {
+          b.addEventListener("click", function () {
+            configureTabFromSetup(tab, { kind: "link", target: b.getAttribute("data-setup-link") });
+          });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-setup-report]"), function (b) {
+          b.addEventListener("click", function () {
+            configureTabFromSetup(tab, { kind: "report", target: b.getAttribute("data-setup-report") });
+          });
+        });
+        var keep = $("setupKeepPageBtn");
+        if (keep) keep.addEventListener("click", function () { configureTabFromSetup(tab, { kind: "page" }); });
+        var del = $("setupDeleteBtn");
+        if (del) del.addEventListener("click", function () { deleteCustomTabFlow(tab); });
       }
       function customTabMenuFlow(id) {
         var tab = customTabById(id);
         if (!tab) return;
-        var iconOpts = TAB_ICON_CHOICES.map(function (icon) {
-          return '<option value="' + icon + '"' + (tab.icon === icon ? " selected" : "") + ">" + icon + "</option>";
-        }).join("");
         openModal("Tab options", "\"" + tab.label + "\" in " + state.activeEntity + ". Rename it, change its icon, hide it, or delete it. Hiding keeps every record.",
           '<div class="m-field"><label for="mTabName">Tab name</label><input id="mTabName" type="text" value="' + esc(tab.label) + '"></div>' +
-          '<div class="m-field"><label for="mTabIcon">Icon</label><select id="mTabIcon">' + iconOpts + "</select></div>" +
+          iconPickerHtml(tab.icon) +
           '<p><button type="button" class="btn" id="mTabHideBtn">' + (tab.visible ? "Hide this tab" : "Show this tab") + "</button> " +
           '<button type="button" class="btn" id="mTabDeleteBtn">Delete this tab</button></p>',
           "Save tab", function () {
@@ -6331,6 +6612,7 @@ export function initCrmApp(data, session) {
             renderPage();
             toast("Tab saved: " + tab.label + ".");
           });
+        bindIconPicker();
         $("mTabHideBtn").addEventListener("click", function () {
           tab.visible = !tab.visible;
           api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, visible: tab.visible });
@@ -6423,7 +6705,9 @@ export function initCrmApp(data, session) {
               '<textarea data-block-text="' + i + '" rows="2" aria-label="Block text" placeholder="Write here">' + esc(b.text) + "</textarea>" +
               '<button type="button" class="btn btn-small" data-block-remove="' + i + '">Remove</button></div>';
           }).join("");
-          $("pageInner").innerHTML = head + '<section class="custom-page-blocks">' + blocksHtml +
+          $("pageInner").innerHTML = head +
+            (tab.config && tab.config.setup && editable ? tabSetupPanelHtml(tab) : "") +
+            '<section class="custom-page-blocks">' + blocksHtml +
             (editable ? '<p><button type="button" class="btn" id="customBlockAddBtn">+ Add block</button> <button type="button" class="btn btn-primary" id="customPageSaveBtn">Save page</button></p>' : '<p class="result-note">Read-only for your role.</p>') +
             "</section>" + subHtml;
           bindCustomTabPageButtons(tab);
@@ -6461,6 +6745,7 @@ export function initCrmApp(data, session) {
         bindCustomTabPageButtons(tab);
       }
       function bindCustomTabPageButtons(tab) {
+        if (tab.config && tab.config.setup && canChangeTabs()) bindTabSetup(tab);
         Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-open-custom]"), function (b) {
           b.addEventListener("click", function () { openCustomTab(b.getAttribute("data-open-custom")); });
         });
@@ -6513,17 +6798,19 @@ export function initCrmApp(data, session) {
            it and were removed (Dec 11, 2026). The workspace pages are
            still reachable by hash route, All databases, and search. */
         var group = sidebarGroupFor();
-        var railHtml = MODULES.filter(moduleVisible).map(function (m) {
-          var isActive = !state.page && group !== "bpic" && group !== "mbp" && group !== "library" && state.selected === m.id;
-          return '<button type="button" class="side-item' + (isActive ? " active" : "") + '" data-module="' + m.id + '" title="' + esc(m.label) + '" aria-label="' + esc(m.label) + '" aria-pressed="' + (isActive ? "true" : "false") + '">' +
-            '<span class="ic">' + smallIcon(m.icon) + '</span><span class="lbl">' + esc(m.label) + "</span></button>";
-        }).join("");
-        /* Custom top-level tabs sit under the built-in modules, in
-           the order the user dragged them into. The plus control
-           adds a tab to this entity. */
-        railHtml += customTabsFor("").filter(function (t) { return t.visible; }).map(function (t) {
-          var isActive = state.selected === t.id || state.customTabId === t.id;
-          return '<button type="button" class="side-item custom-tab-item' + (isActive ? " active" : "") + '" draggable="true" data-custom-tab="' + esc(t.id) + '" title="' + esc(t.label) + '" aria-label="' + esc(t.label) + '" aria-pressed="' + (isActive ? "true" : "false") + '">' +
+        /* Built-in modules and custom top-level tabs share one rail
+           order, so a custom tab can sit between modules. The plus
+           control adds a tab to this entity. */
+        var railHtml = railItems().map(function (it) {
+          if (it.kind === "module") {
+            var m = it.module;
+            var isActive = !state.page && group !== "bpic" && group !== "mbp" && group !== "library" && state.selected === m.id;
+            return '<button type="button" class="side-item' + (isActive ? " active" : "") + '" data-module="' + m.id + '" title="' + esc(m.label) + '" aria-label="' + esc(m.label) + '" aria-pressed="' + (isActive ? "true" : "false") + '">' +
+              '<span class="ic">' + smallIcon(m.icon) + '</span><span class="lbl">' + esc(m.label) + "</span></button>";
+          }
+          var t = it.tab;
+          var isActiveTab = state.selected === t.id || state.customTabId === t.id;
+          return '<button type="button" class="side-item custom-tab-item' + (isActiveTab ? " active" : "") + '" draggable="true" data-custom-tab="' + esc(t.id) + '" title="' + esc(t.label) + '" aria-label="' + esc(t.label) + '" aria-pressed="' + (isActiveTab ? "true" : "false") + '">' +
             '<span class="ic">' + smallIcon(t.icon) + '</span><span class="lbl">' + esc(t.label) + "</span></button>";
         }).join("");
         if (canChangeTabs()) {
@@ -6889,7 +7176,7 @@ export function initCrmApp(data, session) {
            reachability: a seeded database is never redirected to the
            first visible module (Accounting, Chart of accounts). A page
            with no seeded database still falls back as before. */
-        if (!state.page && !state.notFound && state.module && !state.customTabId && !(state.module === "reporting" && state.sub === "my-day") && state.hiddenPageKey !== state.module + ":" + state.sub) {
+        if (!state.page && !state.notFound && state.module && !state.customTabId && !(state.module === "reporting" && state.sub === "my-day") && state.hiddenPageKey !== state.module + ":" + (state.sub || state.db)) {
           var isSeedDbPage = !!(state.sub && seedDb(state.module, state.sub));
           var curMod = moduleById(state.module);
           if (!isSeedDbPage && curMod && !moduleVisible(curMod)) {
@@ -7631,7 +7918,7 @@ export function initCrmApp(data, session) {
         var delParts = dbKey.split(":");
         var delSub = findSub(delParts[0], delParts[1]);
         var delLabel = delSub ? delSub.label : dbKey;
-        var danger = (!isCoreCrmDb(dbKey) && SEED[dbKey] && /custom/.test(dbKey))
+        var danger = (!isCoreCrmDb(dbKey) && SEED[dbKey] && (delParts[0] === "custom" || !delSub) && canEditDb(dbKey))
           ? '<div class="props-danger" style="margin-top:16px;border-top:1px solid var(--line);padding-top:12px"><h4 style="margin:0 0 4px">Delete this database</h4>' +
             '<p class="prop-note">Removes “' + esc(delLabel) + '” and everything in it: records, views, columns, and saved searches. This cannot be undone.</p>' +
             '<button type="button" class="btn btn-danger" id="propsDeleteDbBtn">Delete this database</button></div>'
@@ -10062,8 +10349,13 @@ export function initCrmApp(data, session) {
           var dbKey = r.crm ? "crm:" + r.crm : r.mod + ":" + r.key;
           /* The three core CRM databases cannot be deleted; every other
              database gets a Delete button here, next to where it is listed. */
-          var isUserDb = /^(custom|user)-/.test(r.key || "") || /custom/.test(dbKey);
-          var del = (!r.crm && isUserDb && canEditDb(dbKey))
+          /* Custom databases: the custom namespace, or a database
+             with no built-in sub-page (user-created, or kept after
+             its tab was deleted). Built-in databases keep their
+             guard; core CRM is never deletable. The confirm dialog
+             names the record count before anything is removed. */
+          var isCustomDb = r.mod === "custom" || !rawSub(r.mod, r.key);
+          var del = (!r.crm && isCustomDb && canEditDb(dbKey))
             ? '<button type="button" class="row-act row-act-del" data-db-del="' + esc(dbKey) + '" data-db-del-label="' + esc(r.label) + '" title="Delete this database">Delete</button>'
             : "";
           return '<tr class="reg-row"' + attrs + '><td class="cell-main"><span class="cell-title">' + esc(r.label) + '</span></td><td>' + esc(r.module) + "</td><td>" + r.count + '</td><td>' + (r.updated ? fmtDate(r.updated) : "—") + "</td><td>" + del + "</td></tr>";
@@ -13122,8 +13414,14 @@ export function initCrmApp(data, session) {
       }
       function renderDashboardsPage() {
         var layouts = visibleDashboards();
-        var layout = layouts.filter(function (l) { return l.id === state.dashLayout; })[0] || layouts[0] || null;
-        if (layout) state.dashLayout = layout.id;
+        var savedDash = null;
+        try { savedDash = localStorage.getItem("actus-dash-" + state.activeEntity); } catch (e) {}
+        var layout = layouts.filter(function (l) { return l.id === state.dashLayout; })[0] ||
+          layouts.filter(function (l) { return l.id === savedDash; })[0] || layouts[0] || null;
+        if (layout) {
+          state.dashLayout = layout.id;
+          try { localStorage.setItem("actus-dash-" + state.activeEntity, layout.id); } catch (e) {}
+        }
         var tabs = layouts.map(function (l) {
           return '<button type="button" class="dash-tab' + (layout && l.id === layout.id ? " active" : "") + '" data-dash-tab="' + l.id + '">' + esc(l.name) + "</button>";
         }).join("");
@@ -13156,7 +13454,7 @@ export function initCrmApp(data, session) {
           (layout
             ? '<div class="dash-head"><p class="result-note">Dashboard: <strong>' + esc(layout.name) + "</strong> · Owner " + esc(layout.owner) +
               (layout.entity ? " · " + esc(layout.entity) : " · Shared with every entity") +
-              '. Charts read ' + esc(state.activeEntity) + " records. Move blocks with ↑ ↓, resize them, edit them, or remove them with ✕. Changes save.</p>" +
+              '. Charts read ' + esc(state.activeEntity) + " records. Move blocks with ↑ ↓, resize them, edit them, or remove them with ✕. Editing a chart that also sits on another dashboard saves a copy for this dashboard, so the shared chart stays unchanged. Changes save.</p>" +
               '<span class="dash-card-ctl"><button type="button" class="btn btn-small" id="dashRenameBtn">Rename</button>' +
               '<button type="button" class="btn btn-small" id="dashDeleteBtn">Delete dashboard</button></span></div>'
             : '<div class="empty-state"><p><strong>No dashboards in ' + esc(state.activeEntity) + ' yet.</strong></p><p>Create one with + New dashboard, then add chart blocks from any database.</p></div>') +
@@ -13254,9 +13552,31 @@ export function initCrmApp(data, session) {
               title: "Edit chart block", name: search.name, dbKey: search.def.dbKey, fixedDb: false,
               cfg: chartCfgForDef(search.def),
               onSave: function (name, dbKey, cfg) {
+                var def = { dbKey: dbKey, filters: cfg.filters, chart: cfg };
+                /* Copy on write: a saved chart can sit on several
+                   dashboards and report tabs. Editing this block must
+                   never rename the shared chart everywhere, so a
+                   shared chart forks into a copy for this dashboard.
+                   A chart used only here edits in place. */
+                var refs = 0;
+                DASH_LAYOUTS.forEach(function (l) {
+                  (l.blocks || []).forEach(function (x) { if (x.chartId === search.id) refs++; });
+                });
+                WORKSPACE_TABS.forEach(function (t) { if (t.target === "chart:" + search.id) refs++; });
+                if (refs > 1) {
+                  api.saveSearch({ kind: "chart", name: name, def: def, schedule: "None" }).then(function (json) {
+                    if (!json || !json.id) { toast("Could not save that chart copy."); return; }
+                    SAVED_SEARCHES.push({ id: json.id, kind: "chart", name: name, def: def, schedule: "None", lastRun: null });
+                    block.chartId = json.id;
+                    saveDashboard(layout);
+                    closeModal(); renderPage();
+                    toast("Chart \u201C" + name + "\u201D saved as a copy for this dashboard. The shared chart is unchanged.");
+                  });
+                  return;
+                }
                 search.name = name;
-                search.def = { dbKey: dbKey, filters: cfg.filters, chart: cfg };
-                api.saveSearch({ id: search.id, kind: "chart", name: name, def: search.def, schedule: "None" });
+                search.def = def;
+                api.saveSearch({ id: search.id, kind: "chart", name: name, def: def, schedule: search.schedule || "None" });
                 closeModal(); renderPage(); toast("Chart \u201C" + name + "\u201D saved.");
               }
             });
@@ -13844,7 +14164,10 @@ export function initCrmApp(data, session) {
       /* Which Account tab is showing: "account" (the signed-in user and
          entities) or "customization" (feature f71). Kept outside state
          so a re-render after a toggle stays on the same tab. */
-      var ACCOUNT_TAB = "account";
+      var ACCOUNT_TAB = (function () {
+        try { return localStorage.getItem("actus-account-tab") === "customization" ? "customization" : "account"; }
+        catch (e) { return "account"; }
+      })();
       function renderAccountPage() {
         if (ACCOUNT_TAB === "customization") { renderCustomizationTab(); return; }
         var name = currentUserName();
@@ -13891,6 +14214,7 @@ export function initCrmApp(data, session) {
         Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-acct-tab]"), function (btn) {
           btn.addEventListener("click", function () {
             ACCOUNT_TAB = btn.getAttribute("data-acct-tab");
+            try { localStorage.setItem("actus-account-tab", ACCOUNT_TAB); } catch (e) {}
             renderPage();
           });
         });
@@ -13927,6 +14251,24 @@ export function initCrmApp(data, session) {
       }
       function bindWorkspaceCustomizeControls() {
         function setMode(mode) {
+          if (mode === "starter" && !isPreviewing()) {
+            /* Use starter workspace restores the seeded starter set
+               exactly: clear this user's explicit tab picks in this
+               entity, including any whole-module On left by older
+               toggles, so the count and rail match a fresh starter
+               workspace. Custom tabs are kept. */
+            var sd = customizationDb();
+            if (sd) {
+              var cols = customizationCols();
+              var user = currentUserName();
+              sd.rows.forEach(function (row) {
+                if (row[cols.user + 1] === user && row[cols.entity + 1] === state.activeEntity && row[cols.visible + 1]) {
+                  row[cols.visible + 1] = "";
+                  api.saveSeedCell(SIDEBAR_CUSTOM_DB, row[0], cols.visible, "");
+                }
+              });
+            }
+          }
           WORKSPACE_MODES[state.activeEntity] = mode;
           api.workspaceTab({ action: "set-mode", entity: state.activeEntity, mode: mode }).then(function (res) {
             toast(res && res.ok ? state.activeEntity + " now uses the " + mode + " workspace." : "Could not switch the workspace.");
@@ -13957,11 +14299,15 @@ export function initCrmApp(data, session) {
             var parts = b.getAttribute("data-workspace-move").split(":");
             var tab = customTabById(parts[0]);
             if (!tab) return;
+            if (!tab.parentKey) { moveRailCustomTab(tab, Number(parts[1])); return; }
             var siblings = customTabsFor(tab.parentKey || "");
             var ids = siblings.map(function (t) { return t.id; });
             var from = ids.indexOf(tab.id);
             var to = from + Number(parts[1]);
-            if (from < 0 || to < 0 || to >= ids.length) return;
+            if (from < 0 || to < 0 || to >= ids.length) {
+              toast(Number(parts[1]) < 0 ? "That tab is already first under its parent." : "That tab is already last under its parent.");
+              return;
+            }
             ids.splice(to, 0, ids.splice(from, 1)[0]);
             ids.forEach(function (id, i) { var t = customTabById(id); if (t) t.position = i; });
             api.workspaceTab({ action: "reorder", entity: state.activeEntity, parentKey: tab.parentKey || "", ids: ids });
@@ -14000,7 +14346,7 @@ export function initCrmApp(data, session) {
           '<p><button type="button" class="btn" id="customModeStarter"' + (isPreviewing() || !canChangeTabs() || mode === "starter" ? " disabled" : "") + '>Use starter workspace</button> ' +
           '<button type="button" class="btn" id="customModeFull"' + (isPreviewing() || !canChangeTabs() || mode === "full" ? " disabled" : "") + '>Use full workspace</button> ' +
           '<button type="button" class="btn" id="customShowAll"' + (isPreviewing() ? " disabled" : "") + '>Show all tabs</button></p>' +
-          '<p class="result-note">Switching workspace changes this entity only. Other entities keep their own workspace and tabs.</p></section>' +
+          '<p class="result-note">Switching workspace changes this entity only. Other entities keep their own workspace and tabs. Use starter workspace also clears your tab switches in this entity, back to the standard starter set. Your own added tabs stay. The count above covers built-in tabs and module shells; My Day counts as a tab even though it opens from My Tasks, and a module shell counts only while its rail icon shows.</p></section>' +
           customTabsCustomizeHtml();
         list.groups.forEach(function (g) {
           if (!g.subs.length) return;
@@ -14045,10 +14391,15 @@ export function initCrmApp(data, session) {
               currentlyOn = starterSubVisible(parts[0], parts.slice(1).join(":")) && sidebarTabVisible(key);
             }
             var on = !currentlyOn;
-            /* Turning one sub-tab on in the starter workspace also
-               turns its module on, so the tab has a home in the rail. */
+            /* Turning one sub-tab on affects only that tab. The rail
+               home appears because starterModuleVisible sees the
+               explicit tab. Writing a whole-module On here used to
+               switch every tab in the module on at once. If the
+               module itself was explicitly switched off, clear that
+               pick back to no pick so this one tab can show. */
             if (on && key.indexOf("module:") !== 0 && key.indexOf("side:") !== 0) {
-              setSidebarTabVisible("module:" + key.split(":")[0], true);
+              var modKey = "module:" + key.split(":")[0];
+              if (sidebarTabExplicit(modKey) === false) setSidebarTabVisible(modKey, null);
             }
             setSidebarTabVisible(key, on);
             toast((on ? "Tab shown: " : "Tab hidden: ") + key + ".");

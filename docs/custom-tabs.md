@@ -99,3 +99,23 @@ workspace starts with the standard tabs. Renaming the demo company
 into a real business keeps the starter workspace, and a newly
 created entity starts in the starter workspace too. A fuller
 onboarding wizard that asks about tabs up front remains for later.
+
+## Icon picker and polish fixes (Dec 13, 2026)
+
+The tab icon choice is a visual picker: a filter box over a grid of
+the rendered icons, plus a curated emoji set. Hover names each
+choice, the selected choice is outlined, and arrow keys move
+through the grid. Emoji store as `emoji:<glyph>` in the same icon
+column as named icons, so no schema change was needed. Uploading a
+custom icon image is deferred: there is no small per-tab image path
+yet.
+
+Fixes from the live workflow test: turning one hidden tab on no
+longer switches on its whole module; custom database tabs resolve
+after reload; custom rail tabs reorder between built-in modules by
+drag or Up and Down; hidden tabs open from search by click or
+Enter; editing a dashboard chart that sits on another dashboard
+saves a copy for that dashboard; a kept custom database can be
+deleted from All databases with a confirmation naming its record
+count; Use starter workspace clears tab switches in the entity and
+restores the standard starter set exactly, keeping custom tabs.

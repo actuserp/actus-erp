@@ -100,7 +100,14 @@ export const BUILTIN_PARENTS = [
   "mbp",
 ] as const;
 
-/** Icons the add-tab picker offers. Each one exists in icons.json. */
+/**
+ * Icons the add-tab picker offers. Each one exists in icons.json.
+ * The picker also offers emoji, stored as "emoji:<grapheme>" in the
+ * same icon column, so no schema change is needed and the sidebar
+ * renders either form at rail size. Upload is deferred: there is no
+ * small per-tab image path yet, and emoji plus named icons cover
+ * the Notion-style choice Brendan asked for.
+ */
 export const TAB_ICONS = [
   "table",
   "doc",
@@ -292,8 +299,22 @@ function cleanLabel(label: string): string {
   return clean;
 }
 
+export function cleanTabIcon(icon: string): string {
+  const value = String(icon || "").trim();
+  if ((TAB_ICONS as readonly string[]).includes(value)) return value;
+  if (value.startsWith("emoji:")) {
+    const glyph = value.slice("emoji:".length).trim();
+    // One grapheme-ish emoji: short, no ASCII letters, digits, or
+    // markup, so the stored value can never smuggle HTML or a word.
+    if (glyph && glyph.length <= 8 && !/[A-Za-z0-9<>&"'/\\]/.test(glyph)) {
+      return "emoji:" + glyph;
+    }
+  }
+  return "table";
+}
+
 function cleanIcon(icon: string): string {
-  return (TAB_ICONS as readonly string[]).includes(icon) ? icon : "table";
+  return cleanTabIcon(icon);
 }
 
 /** Page blocks: heading, text, and to-do lines, capped in size. */
@@ -316,9 +337,33 @@ export function cleanPageBlocks(value: unknown): { type: string; text: string; d
 }
 
 function cleanConfig(kind: WorkspaceTabKind, config: Record<string, unknown>): Record<string, unknown> {
-  if (kind === "page") return { blocks: cleanPageBlocks(config.blocks) };
+  if (kind === "page") {
+    const out: Record<string, unknown> = { blocks: cleanPageBlocks(config.blocks) };
+    if (config.setup === true) out.setup = true;
+    return out;
+  }
   return {};
 }
+
+/** Preconfigured database templates for the inline tab setup. */
+export const TAB_TEMPLATES: Record<string, { label: string; cols: [string, string?][] }> = {
+  "task-tracker": {
+    label: "Task tracker",
+    cols: [["Title"], ["Status", "chip"], ["Owner", "person"], ["Due", "date"], ["Priority", "chip"], ["Entity", "chip"]],
+  },
+  contacts: {
+    label: "Contacts",
+    cols: [["Title"], ["Email", "email"], ["Phone", "phone"], ["Company"], ["Status", "chip"], ["Entity", "chip"]],
+  },
+  inventory: {
+    label: "Inventory",
+    cols: [["Title"], ["SKU"], ["Quantity", "number"], ["Location", "place"], ["Status", "chip"], ["Entity", "chip"]],
+  },
+  "content-calendar": {
+    label: "Content calendar",
+    cols: [["Title"], ["Status", "chip"], ["Channel", "chip"], ["Publish date", "date"], ["Owner", "person"], ["Entity", "chip"]],
+  },
+};
 
 /**
  * The columns and views a database tab starts with. Status drives
@@ -348,6 +393,42 @@ export const TAB_DATABASE_VIEWS = [
     settings: { chart: { chartType: "vbar", xCol: "c1", measure: "count", sort: "x-asc" } },
   },
 ] as const;
+
+async function createTabDatabase(
+  db: ActusDb,
+  parentKey: string,
+  label: string,
+  cols: [string, string?][]
+): Promise<string> {
+  const namespace =
+    parentKey && (BUILTIN_PARENTS as readonly string[]).includes(parentKey) && parentKey !== "library"
+      ? parentKey
+      : "custom";
+  let subKey = slugifyTabLabel(label) || "tab";
+  let key = namespace + ":" + subKey;
+  let n = 2;
+  while (await db.prepare("SELECT key FROM seed_dbs WHERE key = ?").get(key)) {
+    subKey = (slugifyTabLabel(label) || "tab") + "-" + n;
+    key = namespace + ":" + subKey;
+    n += 1;
+  }
+  await db
+    .prepare("INSERT INTO seed_dbs (key, module, sub_key, cols) VALUES (?, ?, ?, ?)")
+    .run(key, namespace, subKey, JSON.stringify(cols));
+  const insertView = await db.prepare(
+    "INSERT INTO views (db_key, view_id, name, type, group_by, date_by, address_by, settings, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  );
+  for (let i = 0; i < TAB_DATABASE_VIEWS.length; i++) {
+    const v = TAB_DATABASE_VIEWS[i];
+    await insertView.run(key, v.id, v.name, v.type, v.groupBy, v.dateBy, v.addressBy,
+      v.settings ? JSON.stringify(v.settings) : null, i);
+  }
+  await db
+    .prepare("INSERT INTO active_views (db_key, view_id) VALUES (?, 'v-table') ON CONFLICT(db_key) DO UPDATE SET view_id = excluded.view_id")
+    .run(key);
+  await db.prepare("DELETE FROM meta WHERE key = ?").run("deleted-db:" + key);
+  return key;
+}
 
 let tabCounter = 0;
 function newTabId(): string {
@@ -387,48 +468,7 @@ export async function createWorkspaceTab(db: ActusDb, input: CreateTabInput): Pr
   await db.exec("BEGIN");
   try {
     if (input.kind === "database") {
-      // The database lives under the parent module when there is one,
-      // so its key reads like every other database key. A top-level
-      // or custom-parent tab uses the custom namespace.
-      const namespace =
-        parentKey && (BUILTIN_PARENTS as readonly string[]).includes(parentKey) && parentKey !== "library"
-          ? parentKey
-          : "custom";
-      let subKey = slugifyTabLabel(label) || "tab";
-      let key = namespace + ":" + subKey;
-      let n = 2;
-      while (await db.prepare("SELECT key FROM seed_dbs WHERE key = ?").get(key)) {
-        subKey = (slugifyTabLabel(label) || "tab") + "-" + n;
-        key = namespace + ":" + subKey;
-        n += 1;
-      }
-      await db
-        .prepare("INSERT INTO seed_dbs (key, module, sub_key, cols) VALUES (?, ?, ?, ?)")
-        .run(key, namespace, subKey, JSON.stringify(TAB_DATABASE_COLS));
-      const insertView = await db.prepare(
-        "INSERT INTO views (db_key, view_id, name, type, group_by, date_by, address_by, settings, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-      );
-      for (let i = 0; i < TAB_DATABASE_VIEWS.length; i++) {
-        const v = TAB_DATABASE_VIEWS[i];
-        await insertView.run(
-          key,
-          v.id,
-          v.name,
-          v.type,
-          v.groupBy,
-          v.dateBy,
-          v.addressBy,
-          v.settings ? JSON.stringify(v.settings) : null,
-          i
-        );
-      }
-      await db
-        .prepare(
-          "INSERT INTO active_views (db_key, view_id) VALUES (?, 'v-table') ON CONFLICT(db_key) DO UPDATE SET view_id = excluded.view_id"
-        )
-        .run(key);
-      await db.prepare("DELETE FROM meta WHERE key = ?").run("deleted-db:" + key);
-      target = key;
+      target = await createTabDatabase(db, parentKey, label, TAB_DATABASE_COLS);
     }
     const maxPos = (await db
       .prepare("SELECT COALESCE(MAX(position), -1) AS m FROM workspace_tabs WHERE entity = ? AND parent_key = ?")
@@ -470,6 +510,7 @@ export type UpdateTabInput = {
   label?: string;
   icon?: string;
   visible?: boolean;
+  position?: number;
   config?: Record<string, unknown>;
 };
 
@@ -491,6 +532,9 @@ export async function updateWorkspaceTab(
   if (patch.label !== undefined) tab.label = cleanLabel(patch.label);
   if (patch.icon !== undefined) tab.icon = cleanIcon(patch.icon);
   if (patch.visible !== undefined) tab.visible = patch.visible === true;
+  if (patch.position !== undefined && Number.isFinite(patch.position)) {
+    tab.position = Math.max(-1000000, Math.min(1000000, Math.round(patch.position)));
+  }
   if (patch.config !== undefined) tab.config = cleanConfig(tab.kind, patch.config);
   await db
     .prepare("UPDATE workspace_tabs SET label = ?, icon = ?, visible = ?, config = ?, updated_at = now() WHERE id = ? AND entity = ?")
@@ -624,4 +668,76 @@ export async function deleteWorkspaceTab(
     // Audit is best-effort.
   }
   return { deleted: tab, childIds };
+}
+
+export type ConfigureTabInput = {
+  kind: WorkspaceTabKind;
+  label?: string;
+  icon?: string;
+  target?: string;
+  template?: string;
+  config?: Record<string, unknown>;
+};
+
+/**
+ * Configure a tab in place from its inline setup panel. Adding a
+ * tab creates an untitled page tab immediately; choosing Empty
+ * database, a template, a report, or an existing source here turns
+ * that same tab into the chosen kind. Setup flag clears on any
+ * choice, and abandoning setup leaves a usable page tab.
+ */
+export async function configureWorkspaceTab(
+  db: ActusDb,
+  entity: string,
+  id: string,
+  input: ConfigureTabInput,
+  actor: string
+): Promise<WorkspaceTab> {
+  const row = (await db
+    .prepare(
+      "SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible FROM workspace_tabs WHERE id = ? AND entity = ?"
+    )
+    .get(id, entity)) as TabRecord | undefined;
+  if (!row) throw new Error("That tab does not exist in this entity.");
+  if (!isWorkspaceTabKind(input.kind)) throw new Error("Pick what this tab shows first.");
+  const tab = rowToTab(row);
+  if (input.label !== undefined && input.label.trim()) tab.label = cleanLabel(input.label);
+  if (input.icon !== undefined) tab.icon = cleanIcon(input.icon);
+  let target = (input.target || "").trim();
+  if (input.kind === "link" && !/^[a-z0-9-]+:[a-z0-9-]+$/.test(target)) {
+    throw new Error("Pick the database or page this tab links to.");
+  }
+  if (input.kind === "report" && !/^(dashboard|chart):.+$/.test(target)) {
+    throw new Error("Pick the dashboard or chart this tab shows.");
+  }
+  const template = input.template ? TAB_TEMPLATES[input.template] : undefined;
+  if (input.template && !template) throw new Error("That template does not exist.");
+  await db.exec("BEGIN");
+  try {
+    if (input.kind === "database") {
+      target = await createTabDatabase(db, tab.parentKey, tab.label, template ? template.cols : TAB_DATABASE_COLS);
+    }
+    tab.kind = input.kind;
+    tab.target = input.kind === "page" ? "" : target;
+    tab.config = cleanConfig(input.kind, input.config || (input.kind === "page" ? tab.config : {}));
+    if (input.kind === "page") delete tab.config.setup;
+    await db
+      .prepare(
+        "UPDATE workspace_tabs SET kind = ?, label = ?, icon = ?, target = ?, config = ?, updated_at = now() WHERE id = ? AND entity = ?"
+      )
+      .run(tab.kind, tab.label, tab.icon, tab.target, JSON.stringify(tab.config), id, entity);
+    await db.exec("COMMIT");
+  } catch (err) {
+    try { await db.exec("ROLLBACK"); } catch { /* nothing */ }
+    throw err;
+  }
+  try {
+    await logAuditEvent(db, {
+      dbKey: "users:entities", dbLabel: "Entities", rowId: id,
+      title: "Tab configured",
+      detail: `Set the tab "${tab.label}" in ${entity} to ${tab.kind}${template ? " from the " + template.label + " template" : ""}.`,
+      actor, entity, before: row.kind, after: tab.kind,
+    });
+  } catch { /* audit best-effort */ }
+  return tab;
 }
