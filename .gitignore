@@ -49,3 +49,9 @@ tsconfig.tsbuildinfo
 # Company). A local bundle that never ships in the public download.
 # See seed-data-private/README.md in the bundle zip.
 seed-data-private/
+
+# Actus doctor output (scripts/doctor.mjs): a report and repair preview
+# written into the install folder root on every run. The owner sends
+# these for help; they are never committed.
+actus-report-*.md
+actus-repair-preview-*.json
