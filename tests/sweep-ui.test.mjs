@@ -11,7 +11,7 @@ test("sweep UI: today refreshes and entity choice persists", () => {
 });
 
 test("sweep UI: empty tables keep headers and sort is discoverable", () => {
-  assert.match(app, /No records in " \+ esc\(state\.activeEntity\) \+ " yet/);
+  assert.match(app, /No records in " \+ esc\(entityDisplayName\(state\.activeEntity\)\) \+ " yet/);
   assert.match(app, /seedSortSel/);
   assert.match(app, /Sort: default order/);
 });

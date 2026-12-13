@@ -3,6 +3,7 @@ import { authJson, getSessionUser } from "@/lib/auth";
 import { resolveActingUser } from "@/lib/column-access";
 import { deleteDatabase } from "@/lib/delete-database";
 import {
+  configureWorkspaceTab,
   createWorkspaceTab,
   deleteWorkspaceTab,
   isWorkspaceMode,
@@ -117,6 +118,7 @@ export async function POST(request: Request) {
           label: typeof body.label === "string" ? body.label : undefined,
           icon: typeof body.icon === "string" ? body.icon : undefined,
           visible: typeof body.visible === "boolean" ? body.visible : undefined,
+          position: typeof body.position === "number" ? body.position : undefined,
           config:
             body.config && typeof body.config === "object" && !Array.isArray(body.config)
               ? (body.config as Record<string, unknown>)
@@ -124,6 +126,23 @@ export async function POST(request: Request) {
         },
         caller.name
       );
+      return authJson({ ok: true, tab });
+    }
+    if (action === "configure") {
+      const id = typeof body.id === "string" ? body.id : "";
+      if (!id) return authJson({ error: "Pick a tab first." }, 400);
+      if (!isWorkspaceTabKind(body.kind)) return authJson({ error: "Pick what this tab shows first." }, 400);
+      const tab = await configureWorkspaceTab(db, entity, id, {
+        kind: body.kind,
+        label: typeof body.label === "string" ? body.label : undefined,
+        icon: typeof body.icon === "string" ? body.icon : undefined,
+        target: typeof body.target === "string" ? body.target : undefined,
+        template: typeof body.template === "string" ? body.template : undefined,
+        config:
+          body.config && typeof body.config === "object" && !Array.isArray(body.config)
+            ? (body.config as Record<string, unknown>)
+            : undefined,
+      }, caller.name);
       return authJson({ ok: true, tab });
     }
     if (action === "reorder") {
