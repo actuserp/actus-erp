@@ -1042,5 +1042,13 @@
    "desc": "Every change an outside AI made to the website, with when and what.",
    "key": "ai-change-log"
   }
+  ],
+ "channels": [
+  {
+   "label": "Team channels",
+   "key": "team-channels",
+   "icon": "chat",
+   "desc": "Team channels with threads and reactions, linked to projects, jobs, companies, deals, tasks, workflows, and process trees."
+  }
  ]
 }

@@ -476,6 +476,69 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
     cols: [{ name: "entity" }, { name: "mode" }, { name: "updated_at" }],
     orderBy: "entity",
   },
+  // Team channels (Dec 13, 2026, migration 0015). A restore carries
+  // channels, members, messages, reactions, and read state with the
+  // rest of the install.
+  team_channels: {
+    cols: [
+      { name: "id" },
+      { name: "entity" },
+      { name: "name" },
+      { name: "topic" },
+      { name: "description" },
+      { name: "visibility" },
+      { name: "archived", num: true },
+      { name: "linked_kind" },
+      { name: "linked_db_key" },
+      { name: "linked_record_id" },
+      { name: "linked_title" },
+      { name: "created_by_id" },
+      { name: "created_by_name" },
+      { name: "created_at" },
+      { name: "updated_at" },
+    ],
+    orderBy: "entity, name",
+  },
+  team_channel_members: {
+    cols: [
+      { name: "channel_id" },
+      { name: "user_id" },
+      { name: "user_name" },
+      { name: "added_by" },
+      { name: "added_at" },
+    ],
+    orderBy: "channel_id, user_name",
+  },
+  team_channel_messages: {
+    cols: [
+      { name: "id" },
+      { name: "channel_id" },
+      { name: "entity" },
+      { name: "parent_id" },
+      { name: "author_id" },
+      { name: "author_name" },
+      { name: "body" },
+      { name: "mentions", json: true },
+      { name: "edited_at", nullable: true },
+      { name: "deleted_at", nullable: true },
+      { name: "created_at" },
+    ],
+    orderBy: "channel_id, created_at",
+  },
+  team_channel_reactions: {
+    cols: [
+      { name: "message_id" },
+      { name: "user_id" },
+      { name: "user_name" },
+      { name: "reaction" },
+      { name: "created_at" },
+    ],
+    orderBy: "message_id, reaction, user_name",
+  },
+  team_channel_reads: {
+    cols: [{ name: "channel_id" }, { name: "user_id" }, { name: "last_read_at" }],
+    orderBy: "channel_id, user_id",
+  },
 };
 
 function parseJsonColumn(value: unknown): unknown {
@@ -539,7 +602,7 @@ async function selectTableRows(
   try {
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
-    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace") && isMissingTableError(err)) return [];
+    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table.startsWith("team_channel")) && isMissingTableError(err)) return [];
     // A column added by a later migration (quote_id, migration 0008)
     // does not exist yet on an older database: retry without it and
     // read it as null, so export and counts keep working there. Only

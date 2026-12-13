@@ -40,6 +40,7 @@ const MODULES: { id: string; label: string }[] = [
   { id: "reporting", label: "Reporting" },
   { id: "users", label: "Users / roles / audit" },
   { id: "projects", label: "Projects / jobs" },
+  { id: "channels", label: "Channels" },
   { id: "hr", label: "HR basics" },
   { id: "workflows", label: "Processes" },
   { id: "databases", label: "Databases / views" },

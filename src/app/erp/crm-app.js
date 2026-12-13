@@ -16,6 +16,7 @@ import {
   roundedEdgePath,
   snapDragCenterY,
 } from "./map-router";
+import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 
 export function initCrmApp(data, session) {
       "use strict";
@@ -3043,6 +3044,7 @@ export function initCrmApp(data, session) {
         if (dbKey === "accounting:journal-entries") bindJournalEditor(id);
         if (dbKey === "hr:pay-stubs") { var ps = payStubPanelHtml(row); $("panelBody").insertAdjacentHTML("beforeend", ps.html); bindRelChips($("panelBody")); bindSubRelChips($("panelBody")); bindPayStubPanel(ps.runId); }
         applyPanelReadOnly(dbKey);
+        appendRecordChannelSection(recordChannelKind(dbKey), id, cellText(row[1]));
       }
 
       function smallIcon(name) {
@@ -3467,6 +3469,12 @@ export function initCrmApp(data, session) {
           if (t.label.toLowerCase().indexOf(needle) === -1) return;
           out.push({ kind: "custom", id: t.id, title: t.label, dbLabel: t.kind + " tab" + (t.visible ? "" : ", hidden from the sidebar. Open it here, or restore it in Add or hide tabs.") });
         });
+        if (CH.entity === state.activeEntity) {
+          CH.channels.forEach(function (c) {
+            if (c.name.toLowerCase().indexOf(needle) === -1 && (c.topic || "").toLowerCase().indexOf(needle) === -1) return;
+            out.push({ kind: "channel", id: c.id, title: "#" + c.name, dbLabel: "Channels" + (c.unread ? ", " + c.unread + " unread" : "") });
+          });
+        }
         ["deals", "contacts", "companies"].forEach(function (dbName) {
           var d = DBS[dbName];
           if (!d || !roleCanView(role, "crm:" + dbName)) return;
@@ -3520,7 +3528,8 @@ export function initCrmApp(data, session) {
           if (!r) return;
           input.value = "";
           hideResults();
-          if (r.kind === "crm") openRecordIn(r.db, r.id);
+          if (r.kind === "channel") openChannelsPage(r.id);
+          else if (r.kind === "crm") openRecordIn(r.db, r.id);
           else if (r.kind === "custom") openCustomTab(r.id);
           else if (r.kind === "page") {
             if (r.db) {
@@ -4776,6 +4785,7 @@ export function initCrmApp(data, session) {
         if (state.mapId) return "#/workflows/process-maps/" + state.mapId;
         if (state.workflowId) return "#/workflows/workflows/" + state.workflowId;
         if (state.module === "crm") return "#/crm/" + (state.sub || state.db);
+        if (state.module === "channels" && state.sub === "team-channels" && CH.activeId) return "#/channels/team-channels/" + CH.activeId;
         return state.sub ? "#/" + state.module + "/" + state.sub : "#/" + state.module;
       }
       function applyHash() {
@@ -4861,6 +4871,7 @@ export function initCrmApp(data, session) {
         } else {
           state.notFound = null;
         }
+        if (mod === "channels" && page === "team-channels" && parts[2]) CH.pendingId = parts[2];
         if (mod === "workflows" && page === "process-maps" && parts[2]) state.mapId = parts[2];
         /* Full-page workflow builder: #/workflows/workflows/:id opens
            the workflow itself, not the table and not its tree. */
@@ -6318,6 +6329,7 @@ export function initCrmApp(data, session) {
              so their counts read those lists. The seed tables stayed
              at 5 after a dashboard was created. */
           if (dbKey === "reporting:dashboards") count = visibleDashboards().length;
+          if (dbKey === "channels:team-channels") count = CH.entity === state.activeEntity && CH.unreadTotal ? CH.unreadTotal : null;
           if (dbKey === "reporting:reports") count = SAVED_SEARCHES.filter(function (x) { return x.kind === "report"; }).length;
           return { key: key, label: s.label, icon: s.icon, desc: s.desc, db: null, count: count, module: s.module || null };
         }).filter(function (s) {
@@ -6903,8 +6915,11 @@ export function initCrmApp(data, session) {
           if (it.kind === "module") {
             var m = it.module;
             var isActive = !state.page && group !== "bpic" && group !== "mbp" && group !== "library" && state.selected === m.id;
+            var chBadge = m.id === "channels" && CH.entity === state.activeEntity && CH.unreadTotal
+              ? '<span class="ch-unread" aria-label="' + CH.unreadTotal + ' unread channel messages">' + CH.unreadTotal + "</span>"
+              : "";
             return '<button type="button" class="side-item' + (isActive ? " active" : "") + '" data-module="' + m.id + '" title="' + esc(m.label) + '" aria-label="' + esc(m.label) + '" aria-pressed="' + (isActive ? "true" : "false") + '">' +
-              '<span class="ic">' + smallIcon(m.icon) + '</span><span class="lbl">' + esc(m.label) + "</span></button>";
+              '<span class="ic">' + smallIcon(m.icon) + '</span><span class="lbl">' + esc(m.label) + "</span>" + chBadge + "</button>";
           }
           var t = it.tab;
           var isActiveTab = state.selected === t.id || state.customTabId === t.id;
@@ -7274,7 +7289,7 @@ export function initCrmApp(data, session) {
            reachability: a seeded database is never redirected to the
            first visible module (Accounting, Chart of accounts). A page
            with no seeded database still falls back as before. */
-        if (!state.page && !state.notFound && state.module && !state.customTabId && !(state.module === "reporting" && state.sub === "my-day") && state.hiddenPageKey !== state.module + ":" + (state.sub || state.db)) {
+        if (!state.page && !state.notFound && state.module && !state.customTabId && !(state.module === "reporting" && state.sub === "my-day") && state.hiddenPageKey !== state.module + ":" + (state.sub || state.db) && !(state.module === "channels" && state.sub === "team-channels")) {
           var isSeedDbPage = !!(state.sub && seedDb(state.module, state.sub));
           var curMod = moduleById(state.module);
           if (!isSeedDbPage && curMod && !moduleVisible(curMod)) {
@@ -7342,8 +7357,8 @@ export function initCrmApp(data, session) {
           if (!openTab) state.customTabId = null;
         }
         if (state.websitePageId) { renderWebsiteEditor(); return; }
-        if (state.mapId) { renderMapBuilder(); return; }
-        if (state.workflowId) { renderWorkflowBuilder(); return; }
+        if (state.mapId) { renderMapBuilder(); injectRecordChannelStrip("process-tree", state.mapId, "Process tree"); return; }
+        if (state.workflowId) { renderWorkflowBuilder(); var wfRow = seedRow("workflows", "workflows", state.workflowId); injectRecordChannelStrip("workflow", state.workflowId, wfRow ? cellText(wfRow[1]) : "Workflow"); return; }
         if (state.page) { renderUtilityPage(); return; }
         if (state.sub) { renderSubPage(); return; }
         if (state.module !== "crm") { renderModuleOverview(); return; }
@@ -17805,6 +17820,874 @@ export function initCrmApp(data, session) {
         $("pageInner").innerHTML = customPageHtml(dbKey, sd, rows, body);
         customBind(dbKey, sd, view);
       }
+      /* ================= Team channels (Dec 13, 2026) =================
+         Channels only, no direct messages. The list, messages,
+         threads, and reactions all come from /api/channels, which
+         enforces entity access, private membership, and roles.
+         Real time is Supabase Realtime broadcast: the server sends
+         a content free ping after a change and this client
+         refetches through the API. When the socket is unavailable
+         the client polls, and the header says which mode is live
+         in plain words. The starter workspace hides Channels until
+         the user turns it on in Add or hide tabs or adds a link
+         tab, because channels is a regular module with no starter
+         entry. */
+      var CH = {
+        entity: null,
+        channels: [],
+        team: [],
+        unreadTotal: 0,
+        activeId: null,
+        pendingId: null,
+        messages: [],
+        threadParent: null,
+        threadMessages: [],
+        searchResults: null,
+        listQuery: "",
+        showArchived: false,
+        conn: "polling",
+        realtime: null,
+        supabase: null,
+        subChannel: null,
+        pollTimer: null,
+        loading: false,
+        drafts: { main: "", thread: "" },
+        mentionIds: { main: [], thread: [] }
+      };
+      function businessName(tag) {
+        var ent = entityList().filter(function (e) { return e.tag === tag; })[0];
+        return ent && ent.legalName ? ent.legalName : "this business";
+      }
+      function channelsPageOpen() {
+        return state.module === "channels" && state.sub === "team-channels" && !state.page;
+      }
+      function chCanPost() {
+        if (isPreviewing()) return false;
+        var role = currentUserRole(effectiveUserName());
+        return role !== "" && role !== "Viewer" && role !== "Contractor";
+      }
+      function chActive() {
+        return CH.channels.filter(function (c) { return c.id === CH.activeId; })[0] || null;
+      }
+      function chFetch(path) {
+        return fetch(path).then(function (res) {
+          return res.json().catch(function () { return {}; }).then(function (json) {
+            if (!res.ok) throw new Error((json && json.error) || "Could not load channels.");
+            return json;
+          });
+        });
+      }
+      function chGet(params) {
+        var qs = Object.keys(params).map(function (k) {
+          return encodeURIComponent(k) + "=" + encodeURIComponent(params[k]);
+        }).join("&");
+        return chFetch("/api/channels?" + qs);
+      }
+      function chPost(body) {
+        body.entity = state.activeEntity;
+        return apiCall("/api/channels", body);
+      }
+      function chPollMs() {
+        if (CH.conn === "live") return 60000;
+        return channelsPageOpen() ? 4000 : 15000;
+      }
+      function chSchedulePoll() {
+        if (CH.pollTimer) clearTimeout(CH.pollTimer);
+        CH.pollTimer = setTimeout(function () {
+          refreshChannels().then(chSchedulePoll).catch(chSchedulePoll);
+        }, chPollMs());
+      }
+      function chEnsureRealtime(config) {
+        if (!config || !config.url || !config.anonKey || !config.topic) {
+          CH.conn = "polling";
+          return;
+        }
+        if (CH.realtime && CH.realtime.topic === config.topic && CH.subChannel) return;
+        CH.realtime = config;
+        try {
+          if (!CH.supabase) {
+            CH.supabase = createSupabaseClient(config.url, config.anonKey, {
+              auth: { persistSession: false, autoRefreshToken: false }
+            });
+          }
+          if (CH.subChannel) CH.supabase.removeChannel(CH.subChannel);
+          CH.subChannel = CH.supabase.channel(config.topic);
+          CH.subChannel.on("broadcast", { event: "channel-change" }, function (msg) {
+            var payload = (msg && msg.payload) || {};
+            if (payload.entity && payload.entity !== state.activeEntity) return;
+            refreshChannels();
+          });
+          CH.subChannel.subscribe(function (status) {
+            var next = status === "SUBSCRIBED" ? "live" : "polling";
+            if (next !== CH.conn) {
+              CH.conn = next;
+              if (channelsPageOpen()) renderChannelsPage();
+              chSchedulePoll();
+            }
+          });
+        } catch (e) {
+          CH.conn = "polling";
+        }
+      }
+      function refreshChannels() {
+        var entity = state.activeEntity;
+        if (CH.loading && CH.entity === entity) return Promise.resolve();
+        CH.loading = true;
+        return chGet({ entity: entity, asUser: effectiveUserName() }).then(function (json) {
+          CH.loading = false;
+          if (entity !== state.activeEntity) return;
+          var entityChanged = CH.entity !== entity;
+          CH.entity = entity;
+          CH.channels = json.channels || [];
+          CH.team = json.team || [];
+          CH.unreadTotal = json.unreadTotal || 0;
+          chEnsureRealtime(json.realtime || null);
+          if (entityChanged) {
+            CH.activeId = null;
+            CH.messages = [];
+            CH.threadParent = null;
+            CH.threadMessages = [];
+            CH.searchResults = null;
+          }
+          if (CH.pendingId) {
+            var pending = CH.channels.filter(function (c) { return c.id === CH.pendingId; })[0];
+            if (pending) CH.activeId = pending.id;
+            CH.pendingId = null;
+          }
+          if (!CH.activeId || !chActive()) {
+            var first = CH.channels.filter(function (c) { return !c.archived; })[0] || CH.channels[0];
+            CH.activeId = first ? first.id : null;
+          }
+          renderSidebar();
+          if (channelsPageOpen()) {
+            return refreshChannelMessages(false);
+          }
+        }).catch(function () {
+          CH.loading = false;
+          CH.conn = "polling";
+        });
+      }
+      function refreshChannelMessages(markRead) {
+        var channel = chActive();
+        if (!channel) {
+          if (channelsPageOpen()) renderChannelsPage();
+          return Promise.resolve();
+        }
+        var entity = state.activeEntity;
+        var channelId = channel.id;
+        var threadId = CH.threadParent ? CH.threadParent.id : "";
+        var jobs = [chGet({ entity: entity, channelId: channelId, asUser: effectiveUserName() })];
+        if (threadId) jobs.push(chGet({ entity: entity, channelId: channelId, thread: threadId, asUser: effectiveUserName() }));
+        return Promise.all(jobs).then(function (outs) {
+          if (entity !== state.activeEntity || CH.activeId !== channelId) return;
+          CH.messages = outs[0].messages || [];
+          if (threadId && outs[1]) {
+            CH.threadParent = outs[1].threadParent;
+            CH.threadMessages = outs[1].messages || [];
+          }
+          if (channelsPageOpen()) renderChannelsPage();
+          if (markRead) {
+            chPost({ action: "mark-read", channelId: channelId }).then(function () {
+              var c = chActive();
+              if (c && c.unread) {
+                CH.unreadTotal = Math.max(0, CH.unreadTotal - c.unread);
+                c.unread = 0;
+                renderSidebar();
+                if (channelsPageOpen()) renderChannelsPage();
+              }
+            });
+          }
+        }).catch(function (err) {
+          if (channelsPageOpen()) toast(err.message || "Could not load messages.");
+        });
+      }
+      function openChannelsPage(channelId) {
+        if (channelId) CH.pendingId = channelId;
+        state.hiddenPageKey = "channels:team-channels";
+        goToSub("channels", "team-channels");
+        refreshChannels();
+      }
+      function chTime(iso) {
+        if (!iso) return "";
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return "";
+        return d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) + ", " +
+          d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+      }
+      function chBodyHtml(body) {
+        var html = esc(body);
+        CH.team.forEach(function (person) {
+          var needle = "@" + esc(person.name);
+          html = html.split(needle).join('<span class="ch-mention">@' + esc(person.name) + "</span>");
+        });
+        return html.replace(/\n/g, "<br>");
+      }
+      function chReactionHtml(message) {
+        return message.reactions.map(function (r) {
+          var glyph = r.reaction === "thumbs-up" ? "👍" : "👎";
+          var label = r.reaction === "thumbs-up" ? "Thumbs up" : "Thumbs down";
+          var who = r.names.length ? label + ": " + r.names.join(", ") : label;
+          return '<button type="button" class="ch-reaction' + (r.mine ? " mine" : "") + '" data-ch-react="' + esc(message.id) +
+            '" data-ch-reaction="' + r.reaction + '" title="' + esc(who) + '" aria-label="' + esc(who) + '"' +
+            (chCanPost() ? "" : " disabled") + ">" + glyph + (r.count ? " " + r.count : "") + "</button>";
+        }).join("");
+      }
+      function chMessageHtml(message, inThread) {
+        var mine = message.authorName === effectiveUserName();
+        var isAdmin = currentUserRole(effectiveUserName()) === "Admin";
+        var actions = "";
+        if (!message.deleted) {
+          if (!inThread) {
+            actions += '<button type="button" class="ch-act" data-ch-thread="' + esc(message.id) + '">Reply in thread' +
+              (message.threadCount ? " (" + message.threadCount + ")" : "") + "</button>";
+          }
+          if (mine && chCanPost()) {
+            actions += '<button type="button" class="ch-act" data-ch-edit="' + esc(message.id) + '">Edit</button>';
+          }
+          if ((mine || isAdmin) && chCanPost()) {
+            actions += '<button type="button" class="ch-act" data-ch-delete="' + esc(message.id) + '">Delete</button>';
+          }
+        }
+        var threadNote = "";
+        if (!inThread && message.threadCount) {
+          threadNote = '<button type="button" class="ch-thread-note" data-ch-thread="' + esc(message.id) + '">' +
+            message.threadCount + (message.threadCount === 1 ? " reply" : " replies") +
+            (message.lastReplyAt ? ", last " + esc(chTime(message.lastReplyAt)) : "") + "</button>";
+        }
+        return '<article class="ch-message" data-ch-message="' + esc(message.id) + '">' +
+          '<span class="ch-avatar" aria-hidden="true">' + esc(initials(message.authorName)) + "</span>" +
+          '<div class="ch-message-main">' +
+          '<div class="ch-message-head"><strong>' + esc(message.authorName) + "</strong>" +
+          '<span class="ch-when">' + esc(chTime(message.createdAt)) + "</span>" +
+          (message.editedAt && !message.deleted ? '<span class="ch-edited">(edited)</span>' : "") + "</div>" +
+          (message.deleted
+            ? '<p class="ch-deleted">Message deleted</p>'
+            : '<p class="ch-body">' + chBodyHtml(message.body) + "</p>") +
+          threadNote +
+          '<div class="ch-message-actions">' + (message.deleted ? "" : chReactionHtml(message)) + actions + "</div>" +
+          "</div></article>";
+      }
+      function chComposerHtml(kind, placeholder) {
+        if (!chCanPost()) {
+          return '<p class="result-note ch-readonly">Your role can read channels. Posting needs an editor role.</p>';
+        }
+        var channel = chActive();
+        if (channel && channel.archived) {
+          return '<p class="result-note ch-readonly">This channel is archived, so posting is off. A manager can restore it from the channel header.</p>';
+        }
+        return '<div class="ch-composer">' +
+          '<div class="ch-mention-menu" id="chMentionMenu-' + kind + '" style="display:none"></div>' +
+          '<textarea id="chComposer-' + kind + '" rows="2" placeholder="' + esc(placeholder) +
+          '" aria-label="' + esc(placeholder) + '">' + esc(CH.drafts[kind] || "") + "</textarea>" +
+          '<button type="button" class="btn btn-primary" data-ch-send="' + kind + '">Send</button></div>' +
+          '<p class="ch-composer-hint">Enter sends. Shift and Enter adds a line. Type @ to mention a teammate.</p>';
+      }
+      function chChannelListHtml() {
+        var q = CH.listQuery.trim().toLowerCase();
+        var visible = CH.channels.filter(function (c) {
+          if (c.archived && !CH.showArchived) return false;
+          if (!q) return true;
+          return c.name.toLowerCase().indexOf(q) !== -1 || (c.topic || "").toLowerCase().indexOf(q) !== -1;
+        });
+        if (!visible.length) {
+          return '<p class="result-note">No channels match. Create the first one with New channel.</p>';
+        }
+        return visible.map(function (c) {
+          var preview = c.lastMessage
+            ? c.lastMessage.authorName + ": " + c.lastMessage.preview
+            : (c.topic || "No messages yet");
+          return '<button type="button" class="ch-list-item' + (c.id === CH.activeId ? " active" : "") +
+            '" data-ch-open="' + esc(c.id) + '">' +
+            '<span class="ch-list-top"><span class="ch-list-name">' + (c.visibility === "private" ? "🔒 " : "#") + esc(c.name) + "</span>" +
+            (c.unread ? '<span class="ch-unread" aria-label="' + c.unread + ' unread">' + c.unread + "</span>" : "") + "</span>" +
+            '<span class="ch-list-preview">' + esc(preview) + "</span>" +
+            (c.archived ? '<span class="ch-list-tag">Archived</span>' : "") +
+            (c.linkedKind ? '<span class="ch-list-tag">Linked to ' + esc(c.linkedTitle || "a record") + "</span>" : "") +
+            "</button>";
+        }).join("");
+      }
+      function renderChannelsPage() {
+        var host = $("pageInner");
+        if (!host) return;
+        var activeEl = document.activeElement;
+        var focusId = activeEl && host.contains(activeEl) ? activeEl.id : "";
+        var selStart = activeEl && typeof activeEl.selectionStart === "number" ? activeEl.selectionStart : null;
+        var channel = chActive();
+        var connLabel = CH.conn === "live"
+          ? "Live. New messages appear as they are posted."
+          : "Checking for new messages every few seconds.";
+        var header = "";
+        var main = "";
+        if (!channel) {
+          main = '<div class="empty-state"><p><strong>No channels yet in ' + esc(businessName(state.activeEntity)) + '.</strong></p>' +
+            "<p>Create one for the team, or open a project, job, company, deal, task, workflow, or process tree and create its channel from the record.</p></div>";
+        } else {
+          var linked = "";
+          if (channel.linkedKind) {
+            linked = channel.linkedExists
+              ? '<button type="button" class="btn btn-small" id="chOpenLinked">Open linked record: ' + esc(channel.linkedTitle) + "</button>"
+              : '<span class="ch-linked-gone">Linked record was deleted: ' + esc(channel.linkedTitle || "record") + ". The conversation stays here.</span>";
+          }
+          header =
+            '<div class="ch-header"><div class="ch-header-main">' +
+            "<h2>" + (channel.visibility === "private" ? "🔒 " : "#") + esc(channel.name) + "</h2>" +
+            (channel.topic ? '<p class="ch-topic">' + esc(channel.topic) + "</p>" : "") +
+            (channel.description ? '<p class="ch-desc">' + esc(channel.description) + "</p>" : "") +
+            '<p class="ch-meta">' + (channel.visibility === "private" ? "Private channel. " : "Public channel. ") +
+            channel.members.length + (channel.members.length === 1 ? " member. " : " members. ") +
+            esc(connLabel) + "</p>" + linked + "</div>" +
+            '<div class="ch-header-actions">' +
+            (!channel.isMember && channel.visibility === "public" && chCanPost()
+              ? '<button type="button" class="btn btn-small" id="chJoinBtn">Join channel</button>' : "") +
+            '<button type="button" class="btn btn-small" id="chMembersBtn">Members</button>' +
+            (channel.canManage && chCanPost()
+              ? '<button type="button" class="btn btn-small" id="chEditBtn">Edit channel</button>' +
+                '<button type="button" class="btn btn-small" id="chArchiveBtn">' + (channel.archived ? "Restore" : "Archive") + "</button>" +
+                '<button type="button" class="btn btn-small btn-danger" id="chDeleteBtn">Delete</button>'
+              : "") +
+            "</div></div>" +
+            '<div class="ch-searchbar"><input id="chSearchInput" type="search" placeholder="Search messages in ' +
+            esc(businessName(state.activeEntity)) + '" aria-label="Search messages">' +
+            '<button type="button" class="btn btn-small" id="chSearchBtn">Search</button>' +
+            (CH.searchResults ? '<button type="button" class="btn btn-small" id="chSearchClear">Clear search</button>' : "") +
+            "</div>";
+          if (CH.searchResults) {
+            main = '<div class="ch-messages"><h3 class="section-title">Search results</h3>' +
+              (CH.searchResults.length
+                ? CH.searchResults.map(function (r) {
+                    return '<div class="ch-search-hit"><button type="button" class="ch-act" data-ch-hit="' + esc(r.channelId) +
+                      '" data-ch-hit-parent="' + esc(r.message.parentId || "") + '">#' + esc(r.channelName) + "</button>" +
+                      chMessageHtml(r.message, true) + "</div>";
+                  }).join("")
+                : '<p class="result-note">No messages match that search in the channels you can read.</p>') +
+              "</div>";
+          } else {
+            main = '<div class="ch-messages" id="chMessages">' +
+              (CH.messages.length
+                ? CH.messages.map(function (m) { return chMessageHtml(m, false); }).join("")
+                : '<p class="result-note">No messages yet. Say hello to start the conversation.</p>') +
+              "</div>" + chComposerHtml("main", "Message #" + channel.name);
+          }
+        }
+        var thread = "";
+        if (CH.threadParent && channel) {
+          thread = '<aside class="ch-thread" aria-label="Thread">' +
+            '<div class="ch-thread-head"><strong>Thread</strong>' +
+            '<button type="button" class="btn btn-small" id="chThreadClose">Close</button></div>' +
+            chMessageHtml(CH.threadParent, true) +
+            '<div class="ch-thread-replies">' +
+            (CH.threadMessages.length
+              ? CH.threadMessages.map(function (m) { return chMessageHtml(m, true); }).join("")
+              : '<p class="result-note">No replies yet.</p>') +
+            "</div>" + chComposerHtml("thread", "Reply in thread") + "</aside>";
+        }
+        host.innerHTML =
+          '<div class="ch-layout">' +
+          '<section class="ch-sidebar" aria-label="Channels">' +
+          '<div class="ch-sidebar-head"><h2>Channels</h2>' +
+          (chCanPost() ? '<button type="button" class="btn btn-primary btn-small" id="chNewBtn">New channel</button>' : "") +
+          "</div>" +
+          '<p class="ch-meta">' + esc(businessName(state.activeEntity)) + " team talk, next to the work.</p>" +
+          '<input id="chListSearch" type="search" placeholder="Search channels" aria-label="Search channels" value="' + esc(CH.listQuery) + '">' +
+          '<label class="ch-archived-toggle"><input type="checkbox" id="chShowArchived"' + (CH.showArchived ? " checked" : "") + "> Show archived</label>" +
+          '<div class="ch-list">' + chChannelListHtml() + "</div></section>" +
+          '<section class="ch-main">' + header + main + "</section>" +
+          thread +
+          "</div>";
+        bindChannelsPage();
+        var messagesEl = $("chMessages");
+        if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
+        if (focusId) {
+          var next = $(focusId);
+          if (next) {
+            next.focus();
+            if (selStart !== null && next.setSelectionRange) {
+              try { next.setSelectionRange(selStart, selStart); } catch (e) { /* search inputs */ }
+            }
+          }
+        }
+      }
+      function chMemberChecks(selectedIds) {
+        return CH.team.map(function (person) {
+          var checked = selectedIds.indexOf(person.userId) !== -1;
+          return '<label class="ch-member-check"><input type="checkbox" data-ch-member="' + esc(person.userId) + '"' +
+            (checked ? " checked" : "") + "> " + esc(person.name) + " (" + esc(person.role) + ")</label>";
+        }).join("");
+      }
+      function chReadMemberChecks() {
+        var out = [];
+        Array.prototype.forEach.call(document.querySelectorAll("[data-ch-member]"), function (el) {
+          if (el.checked) out.push(el.getAttribute("data-ch-member"));
+        });
+        return out;
+      }
+      function createChannelFlow(linked) {
+        if (!chCanPost()) { toast("Your role can read channels. Ask an admin or a teammate to create one."); return; }
+        var linkedNote = linked
+          ? '<p class="m-sub">This channel links to the ' + esc(linked.label) + " record <strong>" + esc(linked.title) +
+            "</strong>. The record page will show the channel and its recent messages.</p>"
+          : "";
+        openModal("New channel", "Channels belong to " + businessName(state.activeEntity) + " and stay inside that business.",
+          '<div class="m-field"><label for="mChName">Channel name</label><input id="mChName" type="text" placeholder="e.g. delivery-updates" value="' +
+            esc(linked ? linked.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") : "") + '"></div>' +
+          '<div class="m-field"><label for="mChTopic">Topic</label><input id="mChTopic" type="text" placeholder="What this channel is for, in one line"></div>' +
+          '<div class="m-field"><label for="mChDesc">Description</label><textarea id="mChDesc" rows="2" placeholder="More detail for new members"></textarea></div>' +
+          '<div class="m-field"><label for="mChVis">Who can read it</label><select id="mChVis">' +
+          '<option value="public">Public. Everyone on the team can read and join.</option>' +
+          '<option value="private">Private. Only members can read it.</option></select></div>' +
+          '<div class="m-field"><label>Members</label><div class="ch-member-list">' +
+          chMemberChecks(CH.team.map(function (p) { return p.userId; })) + "</div>" +
+          '<p class="m-sub">Public channels start with the members you pick. Anyone on the team can join later.</p></div>' +
+          linkedNote,
+          "Create channel", function () {
+            var name = $("mChName").value.trim();
+            if (!name) { toast("Give the channel a name first."); return false; }
+            var body = {
+              action: "create",
+              name: name,
+              topic: $("mChTopic").value,
+              description: $("mChDesc").value,
+              visibility: $("mChVis").value,
+              memberIds: chReadMemberChecks()
+            };
+            if (linked) {
+              body.linkedKind = linked.kind;
+              body.linkedRecordId = linked.recordId;
+            }
+            chPost(body).then(function (res) {
+              if (!res || !res.ok) return;
+              closeModal();
+              closePanel();
+              CH.pendingId = res.channel.id;
+              toast("Channel #" + res.channel.name + " created.");
+              openChannelsPage(res.channel.id);
+            });
+            return false;
+          });
+      }
+      function editChannelFlow(channel) {
+        openModal("Edit channel", "Renaming keeps every message, thread, and member.",
+          '<div class="m-field"><label for="mChName">Channel name</label><input id="mChName" type="text" value="' + esc(channel.name) + '"></div>' +
+          '<div class="m-field"><label for="mChTopic">Topic</label><input id="mChTopic" type="text" value="' + esc(channel.topic) + '"></div>' +
+          '<div class="m-field"><label for="mChDesc">Description</label><textarea id="mChDesc" rows="2">' + esc(channel.description) + "</textarea></div>" +
+          '<div class="m-field"><label for="mChVis">Who can read it</label><select id="mChVis">' +
+          '<option value="public"' + (channel.visibility === "public" ? " selected" : "") + ">Public. Everyone on the team can read and join.</option>" +
+          '<option value="private"' + (channel.visibility === "private" ? " selected" : "") + ">Private. Only members can read it.</option></select></div>",
+          "Save channel", function () {
+            var name = $("mChName").value.trim();
+            if (!name) { toast("Give the channel a name first."); return false; }
+            chPost({
+              action: "update",
+              channelId: channel.id,
+              name: name,
+              topic: $("mChTopic").value,
+              description: $("mChDesc").value,
+              visibility: $("mChVis").value
+            }).then(function (res) {
+              if (!res || !res.ok) return;
+              closeModal();
+              toast("Channel saved.");
+              refreshChannels();
+            });
+            return false;
+          });
+      }
+      function membersFlow(channel) {
+        var memberIds = channel.members.map(function (m) { return m.userId; });
+        var rows = channel.members.map(function (m) {
+          var canRemove = channel.canManage || m.name === effectiveUserName();
+          return '<div class="ch-member-row"><span class="ch-avatar" aria-hidden="true">' + esc(initials(m.name)) + "</span>" +
+            "<span><strong>" + esc(m.name) + "</strong>" + (m.role ? " (" + esc(m.role) + ")" : "") + "</span>" +
+            (canRemove && chCanPost()
+              ? '<button type="button" class="btn btn-small" data-ch-remove-member="' + esc(m.userId) + '">' +
+                (m.name === effectiveUserName() ? "Leave" : "Remove") + "</button>"
+              : "") + "</div>";
+        }).join("");
+        var addable = CH.team.filter(function (p) { return memberIds.indexOf(p.userId) === -1; });
+        var addHtml = channel.canManage && chCanPost() && addable.length
+          ? '<div class="m-field"><label for="mChAddMember">Add a teammate</label><select id="mChAddMember">' +
+            addable.map(function (p) { return '<option value="' + esc(p.userId) + '">' + esc(p.name) + " (" + esc(p.role) + ")</option>"; }).join("") +
+            "</select></div>"
+          : "";
+        openModal("Members of #" + channel.name,
+          channel.visibility === "private"
+            ? "Only these people can read this private channel."
+            : "Everyone on the team can read this public channel. Members get unread counts.",
+          '<div class="ch-member-rows">' + rows + "</div>" + addHtml,
+          addHtml ? "Add member" : "Done", function () {
+            var sel = $("mChAddMember");
+            if (!sel) { closeModal(); return; }
+            chPost({ action: "add-member", channelId: channel.id, userId: sel.value }).then(function (res) {
+              if (!res || !res.ok) return;
+              closeModal();
+              toast("Member added.");
+              refreshChannels();
+            });
+            return false;
+          });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-ch-remove-member]"), function (btn) {
+          btn.addEventListener("click", function () {
+            chPost({ action: "remove-member", channelId: channel.id, userId: btn.getAttribute("data-ch-remove-member") })
+              .then(function (res) {
+                if (!res || !res.ok) return;
+                closeModal();
+                toast("Member updated.");
+                refreshChannels();
+              });
+          });
+        });
+      }
+      function deleteChannelFlow(channel) {
+        openModal("Delete #" + channel.name + "?",
+          "Every message, thread, and reaction in this channel is deleted for the whole team. This cannot be undone. Archiving keeps the history and turns posting off.",
+          '<p class="m-sub">Type the channel name to confirm.</p>' +
+          '<div class="m-field"><label for="mChConfirm">Channel name</label><input id="mChConfirm" type="text" placeholder="' + esc(channel.name) + '"></div>',
+          "Delete channel", function () {
+            if ($("mChConfirm").value.trim() !== channel.name) {
+              toast("Type the channel name exactly to delete it.");
+              return false;
+            }
+            chPost({ action: "delete", channelId: channel.id }).then(function (res) {
+              if (!res || !res.ok) return;
+              closeModal();
+              CH.activeId = null;
+              CH.messages = [];
+              CH.threadParent = null;
+              toast("Channel #" + channel.name + " deleted.");
+              refreshChannels();
+            });
+            return false;
+          });
+      }
+      function chFindMessage(id) {
+        var all = CH.messages.concat(CH.threadMessages);
+        if (CH.threadParent) all.push(CH.threadParent);
+        return all.filter(function (m) { return m.id === id; })[0] || null;
+      }
+      function chSend(kind) {
+        var channel = chActive();
+        var box = $("chComposer-" + kind);
+        if (!channel || !box) return;
+        var body = box.value.trim();
+        if (!body) { toast("Write a message first."); return; }
+        var parentId = kind === "thread" && CH.threadParent ? CH.threadParent.id : "";
+        chPost({
+          action: "post",
+          channelId: channel.id,
+          body: body,
+          parentId: parentId,
+          mentionIds: CH.mentionIds[kind] || []
+        }).then(function (res) {
+          if (!res || !res.ok) return;
+          CH.drafts[kind] = "";
+          CH.mentionIds[kind] = [];
+          refreshChannels();
+        });
+      }
+      function chBindComposer(kind) {
+        var box = $("chComposer-" + kind);
+        if (!box) return;
+        var menu = $("chMentionMenu-" + kind);
+        box.addEventListener("input", function () {
+          CH.drafts[kind] = box.value;
+          var before = box.value.slice(0, box.selectionStart || box.value.length);
+          var match = /(?:^|\s)@([A-Za-z ]*)$/.exec(before);
+          if (!match || !menu) {
+            if (menu) menu.style.display = "none";
+            return;
+          }
+          var needle = match[1].trim().toLowerCase();
+          var people = CH.team.filter(function (p) {
+            return p.name !== effectiveUserName() && p.name.toLowerCase().indexOf(needle) !== -1;
+          }).slice(0, 6);
+          if (!people.length) {
+            menu.style.display = "none";
+            return;
+          }
+          menu.innerHTML = people.map(function (p) {
+            return '<button type="button" class="ch-mention-item" data-ch-mention="' + esc(p.userId) +
+              '" data-ch-mention-name="' + esc(p.name) + '">' + esc(p.name) + " (" + esc(p.role) + ")</button>";
+          }).join("");
+          menu.style.display = "block";
+          Array.prototype.forEach.call(menu.querySelectorAll("[data-ch-mention]"), function (btn) {
+            btn.addEventListener("click", function () {
+              var name = btn.getAttribute("data-ch-mention-name");
+              var id = btn.getAttribute("data-ch-mention");
+              var start = before.length - match[0].length + (match[0].charAt(0) === "@" ? 0 : 1);
+              box.value = box.value.slice(0, start) + "@" + name + " " + box.value.slice(before.length);
+              CH.drafts[kind] = box.value;
+              if (CH.mentionIds[kind].indexOf(id) === -1) CH.mentionIds[kind].push(id);
+              menu.style.display = "none";
+              box.focus();
+            });
+          });
+        });
+        box.addEventListener("keydown", function (e) {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            chSend(kind);
+          }
+        });
+      }
+      function openLinkedRecord(channel) {
+        var kind = channel.linkedKind;
+        var id = channel.linkedRecordId;
+        if (kind === "company") openRecordIn("companies", id);
+        else if (kind === "deal") openRecordIn("deals", id);
+        else if (kind === "workflow") openWorkflow(id);
+        else if (kind === "process-tree") openMap(id);
+        else if (kind === "project") openSeedRecord("projects", "projects", id);
+        else if (kind === "job") openSeedRecord("projects", "jobs", id);
+        else if (kind === "task") openSeedRecord("projects", "tasks", id);
+      }
+      function bindChannelsPage() {
+        var host = $("pageInner");
+        var newBtn = $("chNewBtn");
+        if (newBtn) newBtn.addEventListener("click", function () { createChannelFlow(null); });
+        var listSearch = $("chListSearch");
+        if (listSearch) listSearch.addEventListener("input", function () {
+          CH.listQuery = listSearch.value;
+          renderChannelsPage();
+        });
+        var showArchived = $("chShowArchived");
+        if (showArchived) showArchived.addEventListener("change", function () {
+          CH.showArchived = showArchived.checked;
+          renderChannelsPage();
+        });
+        Array.prototype.forEach.call(host.querySelectorAll("[data-ch-open]"), function (btn) {
+          btn.addEventListener("click", function () {
+            CH.activeId = btn.getAttribute("data-ch-open");
+            CH.threadParent = null;
+            CH.threadMessages = [];
+            CH.searchResults = null;
+            CH.drafts.main = "";
+            CH.drafts.thread = "";
+            renderChannelsPage();
+            refreshChannelMessages(true);
+          });
+        });
+        var channel = chActive();
+        var joinBtn = $("chJoinBtn");
+        if (joinBtn && channel) joinBtn.addEventListener("click", function () {
+          var me = CH.team.filter(function (p) { return p.name === effectiveUserName(); })[0];
+          if (!me) return;
+          chPost({ action: "add-member", channelId: channel.id, userId: me.userId }).then(function (res) {
+            if (res && res.ok) { toast("You joined #" + channel.name + "."); refreshChannels(); }
+          });
+        });
+        var membersBtn = $("chMembersBtn");
+        if (membersBtn && channel) membersBtn.addEventListener("click", function () { membersFlow(channel); });
+        var editBtn = $("chEditBtn");
+        if (editBtn && channel) editBtn.addEventListener("click", function () { editChannelFlow(channel); });
+        var archiveBtn = $("chArchiveBtn");
+        if (archiveBtn && channel) archiveBtn.addEventListener("click", function () {
+          chPost({ action: "update", channelId: channel.id, archived: !channel.archived }).then(function (res) {
+            if (!res || !res.ok) return;
+            toast(channel.archived ? "Channel restored." : "Channel archived. History stays readable.");
+            refreshChannels();
+          });
+        });
+        var deleteBtn = $("chDeleteBtn");
+        if (deleteBtn && channel) deleteBtn.addEventListener("click", function () { deleteChannelFlow(channel); });
+        var linkedBtn = $("chOpenLinked");
+        if (linkedBtn && channel) linkedBtn.addEventListener("click", function () { openLinkedRecord(channel); });
+        var searchBtn = $("chSearchBtn");
+        var searchInput = $("chSearchInput");
+        function runSearch() {
+          var q = searchInput ? searchInput.value.trim() : "";
+          if (q.length < 2) { toast("Type at least two characters to search messages."); return; }
+          chGet({ entity: state.activeEntity, q: q, asUser: effectiveUserName() }).then(function (json) {
+            CH.searchResults = json.results || [];
+            renderChannelsPage();
+          }).catch(function (err) { toast(err.message); });
+        }
+        if (searchBtn) searchBtn.addEventListener("click", runSearch);
+        if (searchInput) searchInput.addEventListener("keydown", function (e) {
+          if (e.key === "Enter") { e.preventDefault(); runSearch(); }
+        });
+        var searchClear = $("chSearchClear");
+        if (searchClear) searchClear.addEventListener("click", function () {
+          CH.searchResults = null;
+          renderChannelsPage();
+          refreshChannelMessages(false);
+        });
+        Array.prototype.forEach.call(host.querySelectorAll("[data-ch-hit]"), function (btn) {
+          btn.addEventListener("click", function () {
+            CH.activeId = btn.getAttribute("data-ch-hit");
+            CH.searchResults = null;
+            var parentId = btn.getAttribute("data-ch-hit-parent");
+            renderChannelsPage();
+            refreshChannelMessages(true).then(function () {
+              if (parentId) openThread(parentId);
+            });
+          });
+        });
+        Array.prototype.forEach.call(host.querySelectorAll("[data-ch-thread]"), function (btn) {
+          btn.addEventListener("click", function () { openThread(btn.getAttribute("data-ch-thread")); });
+        });
+        var threadClose = $("chThreadClose");
+        if (threadClose) threadClose.addEventListener("click", function () {
+          CH.threadParent = null;
+          CH.threadMessages = [];
+          CH.drafts.thread = "";
+          renderChannelsPage();
+        });
+        Array.prototype.forEach.call(host.querySelectorAll("[data-ch-react]"), function (btn) {
+          btn.addEventListener("click", function () {
+            chPost({
+              action: "react",
+              messageId: btn.getAttribute("data-ch-react"),
+              reaction: btn.getAttribute("data-ch-reaction")
+            }).then(function (res) {
+              if (res && res.ok) refreshChannels();
+            });
+          });
+        });
+        Array.prototype.forEach.call(host.querySelectorAll("[data-ch-edit]"), function (btn) {
+          btn.addEventListener("click", function () {
+            var message = chFindMessage(btn.getAttribute("data-ch-edit"));
+            if (!message) return;
+            openModal("Edit message", "The message shows an edited marker after you save.",
+              '<div class="m-field"><label for="mChEditBody">Message</label><textarea id="mChEditBody" rows="3">' +
+              esc(message.body) + "</textarea></div>",
+              "Save message", function () {
+                var body = $("mChEditBody").value.trim();
+                if (!body) { toast("Write a message first."); return false; }
+                chPost({ action: "edit-message", messageId: message.id, body: body }).then(function (res) {
+                  if (!res || !res.ok) return;
+                  closeModal();
+                  refreshChannels();
+                });
+                return false;
+              });
+          });
+        });
+        Array.prototype.forEach.call(host.querySelectorAll("[data-ch-delete]"), function (btn) {
+          btn.addEventListener("click", function () {
+            var message = chFindMessage(btn.getAttribute("data-ch-delete"));
+            if (!message) return;
+            openModal("Delete this message?", "The message text is removed for everyone. Replies in its thread stay.",
+              '<p class="m-sub">' + esc(message.body.slice(0, 200)) + "</p>",
+              "Delete message", function () {
+                chPost({ action: "delete-message", messageId: message.id }).then(function (res) {
+                  if (!res || !res.ok) return;
+                  closeModal();
+                  toast("Message deleted.");
+                  refreshChannels();
+                });
+                return false;
+              });
+          });
+        });
+        Array.prototype.forEach.call(host.querySelectorAll("[data-ch-send]"), function (btn) {
+          btn.addEventListener("click", function () { chSend(btn.getAttribute("data-ch-send")); });
+        });
+        chBindComposer("main");
+        chBindComposer("thread");
+      }
+      function openThread(parentId) {
+        var channel = chActive();
+        if (!channel) return;
+        chGet({
+          entity: state.activeEntity,
+          channelId: channel.id,
+          thread: parentId,
+          asUser: effectiveUserName()
+        }).then(function (json) {
+          CH.threadParent = json.threadParent;
+          CH.threadMessages = json.messages || [];
+          renderChannelsPage();
+        }).catch(function (err) { toast(err.message); });
+      }
+      /* Record pages show their linked channel and recent messages,
+         or a create button when none exists yet. The section fills
+         in after the panel renders, so opening a record never waits
+         on the channel lookup. */
+      var CH_LINKED_LABELS = {
+        project: "Project", job: "Job", company: "Company", deal: "Deal",
+        task: "Task", workflow: "Workflow", "process-tree": "Process tree"
+      };
+      function recordChannelKind(dbKey) {
+        var map = {
+          "projects:projects": "project",
+          "projects:jobs": "job",
+          "projects:tasks": "task",
+          "crm:companies": "company",
+          "crm:deals": "deal",
+          "workflows:workflows": "workflow",
+          "workflows:process-maps": "process-tree"
+        };
+        return map[dbKey] || null;
+      }
+      function fillRecordChannel(host, kind, recordId, title) {
+        if (!host) return;
+        var entity = state.activeEntity;
+        chGet({
+          entity: entity,
+          recordKind: kind,
+          recordId: recordId,
+          asUser: effectiveUserName()
+        }).then(function (json) {
+          if (!document.body.contains(host) || entity !== state.activeEntity) return;
+          if (json.channel) {
+            var c = json.channel;
+            host.innerHTML = '<h3 class="section-title">Team channel</h3>' +
+              '<p><button type="button" class="btn btn-primary btn-small" data-ch-record-open="' + esc(c.id) + '">Open #' +
+              esc(c.name) + "</button>" +
+              (c.unread ? ' <span class="ch-unread">' + c.unread + " unread</span>" : "") + "</p>" +
+              ((json.recent || []).length
+                ? json.recent.map(function (m) {
+                    return '<p class="ch-record-recent"><strong>' + esc(m.authorName) + ":</strong> " + esc(m.body) +
+                      ' <span class="ch-when">' + esc(chTime(m.createdAt)) + "</span></p>";
+                  }).join("")
+                : '<p class="result-note">No messages yet in this channel.</p>');
+          } else {
+            host.innerHTML = '<h3 class="section-title">Team channel</h3>' +
+              '<p class="result-note">No channel is linked to this ' + esc(CH_LINKED_LABELS[kind].toLowerCase()) +
+              " yet. Create one and the conversation stays with the record.</p>" +
+              (chCanPost()
+                ? '<p><button type="button" class="btn btn-primary btn-small" data-ch-record-create="1">Create channel for this ' +
+                  esc(CH_LINKED_LABELS[kind].toLowerCase()) + "</button></p>"
+                : "");
+          }
+          var openBtn = host.querySelector("[data-ch-record-open]");
+          if (openBtn) openBtn.addEventListener("click", function () {
+            closePanel();
+            openChannelsPage(openBtn.getAttribute("data-ch-record-open"));
+          });
+          var createBtn = host.querySelector("[data-ch-record-create]");
+          if (createBtn) createBtn.addEventListener("click", function () {
+            if (!CH.team.length) {
+              refreshChannels().then(function () {
+                createChannelFlow({ kind: kind, recordId: recordId, label: CH_LINKED_LABELS[kind], title: title });
+              });
+            } else {
+              createChannelFlow({ kind: kind, recordId: recordId, label: CH_LINKED_LABELS[kind], title: title });
+            }
+          });
+        }).catch(function () {
+          host.innerHTML = "";
+        });
+      }
+      function appendRecordChannelSection(kind, recordId, title) {
+        var body = $("panelBody");
+        if (!body || !kind) return;
+        var section = document.createElement("div");
+        section.className = "ch-record-section";
+        section.innerHTML = '<h3 class="section-title">Team channel</h3><p class="result-note">Loading channel...</p>';
+        body.appendChild(section);
+        fillRecordChannel(section, kind, recordId, title);
+      }
+      function injectRecordChannelStrip(kind, recordId, title) {
+        var host = $("pageInner");
+        if (!host || host.querySelector(".ch-record-strip")) return;
+        var strip = document.createElement("div");
+        strip.className = "ch-record-strip";
+        strip.innerHTML = '<p class="result-note">Loading channel...</p>';
+        host.insertBefore(strip, host.firstChild);
+        fillRecordChannel(strip, kind, recordId, title);
+      }
+
       function renderSubPage() {
         var m = moduleById(state.module);
         var s = findSub(state.module, state.sub);
@@ -17814,12 +18697,19 @@ export function initCrmApp(data, session) {
            subpage entry (label and icon) instead of bouncing back to
            the first visible module. CRM database entries (s.db) still
            take the CRM path below. */
+        if (!s && state.module === "channels" && state.sub === "team-channels") {
+          /* Starter workspace hides Channels until it is switched on.
+             A deep link, a search result, a record page, or a custom
+             link tab still opens the page. */
+          s = rawSub(state.module, state.sub);
+        }
         if (!s && (seedDb(state.module, state.sub) || state.hiddenPageKey === state.module + ":" + state.sub)) {
           var customOwner = customTabForDbKey(state.module + ":" + state.sub);
           s = rawSub(state.module, state.sub) || { key: state.sub, label: customOwner ? customOwner.label : state.sub.replace(/-/g, " ").replace(/\b\w/g, function (c) { return c.toUpperCase(); }), icon: customOwner ? customOwner.icon : "table", desc: "" };
         }
         if (!s || s.db) { state.sub = null; renderPage(); return; }
         var dbKey = currentDbKey();
+        if (dbKey === "channels:team-channels") { renderChannelsPage(); if (CH.entity !== state.activeEntity) refreshChannels(); return; }
         if (state.module === "website" && state.sub === "website-editor") { renderWebsiteEditorList(); return; }
         if (state.module === "accounting" && ACCT_REPORTS[state.sub]) { renderAcctReport(state.sub); return; }
         /* CUSTOM PAGES - ACCOUNTING (Dec 11, 2026): the 12 accounting lists
@@ -18153,6 +19043,7 @@ export function initCrmApp(data, session) {
            per-job breakdown. */
         if (d.id === "companies") bindProfitPanelButtons($("panelBody"));
         applyPanelReadOnly("crm:" + dbKey);
+        appendRecordChannelSection(recordChannelKind("crm:" + dbKey), id, r.name);
       }
       function closePanel() {
         state.openId = null; state.panelDb = null; state.seedOpen = null;
@@ -21334,6 +22225,7 @@ export function initCrmApp(data, session) {
       stateFromHash();
       renderPage();
       renderTopSearch(); /* GLOBAL SEARCH (Dec 8, 2026): the top-bar input; rendered once, at boot */
+      refreshChannels().then(chSchedulePoll).catch(chSchedulePoll); /* TEAM CHANNELS: unread badge, realtime ping, polling fallback */
       /* FLOW AUTOMATION: the time-based tick no longer runs on page load
          (Dec 9, 2026): POST /api/automations/tick is now a CRON_SECRET
          guarded cron route, so the tick runs on Vercel Cron instead of
