@@ -70,16 +70,27 @@ export async function POST(request: Request) {
       deletedSearches = dead.length;
       const del = await db.prepare("DELETE FROM saved_searches WHERE id = ?");
       for (const id of dead) await del.run(id);
-      const layouts = (await db.prepare("SELECT id, chart_ids FROM dashboard_layouts").all()) as {
-        id: string;
-        chart_ids: string;
-      }[];
-      const updateLayout = await db.prepare("UPDATE dashboard_layouts SET chart_ids = ? WHERE id = ?");
+      let layouts: { id: string; chart_ids: string; blocks?: string | null }[] = [];
+      try {
+        layouts = (await db.prepare("SELECT id, chart_ids, blocks FROM dashboard_layouts").all()) as typeof layouts;
+      } catch {
+        layouts = (await db.prepare("SELECT id, chart_ids FROM dashboard_layouts").all()) as typeof layouts;
+      }
       for (const l of layouts) {
         try {
           const ids = JSON.parse(l.chart_ids) as string[];
           const kept = ids.filter((id) => dead.indexOf(id) === -1);
-          if (kept.length !== ids.length) await updateLayout.run(JSON.stringify(kept), l.id);
+          if (kept.length === ids.length) continue;
+          let blocksJson: string | null = null;
+          if (l.blocks) {
+            const blocks = (JSON.parse(l.blocks) as { chartId: string }[]).filter((b) => dead.indexOf(b.chartId) === -1);
+            blocksJson = JSON.stringify(blocks);
+          }
+          try {
+            await db.prepare("UPDATE dashboard_layouts SET chart_ids = ?, blocks = ? WHERE id = ?").run(JSON.stringify(kept), blocksJson, l.id);
+          } catch {
+            await db.prepare("UPDATE dashboard_layouts SET chart_ids = ? WHERE id = ?").run(JSON.stringify(kept), l.id);
+          }
         } catch {
           // An unparsable layout is left alone.
         }

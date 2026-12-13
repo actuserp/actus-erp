@@ -13,6 +13,9 @@ import {
   displayValue,
   type SavedSearchDef,
 } from "@/lib/saved-search";
+import { legacyFieldsFromChart, normalizeBlocks, normalizeChartConfig } from "@/lib/charting";
+import { getSessionUser } from "@/lib/auth";
+import { hiddenColumnIds, resolveActingUser } from "@/lib/column-access";
 
 export const dynamic = "force-dynamic";
 
@@ -51,7 +54,8 @@ export async function POST(request: Request) {
     action?: string;
     id?: string;
     search?: { id?: string; kind?: string; name?: string; def?: SavedSearchDef; schedule?: string };
-    layout?: { id?: string; name?: string; owner?: string; chartIds?: string[] };
+    layout?: { id?: string; name?: string; owner?: string; chartIds?: string[]; entity?: string | null; blocks?: unknown };
+    actor?: string;
   };
   const db = getDb();
   const today = localToday();
@@ -59,7 +63,10 @@ export async function POST(request: Request) {
   if (body.action === "run-report") {
     const search = (await loadSavedSearches(db)).find((s) => s.id === body.id && s.kind === "report");
     if (!search) return jsonResponse({ error: "unknown report" }, 404);
-    const result = await runSavedSearch(db, search.def, today);
+    const session = await getSessionUser(request);
+    const caller = await resolveActingUser(db, session, body.actor);
+    const hidden = await hiddenColumnIds(db, search.def.dbKey, caller);
+    const result = await runSavedSearch(db, search.def, today, hidden);
     if (!result) return jsonResponse({ error: "unknown database" }, 404);
     await db.prepare("UPDATE saved_searches SET last_run = ? WHERE id = ?").run(today, search.id);
     return jsonResponse({ ok: true, lastRun: today, result });
@@ -75,6 +82,16 @@ export async function POST(request: Request) {
         ? s.id
         : (s.kind === "report" ? "rp" : "ch") + Date.now().toString(36);
     const kind = s.kind === "report" ? "report" : "chart";
+    // A chart config is stored normalized, with the legacy fields kept
+    // in sync so reports and older readers see the same chart.
+    if (kind === "chart" && s.def.chart) {
+      s.def.chart = normalizeChartConfig(s.def.chart);
+      const legacy = legacyFieldsFromChart(s.def.chart);
+      s.def.groupBy = legacy.groupBy;
+      s.def.metric = legacy.metric;
+      s.def.chartType = legacy.chartType;
+      s.def.filters = s.def.chart.filters as SavedSearchDef["filters"];
+    }
     const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM saved_searches").get()) as { m: number };
     await db.prepare(
       "INSERT INTO saved_searches (id, kind, name, definition, schedule, last_run, position) VALUES (?, ?, ?, ?, ?, ?, ?) " +
@@ -86,14 +103,24 @@ export async function POST(request: Request) {
   if (body.action === "delete-search") {
     if (typeof body.id !== "string") return jsonResponse({ error: "id required" }, 400);
     await db.prepare("DELETE FROM saved_searches WHERE id = ?").run(body.id);
-    // A deleted chart drops out of every dashboard that used it.
+    // A deleted chart drops out of every dashboard that used it,
+    // blocks included.
     const layouts = await loadDashboards(db);
     for (const l of layouts) {
       if (l.chartIds.includes(body.id)) {
-        await db.prepare("UPDATE dashboard_layouts SET chart_ids = ? WHERE id = ?").run(
-          JSON.stringify(l.chartIds.filter((c) => c !== body.id)),
-          l.id
-        );
+        const blocks = l.blocks.filter((b) => b.chartId !== body.id);
+        try {
+          await db.prepare("UPDATE dashboard_layouts SET chart_ids = ?, blocks = ? WHERE id = ?").run(
+            JSON.stringify(blocks.map((b) => b.chartId)),
+            JSON.stringify(blocks),
+            l.id
+          );
+        } catch {
+          await db.prepare("UPDATE dashboard_layouts SET chart_ids = ? WHERE id = ?").run(
+            JSON.stringify(blocks.map((b) => b.chartId)),
+            l.id
+          );
+        }
       }
     }
     return jsonResponse({ ok: true });
@@ -101,15 +128,27 @@ export async function POST(request: Request) {
 
   if (body.action === "save-layout") {
     const l = body.layout;
-    if (!l || typeof l.name !== "string" || !Array.isArray(l.chartIds)) {
+    if (!l || typeof l.name !== "string" || (!Array.isArray(l.chartIds) && !Array.isArray(l.blocks))) {
       return jsonResponse({ error: "layout with name and chartIds required" }, 400);
     }
     const id = typeof l.id === "string" && l.id ? l.id : "db" + Date.now().toString(36);
+    const blocks = normalizeBlocks(l.blocks, Array.isArray(l.chartIds) ? l.chartIds : []);
+    const chartIds = blocks.map((b) => b.chartId);
+    const entity = typeof l.entity === "string" && l.entity ? l.entity : null;
     const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM dashboard_layouts").get()) as { m: number };
-    await db.prepare(
-      "INSERT INTO dashboard_layouts (id, name, owner, chart_ids, position) VALUES (?, ?, ?, ?, ?) " +
-        "ON CONFLICT(id) DO UPDATE SET name = excluded.name, owner = excluded.owner, chart_ids = excluded.chart_ids"
-    ).run(id, l.name, typeof l.owner === "string" ? l.owner : "Ron Burgundy", JSON.stringify(l.chartIds), pos.m + 1);
+    try {
+      await db.prepare(
+        "INSERT INTO dashboard_layouts (id, name, owner, chart_ids, position, entity, blocks) VALUES (?, ?, ?, ?, ?, ?, ?) " +
+          "ON CONFLICT(id) DO UPDATE SET name = excluded.name, owner = excluded.owner, chart_ids = excluded.chart_ids, entity = excluded.entity, blocks = excluded.blocks"
+      ).run(id, l.name, typeof l.owner === "string" ? l.owner : "Ron Burgundy", JSON.stringify(chartIds), pos.m + 1, entity, JSON.stringify(blocks));
+    } catch {
+      // A database that predates migration 0013: save without the new
+      // columns so the dashboard still persists.
+      await db.prepare(
+        "INSERT INTO dashboard_layouts (id, name, owner, chart_ids, position) VALUES (?, ?, ?, ?, ?) " +
+          "ON CONFLICT(id) DO UPDATE SET name = excluded.name, owner = excluded.owner, chart_ids = excluded.chart_ids"
+      ).run(id, l.name, typeof l.owner === "string" ? l.owner : "Ron Burgundy", JSON.stringify(chartIds), pos.m + 1);
+    }
     return jsonResponse({ ok: true, id });
   }
 

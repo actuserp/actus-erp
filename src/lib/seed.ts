@@ -796,9 +796,9 @@ export async function seedDatabase(db: ActusDb): Promise<void> {
     // The reporting:reports rows (rp1..rp4) carry the same ids, so the
     // table and the runnable report are the same record.
     type SavedSearchesJson = {
-      charts: { id: string; name: string; dbKey: string; filters: unknown[]; groupBy?: string | null; metric?: string | null; chartType?: string; sortBy?: string; sortDir?: string }[];
+      charts: { id: string; name: string; dbKey: string; filters: unknown[]; groupBy?: string | null; metric?: string | null; chartType?: string; chart?: unknown; sortBy?: string; sortDir?: string }[];
       reports: { id: string; name: string; dbKey: string; filters: unknown[]; groupBy?: string | null; metric?: string | null; sortBy?: string; sortDir?: string; schedule?: string }[];
-      dashboards: { id: string; name: string; owner: string; chartIds: string[] }[];
+      dashboards: { id: string; name: string; owner: string; chartIds: string[]; entity?: string | null; blocks?: unknown[] }[];
     };
     const saved = readJson<SavedSearchesJson>("saved-searches.json");
     const insertSearch = db.prepare(
@@ -807,18 +807,34 @@ export async function seedDatabase(db: ActusDb): Promise<void> {
     const reportLastRun: Record<string, string> = { rp1: "2026-12-01", rp2: "2026-12-04", rp3: "2026-12-02", rp4: "2026-12-05" };
     for (let i = 0; i < saved.charts.length; i++) {
       const c = saved.charts[i];
-      await insertSearch.run(c.id, "chart", c.name, JSON.stringify({ dbKey: c.dbKey, filters: c.filters, groupBy: c.groupBy ?? null, metric: c.metric ?? null, chartType: c.chartType ?? "bar" }), "None", null, i);
+      await insertSearch.run(c.id, "chart", c.name, JSON.stringify({ dbKey: c.dbKey, filters: c.filters, groupBy: c.groupBy ?? null, metric: c.metric ?? null, chartType: c.chartType ?? "bar", ...(c.chart ? { chart: c.chart } : {}) }), "None", null, i);
     }
     for (let i = 0; i < saved.reports.length; i++) {
       const r = saved.reports[i];
       await insertSearch.run(r.id, "report", r.name, JSON.stringify({ dbKey: r.dbKey, filters: r.filters, groupBy: r.groupBy ?? null, metric: r.metric ?? null, sortBy: r.sortBy ?? null, sortDir: r.sortDir ?? "asc" }), r.schedule ?? "None", reportLastRun[r.id] ?? null, saved.charts.length + i);
     }
+    // Reporting dashboards (Dec 12, 2026): seeded dashboards carry the
+    // demo entity and their block sizes (migration 0013). A database
+    // that predates 0013 seeds without those columns; the dashboards
+    // then read as shared with one medium block per chart.
+    let layoutHasBlocks = true;
+    try {
+      await db.prepare("SELECT entity, blocks FROM dashboard_layouts LIMIT 1").all();
+    } catch {
+      layoutHasBlocks = false;
+    }
     const insertLayout = db.prepare(
-      "INSERT INTO dashboard_layouts (id, name, owner, chart_ids, position) VALUES (?, ?, ?, ?, ?)"
+      layoutHasBlocks
+        ? "INSERT INTO dashboard_layouts (id, name, owner, chart_ids, position, entity, blocks) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        : "INSERT INTO dashboard_layouts (id, name, owner, chart_ids, position) VALUES (?, ?, ?, ?, ?)"
     );
     for (let i = 0; i < saved.dashboards.length; i++) {
       const d = saved.dashboards[i];
-      await insertLayout.run(d.id, d.name, d.owner, JSON.stringify(d.chartIds), i);
+      if (layoutHasBlocks) {
+        await insertLayout.run(d.id, d.name, d.owner, JSON.stringify(d.chartIds), i, d.entity ?? null, d.blocks ? JSON.stringify(d.blocks) : null);
+      } else {
+        await insertLayout.run(d.id, d.name, d.owner, JSON.stringify(d.chartIds), i);
+      }
     }
 
     // Per-view configuration (item 5): a database with two date columns

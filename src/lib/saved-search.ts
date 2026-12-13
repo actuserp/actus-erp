@@ -11,6 +11,15 @@ import path from "node:path";
 import { CRM_COLS, seedDataDir } from "./seed";
 import { baseSchema, parseDbKey } from "./crm-server";
 import { localToday } from "./crm-server";
+import {
+  aggregateChart,
+  chartBlockedColumn,
+  chartConfigFromLegacy,
+  normalizeBlocks,
+  normalizeChartConfig,
+  type ChartConfig,
+  type DashboardBlock,
+} from "./charting";
 
 export type SavedFilter = {
   colId: string;
@@ -25,6 +34,10 @@ export type SavedSearchDef = {
   groupBy?: string | null;
   metric?: string | null;
   chartType?: "bar" | "line" | "pie" | "table";
+  /** Notion-style chart config (Dec 12, 2026). When present it is the
+   * source of truth; groupBy, metric, and chartType above are kept in
+   * sync as the legacy reading of the same chart. */
+  chart?: ChartConfig;
   sortBy?: string;
   sortDir?: "asc" | "desc";
   columns?: string[];
@@ -44,6 +57,12 @@ export type DashboardLayout = {
   name: string;
   owner: string;
   chartIds: string[];
+  /** Entity tag the dashboard belongs to; null for dashboards from
+   * before entity scoping, which show in every entity. */
+  entity: string | null;
+  /** Ordered chart blocks with sizes; derived from chartIds when the
+   * dashboard was never saved with blocks. */
+  blocks: DashboardBlock[];
 };
 
 export type DbCol = { id: string; label: string; type: string; custom?: boolean };
@@ -220,6 +239,9 @@ export async function matchSavedFilter(db: ActusDb, row: DbRow, f: SavedFilter, 
 
 export type RunResult = {
   dbKey: string;
+  /** Set when the chart reads a column the caller may not see; the
+   * result then carries no rows, groups, or totals. */
+  accessDenied?: boolean;
   cols: DbCol[];
   rows: DbRow[];
   groups: { label: string; value: number; count: number }[];
@@ -227,9 +249,22 @@ export type RunResult = {
   moneyTotals: Record<string, number>;
 };
 
-export async function runSavedSearch(db: ActusDb, def: SavedSearchDef, today: string = localToday()): Promise<RunResult | null> {
+export async function runSavedSearch(
+  db: ActusDb,
+  def: SavedSearchDef,
+  today: string = localToday(),
+  hiddenColIds: Iterable<string> = []
+): Promise<RunResult | null> {
   const data = await getDbRows(db, def.dbKey);
   if (!data) return null;
+  // Column access (Dec 12, 2026): a chart that reads a column the
+  // caller cannot see returns no data at all, so totals never reveal
+  // hidden values. Reports keep their table behavior; the guard is
+  // for chart definitions.
+  const chartCfg = def.chart ? normalizeChartConfig(def.chart) : null;
+  if (chartCfg && chartBlockedColumn(chartCfg, hiddenColIds)) {
+    return { dbKey: def.dbKey, cols: data.cols, rows: [], groups: [], total: 0, moneyTotals: {}, accessDenied: true };
+  }
   const filtered: DbRow[] = [];
   for (const r of data.rows) {
     let ok = true;
@@ -257,7 +292,23 @@ export async function runSavedSearch(db: ActusDb, def: SavedSearchDef, today: st
   }
   let groups: { label: string; value: number; count: number }[] = [];
   let total = 0;
-  if (def.groupBy) {
+  if (chartCfg) {
+    const xCol = data.cols.find((c) => c.id === chartCfg.xCol);
+    // Display values for the columns the chart reads, so relation
+    // markers group by the linked record's name, like the legacy path.
+    const displayCols = [chartCfg.xCol, chartCfg.groupCol, ...chartCfg.filters.map((f) => f.colId)].filter(
+      (c): c is string => !!c
+    );
+    const chartRows = [];
+    for (const r of filtered) {
+      const values: Record<string, unknown> = { ...r.values };
+      for (const c of displayCols) values[c] = await displayValue(db, r.values[c]);
+      chartRows.push({ values, raws: r.values });
+    }
+    const agg = aggregateChart(chartRows, chartCfg, { xIsDate: xCol?.type === "date", today });
+    groups = agg.points.map((p) => ({ label: p.label, value: p.total, count: p.count }));
+    total = agg.total;
+  } else if (def.groupBy) {
     const by = new Map<string, { value: number; count: number }>();
     const metricCol = def.metric && def.metric.startsWith("sum:") ? def.metric.slice(4) : null;
     for (const r of filtered) {
@@ -314,17 +365,52 @@ export async function loadSavedSearches(db: ActusDb): Promise<SavedSearch[]> {
 }
 
 export async function loadDashboards(db: ActusDb): Promise<DashboardLayout[]> {
+  type Row = { id: string; name: string; owner: string; chart_ids: string; entity?: string | null; blocks?: string | null };
+  let rows: Row[];
   try {
-    const rows = (await db.prepare("SELECT id, name, owner, chart_ids FROM dashboard_layouts ORDER BY position ASC").all()) as {
-      id: string;
-      name: string;
-      owner: string;
-      chart_ids: string;
-    }[];
-    return rows.map((r) => ({ id: r.id, name: r.name, owner: r.owner, chartIds: JSON.parse(r.chart_ids) as string[] }));
+    rows = (await db
+      .prepare("SELECT id, name, owner, chart_ids, entity, blocks FROM dashboard_layouts ORDER BY position ASC")
+      .all()) as Row[];
   } catch {
-    return [];
+    // A database that predates migration 0013 has no entity or blocks
+    // columns: dashboards read as shared, one medium block per chart.
+    try {
+      rows = (await db.prepare("SELECT id, name, owner, chart_ids FROM dashboard_layouts ORDER BY position ASC").all()) as Row[];
+    } catch {
+      return [];
+    }
   }
+  return rows.map((r) => {
+    let chartIds: string[] = [];
+    try {
+      chartIds = JSON.parse(r.chart_ids) as string[];
+    } catch {
+      chartIds = [];
+    }
+    let blocksRaw: unknown = null;
+    if (r.blocks) {
+      try {
+        blocksRaw = JSON.parse(r.blocks);
+      } catch {
+        blocksRaw = null;
+      }
+    }
+    const blocks = normalizeBlocks(blocksRaw, chartIds);
+    return {
+      id: r.id,
+      name: r.name,
+      owner: r.owner,
+      chartIds: blocks.map((b) => b.chartId),
+      entity: r.entity ?? null,
+      blocks,
+    };
+  });
+}
+
+/** The chart config a saved chart renders with: its stored config, or
+ * the legacy definition converted. */
+export function chartConfigForDef(def: SavedSearchDef): ChartConfig {
+  return def.chart ? normalizeChartConfig(def.chart) : chartConfigFromLegacy(def);
 }
 
 // CSV: RFC 4180 quoting, one row per line.

@@ -4030,7 +4030,14 @@ export function initCrmApp(data, session) {
       var VIEW_STORE = data.views || {};   /* dbKey -> [{id,name,type,groupBy,dateBy}] */
       var ACTIVE_VIEW = data.activeViews || {};  /* dbKey -> viewId */
       var SAVED_SEARCHES = data.savedSearches || []; /* [{id,kind,name,def,schedule,lastRun}] — the one definition behind charts and reports */
-      var DASH_LAYOUTS = data.dashboards || []; /* [{id,name,owner,chartIds}] — ordered chart widgets per dashboard */
+      var DASH_LAYOUTS = (data.dashboards || []).map(function (l) {
+        if (!Array.isArray(l.blocks) || !l.blocks.length) {
+          l.blocks = (l.chartIds || []).map(function (chartId, i) { return { id: "blk" + i, chartId: chartId, size: "medium" }; });
+        }
+        l.chartIds = l.blocks.map(function (b) { return b.chartId; });
+        if (l.entity === undefined) l.entity = null;
+        return l;
+      }); /* [{id,name,owner,chartIds,entity,blocks}] — chart blocks per dashboard, scoped to an entity (Dec 12, 2026) */
       var REPORT_RUNS = {}; /* reportId -> client run result, this session only */
       /* The current user comes from the sign-in session (AUTH_SESSION,
          set by the React gate before the app opens). The localStorage
@@ -6190,9 +6197,11 @@ export function initCrmApp(data, session) {
         else if (avNow.type === "gallery") html += galleryView(d, rows);
         else if (avNow.type === "timeline") html += timelineView(d, rows);
         else if (avNow.type === "map") html += mapViewHtmlCrm(d, rows);
+        else if (avNow.type === "chart") html += chartViewHtml(currentDbKey(), avNow);
         else html += calendarView(d, rows);
         $("pageInner").innerHTML = html;
         bindPageEvents();
+        if (avNow.type === "chart") bindChartView(currentDbKey(), avNow);
         if (avNow.type === "map") initCrmMap(d, rows);
       }
 
@@ -6203,6 +6212,7 @@ export function initCrmApp(data, session) {
         if (type === "gallery") return ICONS.image;
         if (type === "timeline") return ICONS.list;
         if (type === "map") return ICONS.map;
+        if (type === "chart") return ICONS.pie;
         return ICONS.table;
       }
       function viewBar(d) {
@@ -11677,195 +11687,685 @@ export function initCrmApp(data, session) {
         if (col && col.type === "number") return numberFmt(v, colFormat(col));
         return String(v);
       }
+      /* ================= Notion-style charts (Dec 12, 2026) =================
+         One aggregation engine and one SVG renderer behind both chart
+         surfaces: a Chart view on any generic database (config in the
+         view settings) and chart blocks on a dashboard (config in the
+         saved chart definition). Mirrors src/lib/charting.ts; keep the
+         two in step. Rendering is Actus's own SVG, no chart library:
+         five chart types do not justify a dependency, and SVG keeps
+         labels and hover titles exact at block and full sizes. */
+      var CHART_TYPE_LABELS = { vbar: "Vertical bar", hbar: "Horizontal bar", line: "Line", donut: "Donut", number: "Number" };
+      var CHART_PALETTES = { green: 0, blue: 1, amber: 2, purple: 3, teal: 4, red: 5, orange: 6, slate: 7 };
+      var CHART_X_TYPES = ["status", "select", "tags", "person", "date", "checkbox", "text", "title", "relation"];
+      var CHART_Y_TYPES = ["number", "money", "percent"];
+      function normalizeChartCfg(raw) {
+        var r = raw && typeof raw === "object" ? raw : {};
+        var measure = r.measure === "sum" || r.measure === "average" ? r.measure : "count";
+        return {
+          chartType: CHART_TYPE_LABELS[r.chartType] ? r.chartType : "vbar",
+          xCol: typeof r.xCol === "string" && r.xCol ? r.xCol : null,
+          measure: measure,
+          yCol: measure === "count" ? null : (typeof r.yCol === "string" && r.yCol ? r.yCol : null),
+          groupCol: typeof r.groupCol === "string" && r.groupCol ? r.groupCol : null,
+          sort: ["x-asc", "x-desc", "y-asc", "y-desc"].indexOf(r.sort) !== -1 ? r.sort : "x-asc",
+          omitZero: r.omitZero === true,
+          cumulative: r.cumulative === true,
+          dateBucket: r.dateBucket === "week" || r.dateBucket === "month" ? r.dateBucket : "day",
+          color: CHART_PALETTES[r.color] != null ? r.color : "green",
+          filters: Array.isArray(r.filters) ? r.filters.filter(function (f) { return f && typeof f.colId === "string"; }).map(function (f) {
+            return { colId: f.colId, op: typeof f.op === "string" ? f.op : "is", value: typeof f.value === "string" ? f.value : "", valueCol: f.valueCol || null };
+          }) : []
+        };
+      }
+      function chartCfgFromLegacy(def) {
+        var metric = def.metric || "count";
+        var sumCol = metric.indexOf("sum:") === 0 ? metric.slice(4) : null;
+        var avgCol = metric.indexOf("avg:") === 0 ? metric.slice(4) : null;
+        return normalizeChartCfg({
+          chartType: def.chartType === "pie" ? "donut" : (def.chartType === "line" ? "line" : "hbar"),
+          xCol: def.groupBy || null,
+          measure: sumCol ? "sum" : (avgCol ? "average" : "count"),
+          yCol: sumCol || avgCol,
+          sort: "y-desc",
+          filters: def.filters || []
+        });
+      }
+      function chartCfgForDef(def) { return def.chart ? normalizeChartCfg(def.chart) : chartCfgFromLegacy(def); }
+      function chartSeriesColor(cfg, i) {
+        var start = CHART_PALETTES[cfg.color] || 0;
+        return CHART_COLORS[(start + i) % CHART_COLORS.length];
+      }
+      function chartDateBucketKey(value, bucket) {
+        var s = String(value == null ? "" : value).slice(0, 10);
+        var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+        if (!m) return null;
+        if (bucket === "month") return m[1] + "-" + m[2] + "-01";
+        if (bucket === "day") return s;
+        var d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+        var dow = (d.getUTCDay() + 6) % 7;
+        d.setUTCDate(d.getUTCDate() - dow);
+        function q(x) { return (x < 10 ? "0" : "") + x; }
+        return d.getUTCFullYear() + "-" + q(d.getUTCMonth() + 1) + "-" + q(d.getUTCDate());
+      }
+      function chartDateBucketLabel(key, bucket) {
+        var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+        if (!m) return key;
+        var d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+        if (bucket === "month") return d.toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
+        var base = d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+        return bucket === "week" ? "Week of " + base : base;
+      }
+      /* Aggregate savedRowsFor items ({vals, raws}) into chart points.
+         Same order as the server engine: filter, aggregate, omit zero,
+         sort, accumulate. */
+      function aggregateChartClient(items, cfg, xIsDate) {
+        var filtered = items.filter(function (it) {
+          return cfg.filters.every(function (f) { return matchSavedFilterClient(it, f, TODAY); });
+        });
+        var seriesSet = [], byKey = {}, order = [];
+        filtered.forEach(function (it) {
+          var key, label;
+          if (!cfg.xCol) { key = ""; label = ""; }
+          else if (xIsDate) {
+            var bucket = chartDateBucketKey(it.vals[cfg.xCol], cfg.dateBucket);
+            key = bucket || "(No date)";
+            label = bucket ? chartDateBucketLabel(bucket, cfg.dateBucket) : "(No date)";
+          } else {
+            var text = String(it.vals[cfg.xCol] == null ? "" : it.vals[cfg.xCol]).trim();
+            key = text === "" ? "(No value)" : text;
+            label = key;
+          }
+          var series = cfg.groupCol ? (String(it.vals[cfg.groupCol] == null ? "" : it.vals[cfg.groupCol]).trim() || "(No value)") : "";
+          if (seriesSet.indexOf(series) === -1) seriesSet.push(series);
+          if (!byKey[key]) { byKey[key] = { key: key, label: label, cells: {} }; order.push(key); }
+          var cell = byKey[key].cells[series] || (byKey[key].cells[series] = { sum: 0, n: 0, count: 0 });
+          cell.count += 1;
+          if (cfg.measure !== "count" && cfg.yCol) {
+            var num = numOf(it.raws[cfg.yCol]);
+            if (num != null) { cell.sum += num; cell.n += 1; }
+          }
+        });
+        seriesSet.sort(function (a, b) { return a.localeCompare(b); });
+        var points = order.map(function (key) {
+          var p = byKey[key];
+          var values = seriesSet.map(function (s) {
+            var c = p.cells[s] || { sum: 0, n: 0, count: 0 };
+            return cfg.measure === "count" ? c.count : (cfg.measure === "sum" ? c.sum : (c.n ? c.sum / c.n : 0));
+          });
+          var counts = seriesSet.map(function (s) { return p.cells[s] ? p.cells[s].count : 0; });
+          return { key: key, label: p.label, values: values, counts: counts, total: values.reduce(function (t, v) { return t + v; }, 0), count: counts.reduce(function (t, v) { return t + v; }, 0) };
+        });
+        if (cfg.omitZero) points = points.filter(function (p) { return p.total !== 0; });
+        var xCmp = function (a, b) { return a.key.localeCompare(b.key); };
+        if (cfg.sort === "x-asc") points.sort(xCmp);
+        else if (cfg.sort === "x-desc") points.sort(function (a, b) { return xCmp(b, a); });
+        else if (cfg.sort === "y-asc") points.sort(function (a, b) { return a.total - b.total || xCmp(a, b); });
+        else points.sort(function (a, b) { return b.total - a.total || xCmp(a, b); });
+        if (cfg.cumulative && cfg.chartType !== "donut" && cfg.chartType !== "number") {
+          var running = seriesSet.map(function () { return 0; });
+          points.forEach(function (p) {
+            p.values = p.values.map(function (v, i) { return running[i] += v; });
+            p.total = p.values.reduce(function (t, v) { return t + v; }, 0);
+          });
+        }
+        var total = cfg.cumulative && points.length ? points[points.length - 1].total : points.reduce(function (t, p) { return t + p.total; }, 0);
+        return { points: points, series: seriesSet.length ? seriesSet : [""], total: total, recordCount: filtered.length };
+      }
+      function chartMeasureLabel(dbKey, cfg) {
+        if (cfg.measure === "count") return "Count of records";
+        var col = cfg.yCol ? colById(dbKey, cfg.yCol) : null;
+        return (cfg.measure === "sum" ? "Sum of " : "Average of ") + (col ? col.label : "value");
+      }
+      function chartFmtValue(dbKey, cfg, v) {
+        if (cfg.measure !== "count" && cfg.yCol) {
+          var col = colById(dbKey, cfg.yCol);
+          if (col && col.type === "money") return moneyFmt(v, colFormat(col));
+          if (col && col.type === "percent") return numberFmt(v, colFormat(col)) + "%";
+          if (col) return numberFmt(v, colFormat(col));
+        }
+        return numberFmt(v, "0");
+      }
+      /* The first column this chart reads that the viewer cannot see,
+         or null. A blocked chart shows a plain no-access state, never
+         partial data, so totals cannot reveal hidden values. */
+      function chartBlockedCol(dbKey, cfg) {
+        var used = [cfg.xCol, cfg.yCol, cfg.groupCol].concat(cfg.filters.map(function (f) { return f.colId; }));
+        for (var i = 0; i < used.length; i++) {
+          if (used[i] && !colCanView(dbKey, used[i])) return colById(dbKey, used[i]) || { id: used[i], label: used[i] };
+        }
+        return null;
+      }
+      function chartLegendHtml(cfg, series) {
+        if (series.length < 2 || (series.length === 1 && series[0] === "")) return "";
+        return '<ul class="chart-legend">' + series.map(function (s, i) {
+          return '<li><span class="pie-dot" style="background:' + chartSeriesColor(cfg, i) + '"></span>' + esc(s) + "</li>";
+        }).join("") + "</ul>";
+      }
+      function chartAxisTicks(max) {
+        var ticks = [];
+        for (var i = 0; i <= 4; i++) ticks.push((max * i) / 4);
+        return ticks;
+      }
+      /* Render one chart from a config and its source database. Reads
+         the active entity's records exactly like the database page
+         does, through savedRowsFor. */
+      function chartRenderHtml(dbKey, cfg, title) {
+        var schema = schemaFor(dbKey);
+        if (!schema.length) return '<p class="result-note">This chart points at a database that no longer exists.</p>';
+        var blocked = chartBlockedCol(dbKey, cfg);
+        if (blocked) {
+          return '<div class="empty-state"><p><strong>You do not have access to this chart.</strong></p>' +
+            "<p>It reads the \u201C" + esc(blocked.label) + "\u201D column, which is hidden for your role. Ask an admin for access, or edit the chart to use a column you can see.</p></div>";
+        }
+        if (cfg.chartType !== "number" && !cfg.xCol) {
+          return '<div class="empty-state"><p><strong>Pick what to show.</strong></p><p>Open the chart settings and choose a column for the X axis.</p></div>';
+        }
+        if (cfg.measure !== "count" && !cfg.yCol) {
+          var hasNumeric = schema.some(function (c) { return CHART_Y_TYPES.indexOf(c.type) !== -1 && colCanView(dbKey, c.id); });
+          return '<div class="empty-state"><p><strong>' + (hasNumeric ? "Pick a number column." : "No numeric column to measure.") + "</strong></p><p>" +
+            (hasNumeric ? "Open the chart settings and choose the column to " + (cfg.measure === "sum" ? "sum" : "average") + "."
+              : "This database has no number or money column, so the chart can only count records. Add a number column, or switch the measure to Count.") + "</p></div>";
+        }
+        var xCol = cfg.xCol ? colById(dbKey, cfg.xCol) : null;
+        var agg = aggregateChartClient(savedRowsFor(dbKey), cfg, !!(xCol && xCol.type === "date"));
+        if (!agg.recordCount) {
+          return '<div class="empty-state"><p><strong>No records to chart.</strong></p><p>No records in ' + esc(state.activeEntity) + " match this chart yet.</p></div>";
+        }
+        if (!agg.points.length) {
+          return '<div class="empty-state"><p><strong>Nothing to show.</strong></p><p>Every value is zero and this chart omits zero values. Turn that setting off to see the empty groups.</p></div>';
+        }
+        var fmt = function (v) { return chartFmtValue(dbKey, cfg, v); };
+        var head = '<p class="result-note chart-measure">' + esc(chartMeasureLabel(dbKey, cfg)) +
+          (xCol ? " by " + esc(xCol.label) : "") + " · " + agg.recordCount + " record" + (agg.recordCount === 1 ? "" : "s") +
+          " in " + esc(state.activeEntity) + "</p>";
+        if (cfg.chartType === "number") {
+          return head + '<div class="chart-number"><div class="chart-number-big">' + esc(fmt(agg.total)) + "</div>" +
+            '<div class="chart-number-sub">' + esc(chartMeasureLabel(dbKey, cfg)) + (xCol ? " across " + agg.points.length + " values of " + esc(xCol.label) : "") + "</div></div>";
+        }
+        if (cfg.chartType === "donut") {
+          var total = agg.points.reduce(function (t, p) { return t + Math.max(0, p.total); }, 0);
+          if (!total) return head + '<div class="empty-state"><p><strong>Nothing to show.</strong></p><p>The values add up to zero, so there is no share to draw.</p></div>';
+          var acc = 0, stops = agg.points.map(function (p, i) {
+            var from = (acc / total) * 360;
+            acc += Math.max(0, p.total);
+            var to = (acc / total) * 360;
+            return chartSeriesColor(cfg, i) + " " + from.toFixed(1) + "deg " + to.toFixed(1) + "deg";
+          }).join(", ");
+          var legend = agg.points.map(function (p, i) {
+            var pct = Math.round((Math.max(0, p.total) / total) * 100);
+            return '<li><span class="pie-dot" style="background:' + chartSeriesColor(cfg, i) + '"></span>' + esc(p.label) +
+              '<span class="pie-val">' + esc(fmt(p.total)) + " · " + pct + "%</span></li>";
+          }).join("");
+          return head + '<div class="pie-wrap"><div class="pie-chart donut-chart" style="background:conic-gradient(' + stops + ')" role="img" aria-label="' + esc(title || "Donut chart") + '">' +
+            '<span class="donut-hole">' + esc(fmt(total)) + '</span></div><ul class="pie-legend">' + legend + "</ul></div>";
+        }
+        if (cfg.chartType === "hbar") {
+          var maxH = Math.max.apply(null, agg.points.map(function (p) { return p.total; }).concat([0]));
+          var rowsH = agg.points.map(function (p) {
+            var segs = p.values.map(function (v, i) {
+              var w = maxH > 0 ? Math.max(0, (v / maxH) * 100) : 0;
+              return '<span class="bar-seg" style="width:' + w.toFixed(1) + "%;background:" + chartSeriesColor(cfg, i) + '" title="' + esc(p.label + (agg.series[i] ? " · " + agg.series[i] : "") + ": " + fmt(v)) + '"></span>';
+            }).join("");
+            return '<div class="bar-row"><span class="bar-lbl" title="' + esc(p.label) + '">' + esc(p.label) + '</span><span class="bar-track bar-stack">' + segs + '</span><span class="bar-val">' + esc(fmt(p.total)) + "</span></div>";
+          }).join("");
+          return head + '<div class="chart-bars">' + rowsH + "</div>" + chartLegendHtml(cfg, agg.series);
+        }
+        /* Vertical bar and line share one SVG plot. */
+        var W = 720, H = 300, padL = 64, padR = 16, padT = 18, padB = 44;
+        var plotW = W - padL - padR, plotH = H - padT - padB;
+        var allVals = [];
+        agg.points.forEach(function (p) { p.values.forEach(function (v) { allVals.push(v); }); });
+        var maxV = Math.max.apply(null, allVals.concat([0]));
+        var minV = Math.min.apply(null, allVals.concat([0]));
+        if (maxV === minV) maxV = minV + 1;
+        var yOf = function (v) { return padT + plotH - ((v - minV) / (maxV - minV)) * plotH; };
+        var grid = chartAxisTicks(maxV - minV).map(function (t) {
+          var v = minV + t, y = yOf(v);
+          return '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" class="chart-grid"/>' +
+            '<text x="' + (padL - 8) + '" y="' + (y + 4).toFixed(1) + '" class="chart-axis" text-anchor="end">' + esc(fmt(v)) + "</text>";
+        }).join("");
+        var n = agg.points.length;
+        var slot = plotW / Math.max(1, n);
+        var xLabels = agg.points.map(function (p, i) {
+          if (n > 14 && i % Math.ceil(n / 14) !== 0) return "";
+          var x = padL + slot * i + slot / 2;
+          var lbl = p.label.length > 16 ? p.label.slice(0, 15) + "…" : p.label;
+          return '<text x="' + x.toFixed(1) + '" y="' + (H - padB + 18) + '" class="chart-axis" text-anchor="middle"><title>' + esc(p.label) + "</title>" + esc(lbl) + "</text>";
+        }).join("");
+        var body = "";
+        if (cfg.chartType === "line") {
+          agg.series.forEach(function (s, si) {
+            var pts = agg.points.map(function (p, i) {
+              return (padL + slot * i + slot / 2).toFixed(1) + "," + yOf(p.values[si]).toFixed(1);
+            }).join(" ");
+            body += '<polyline points="' + pts + '" fill="none" stroke="' + chartSeriesColor(cfg, si) + '" stroke-width="2.5"/>';
+            body += agg.points.map(function (p, i) {
+              return '<circle cx="' + (padL + slot * i + slot / 2).toFixed(1) + '" cy="' + yOf(p.values[si]).toFixed(1) + '" r="4" fill="' + chartSeriesColor(cfg, si) + '"><title>' +
+                esc(p.label + (s ? " · " + s : "") + ": " + fmt(p.values[si])) + "</title></circle>";
+            }).join("");
+          });
+        } else {
+          var seriesN = agg.series.length;
+          var barW = Math.min(56, (slot * 0.72) / seriesN);
+          agg.points.forEach(function (p, i) {
+            var groupW = barW * seriesN;
+            var startX = padL + slot * i + (slot - groupW) / 2;
+            p.values.forEach(function (v, si) {
+              var y = yOf(Math.max(v, minV)), y0 = yOf(Math.max(0, minV));
+              var h = Math.max(0, Math.abs(y0 - y));
+              body += '<rect x="' + (startX + barW * si).toFixed(1) + '" y="' + Math.min(y, y0).toFixed(1) + '" width="' + Math.max(2, barW - 2).toFixed(1) + '" height="' + h.toFixed(1) +
+                '" rx="3" fill="' + chartSeriesColor(cfg, si) + '"><title>' + esc(p.label + (agg.series[si] ? " · " + agg.series[si] : "") + ": " + fmt(v)) + "</title></rect>";
+              if (n <= 12 && seriesN === 1) {
+                body += '<text x="' + (startX + barW / 2).toFixed(1) + '" y="' + (Math.min(y, y0) - 5).toFixed(1) + '" class="chart-val" text-anchor="middle">' + esc(fmt(v)) + "</text>";
+              }
+            });
+          });
+        }
+        return head + '<svg class="chart-svg" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + esc(title || CHART_TYPE_LABELS[cfg.chartType] + " chart") + '">' +
+          grid + '<line x1="' + padL + '" y1="' + yOf(Math.max(0, minV)).toFixed(1) + '" x2="' + (W - padR) + '" y2="' + yOf(Math.max(0, minV)).toFixed(1) + '" class="chart-baseline"/>' +
+          body + xLabels + "</svg>" + chartLegendHtml(cfg, agg.series);
+      }
       function chartHtml(search) {
         var def = search.def;
-        var res = runSavedSearchClient(def);
-        if (!res) return '<p class="result-note">This chart points at a database that no longer exists.</p>';
-        if (!def.groupBy || !res.groups.length) return '<p class="result-note">No records match this chart yet.</p>';
-        var total = res.total;
-        if (def.chartType === "pie") {
-          var acc = 0;
-          var stops = res.groups.map(function (g, i) {
-            var from = total ? (acc / total) * 360 : 0;
-            acc += g.value;
-            var to = total ? (acc / total) * 360 : 0;
-            return CHART_COLORS[i % CHART_COLORS.length] + " " + from.toFixed(1) + "deg " + to.toFixed(1) + "deg";
-          }).join(", ");
-          var legend = res.groups.map(function (g, i) {
-            var pct = total ? Math.round((g.value / total) * 100) : 0;
-            return '<li><span class="pie-dot" style="background:' + CHART_COLORS[i % CHART_COLORS.length] + '"></span>' + esc(g.label) +
-              '<span class="pie-val">' + esc(chartValueFmt(def, g.value)) + " · " + pct + "%</span></li>";
-          }).join("");
-          return '<div class="pie-wrap"><div class="pie-chart" style="background:conic-gradient(' + stops + ')" role="img" aria-label="' + esc(search.name) + '"></div>' +
-            '<ul class="pie-legend">' + legend + "</ul></div>";
-        }
-        if (def.chartType === "line") {
-          var max = Math.max.apply(null, res.groups.map(function (g) { return g.value; }).concat([1]));
-          var pts = res.groups.map(function (g, i) {
-            var x = res.groups.length === 1 ? 200 : 20 + (i * 360) / (res.groups.length - 1);
-            var y = 130 - (g.value / max) * 110;
-            return { x: x, y: y, g: g };
-          });
-          var line = pts.map(function (p) { return p.x.toFixed(0) + "," + p.y.toFixed(0); }).join(" ");
-          var dots = pts.map(function (p) { return '<circle cx="' + p.x.toFixed(0) + '" cy="' + p.y.toFixed(0) + '" r="4" fill="#2e6b4f"><title>' + esc(p.g.label) + ": " + esc(chartValueFmt(def, p.g.value)) + "</title></circle>"; }).join("");
-          var labels = pts.map(function (p) { return '<span class="line-lbl" style="left:' + (p.x / 4).toFixed(1) + '%">' + esc(p.g.label) + "</span>"; }).join("");
-          return '<svg class="line-chart" viewBox="0 0 400 150" preserveAspectRatio="none" aria-label="' + esc(search.name) + '">' +
-            '<polyline points="' + line + '" fill="none" stroke="#2e6b4f" stroke-width="2"/>' + dots + "</svg>" +
-            '<div class="line-labels">' + labels + "</div>" +
-            '<p class="result-note">Total: ' + esc(chartValueFmt(def, total)) + "</p>";
-        }
-        if (def.chartType === "table") {
+        if (def.chartType === "table" && !def.chart) {
+          var res = runSavedSearchClient(def);
+          if (!res) return '<p class="result-note">This chart points at a database that no longer exists.</p>';
+          if (!def.groupBy || !res.groups.length) return '<p class="result-note">No records match this chart yet.</p>';
           var trows = res.groups.map(function (g) {
-            return "<tr><td class=\"cell-main\">" + esc(g.label) + "</td><td>" + esc(chartValueFmt(def, g.value)) + "</td><td>" + g.count + "</td></tr>";
+            return '<tr><td class="cell-main">' + esc(g.label) + "</td><td>" + esc(chartValueFmt(def, g.value)) + "</td><td>" + g.count + "</td></tr>";
           }).join("");
-          return '<div class="table-wrap"><table class="db"><thead><tr><th>Group</th><th>' + esc(def.metric === "count" ? "Records" : "Total") + '</th><th>Records</th></tr></thead><tbody>' + trows +
-            '</tbody></table></div><p class="result-note">Total: ' + esc(chartValueFmt(def, total)) + "</p>";
+          return '<div class="table-wrap"><table class="db"><thead><tr><th>Group</th><th>' + esc(def.metric === "count" ? "Records" : "Total") + "</th><th>Records</th></tr></thead><tbody>" + trows +
+            '</tbody></table></div><p class="result-note">Total: ' + esc(chartValueFmt(def, res.total)) + "</p>";
         }
-        var maxBar = Math.max.apply(null, res.groups.map(function (g) { return g.value; }).concat([1]));
-        var bars = res.groups.map(function (g) {
-          var pct = maxBar ? Math.round((g.value / maxBar) * 100) : 0;
-          return '<div class="bar-row"><span class="bar-lbl">' + esc(g.label) + '</span><span class="bar-track"><span class="bar-fill" style="width:' + pct + '%"></span></span>' +
-            '<span class="bar-val">' + esc(chartValueFmt(def, g.value)) + "</span></div>";
-        }).join("");
-        return '<div class="chart-bars">' + bars + '</div><p class="result-note">Total: ' + esc(chartValueFmt(def, total)) + " · " + res.rows.length + " records</p>";
+        return chartRenderHtml(def.dbKey, chartCfgForDef(def), search.name);
       }
-      function chartCardHtml(search, layout) {
-        var controls = "";
-        if (layout) {
-          var idx = layout.chartIds.indexOf(search.id);
-          controls = '<span class="dash-card-ctl">' +
-            '<button type="button" class="btn btn-small" data-dash-move="' + search.id + ':-1" aria-label="Move chart up"' + (idx <= 0 ? " disabled" : "") + '>↑</button>' +
-            '<button type="button" class="btn btn-small" data-dash-move="' + search.id + ':1" aria-label="Move chart down"' + (idx < 0 || idx >= layout.chartIds.length - 1 ? " disabled" : "") + '>↓</button>' +
-            '<button type="button" class="btn btn-small" data-dash-remove="' + search.id + '" aria-label="Remove chart from this dashboard">✕</button></span>';
+      /* Chart settings panel, shared by the Chart view, dashboard chart
+         blocks, and the chart builder. opts: {title, name, dbKey,
+         fixedDb, cfg, saveLabel, onSave(name, dbKey, cfg)}. Only
+         columns the viewer can see are offered. */
+      function chartSettingsFlow(opts) {
+        var state2 = { name: opts.name || "", dbKey: opts.dbKey, cfg: normalizeChartCfg(opts.cfg) };
+        function colsFor(dbKey) {
+          return schemaFor(dbKey).filter(function (c) { return colCanView(dbKey, c.id); });
         }
-        return '<article class="dash-card"><header class="dash-card-head"><div><h3>' + esc(search.name) + '</h3>' +
-          '<p class="result-note">' + esc(dbLabelFor(search.def.dbKey)) + " · " + esc(search.def.chartType || "bar") + " chart</p></div>" + controls + "</header>" +
+        function optList(cols, cur, emptyLabel) {
+          return (emptyLabel != null ? '<option value="">' + esc(emptyLabel) + "</option>" : "") + cols.map(function (c) {
+            return '<option value="' + esc(c.id) + '"' + (cur === c.id ? " selected" : "") + ">" + esc(c.label) + "</option>";
+          }).join("");
+        }
+        function bodyHtml() {
+          var cfg = state2.cfg;
+          var cols = colsFor(state2.dbKey);
+          var xCols = cols.filter(function (c) { return CHART_X_TYPES.indexOf(c.type) !== -1; });
+          var yCols = cols.filter(function (c) { return CHART_Y_TYPES.indexOf(c.type) !== -1; });
+          var xCol = cfg.xCol ? colById(state2.dbKey, cfg.xCol) : null;
+          var typeOpts = Object.keys(CHART_TYPE_LABELS).map(function (t) {
+            return '<option value="' + t + '"' + (cfg.chartType === t ? " selected" : "") + ">" + CHART_TYPE_LABELS[t] + "</option>";
+          }).join("");
+          var colorOpts = Object.keys(CHART_PALETTES).map(function (c) {
+            return '<option value="' + c + '"' + (cfg.color === c ? " selected" : "") + ">" + c.charAt(0).toUpperCase() + c.slice(1) + "</option>";
+          }).join("");
+          var filterRows = cfg.filters.map(function (f, i) {
+            var ops = [["is", "is"], ["is_not", "is not"], ["contains", "contains"], ["not_contains", "does not contain"], ["is_empty", "is empty"], ["is_not_empty", "is not empty"], ["before", "is before"], ["after", "is after"]]
+              .map(function (o) { return '<option value="' + o[0] + '"' + (f.op === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("");
+            return '<div class="chart-filter-row"><select data-cf-col="' + i + '" aria-label="Filter column">' + optList(cols, f.colId) + "</select>" +
+              '<select data-cf-op="' + i + '" aria-label="Filter condition">' + ops + "</select>" +
+              '<input data-cf-val="' + i + '" type="text" value="' + esc(f.value || "") + '" placeholder="Value" aria-label="Filter value">' +
+              '<button type="button" class="btn btn-small" data-cf-remove="' + i + '" aria-label="Remove this filter">✕</button></div>';
+          }).join("");
+          return '<div class="m-field"><label for="csName">Chart name</label><input id="csName" type="text" value="' + esc(state2.name) + '" placeholder="e.g. Deals by stage"></div>' +
+            (opts.fixedDb ? '<p class="m-sub">Source: ' + esc(dbLabelFor(state2.dbKey)) + "</p>"
+              : '<div class="m-field"><label for="csDb">Database</label><select id="csDb">' + entityScopedDatabases().map(function (d) {
+                  return '<option value="' + esc(d.dbKey) + '"' + (state2.dbKey === d.dbKey ? " selected" : "") + ">" + esc(d.module + " · " + d.label) + "</option>";
+                }).join("") + "</select></div>") +
+            '<div class="builder-grid">' +
+            '<label>Chart type<select id="csType">' + typeOpts + "</select></label>" +
+            '<label>What to show (X axis)<select id="csX">' + optList(xCols, cfg.xCol, cfg.chartType === "number" ? "All records" : null) + "</select></label>" +
+            (xCol && xCol.type === "date"
+              ? '<label>Date grouping<select id="csBucket">' + [["day", "By day"], ["week", "By week"], ["month", "By month"]].map(function (o) {
+                  return '<option value="' + o[0] + '"' + (cfg.dateBucket === o[0] ? " selected" : "") + ">" + o[1] + "</option>";
+                }).join("") + "</select></label>"
+              : "") +
+            '<label>Sort by<select id="csSort">' + [["x-asc", "X ascending"], ["x-desc", "X descending"], ["y-desc", "Y descending"], ["y-asc", "Y ascending"]].map(function (o) {
+              return '<option value="' + o[0] + '"' + (cfg.sort === o[0] ? " selected" : "") + ">" + o[1] + "</option>";
+            }).join("") + "</select></label>" +
+            '<label>Measure (Y axis)<select id="csMeasure">' +
+              '<option value="count"' + (cfg.measure === "count" ? " selected" : "") + ">Count of records</option>" +
+              '<option value="sum"' + (cfg.measure === "sum" ? " selected" : "") + (yCols.length ? "" : " disabled") + ">Sum of a column</option>" +
+              '<option value="average"' + (cfg.measure === "average" ? " selected" : "") + (yCols.length ? "" : " disabled") + ">Average of a column</option></select></label>" +
+            (cfg.measure !== "count"
+              ? '<label>' + (cfg.measure === "sum" ? "Sum of" : "Average of") + '<select id="csY">' + optList(yCols, cfg.yCol) + "</select></label>"
+              : "") +
+            '<label>Group by (optional)<select id="csGroup">' + optList(xCols.filter(function (c) { return c.id !== cfg.xCol; }), cfg.groupCol, "No grouping") + "</select></label>" +
+            '<label>Color<select id="csColor">' + colorOpts + "</select></label>" +
+            "</div>" +
+            (yCols.length ? "" : '<p class="m-sub">This database has no number or money column, so the chart counts records. Add a number column to sum or average it.</p>') +
+            '<div class="m-field"><label class="check-line"><input type="checkbox" id="csOmitZero"' + (cfg.omitZero ? " checked" : "") + "> Omit zero values</label>" +
+            '<label class="check-line"><input type="checkbox" id="csCumulative"' + (cfg.cumulative ? " checked" : "") + "> Cumulative</label></div>" +
+            '<div class="m-field"><label>Filter</label>' + filterRows +
+            '<button type="button" class="btn btn-small" id="csAddFilter">+ Add filter</button></div>' +
+            '<div class="chart-preview"><h3>Preview</h3>' + chartRenderHtml(state2.dbKey, cfg, state2.name) + "</div>";
+        }
+        function readForm() {
+          var cfg = state2.cfg;
+          if ($("csName")) state2.name = $("csName").value;
+          if ($("csDb")) state2.dbKey = $("csDb").value;
+          if ($("csType")) cfg.chartType = $("csType").value;
+          if ($("csX")) cfg.xCol = $("csX").value || null;
+          if ($("csBucket")) cfg.dateBucket = $("csBucket").value;
+          if ($("csSort")) cfg.sort = $("csSort").value;
+          if ($("csMeasure")) cfg.measure = $("csMeasure").value;
+          if ($("csY")) cfg.yCol = $("csY").value || null;
+          if (cfg.measure === "count") cfg.yCol = null;
+          if ($("csGroup")) cfg.groupCol = $("csGroup").value || null;
+          if ($("csColor")) cfg.color = $("csColor").value;
+          if ($("csOmitZero")) cfg.omitZero = $("csOmitZero").checked;
+          if ($("csCumulative")) cfg.cumulative = $("csCumulative").checked;
+          cfg.filters = cfg.filters.map(function (f, i) {
+            var colEl = document.querySelector('[data-cf-col="' + i + '"]');
+            var opEl = document.querySelector('[data-cf-op="' + i + '"]');
+            var valEl = document.querySelector('[data-cf-val="' + i + '"]');
+            return { colId: colEl ? colEl.value : f.colId, op: opEl ? opEl.value : f.op, value: valEl ? valEl.value : f.value };
+          }).filter(function (f) { return f.colId && (f.value !== "" || f.op === "is_empty" || f.op === "is_not_empty"); });
+          state2.cfg = normalizeChartCfg(cfg);
+        }
+        function rerender() {
+          readForm();
+          /* Keep the X and Y picks valid for the chosen database. */
+          var cols = colsFor(state2.dbKey);
+          if (!state2.cfg.xCol || !cols.some(function (c) { return c.id === state2.cfg.xCol; })) {
+            var firstX = cols.filter(function (c) { return CHART_X_TYPES.indexOf(c.type) !== -1; })[0];
+            state2.cfg.xCol = state2.cfg.chartType === "number" ? state2.cfg.xCol : (firstX ? firstX.id : null);
+          }
+          if (state2.cfg.measure !== "count" && (!state2.cfg.yCol || !cols.some(function (c) { return c.id === state2.cfg.yCol; }))) {
+            var firstY = cols.filter(function (c) { return CHART_Y_TYPES.indexOf(c.type) !== -1; })[0];
+            state2.cfg.yCol = firstY ? firstY.id : null;
+            if (!firstY) state2.cfg.measure = "count";
+          }
+          $("modalBody").innerHTML = bodyHtml();
+          bind();
+        }
+        function bind() {
+          ["csDb", "csType", "csX", "csBucket", "csSort", "csMeasure", "csY", "csGroup", "csColor", "csOmitZero", "csCumulative"].forEach(function (id) {
+            var el = $(id);
+            if (el) el.addEventListener("change", rerender);
+          });
+          var addF = $("csAddFilter");
+          if (addF) addF.addEventListener("click", function () {
+            readForm();
+            var cols = colsFor(state2.dbKey);
+            if (cols.length) state2.cfg.filters.push({ colId: cols[0].id, op: "is", value: "" });
+            $("modalBody").innerHTML = bodyHtml();
+            bind();
+          });
+          Array.prototype.forEach.call(document.querySelectorAll("[data-cf-col], [data-cf-op], [data-cf-val]"), function (el) {
+            el.addEventListener("change", rerender);
+          });
+          Array.prototype.forEach.call(document.querySelectorAll("[data-cf-remove]"), function (b) {
+            b.addEventListener("click", function () {
+              readForm();
+              state2.cfg.filters.splice(Number(b.getAttribute("data-cf-remove")), 1);
+              $("modalBody").innerHTML = bodyHtml();
+              bind();
+            });
+          });
+        }
+        openModal(opts.title || "Chart settings", "The chart reads live records from " + dbLabelFor(state2.dbKey) + " in " + state.activeEntity + ".",
+          bodyHtml(), opts.saveLabel || "Save chart", function () {
+            readForm();
+            if (!state2.name.trim()) { toast("Give the chart a name first."); return false; }
+            if (state2.cfg.chartType !== "number" && !state2.cfg.xCol) { toast("Pick what to show on the X axis first."); return false; }
+            opts.onSave(state2.name.trim(), state2.dbKey, state2.cfg);
+          });
+        bind();
+      }
+      /* A Chart view on a generic database. The toolbar filter and
+         search above the view still apply through the page rows; the
+         chart config filter applies on top inside the engine. */
+      function chartViewHtml(dbKey, view) {
+        var cfg = normalizeChartCfg(viewSettings(view).chart || {});
+        if (!cfg.xCol) {
+          var schema = schemaFor(dbKey).filter(function (c) { return colCanView(dbKey, c.id); });
+          var firstX = schema.filter(function (c) { return CHART_X_TYPES.indexOf(c.type) !== -1; })[0];
+          if (firstX) cfg.xCol = firstX.id;
+        }
+        var pageFilters = (FILTERS[dbKey] || []).filter(function (f) { return f.value !== "" && f.value != null || f.op === "is_empty" || f.op === "is_not_empty"; });
+        var effective = normalizeChartCfg(Object.assign({}, cfg, { filters: cfg.filters.concat(pageFilters) }));
+        return '<section class="chart-view"><div class="chart-view-head"><h2>' + esc(view.name) + '</h2>' +
+          '<button type="button" class="btn" id="chartSettingsBtn">Chart settings</button></div>' +
+          chartRenderHtml(dbKey, effective, view.name) + "</section>";
+      }
+      function bindChartView(dbKey, view) {
+        var btn = $("chartSettingsBtn");
+        if (!btn) return;
+        btn.addEventListener("click", function () {
+          chartSettingsFlow({
+            title: "Chart settings", name: view.name, dbKey: dbKey, fixedDb: true,
+            cfg: normalizeChartCfg(viewSettings(view).chart || {}),
+            onSave: function (name, _dbKey, cfg) {
+              view.name = name;
+              view.settings = Object.assign({}, viewSettings(view), { chart: cfg });
+              api.updateView(dbKey, view.id, { name: name, settings: view.settings });
+              closeModal(); renderPage(); toast("Chart saved.");
+            }
+          });
+        });
+      }
+      function chartCardHtml(search, layout, block) {
+        var controls = "";
+        if (layout && block) {
+          var idx = layout.blocks.indexOf(block);
+          controls = '<span class="dash-card-ctl">' +
+            '<button type="button" class="btn btn-small" data-block-move="' + block.id + ':-1" aria-label="Move chart up"' + (idx <= 0 ? " disabled" : "") + ">↑</button>" +
+            '<button type="button" class="btn btn-small" data-block-move="' + block.id + ':1" aria-label="Move chart down"' + (idx < 0 || idx >= layout.blocks.length - 1 ? " disabled" : "") + ">↓</button>" +
+            '<select data-block-size="' + block.id + '" aria-label="Chart size">' +
+            [["small", "Small"], ["medium", "Medium"], ["large", "Large"], ["full", "Full width"]].map(function (o) {
+              return '<option value="' + o[0] + '"' + (block.size === o[0] ? " selected" : "") + ">" + o[1] + "</option>";
+            }).join("") + "</select>" +
+            '<button type="button" class="btn btn-small" data-block-edit="' + block.id + '">Edit</button>' +
+            '<button type="button" class="btn btn-small" data-block-remove="' + block.id + '" aria-label="Remove chart from this dashboard">✕</button></span>';
+        }
+        var cfg = chartCfgForDef(search.def);
+        return '<article class="dash-card dash-block-' + esc(block ? block.size : "medium") + '"><header class="dash-card-head"><div><h3>' + esc(search.name) + "</h3>" +
+          '<p class="result-note">' + esc(dbLabelFor(search.def.dbKey)) + " · " + esc(CHART_TYPE_LABELS[cfg.chartType] || cfg.chartType) + " chart</p></div>" + controls + "</header>" +
           chartHtml(search) + "</article>";
       }
+      /* Dashboards for the active entity. A dashboard created in an
+         entity belongs to that entity; dashboards from before entity
+         scoping (no entity tag) show in every entity, and their charts
+         still read only the active entity's records. */
+      function visibleDashboards() {
+        return DASH_LAYOUTS.filter(function (l) { return !l.entity || l.entity === state.activeEntity; });
+      }
+      function saveDashboard(layout) {
+        layout.chartIds = layout.blocks.map(function (b) { return b.chartId; });
+        api.saveLayout(layout);
+      }
       function renderDashboardsPage() {
-        var layout = dashLayoutById(state.dashLayout) || DASH_LAYOUTS[0];
+        var layouts = visibleDashboards();
+        var layout = layouts.filter(function (l) { return l.id === state.dashLayout; })[0] || layouts[0] || null;
         if (layout) state.dashLayout = layout.id;
-        var tabs = DASH_LAYOUTS.map(function (l) {
+        var tabs = layouts.map(function (l) {
           return '<button type="button" class="dash-tab' + (layout && l.id === layout.id ? " active" : "") + '" data-dash-tab="' + l.id + '">' + esc(l.name) + "</button>";
         }).join("");
         var widgets = "";
         if (layout) {
-          widgets = layout.chartIds.map(function (id) {
-            var s = savedSearchById(id);
-            return s ? chartCardHtml(s, layout) : "";
+          widgets = layout.blocks.map(function (block) {
+            var s = savedSearchById(block.chartId);
+            return s ? chartCardHtml(s, layout, block) : "";
           }).join("");
-          if (!widgets) widgets = '<p class="result-note">This dashboard has no charts yet. Add one below.</p>';
+          if (!widgets) widgets = '<div class="empty-state"><p><strong>This dashboard has no charts yet.</strong></p><p>Add a chart block below. Pick any database, choose what to show, and the chart stays live as records change.</p></div>';
         }
         var inLayout = layout ? layout.chartIds : [];
         var addOpts = SAVED_SEARCHES.filter(function (s) { return s.kind === "chart" && inLayout.indexOf(s.id) === -1; })
           .map(function (s) { return '<option value="' + s.id + '">' + esc(s.name) + " (" + esc(dbLabelFor(s.def.dbKey)) + ")</option>"; }).join("");
         var allCharts = SAVED_SEARCHES.filter(function (s) { return s.kind === "chart"; }).map(function (s) {
-          return "<tr><td class=\"cell-main\">" + esc(s.name) + "</td><td>" + esc(dbLabelFor(s.def.dbKey)) + "</td><td>" + esc(s.def.chartType || "bar") +
+          var cfg = chartCfgForDef(s.def);
+          return '<tr><td class="cell-main">' + esc(s.name) + "</td><td>" + esc(dbLabelFor(s.def.dbKey)) + "</td><td>" + esc(CHART_TYPE_LABELS[cfg.chartType] || cfg.chartType) +
             '</td><td><button type="button" class="btn btn-small" data-chart-del="' + s.id + '">Delete</button></td></tr>';
         }).join("");
-        var dashRows = (SEED["reporting:dashboards"] ? SEED["reporting:dashboards"].rows : []).map(function (r) {
-          return "<tr><td class=\"cell-main\">" + esc(cellText(r[1])) + "</td><td>" + esc(cellText(r[2])) + "</td><td>" + esc(String(r[3])) + "</td><td>" + esc(fmtDate(r[4])) + "</td></tr>";
+        var dashRows = (SEED["reporting:dashboards"] ? SEED["reporting:dashboards"].rows : []).filter(function (r) {
+          return seedRowVisible("reporting:dashboards", r);
+        }).map(function (r) {
+          return '<tr><td class="cell-main">' + esc(cellText(r[1])) + "</td><td>" + esc(cellText(r[2])) + "</td><td>" + esc(String(r[3])) + "</td><td>" + esc(fmtDate(r[4])) + "</td></tr>";
         }).join("");
         $("pageInner").innerHTML =
-          '<div class="dash-tabs" role="tablist" aria-label="Dashboards">' + tabs + "</div>" +
-          (layout ? '<p class="result-note">Dashboard: <strong>' + esc(layout.name) + "</strong> · Owner " + esc(layout.owner) + '. Move charts with ↑ ↓, remove with ✕. The order saves.</p>' : "") +
+          '<div class="dash-tabs" role="tablist" aria-label="Dashboards">' + tabs +
+          '<button type="button" class="btn" id="dashNewBtn">+ New dashboard</button></div>' +
+          (layout
+            ? '<div class="dash-head"><p class="result-note">Dashboard: <strong>' + esc(layout.name) + "</strong> · Owner " + esc(layout.owner) +
+              (layout.entity ? " · " + esc(layout.entity) : " · Shared with every entity") +
+              '. Charts read ' + esc(state.activeEntity) + " records. Move blocks with ↑ ↓, resize them, edit them, or remove them with ✕. Changes save.</p>" +
+              '<span class="dash-card-ctl"><button type="button" class="btn btn-small" id="dashRenameBtn">Rename</button>' +
+              '<button type="button" class="btn btn-small" id="dashDeleteBtn">Delete dashboard</button></span></div>'
+            : '<div class="empty-state"><p><strong>No dashboards in ' + esc(state.activeEntity) + ' yet.</strong></p><p>Create one with + New dashboard, then add chart blocks from any database.</p></div>') +
           '<div class="dash-grid">' + widgets + "</div>" +
-          '<section class="dash-builder"><h2>Add a chart to this dashboard</h2>' +
-          (addOpts
-            ? '<div class="builder-row"><label>Chart <select id="dashAddSel">' + addOpts + '</select></label>' +
-              '<button type="button" class="btn btn-primary" id="dashAddBtn">Add chart</button></div>'
-            : '<p class="result-note">Every saved chart is already on this dashboard. Build a new one below.</p>') +
-          '<h2>Chart builder</h2><p class="result-note">A chart is a saved search: pick a database, group the records by a column, and pick a metric. It renders from live data, so it stays current as records change.</p>' +
-          '<div class="builder-grid">' +
-          '<label>Chart name<input id="cbName" type="text" placeholder="e.g. Deals by owner"></label>' +
-          '<label>Database<select id="cbDb">' + entityScopedDatabases().map(function (d) { return '<option value="' + d.dbKey + '">' + esc(d.module + " · " + d.label) + "</option>"; }).join("") + "</select></label>" +
-          '<label>Group by<select id="cbGroup"></select></label>' +
-          '<label>Metric<select id="cbMetric"></select></label>' +
-          '<label>Chart type<select id="cbType"><option value="bar">Bar</option><option value="line">Line</option><option value="pie">Pie</option><option value="table">Table</option></select></label>' +
-          '<label>Filter column (optional)<select id="cbFilterCol"><option value="">No filter</option></select></label>' +
-          '<label>Filter is<select id="cbFilterOp"><option value="is">is</option><option value="is_not">is not</option><option value="contains">contains</option><option value="before">is before</option><option value="after">is after</option></select></label>' +
-          '<label>Filter value<input id="cbFilterVal" type="text" placeholder="e.g. Won"></label>' +
-          "</div>" +
-          '<button type="button" class="btn btn-primary" id="cbSave">Save chart and add to this dashboard</button></section>' +
-          '<section class="dash-lists"><h2>All charts</h2><div class="table-wrap"><table class="db"><thead><tr><th>Chart</th><th>Database</th><th>Type</th><th></th></tr></thead><tbody>' + allCharts + '</tbody></table></div>' +
-          '<h2>Dashboard records</h2><div class="table-wrap"><table class="db"><thead><tr><th>Dashboard</th><th>Owner</th><th>Views this month</th><th>Updated</th></tr></thead><tbody>' + dashRows + '</tbody></table></div></section>';
+          (layout
+            ? '<section class="dash-builder"><h2>Add a chart block</h2>' +
+              '<div class="builder-row"><button type="button" class="btn btn-primary" id="dashNewChartBtn">+ New chart block</button>' +
+              (addOpts
+                ? '<label>Or add a saved chart <select id="dashAddSel">' + addOpts + "</select></label>" +
+                  '<button type="button" class="btn" id="dashAddBtn">Add chart</button>'
+                : "") +
+              "</div><p class=\"result-note\">A chart block picks its own database and settings: chart type, what to show, measure, grouping, filter, and color. Blocks from different databases sit side by side on one dashboard.</p></section>"
+            : "") +
+          '<section class="dash-lists"><h2>All charts</h2><div class="table-wrap"><table class="db"><thead><tr><th>Chart</th><th>Database</th><th>Type</th><th></th></tr></thead><tbody>' + allCharts + "</tbody></table></div>" +
+          '<h2>Dashboard records</h2><div class="table-wrap"><table class="db"><thead><tr><th>Dashboard</th><th>Owner</th><th>Views this month</th><th>Updated</th></tr></thead><tbody>' + dashRows + "</tbody></table></div></section>";
         /* ---- Bindings ---- */
         Array.prototype.forEach.call(document.querySelectorAll("[data-dash-tab]"), function (b) {
           b.addEventListener("click", function () { state.dashLayout = b.getAttribute("data-dash-tab"); renderPage(); });
         });
-        Array.prototype.forEach.call(document.querySelectorAll("[data-dash-move]"), function (b) {
+        var newBtn = $("dashNewBtn");
+        if (newBtn) newBtn.addEventListener("click", function () {
+          openModal("New dashboard", "The dashboard belongs to " + state.activeEntity + " and holds chart blocks from any database.",
+            '<div class="m-field"><label for="mDashName">Dashboard name</label><input id="mDashName" type="text" placeholder="e.g. Weekly numbers"></div>',
+            "Create dashboard", function () {
+              var name = $("mDashName").value.trim();
+              if (!name) { toast("Give the dashboard a name first."); return false; }
+              var dash = { id: "db" + Date.now().toString(36), name: name, owner: effectiveUserName(), chartIds: [], entity: state.activeEntity, blocks: [] };
+              DASH_LAYOUTS.push(dash);
+              state.dashLayout = dash.id;
+              saveDashboard(dash);
+              closeModal(); renderPage(); toast("Dashboard \u201C" + name + "\u201D created in " + state.activeEntity + ".");
+            });
+        });
+        var renameBtn = $("dashRenameBtn");
+        if (renameBtn && layout) renameBtn.addEventListener("click", function () {
+          openModal("Rename dashboard", "Renaming never changes the charts on it.",
+            '<div class="m-field"><label for="mDashName">Dashboard name</label><input id="mDashName" type="text" value="' + esc(layout.name) + '"></div>',
+            "Rename", function () {
+              var name = $("mDashName").value.trim();
+              if (!name) { toast("Give the dashboard a name first."); return false; }
+              layout.name = name;
+              saveDashboard(layout);
+              closeModal(); renderPage(); toast("Dashboard renamed to \u201C" + name + "\u201D.");
+            });
+        });
+        var deleteBtn = $("dashDeleteBtn");
+        if (deleteBtn && layout) deleteBtn.addEventListener("click", function () {
+          openModal("Delete dashboard", "The dashboard goes away. Its charts stay saved and can be added to another dashboard.",
+            '<p class="m-sub">Delete \u201C' + esc(layout.name) + "\u201D?</p>",
+            "Delete dashboard", function () {
+              DASH_LAYOUTS = DASH_LAYOUTS.filter(function (l) { return l.id !== layout.id; });
+              state.dashLayout = null;
+              apiCall("/api/saved-searches", { action: "delete-layout", id: layout.id });
+              closeModal(); renderPage(); toast("Dashboard deleted. Its charts are still saved.");
+            });
+        });
+        if (!layout) return;
+        Array.prototype.forEach.call(document.querySelectorAll("[data-block-move]"), function (b) {
           b.addEventListener("click", function () {
-            if (!layout) return;
-            var parts = b.getAttribute("data-dash-move").split(":");
-            var id = parts[0], dir = Number(parts[1]);
-            var i = layout.chartIds.indexOf(id);
-            var j = i + dir;
-            if (i < 0 || j < 0 || j >= layout.chartIds.length) return;
-            layout.chartIds.splice(i, 1);
-            layout.chartIds.splice(j, 0, id);
-            api.saveLayout(layout);
+            var parts = b.getAttribute("data-block-move").split(":");
+            var i = layout.blocks.findIndex(function (x) { return x.id === parts[0]; });
+            var j = i + Number(parts[1]);
+            if (i < 0 || j < 0 || j >= layout.blocks.length) return;
+            var moved = layout.blocks.splice(i, 1)[0];
+            layout.blocks.splice(j, 0, moved);
+            saveDashboard(layout);
             renderPage();
             toast("Chart order saved.");
           });
         });
-        Array.prototype.forEach.call(document.querySelectorAll("[data-dash-remove]"), function (b) {
-          b.addEventListener("click", function () {
-            if (!layout) return;
-            layout.chartIds = layout.chartIds.filter(function (x) { return x !== b.getAttribute("data-dash-remove"); });
-            api.saveLayout(layout);
+        Array.prototype.forEach.call(document.querySelectorAll("[data-block-size]"), function (sel) {
+          sel.addEventListener("change", function () {
+            var block = layout.blocks.filter(function (x) { return x.id === sel.getAttribute("data-block-size"); })[0];
+            if (!block) return;
+            block.size = sel.value;
+            saveDashboard(layout);
             renderPage();
-            toast("Chart removed from this dashboard.");
+            toast("Chart size saved.");
+          });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-block-remove]"), function (b) {
+          b.addEventListener("click", function () {
+            layout.blocks = layout.blocks.filter(function (x) { return x.id !== b.getAttribute("data-block-remove"); });
+            saveDashboard(layout);
+            renderPage();
+            toast("Chart removed from this dashboard. The saved chart still exists below.");
+          });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-block-edit]"), function (b) {
+          b.addEventListener("click", function () {
+            var block = layout.blocks.filter(function (x) { return x.id === b.getAttribute("data-block-edit"); })[0];
+            var search = block ? savedSearchById(block.chartId) : null;
+            if (!search) return;
+            chartSettingsFlow({
+              title: "Edit chart block", name: search.name, dbKey: search.def.dbKey, fixedDb: false,
+              cfg: chartCfgForDef(search.def),
+              onSave: function (name, dbKey, cfg) {
+                search.name = name;
+                search.def = { dbKey: dbKey, filters: cfg.filters, chart: cfg };
+                api.saveSearch({ id: search.id, kind: "chart", name: name, def: search.def, schedule: "None" });
+                closeModal(); renderPage(); toast("Chart \u201C" + name + "\u201D saved.");
+              }
+            });
           });
         });
         var addBtn = $("dashAddBtn");
         if (addBtn) addBtn.addEventListener("click", function () {
-          if (!layout) return;
           var id = $("dashAddSel").value;
           if (layout.chartIds.indexOf(id) === -1) {
-            layout.chartIds.push(id);
-            api.saveLayout(layout);
+            layout.blocks.push({ id: "blk" + Date.now().toString(36), chartId: id, size: "medium" });
+            saveDashboard(layout);
             renderPage();
             toast("Chart added to this dashboard.");
           }
+        });
+        var newChartBtn = $("dashNewChartBtn");
+        if (newChartBtn) newChartBtn.addEventListener("click", function () {
+          var dbs = entityScopedDatabases();
+          var firstDb = dbs.some(function (d) { return d.dbKey === "crm:deals"; }) ? "crm:deals" : (dbs[0] ? dbs[0].dbKey : "crm:deals");
+          var schema = schemaFor(firstDb).filter(function (c) { return colCanView(firstDb, c.id); });
+          var firstX = schema.filter(function (c) { return CHART_X_TYPES.indexOf(c.type) !== -1; })[0];
+          chartSettingsFlow({
+            title: "New chart block", name: "", dbKey: firstDb, fixedDb: false,
+            cfg: { chartType: "vbar", xCol: firstX ? firstX.id : null, measure: "count", sort: "x-asc" },
+            saveLabel: "Save chart and add block",
+            onSave: function (name, dbKey, cfg) {
+              var def = { dbKey: dbKey, filters: cfg.filters, chart: cfg };
+              api.saveSearch({ kind: "chart", name: name, def: def, schedule: "None" }).then(function (json) {
+                if (!json || !json.id) return;
+                SAVED_SEARCHES.push({ id: json.id, kind: "chart", name: name, def: def, schedule: "None", lastRun: null });
+                layout.blocks.push({ id: "blk" + Date.now().toString(36), chartId: json.id, size: "medium" });
+                saveDashboard(layout);
+                closeModal(); renderPage();
+                toast("Chart \u201C" + name + "\u201D saved and added to " + layout.name + ".");
+              });
+            }
+          });
         });
         Array.prototype.forEach.call(document.querySelectorAll("[data-chart-del]"), function (b) {
           b.addEventListener("click", function () {
             var id = b.getAttribute("data-chart-del");
             SAVED_SEARCHES = SAVED_SEARCHES.filter(function (s) { return s.id !== id; });
-            DASH_LAYOUTS.forEach(function (l) { l.chartIds = l.chartIds.filter(function (x) { return x !== id; }); });
+            DASH_LAYOUTS.forEach(function (l) {
+              l.blocks = (l.blocks || []).filter(function (x) { return x.chartId !== id; });
+              l.chartIds = l.blocks.map(function (x) { return x.chartId; });
+            });
             api.deleteSearch(id);
             renderPage();
             toast("Chart deleted.");
-          });
-        });
-        function syncChartBuilder() {
-          var dbKey = $("cbDb").value;
-          var schema = schemaFor(dbKey);
-          var groupable = schema.filter(function (c) { return ["status", "select", "tags", "person", "text", "title"].indexOf(c.type) !== -1; });
-          $("cbGroup").innerHTML = groupable.map(function (c) { return '<option value="' + c.id + '">' + esc(c.label) + "</option>"; }).join("");
-          var metricOpts = '<option value="count">Count of records</option>' + schema.filter(function (c) { return c.type === "money" || c.type === "number"; })
-            .map(function (c) { return '<option value="sum:' + c.id + '">Sum of ' + esc(c.label) + "</option>"; }).join("");
-          $("cbMetric").innerHTML = metricOpts;
-          $("cbFilterCol").innerHTML = '<option value="">No filter</option>' + schema.map(function (c) { return '<option value="' + c.id + '">' + esc(c.label) + "</option>"; }).join("");
-        }
-        var cbDb = $("cbDb");
-        if (cbDb) { cbDb.value = "crm:deals"; syncChartBuilder(); cbDb.addEventListener("change", syncChartBuilder); }
-        var cbSave = $("cbSave");
-        if (cbSave) cbSave.addEventListener("click", function () {
-          var name = $("cbName").value.trim();
-          if (!name) { toast("Give the chart a name first."); return; }
-          if (!layout) { toast("Pick a dashboard first."); return; }
-          var def = { dbKey: $("cbDb").value, filters: [], groupBy: $("cbGroup").value, metric: $("cbMetric").value, chartType: $("cbType").value };
-          if ($("cbFilterCol").value && $("cbFilterVal").value.trim()) {
-            def.filters.push({ colId: $("cbFilterCol").value, op: $("cbFilterOp").value, value: $("cbFilterVal").value.trim() });
-          }
-          api.saveSearch({ kind: "chart", name: name, def: def, schedule: "None" }).then(function (json) {
-            if (!json || !json.id) return;
-            SAVED_SEARCHES.push({ id: json.id, kind: "chart", name: name, def: def, schedule: "None", lastRun: null });
-            layout.chartIds.push(json.id);
-            api.saveLayout(layout);
-            renderPage();
-            toast("Chart \u201C" + name + "\u201D saved and added to " + layout.name + ".");
           });
         });
       }
@@ -13303,6 +13803,7 @@ export function initCrmApp(data, session) {
           '<div class="settings-list">' +
           '<section><h2 class="section-title">' + esc(versionString()) + '</h2>' +
           '<ul>' +
+          '<li><strong>Reporting dashboards.</strong> Add a Chart view to any database, or build a dashboard of chart blocks from different databases. Five chart types (vertical bar, horizontal bar, line, donut, number), count, sum, and average measures, grouping, date buckets by day, week, or month, filters, and colors. Dashboards belong to the entity they were created in.</li>' +
           '<li><strong>Multi-entity, v1.</strong> Every entity in this workspace shares one database, with per-entity charts of accounts, per-entity charts of accounts, and a combined P&amp;L and balance sheet.</li>' +
           '<li><strong>Dashboards round.</strong> A saved-search chart builder, a Leadership dashboard, My Day, CSV export and import, and rebuilt Reports.</li>' +
           '<li><strong>Native accounting (module 8).</strong> Chart of accounts, journal entries, general ledger, P&amp;L, balance sheet, cash flow, bank reconciliation, and automatic posting of invoices, payments, and expenses.</li>' +
@@ -15883,9 +16384,10 @@ export function initCrmApp(data, session) {
                the toolbar the page is a dead end. */
             var emptyView = activeView(dbKey);
             $("pageInner").innerHTML = (dbKey === SOCIAL_DB_KEY ? socialHeaderHtml() : "") + '<div class="viewbar-sticky">' + viewBar(null) + seedToolbarHtml(dbKey, 0, 0) + "</div>" +
-              seedTableView(dbKey, sd, []) +
+              (emptyView.type === "chart" ? chartViewHtml(dbKey, emptyView) : seedTableView(dbKey, sd, [])) +
               '<p class="result-note" style="margin-top:10px">' + esc(s.label) + " has 0 records in " + esc(state.activeEntity) + ". Add the first record with + New record, or shape the columns first with + Column.</p>";
             bindSeedPageEvents(dbKey, sd, emptyView);
+            if (emptyView.type === "chart") bindChartView(dbKey, emptyView);
             if (dbKey === SOCIAL_DB_KEY) bindSocialHeader();
             return;
           }
@@ -15912,9 +16414,11 @@ export function initCrmApp(data, session) {
         else if (view.type === "gallery") body = seedGalleryView(dbKey, sd, rows, view);
         else if (view.type === "timeline") body = seedTimelineView(dbKey, sd, rows, view);
         else if (view.type === "map") body = seedMapViewHtml(dbKey, sd, rows, view);
+        else if (view.type === "chart") body = chartViewHtml(dbKey, view);
         else body = seedTableView(dbKey, sd, rows);
         $("pageInner").innerHTML = (dbKey === "reporting:ai-assistant" ? '<section class="exp-panel"><h2>Ask the AI assistant</h2><p class="result-note">Chat answers from your ERP data. Past questions, answers, and ratings are listed in the table below.</p><p><a class="btn btn-primary" href="/ai">Open AI chat</a></p></section>' : "") + (dbKey === "databases:data-import-and-export" ? exportImportHtml() : "") + (dbKey === "meetings:meetings" ? meetingsHeaderHtml() : "") + (dbKey === SOCIAL_DB_KEY ? socialHeaderHtml() : "") + '<div class="viewbar-sticky">' + viewBar(null) + seedToolbarHtml(dbKey, rows.length, sd.rows.length + mapTotal) + "</div>" + scopeHtml + body;
         bindSeedPageEvents(dbKey, sd, view);
+        if (view.type === "chart") bindChartView(dbKey, view);
         if (dbKey === SOCIAL_DB_KEY) bindSocialHeader();
         if (dbKey === "databases:data-import-and-export") bindExportImport();
         if (dbKey === "meetings:meetings") bindMeetingsHeader();
@@ -16557,7 +17061,7 @@ export function initCrmApp(data, session) {
       }
       function createView(dbKey, type, colId, suggestedName, extra) {
         var views = ensureViews(dbKey);
-        var base = suggestedName || (type === "board" ? "Board" : (type === "calendar" ? "Calendar" : (type === "gallery" ? "Gallery" : (type === "timeline" ? "Timeline" : (type === "map" ? "Map" : "Table")))));
+        var base = suggestedName || (type === "board" ? "Board" : (type === "calendar" ? "Calendar" : (type === "gallery" ? "Gallery" : (type === "timeline" ? "Timeline" : (type === "map" ? "Map" : (type === "chart" ? "Chart" : "Table"))))));
         var name = base, n = 2;
         while (views.some(function (v) { return v.name === name; })) { name = base + " " + n; n++; }
         var v = { id: "v" + Date.now().toString(36), name: name, type: type };
@@ -16593,6 +17097,7 @@ export function initCrmApp(data, session) {
         popHandlers.addGalleryPick = function () { newViewFlow(dbKey, "gallery"); };
         popHandlers.addTimelinePick = function () { newViewFlow(dbKey, "timeline"); };
         popHandlers.addMapPick = function () { newViewFlow(dbKey, "map"); };
+        popHandlers.addChartPick = function () { newViewFlow(dbKey, "chart"); };
         openPopover(anchorEl,
           '<button type="button" class="pop-item" data-pop="addTable">' + ICONS.table + ' Table view</button>' +
           '<button type="button" class="pop-item" data-pop="addBoardPick"' + (hasStatus ? "" : " disabled") + '>' + ICONS.board + ' Board view (kanban)</button>' +
@@ -16604,7 +17109,8 @@ export function initCrmApp(data, session) {
           '<button type="button" class="pop-item" data-pop="addTimelinePick"' + (hasDate ? "" : " disabled") + '>' + ICONS.list + ' Timeline view</button>' +
           (hasDate ? "" : '<div class="pop-note">Add a Date column first to get a timeline.</div>') +
           '<button type="button" class="pop-item" data-pop="addMapPick"' + (hasMapCol ? "" : " disabled") + '>' + ICONS.map + ' Map view</button>' +
-          (hasMapCol ? "" : '<div class="pop-note">Add a Place or Text column first to get a map.</div>'));
+          (hasMapCol ? "" : '<div class="pop-note">Add a Place or Text column first to get a map.</div>') +
+          '<button type="button" class="pop-item" data-pop="addChartPick">' + ICONS.pie + ' Chart view</button>');
       }
       /* The view types Actus supports: every one of these renders in
          renderPage and renderSubPage, so the picker offers all six. */
@@ -16614,10 +17120,11 @@ export function initCrmApp(data, session) {
         ["calendar", "Calendar", "Records on dates", "calendar"],
         ["gallery", "Gallery", "Cards with covers", "image"],
         ["timeline", "Timeline", "Bars across dates", "list"],
-        ["map", "Map", "Records plotted by address", "map"]
+        ["map", "Map", "Records plotted by address", "map"],
+        ["chart", "Chart", "Bars, lines, donut, or a number", "pie"]
       ];
       function defaultViewName(type) {
-        return type === "board" ? "Board" : (type === "calendar" ? "Calendar" : (type === "gallery" ? "Gallery" : (type === "timeline" ? "Timeline" : (type === "map" ? "Map" : "Table"))));
+        return type === "board" ? "Board" : (type === "calendar" ? "Calendar" : (type === "gallery" ? "Gallery" : (type === "timeline" ? "Timeline" : (type === "map" ? "Map" : (type === "chart" ? "Chart" : "Table")))));
       }
       /* The New view panel: view name, a view-type grid, the options for
          the picked type, plus load limit, open pages in, and source.
@@ -16639,7 +17146,7 @@ export function initCrmApp(data, session) {
           function rank(c) { if (c.type === "place") return 0; if (/address|location|place/i.test(c.label)) return 1; if (/uses|notes|description/i.test(c.label)) return 9; return 5; }
           return rank(a) - rank(b);
         });
-        var available = { table: true, board: groupable.length > 0, calendar: dates.length > 0, gallery: files.length > 0, timeline: dates.length > 0, map: addrCols.length > 0 };
+        var available = { table: true, board: groupable.length > 0, calendar: dates.length > 0, gallery: files.length > 0, timeline: dates.length > 0, map: addrCols.length > 0, chart: true };
         var optHtml = function (cols, id, cur) { return cols.map(function (c) { return '<option value="' + c.id + '"' + (cur === c.id ? " selected" : "") + ">" + esc(c.label) + "</option>"; }).join(""); };
         var perType = "";
         if (type === "board") {
@@ -16667,6 +17174,12 @@ export function initCrmApp(data, session) {
             ? '<div class="m-field"><label for="mViewStart">Start date</label><select id="mViewStart">' + optHtml(dates) + '</select></div>' +
               '<div class="m-field"><label for="mViewEnd">End date</label><select id="mViewEnd">' + optHtml(dates) + "</select></div>"
             : '<p class="m-sub">Add a Date column first to get a timeline.</p>';
+        } else if (type === "chart") {
+          var chartXCols = schema.filter(function (c) { return CHART_X_TYPES.indexOf(c.type) !== -1 && colCanView(dbKey, c.id); });
+          perType = '<div class="m-field"><label for="mViewChartType">Chart type</label><select id="mViewChartType">' +
+            Object.keys(CHART_TYPE_LABELS).map(function (t) { return '<option value="' + t + '">' + CHART_TYPE_LABELS[t] + "</option>"; }).join("") + "</select></div>" +
+            '<div class="m-field"><label for="mViewChartX">What to show (X axis)</label><select id="mViewChartX">' + optHtml(chartXCols) + "</select></div>" +
+            '<p class="m-sub">Measure, grouping, sorting, filters, and color live in Chart settings once the view exists.</p>';
         } else {
           perType = '<div class="m-field"><label for="mViewGroup">Group by</label><select id="mViewGroup"><option value="">No grouping</option>' + optHtml(groupable) + "</select></div>";
         }
@@ -16711,6 +17224,9 @@ export function initCrmApp(data, session) {
             var extra = { settings: settings };
             if (type === "timeline") extra.endBy = $("mViewEnd").value;
             if (type === "table") { var gv = $("mViewGroup").value; if (gv) extra.groupBy = gv; }
+            if (type === "chart") {
+              settings.chart = normalizeChartCfg({ chartType: $("mViewChartType").value, xCol: $("mViewChartX").value || null, measure: "count", sort: "x-asc" });
+            }
             var v = createView(dbKey, type, colId, vname, extra);
             closeModal(); renderPage(); toast("View \u201C" + v.name + "\u201D added.");
           });
@@ -16818,12 +17334,26 @@ export function initCrmApp(data, session) {
         if (v.type === "timeline") extra = '<button type="button" class="pop-item" data-pop="vmRegroup">Timeline settings</button>';
         if (v.type === "gallery") extra = '<button type="button" class="pop-item" data-pop="vmRegroup">Gallery settings</button>';
         if (v.type === "map") extra = '<button type="button" class="pop-item" data-pop="vmRegroup">Map settings</button>';
+        if (v.type === "chart") extra = '<button type="button" class="pop-item" data-pop="vmRegroup">Chart settings</button>';
         openPopover(anchorEl,
           '<button type="button" class="pop-item" data-pop="vmRename">Rename view</button>' + extra +
           '<div class="pop-sep"></div><button type="button" class="pop-item pop-danger" data-pop="vmDelete">Delete view</button>' +
           '<div class="pop-note">Deleting a view never deletes records.</div>');
       }
       function retargetViewFlow(dbKey, view) {
+        if (view.type === "chart") {
+          chartSettingsFlow({
+            title: "Chart settings", name: view.name, dbKey: dbKey, fixedDb: true,
+            cfg: normalizeChartCfg(viewSettings(view).chart || {}),
+            onSave: function (name, _dbKey, cfg) {
+              view.name = name;
+              view.settings = Object.assign({}, viewSettings(view), { chart: cfg });
+              api.updateView(dbKey, view.id, { name: name, settings: view.settings });
+              closeModal(); renderPage(); toast("Chart saved.");
+            }
+          });
+          return;
+        }
         if (view.type === "timeline") { timelineSettingsFlow(dbKey, view); return; }
         if (view.type === "gallery") { gallerySettingsFlow(dbKey, view); return; }
         if (view.type === "map") { mapSettingsFlow(dbKey, view); return; }

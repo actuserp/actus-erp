@@ -254,6 +254,8 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
       { name: "owner" },
       { name: "chart_ids", json: true },
       { name: "position", num: true },
+      { name: "entity", nullable: true },
+      { name: "blocks", json: true, nullable: true },
     ],
     orderBy: "position",
   },
