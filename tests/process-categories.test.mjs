@@ -157,7 +157,7 @@ const dbName = live ? await createScratchDb(found.admin, "actus_categories_test"
 let db = null;
 let closeDb = null;
 if (live) {
-  process.env.DATABASE_URL = scratchDbUrl(found, dbName);
+  process.env.DATABASE_URL = scratchDbUrl(found.url, dbName);
   await applyMigrations(process.env.DATABASE_URL, () => {});
   const dbMod = await import("../src/lib/db.ts");
   db = dbMod.getDb();
