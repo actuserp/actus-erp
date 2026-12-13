@@ -27,7 +27,8 @@ export type StandalonePageKey =
   | "audit"
   | "health"
   | "visibility"
-  | "onboarding";
+  | "onboarding"
+  | "waitlist";
 
 // The 13 workspace modules, in rail order, mirroring
 // seed-data/modules.json. The link is the /erp hash route for the
@@ -60,6 +61,13 @@ const TOOLS: { key: StandalonePageKey; label: string; href: string; governed: bo
   { key: "audit", label: "Audit log", href: "/audit", governed: true },
   { key: "health", label: "System health", href: "/health", governed: true },
   { key: "visibility", label: "Visibility settings", href: "/settings/visibility", governed: false },
+  // Company setup is the signed-in resume entry for onboarding. It
+  // opens the wizard at the saved step, or the summary once setup
+  // is complete. The page itself checks sign-in and role.
+  { key: "onboarding", label: "Company setup", href: "/onboarding", governed: false },
+  // Waitlist signups from the public page. Admin only; the page
+  // itself checks sign-in and role.
+  { key: "waitlist", label: "Waitlist", href: "/waitlist", governed: false },
 ];
 
 const ACCOUNT_LINKS: { label: string; href: string }[] = [

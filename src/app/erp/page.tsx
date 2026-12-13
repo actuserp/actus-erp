@@ -1,8 +1,10 @@
 import { redirect } from "next/navigation";
 import { getDb, getMapsDb } from "@/lib/db";
 import { getOnboardingStatus } from "@/lib/company-onboarding";
-import { getSessionUserFromHeaders } from "@/lib/auth";
+import { getSessionUserFromHeaders, supabaseAuthUsersExist } from "@/lib/auth";
+import { decideOnboardingAccess } from "@/lib/onboarding-access";
 import { loadMaps, loadState } from "@/lib/state";
+import { ensureProcessCategoryColumns } from "@/lib/process-categories";
 import versionInfo from "@/lib/version.json";
 import CrmApp from "./CrmApp";
 
@@ -20,8 +22,31 @@ export const dynamic = "force-dynamic";
 // to completed by getOnboardingStatus and never redirects.
 export default async function CrmPage() {
   const onboarding = await getOnboardingStatus();
+  const session = await getSessionUserFromHeaders().catch(() => null);
   if (!onboarding.completed && !onboarding.deferred) {
-    redirect("/onboarding");
+    // Redirect into setup only for someone the setup gate lets in:
+    // a signed-in Admin, or the fresh-install window before the
+    // first sign-in account exists. A signed-out visitor on an
+    // install that already has a login must reach the sign-in
+    // screen here, and a signed-in non-admin must reach the app;
+    // sending either to /onboarding would bounce them straight
+    // back to /erp with no way in.
+    let authUsersExist: boolean | null = null;
+    if (!session) {
+      try {
+        authUsersExist = await supabaseAuthUsersExist();
+      } catch {
+        authUsersExist = null;
+      }
+    }
+    const access = decideOnboardingAccess({
+      completed: onboarding.completed,
+      sessionRole: session ? session.role : null,
+      authUsersExist,
+    });
+    if (access === "allow") {
+      redirect("/onboarding");
+    }
   }
   // Per-column access (Dec 11, 2026): when a Supabase session exists,
   // the boot payload is filtered for that user, so values in columns
@@ -29,8 +54,11 @@ export default async function CrmPage() {
   // local install with no Supabase configured) the full payload loads
   // and the client hides those columns itself; the write routes still
   // enforce per column for any identified caller.
-  const session = await getSessionUserFromHeaders().catch(() => null);
   const caller = session ? { name: session.name, role: session.role, userId: session.userId } : undefined;
+  // Restore the process list databases and Category columns on older
+  // installs before the boot payload loads. Idempotent, and a value a
+  // user set stays as set.
+  await ensureProcessCategoryColumns(getDb());
   const data = { ...await loadState(getDb(), caller), maps: await loadMaps(getMapsDb()), version: versionInfo };
   return <CrmApp initialData={data} />;
 }

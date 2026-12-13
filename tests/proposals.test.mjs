@@ -260,13 +260,15 @@ liveTest("live envelope round-trip: a quote links to its signing envelope", asyn
   const store = await import("../src/lib/esign-store.ts");
   const proposal = await loadProposal(liveDb, "q9");
   const hash = proposalAcceptanceHash(proposal);
-  const envelope = await store.createEnvelope(
+  const created = await store.createEnvelope(
     {
       title: "Proposal: " + proposal.quote.title,
+      entity: "Entity 1",
       companyId: null,
       dealId: null,
       fileName: null,
-      token: "test-token-" + "q9",
+      status: "Sent",
+      plainToken: "test-token-" + "q9",
       signerName: "Jordan Ellis",
       signerEmail: "jordan@example.com",
       contentHash: hash,
@@ -276,13 +278,16 @@ liveTest("live envelope round-trip: a quote links to its signing envelope", asyn
     },
     liveDb
   );
+  const envelope = created.envelope;
+  assert.equal(created.token, "test-token-" + "q9");
   assert.equal(envelope.status, "Sent");
   assert.equal(envelope.quoteId, "q9");
   assert.equal(envelope.fileName, null);
   assert.equal(envelope.contentHash, hash);
   const found = await store.getEnvelopeByQuoteId("q9", liveDb);
   assert.equal(found?.id, envelope.id);
-  assert.equal(found?.token, "test-token-q9");
+  assert.equal(found?.hasToken, true, "only the token hash is stored");
+  assert.equal((await store.getEnvelopeByToken("test-token-q9", liveDb))?.id, envelope.id);
   // The stored hash still matches the proposal, and a tampered
   // proposal no longer matches: signing would be refused.
   assert.equal(proposalSnapshotMatches(proposal, found.contentHash), true);

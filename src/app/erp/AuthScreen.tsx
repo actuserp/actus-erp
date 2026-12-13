@@ -87,13 +87,15 @@ export default function AuthScreen({
             <h1 className="auth-title">Set up your sign-in</h1>
             <p className="auth-sub">
               This is the first time Actus has been opened here. {defaultAdminName} is the default admin: choose the
-              email and password you will sign in with from now on.
+              email and password you will sign in with from now on. After this step, company setup opens so you
+              can name your business and build your first process tree. Every setup step can be skipped and
+              finished later.
             </p>
           </>
         ) : (
           <>
             <h1 className="auth-title">Sign in to Actus</h1>
-            <p className="auth-sub">Your workspace runs on this computer. Sign in to open it.</p>
+            <p className="auth-sub">Sign in to open your workspace.</p>
           </>
         )}
         <form onSubmit={submit}>
@@ -132,6 +134,10 @@ export default function AuthScreen({
               </div>
               <div className="m-field">
                 <label htmlFor="authBootstrapSecret">Bootstrap secret</label>
+                <p className="auth-sub">
+                  This is the ACTUS_BOOTSTRAP_SECRET value set where Actus is deployed, in the server
+                  environment. It proves this first sign-in is yours. It is only asked for once.
+                </p>
                 <input
                   id="authBootstrapSecret"
                   type="password"
@@ -169,8 +175,8 @@ export default function AuthScreen({
           )}
         </p>
         <p className="auth-note">
-          Actus and its data live on this computer and are never sent anywhere. Signing in here only unlocks this
-          copy.
+          Your data lives in your own database, on this computer for a local install or in your Supabase project
+          for a deployed copy. Signing in here only unlocks this copy.
         </p>
       </div>
     </div>

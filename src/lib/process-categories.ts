@@ -28,6 +28,25 @@ export type ProcessCategory = (typeof PROCESS_CATEGORIES)[number];
 export const CATEGORY_COL_ID = "category";
 export const CATEGORY_DB_KEYS = ["workflows:workflows", "workflows:process-maps"] as const;
 
+// Canonical columns for the two process databases, matching
+// seed-data/seed.json. An older install can reach the app with the
+// process trees list database missing while saved trees and workflow
+// links still exist. The ensure step restores the database shell so
+// the list, the category strip, and category saves have a home.
+// Existing rows and columns stay untouched.
+export const PROCESS_DB_COLS: Record<(typeof CATEGORY_DB_KEYS)[number], [string, string?][]> = {
+  "workflows:workflows": [
+    ["Workflow"],
+    ["Trigger", "chip"],
+    ["Runs"],
+    ["Status", "chip"],
+    ["Due", "date"],
+    ["Role", "chip"],
+    ["Entity"],
+  ],
+  "workflows:process-maps": [["Process tree"], ["Steps"], ["Owner"], ["Updated", "date"], ["Entity"]],
+};
+
 // Okabe and Ito colorblind-conscious hues, darkened for text on a
 // light chip: blue for demand, vermillion for supply, bluish green
 // for operations. The solid color is the legend dot and tree accent;
@@ -135,7 +154,12 @@ export async function ensureProcessCategoryColumns(
     const dbRow = (await db.prepare("SELECT key FROM seed_dbs WHERE key = ?").get(dbKey)) as
       | { key: string }
       | undefined;
-    if (!dbRow) continue;
+    if (!dbRow) {
+      const colon = dbKey.indexOf(":");
+      await db
+        .prepare("INSERT INTO seed_dbs (key, module, sub_key, cols) VALUES (?, ?, ?, ?)")
+        .run(dbKey, dbKey.slice(0, colon), dbKey.slice(colon + 1), JSON.stringify(PROCESS_DB_COLS[dbKey]));
+    }
     const existing = (await db
       .prepare("SELECT col_id FROM custom_cols WHERE db_key = ? AND col_id = ?")
       .get(dbKey, CATEGORY_COL_ID)) as { col_id: string } | undefined;

@@ -1432,3 +1432,19 @@ table.db tr.acct-subtotal td { font-weight: 700; border-top: 1px solid var(--lin
   .ch-sidebar, .ch-thread { flex: 1 1 auto; width: 100%; }
   .ch-main { width: 100%; }
 }
+
+/* Create process tree route (Dec 13, 2026): category picker with the
+   Demand, Supply, and Operations colors, and the saved-tree list used
+   when an install has no process trees list database. */
+.tree-cat-picker { display: flex; flex-direction: column; gap: 8px; }
+.tree-cat-option { display: flex; align-items: flex-start; gap: 8px; padding: 9px 11px; border: 1px solid var(--line); border-left: 4px solid var(--tree-cat); border-radius: 10px; background: var(--card-bg); cursor: pointer; }
+.tree-cat-option:has(input:checked) { border-color: var(--tree-cat); box-shadow: 0 0 0 1px var(--tree-cat); }
+.tree-cat-option input { margin-top: 3px; accent-color: var(--tree-cat); }
+.tree-cat-option .cat-dot { margin-top: 5px; flex: 0 0 auto; }
+.tree-cat-option strong { display: block; font-size: 13.5px; }
+.tree-cat-option small { display: block; color: var(--text-soft); font-size: 12.5px; margin-top: 1px; }
+.tree-list { display: flex; flex-direction: column; gap: 8px; }
+.tree-list-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 11px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card-bg); }
+.tree-list-row > div { flex: 1 1 220px; }
+.tree-cat-chip { display: inline-flex; align-items: center; font-size: 13px; font-weight: 700; }
+.wf-tree-row { flex-wrap: wrap; max-width: 760px; }

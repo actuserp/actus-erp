@@ -1,89 +1,62 @@
 import { getDb } from "@/lib/db";
-import { jsonResponse, localToday } from "@/lib/crm-server";
-import { readUploadBytes } from "@/lib/uploads";
-import { contentHash, defaultFields, newEnvelopeToken, validateFields, ESIGN_DB_KEY } from "@/lib/esign";
-import { createEnvelope } from "@/lib/esign-store";
+import { authJson } from "@/lib/auth";
+import { esignCaller, requireBusinessAccess, requireManageAccess } from "@/lib/esign-access";
+import { createDocumentDraft } from "@/lib/esign-draft";
+import { businessNameForEntity, envelopeSummary } from "@/lib/esign-store";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-// Create an envelope: upload the PDF first with /api/uploads, then send
-// its file name here with the signer and the placed fields. Actus makes
-// a token signing link, adds a row to sales:e-signatures-and-contracts
-// with status Sent, and records the audit trail. Email is not sent:
-// the sender copies the signing link for now.
+// One step create and send, kept for the first signing flow: upload
+// the PDF with /api/uploads, then send its file name here with the
+// recipient and the placed fields. Body: { title, companyId, dealId,
+// seedRowId, signerName, signerEmail, fileName, fields, entity,
+// actor, expiryDays }. The response carries the copyable signing
+// link and its expiry. Only the hash of the link token is stored.
+// Email is not sent: the sender copies the link. New screens save a
+// draft first through /api/esign/draft, then send it.
 export async function POST(request: Request) {
-  const body = (await request.json().catch(() => null)) as {
-    title?: unknown;
-    companyId?: unknown;
-    dealId?: unknown;
-    signerName?: unknown;
-    signerEmail?: unknown;
-    fileName?: unknown;
-    fields?: unknown;
-  } | null;
-  if (!body || typeof body.title !== "string" || !body.title.trim()) {
-    return jsonResponse({ error: "Give the document a title first." }, 400);
-  }
-  if (typeof body.fileName !== "string" || !body.fileName.trim()) {
-    return jsonResponse({ error: "Upload a PDF first, then create the envelope." }, 400);
-  }
-  const bytes = await readUploadBytes(body.fileName.trim());
-  if (!bytes) return jsonResponse({ error: "That uploaded PDF could not be found. Upload it again." }, 400);
-  if (bytes.subarray(0, 5).toString("latin1") !== "%PDF-") {
-    return jsonResponse({ error: "That file is not a PDF." }, 400);
-  }
-  let fields;
-  try {
-    fields = validateFields(body.fields === undefined ? defaultFields() : body.fields);
-  } catch (err) {
-    return jsonResponse({ error: err instanceof Error ? err.message : "Those fields are not valid." }, 400);
-  }
+  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!body) return authJson({ error: "Give the document a title first." }, 400);
   const db = getDb();
-  const companyId = typeof body.companyId === "string" && body.companyId.trim() ? body.companyId.trim() : null;
-  const dealId = typeof body.dealId === "string" && body.dealId.trim() ? body.dealId.trim() : null;
-  const signerName = typeof body.signerName === "string" && body.signerName.trim() ? body.signerName.trim() : null;
-  const signerEmail = typeof body.signerEmail === "string" && body.signerEmail.trim() ? body.signerEmail.trim() : null;
-  // Next seed row id in sales:e-signatures-and-contracts (es1..es8 today).
-  const existing = await db.prepare("SELECT id FROM seed_rows WHERE db_key = ?").all(ESIGN_DB_KEY) as { id: string }[];
-  let max = 0;
-  for (const r of existing) {
-    const m = r.id.match(/^es(\d+)$/);
-    if (m) max = Math.max(max, Number(m[1]));
+  const caller = await esignCaller(request, db, typeof body.actor === "string" ? body.actor : null);
+  if (!caller) return authJson({ error: "Not signed in" }, 401);
+  try {
+    requireManageAccess(caller);
+    const entity = await requireBusinessAccess(
+      db,
+      caller,
+      typeof body.entity === "string" ? body.entity : ""
+    );
+    const fileName = typeof body.fileName === "string" ? body.fileName.trim() : "";
+    if (!fileName) return authJson({ error: "Upload a PDF first, then create the envelope." }, 400);
+    const created = await createDocumentDraft(db, {
+      entity,
+      actor: caller.name,
+      title: typeof body.title === "string" ? body.title : undefined,
+      companyId: typeof body.companyId === "string" && body.companyId.trim() ? body.companyId.trim() : null,
+      dealId: typeof body.dealId === "string" && body.dealId.trim() ? body.dealId.trim() : null,
+      seedRowId: typeof body.seedRowId === "string" && body.seedRowId.trim() ? body.seedRowId.trim() : null,
+      fileName,
+      signerName: body.signerName,
+      signerEmail: body.signerEmail,
+      fields: body.fields,
+      sendNow: true,
+      expiryDays: body.expiryDays,
+    });
+    return authJson({
+      ok: true,
+      envelopeId: created.envelope.id,
+      seedRowId: created.seedRowId,
+      signingUrl: created.signingUrl,
+      expiresAt: created.expiresAt,
+      status: created.envelope.status,
+      envelope: envelopeSummary(created.envelope, await businessNameForEntity(entity, db)),
+    });
+  } catch (err) {
+    return authJson(
+      { error: err instanceof Error ? err.message : "Could not create the signing link." },
+      400
+    );
   }
-  const seedRowId = "es" + (max + 1);
-  const companyMarker = companyId ? "@co:" + companyId : "";
-  const pos = await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = ?").get(ESIGN_DB_KEY) as { m: number };
-  await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?)").run(
-    ESIGN_DB_KEY,
-    seedRowId,
-    JSON.stringify([seedRowId, body.title.trim(), companyMarker, "Sent", localToday()]),
-    pos.m + 1
-  );
-  await db.prepare(
-    "INSERT INTO record_meta (db_key, row_id, created_at, created_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)"
-  ).run(ESIGN_DB_KEY, seedRowId, localToday(), "Ron Burgundy", localToday(), "Ron Burgundy");
-  const envelope = await createEnvelope(
-    {
-      title: body.title.trim(),
-      companyId,
-      dealId,
-      fileName: body.fileName.trim(),
-      token: newEnvelopeToken(),
-      signerName,
-      signerEmail,
-      contentHash: contentHash(bytes),
-      seedRowId,
-      fields,
-    },
-    db
-  );
-  return jsonResponse({
-    ok: true,
-    envelopeId: envelope.id,
-    seedRowId,
-    token: envelope.token,
-    signingUrl: "/sign/" + envelope.token,
-    status: envelope.status,
-  });
 }

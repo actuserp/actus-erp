@@ -2,7 +2,14 @@ import { getDb } from "@/lib/db";
 import { jsonResponse, localToday } from "@/lib/crm-server";
 import { readUploadBytes, uploadToStorage } from "@/lib/uploads";
 import { contentHash } from "@/lib/esign";
-import { addAudit, getEnvelopeByToken, getEnvelopeFields, setEnvelopeStatus, syncSeedRowStatus } from "@/lib/esign-store";
+import {
+  addAudit,
+  expireEnvelopeIfNeeded,
+  getEnvelopeByToken,
+  getEnvelopeFields,
+  setEnvelopeStatus,
+  syncSeedRowStatus,
+} from "@/lib/esign-store";
 import { logProposalAccepted } from "@/lib/audit";
 import { loadProposal, proposalAcceptanceHash, setQuoteStatus } from "@/lib/proposals";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
@@ -38,9 +45,22 @@ export async function POST(request: Request) {
     return jsonResponse({ error: "That drawn signature could not be read. Draw it again." }, 400);
   }
   const db = getDb();
-  const envelope = await getEnvelopeByToken(body.token.trim(), db);
-  if (!envelope) return jsonResponse({ error: "That signing link is not valid." }, 404);
+  const found = await getEnvelopeByToken(body.token.trim(), db);
+  if (!found) return jsonResponse({ error: "That signing link is not valid." }, 404);
+  const envelope = await expireEnvelopeIfNeeded(found, db);
   if (envelope.status === "Signed") return jsonResponse({ error: "This document is already signed." }, 400);
+  if (envelope.status === "Declined") {
+    return jsonResponse({ error: "This document was declined, so it can no longer be signed." }, 400);
+  }
+  if (envelope.status === "Expired") {
+    return jsonResponse(
+      { error: "This signing link has expired. Ask the sender for a fresh link." },
+      400
+    );
+  }
+  if (envelope.status !== "Sent" && envelope.status !== "Viewed") {
+    return jsonResponse({ error: "That signing link is not valid." }, 404);
+  }
   // Proposal envelopes (feature f19) have no PDF: the signer accepts
   // the proposal document itself. The acceptance record is the
   // envelope row plus the SHA-256 hash of the proposal snapshot, and
@@ -131,7 +151,16 @@ export async function POST(request: Request) {
   try {
     await uploadToStorage(signedFileName, Buffer.from(signedBytes), "application/pdf");
   } catch (err) {
-    return jsonResponse({ error: "The signed PDF could not be stored: " + (err instanceof Error ? err.message : "unknown error") }, 500);
+    return jsonResponse(
+      {
+        error:
+          "The signed PDF could not be stored in Supabase Storage, so nothing was signed. " +
+          "Signed copies live in the private actus-uploads bucket. Check SUPABASE_URL and " +
+          "SUPABASE_SERVICE_ROLE_KEY, run the database migrations, then sign again. Detail: " +
+          (err instanceof Error ? err.message : "unknown error"),
+      },
+      500
+    );
   }
   const now = new Date().toISOString();
   await setEnvelopeStatus(

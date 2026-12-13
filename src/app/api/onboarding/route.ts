@@ -9,12 +9,18 @@
 //           already applied, so re-running the wizard can never wipe data.
 //           Secrets are accepted here and stored in the settings rows;
 //           they are never returned. The finish action marks the profile
-//           done in data/onboarding.json, removes any demo entities still
+//           done in the database onboarding marker, removes any demo entities still
 //           there (so only the customer's own data stays), and returns
 //           the /erp link to the customer's process map.
 import { getDb, getMapsDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
-import { getSessionUser } from "@/lib/auth";
+import { getSessionUser, supabaseAuthUsersExist } from "@/lib/auth";
+import {
+  clampOnboardingStep,
+  decideOnboardingAccess,
+  sanitizeDraftPatch,
+} from "@/lib/onboarding-access";
+import { ensureStarterWorkspace } from "@/lib/workspace-tabs";
 import { loadVerticalDemo, preflightVerticalDemo } from "@/lib/demo-loader";
 import {
   getOnboardingUser,
@@ -36,7 +42,6 @@ import {
   listRoles,
   listTeam,
   modulesOffForEntity,
-  readOnboardingFile,
   removeDemoEntities,
   renameWorkingEntity,
   resolveWorkingEntity,
@@ -45,7 +50,7 @@ import {
   setModulesOff,
   verticalDemoSlug,
   verticalPresetModules,
-  writeOnboardingFile,
+  writeOnboardingState,
   type OnboardingState,
 } from "@/lib/company-onboarding";
 
@@ -56,7 +61,8 @@ async function currentState(): Promise<OnboardingState & { firstRun: boolean }> 
 }
 
 async function loadState(): Promise<OnboardingState> {
-  return readOnboardingFile() ?? (await getOnboardingStatus());
+  const { firstRun: _firstRun, ...state } = await getOnboardingStatus();
+  return state;
 }
 
 async function saveState(patch: {
@@ -72,11 +78,43 @@ async function saveState(patch: {
     ...patch,
     draft: { ...state.draft, ...(patch.draft || {}) },
   };
-  writeOnboardingFile(next);
+  await writeOnboardingState(next);
   return next;
 }
 
-export async function GET() {
+// Access gate (Dec 13, 2026). Setup is open with no sign-in only
+// during the fresh-install window: unfinished, and no sign-in
+// account exists yet. After that a signed-in Admin runs setup, and
+// signed-out callers get 401. See src/lib/onboarding-access.ts.
+async function checkAccess(request: Request | null): Promise<Response | null> {
+  const status = await getOnboardingStatus();
+  const session = request ? await getSessionUser(request).catch(() => null) : null;
+  let authUsersExist: boolean | null = null;
+  if (!session) {
+    try {
+      authUsersExist = await supabaseAuthUsersExist();
+    } catch {
+      authUsersExist = null;
+    }
+  }
+  const access = decideOnboardingAccess({
+    completed: status.completed,
+    sessionRole: session ? session.role : null,
+    authUsersExist,
+  });
+  if (access === "allow") return null;
+  if (access === "forbidden") {
+    return jsonResponse({ error: "Only an admin can run company setup." }, 403);
+  }
+  return jsonResponse(
+    { error: "Sign in as an admin to open company setup.", signInRequired: true },
+    401
+  );
+}
+
+export async function GET(request: Request) {
+  const denied = await checkAccess(request);
+  if (denied) return denied;
   const db = getDb();
   const mapsDb = getMapsDb();
   // The admin is resolved from users:users (Brendan Steele on a private
@@ -123,22 +161,51 @@ export async function GET() {
 export async function POST(request: Request) {
   const body = (await request.json()) as Record<string, unknown>;
   const action = typeof body.action === "string" ? body.action : "";
+  // Removing demo companies and adding an entity are Settings
+  // actions for a signed-in admin. They never run in the
+  // fresh-install window, where the start step owns demo removal.
+  if (action === "remove-demos" || action === "create-entity") {
+    const session = await getSessionUser(request).catch(() => null);
+    if (!session) return jsonResponse({ error: "Not signed in" }, 401);
+    if (session.role !== "Admin") {
+      return jsonResponse(
+        {
+          error:
+            action === "create-entity"
+              ? "Only an admin can add an entity."
+              : "Only an admin can remove demo companies.",
+        },
+        403
+      );
+    }
+  } else {
+    const denied = await checkAccess(request);
+    if (denied) return denied;
+  }
   const db = getDb();
   const mapsDb = getMapsDb();
   const user = await getOnboardingUser(db);
   try {
     switch (action) {
       case "save-draft": {
-        const draft = (body.draft as Partial<OnboardingState["draft"]>) || {};
-        const step = typeof body.step === "number" ? body.step : (await loadState()).step;
-        const next = await saveState({ step, draft: { ...(await loadState()).draft, ...draft } });
+        const state = await loadState();
+        const draft = sanitizeDraftPatch(state.draft, body.draft);
+        const step = clampOnboardingStep(body.step, state.step);
+        const next = await saveState({ step, draft });
         return jsonResponse({ ok: true, status: next });
       }
       case "defer": {
         // "Finish later": the draft and step are saved, /erp stops
         // redirecting, and Settings > Company setup reopens the wizard.
-        const step = typeof body.step === "number" ? body.step : (await loadState()).step;
-        const next = await saveState({ step, deferred: true });
+        // Typed fields ride along in the draft patch, so resuming
+        // shows the step as it was left.
+        const state = await loadState();
+        if (state.completed) {
+          return jsonResponse({ ok: true, status: state });
+        }
+        const step = clampOnboardingStep(body.step, state.step);
+        const draft = sanitizeDraftPatch(state.draft, body.draft);
+        const next = await saveState({ step, deferred: true, draft });
         return jsonResponse({ ok: true, status: next });
       }
       case "apply-business": {
@@ -147,11 +214,19 @@ export async function POST(request: Request) {
         const renamed = await renameWorkingEntity(db, name);
         const verticalId = typeof body.verticalId === "string" ? body.verticalId : "";
         const vertical = (await listOnboardingVerticals(db)).find((v) => v.id === verticalId);
+        const prior = await loadState();
         // The vertical is chosen here, in step 1, so its module preset is
         // applied here too: step 2 is skippable, and skipping it used to
         // lose the preset entirely (Purchasing / HR basics stayed on).
-        const modulesOff = vertical ? await verticalPresetModules(db, verticalId) : [];
-        if (vertical) await setModulesOff(db, user, WORKING_ENTITY, modulesOff);
+        // The preset applies once, or when the vertical changes.
+        // Re-running setup in review keeps the module choices the
+        // user already made in step 5.
+        const applyPreset =
+          !!vertical && (!prior.draft.presetApplied || prior.draft.verticalId !== verticalId);
+        const modulesOff = applyPreset
+          ? await verticalPresetModules(db, verticalId)
+          : await modulesOffForEntity(db, user, WORKING_ENTITY);
+        if (applyPreset) await setModulesOff(db, user, WORKING_ENTITY, modulesOff);
         const next = await saveState({
           step: 2,
           draft: {
@@ -160,7 +235,7 @@ export async function POST(request: Request) {
             verticalId,
             verticalName: vertical ? vertical.name : "",
             demoSlug: vertical ? vertical.demoSlug : null,
-            presetApplied: !!vertical,
+            presetApplied: prior.draft.presetApplied || !!vertical,
             modulesOff,
             location: typeof body.location === "string" ? body.location : "",
             logo: typeof body.logo === "string" ? body.logo : "",
@@ -175,8 +250,12 @@ export async function POST(request: Request) {
         // The vertical profile: module preset for the working entity.
         // A vertical with a demo file carries modulesOff; a list-only
         // vertical has no preset, so nothing is switched off.
-        const modulesOff = await verticalPresetModules(db, verticalId);
-        await setModulesOff(db, user, WORKING_ENTITY, modulesOff);
+        const prior = await loadState();
+        const applyPreset = !prior.draft.presetApplied || prior.draft.verticalId !== verticalId;
+        const modulesOff = applyPreset
+          ? await verticalPresetModules(db, verticalId)
+          : await modulesOffForEntity(db, user, WORKING_ENTITY);
+        if (applyPreset) await setModulesOff(db, user, WORKING_ENTITY, modulesOff);
         const next = await saveState({
           step: 3,
           draft: {
@@ -337,6 +416,19 @@ export async function POST(request: Request) {
       }
       case "finish": {
         const state = await loadState();
+        // Finishing twice changes nothing. A re-run in review never
+        // removes demo companies or recreates the first process
+        // tree, so existing data stays as it is.
+        if (state.completed) {
+          return jsonResponse({
+            ok: true,
+            status: state,
+            redirect: state.draft.mapId
+              ? `/erp#/workflows/process-maps/${state.draft.mapId}`
+              : "/erp",
+            removed: null,
+          });
+        }
         // Safety net: a business name given but never applied (step 1
         // skipped after typing, or a resumed draft) is applied now.
         if (state.draft.businessName && !state.draft.businessApplied) {
@@ -346,16 +438,23 @@ export async function POST(request: Request) {
         let mapTitle = state.draft.mapTitle;
         if (!mapId) {
           const business = state.draft.businessName || "Your business";
-          const created = await createFirstMap(db, mapsDb, { title: `${business} — First process` });
+          const created = await createFirstMap(db, mapsDb, { title: `${business}: first process tree` });
           mapId = created.mapId;
           mapTitle = created.title;
         }
-        // Finishing setup removes the demo data: the demo entity loaded
-        // in step 3 (if any) and any other demo entities still there, so
-        // only the customer's own data stays. The working entity is never
-        // touched. The draft stops naming a removed demo entity.
-        const removed = await removeDemoEntities(db, mapsDb);
-        const demoGone = removed.entities.includes(state.draft.demoEntityTag);
+        // Finishing removes demo data only when the start step ran
+        // and loaded a demo to explore. Skipping the start step, or
+        // starting clean with the demo companies kept, leaves them
+        // in place. The working entity is never touched.
+        const removed =
+          state.draft.startApplied && state.draft.startChoice === "demo"
+            ? await removeDemoEntities(db, mapsDb)
+            : null;
+        const demoGone = !!removed && removed.entities.includes(state.draft.demoEntityTag);
+        // Starter workspace after onboarding, even when step 1 was
+        // skipped and the business was never renamed. The insert
+        // keeps any workspace choice already made.
+        await ensureStarterWorkspace(db, WORKING_ENTITY);
         const next = await saveState({
           completed: true,
           deferred: false,

@@ -20,8 +20,8 @@ const FEATURES: { name: string; blurb: string }[] = [
   },
   { name: "HR basics", blurb: "People, roles, and time off." },
   {
-    name: "Process mapping and workflows",
-    blurb: "The map of how work flows, inside the ERP.",
+    name: "Process trees and workflows",
+    blurb: "The tree of how work flows, inside the ERP.",
   },
   {
     name: "Notion-style databases and views",
@@ -58,10 +58,9 @@ export default function Home() {
           your database, not ours.
         </p>
         <p>
-          See the workspace in action:{" "}
-          <a href="/erp">open the ERP</a> to browse the
-          deals, contacts, companies, and every module&apos;s databases with
-          sample data.
+          Already running Actus? <a href="/erp">Sign in to your workspace</a>.
+          New here? Join the waitlist below, and the January series walks
+          through setup from the first process tree.
         </p>
       </header>
 
@@ -91,8 +90,8 @@ export default function Home() {
             what gets built next.
           </p>
           <p>
-            The waitlist opens with the series. Leave your email below and we
-            will let you know when it starts.
+            The waitlist is open now. Leave your email below and we will let
+            you know when the series starts.
           </p>
         </div>
       </section>

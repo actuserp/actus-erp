@@ -203,7 +203,7 @@ test("e-commerce, till, e-signatures, forecast summaries match the fixture", () 
     { register: "Counter 1", sales: 6, items: 21, total: 601 },
     { register: "Counter 2", sales: 2, items: 2, total: 456 },
   ]);
-  assert.deepEqual(g.salesEsignSummary(ESIGN.rows, ESIGN), { total: 8, signed: 3, awaiting: 5, sent: 0, waiting: 5 });
+  assert.deepEqual(g.salesEsignSummary(ESIGN.rows, ESIGN), { total: 8, signed: 3, awaiting: 5, sent: 0, waiting: 5, draft: 0, viewed: 0, declined: 0, expired: 0 });
   const fc = g.salesForecastSummary(FORECAST.rows, FORECAST);
   assert.equal(fc.months, 8);
   assert.equal(fc.total, 620105);

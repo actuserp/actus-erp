@@ -11,7 +11,7 @@
 //   * Record events: the API routes call handleAutomationEvent() after a
 //     CRM record or seeded row is created or updated, so every client
 //     (table, board, panel, API) triggers the same rules.
-//   * Time: POST /api/automations/tick evaluates the time-based rules
+//   * Time: GET or POST /api/automations/tick evaluates the time-based rules
 //     (overdue invoices, low stock, the weekly digest). Vercel Cron calls
 //     it on a schedule (CRON_SECRET guarded); the tick notifies once per
 //     day per target.
@@ -601,7 +601,7 @@ async function latestDeal(db: ActusDb, stage: string): Promise<{ id: string } | 
 }
 
 // ---- Tick (time-based rules) ----
-// Called by Vercel Cron through POST /api/automations/tick. Every
+// Called by Vercel Cron through GET /api/automations/tick. Every
 // time-based action is deduped to once per day per target, so repeated
 // ticks are harmless.
 export async function tickAutomations(db: ActusDb): Promise<RuleRunResult[]> {

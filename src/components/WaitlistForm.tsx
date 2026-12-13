@@ -2,28 +2,52 @@
 
 import { useState } from "react";
 
-// TODO: wire waitlist storage before the January 2027 launch. The form
-// currently does not save anything anywhere. On submit it tells the visitor
-// the waitlist is not live yet and their email was not stored. Before launch,
-// add a storage target (for example a mailing list) and send the email there,
-// then update the message below to confirm the signup. This is only the
-// waitlist for the website. The ERP itself stays local first: its data lives
-// on the user's computer, never in a cloud backend.
+// Waitlist form for the public landing page. Submitting stores the
+// email through POST /api/waitlist (waitlist_signups, migration
+// 0016). A repeat join keeps one row and says so. Errors stay on
+// the form with the typed email kept, so the visitor can fix it
+// and send again.
 export default function WaitlistForm() {
   const [email, setEmail] = useState("");
-  const [submitted, setSubmitted] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState<"" | "joined" | "already">("");
 
-  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSubmitted(true);
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch("/api/waitlist", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        alreadyJoined?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !json.ok) {
+        setError(json.error || "Could not save your signup. Try again in a moment.");
+        setBusy(false);
+        return;
+      }
+      setDone(json.alreadyJoined ? "already" : "joined");
+    } catch {
+      setError("Could not reach the server. Check your connection and try again.");
+    }
+    setBusy(false);
   }
 
-  if (submitted) {
+  if (done) {
     return (
       <div className="notice" role="status">
         <p>
-          The waitlist is not live yet, so your email was not stored. Check
-          back when the series starts in January 2027.
+          {done === "already"
+            ? "That email is already on the waitlist. One email will go out when the series starts in January 2027."
+            : "You are on the waitlist. One email will go out when the series starts in January 2027."}
         </p>
       </div>
     );
@@ -43,7 +67,14 @@ export default function WaitlistForm() {
         placeholder="you@yourbusiness.com"
         autoComplete="email"
       />
-      <button type="submit">Join the waitlist</button>
+      <button type="submit" disabled={busy}>
+        {busy ? "Joining..." : "Join the waitlist"}
+      </button>
+      {error ? (
+        <p className="notice" role="alert">
+          {error}
+        </p>
+      ) : null}
     </form>
   );
 }

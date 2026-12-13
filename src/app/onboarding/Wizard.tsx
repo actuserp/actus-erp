@@ -69,12 +69,12 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
   // Remove the pre-loaded demo companies at the start step. On by
   // default: after setup only the customer's own data should stay. The
   // working entity is never touched by the removal.
-  const [removeDemos, setRemoveDemos] = useState(true);
+  const [removeDemos, setRemoveDemos] = useState(draft.removeDemos);
   // Step 4.
-  const [personName, setPersonName] = useState("");
-  const [personEmail, setPersonEmail] = useState("");
-  const [personRole, setPersonRole] = useState(data.roles[0] || "Staff");
-  const [personTitle, setPersonTitle] = useState("");
+  const [personName, setPersonName] = useState(draft.pendingTeamName);
+  const [personEmail, setPersonEmail] = useState(draft.pendingTeamEmail);
+  const [personRole, setPersonRole] = useState(draft.pendingTeamRole || data.roles[0] || "Staff");
+  const [personTitle, setPersonTitle] = useState(draft.pendingTeamTitle);
   // Step 5.
   const [modulesOff, setModulesOff] = useState<string[]>(data.modulesOff);
   // Step 6.
@@ -86,7 +86,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
   const [stripeWebhook, setStripeWebhook] = useState("");
   const [groqKey, setGroqKey] = useState("");
   // Step 8.
-  const [mapPick, setMapPick] = useState("");
+  const [mapPick, setMapPick] = useState(draft.mapPick);
 
   const vertical = useMemo(
     () => data.verticals.find((v) => v.id === verticalId) || null,
@@ -175,11 +175,33 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
     setBusy(false);
   }
 
-  async function goTo(next: number, draftPatch: Partial<OnboardingDraft> = {}) {
+  // Every typed field, saved on Skip, Back, step chips, and Finish
+  // later. Resuming setup shows each step as it was left. Keys from
+  // the integrations step are never part of the draft.
+  function typedDraft(): Partial<OnboardingDraft> {
+    return {
+      businessName,
+      verticalId,
+      location,
+      logo,
+      startChoice,
+      removeDemos,
+      modulesOff,
+      primaryColor,
+      accentColor,
+      mapPick,
+      pendingTeamName: personName,
+      pendingTeamEmail: personEmail,
+      pendingTeamRole: personRole,
+      pendingTeamTitle: personTitle,
+    };
+  }
+
+  async function goTo(next: number) {
     setError("");
     setNotice("");
     setBusy(true);
-    const res = await post("save-draft", { step: next, draft: draftPatch });
+    const res = await post("save-draft", { step: next, draft: typedDraft() });
     if (res.error || !res.status) return fail(res.error || "Could not save progress.");
     setStatus({ ...res.status, firstRun: status.firstRun });
     setStep(next);
@@ -188,7 +210,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
 
   async function defer() {
     setBusy(true);
-    const res = await post("defer", { step });
+    const res = await post("defer", { step, draft: typedDraft() });
     if (res.error || !res.status) return fail(res.error || "Could not save progress.");
     // Straight to My Day: going to /erp first lands on a blank shell (no
     // modules, Back disabled) while the app redirects.
@@ -243,8 +265,8 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
     }
     setNotice(
       startChoice === "demo"
-        ? `Demo data loaded into ${(res.demo as { legalName?: string } | null)?.legalName || "a fresh demo entity"}. Your business entity starts clean.`
-        : "My Business sample rows cleared from your business entity. Your books were left untouched."
+        ? `Demo data loaded into ${(res.demo as { legalName?: string } | null)?.legalName || "a demo company"}. Your business starts clean.`
+        : "My Business sample rows cleared from your business. Your books were left untouched."
     );
     await refresh();
     setStep(4);
@@ -299,7 +321,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
       setNotice("Keys saved on this computer. They are never shown back.");
       await refresh();
     } else {
-      const res = await post("save-draft", { step: 8 });
+      const res = await post("save-draft", { step: 8, draft: typedDraft() });
       if (res.error || !res.status) return fail(res.error || "Could not save progress.");
       setStatus({ ...res.status, firstRun: status.firstRun });
     }
@@ -308,12 +330,12 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
   }
 
   async function continueMap() {
-    if (!mapPick) return fail("Pick a starter template or a demo map, or Skip this step.");
+    if (!mapPick) return fail("Pick a starter process tree, or Skip this step.");
     setBusy(true);
     setError("");
     const [kind, id] = mapPick.split(":", 2);
     const res = await post("create-map", kind === "demo" ? { copyMapId: id } : { templateId: id });
-    if (res.error || !res.status) return fail(res.error || "Could not create the process map.");
+    if (res.error || !res.status) return fail(res.error || "Could not create the process tree.");
     setStatus({ ...res.status, firstRun: status.firstRun });
     setStep(9);
     setBusy(false);
@@ -357,10 +379,8 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
           <p className="ob-eyebrow">Actus is set up</p>
           <h1>{draft.businessName ? `${draft.businessName} is ready` : "Your business is ready"}</h1>
           <p>
-            Setup is complete{status.completedAt ? ` (finished ${status.completedAt})` : ""}. Your working entity is{" "}
-            <strong>
-              {data.workingEntity} · {entity ? entity.legalName : draft.businessName}
-            </strong>
+            Setup is complete{status.completedAt ? ` (finished ${status.completedAt})` : ""}. Your business is{" "}
+            <strong>{entity ? entity.legalName : draft.businessName || "ready"}</strong>
             {draft.mapTitle ? (
               <>
                 {" "}and your first process tree is <strong>{draft.mapTitle}</strong>.
@@ -376,9 +396,9 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
           </div>
           {demoEntity ? (
             <p className="ob-note">
-              Demo data lives in <strong>{demoEntity.tag} · {demoEntity.legalName}</strong>, not in your business entity. Use the
-              button below to make it your default entity and open the app; if the app opens in your business entity, use the Entity
-              switcher at the top of the sidebar to open the demo entity.
+              Demo data lives in <strong>{demoEntity.legalName}</strong>, separate from your business. Use the
+              button below to open it. If the app opens on your business, use the business switcher at the top of
+              the sidebar and pick {demoEntity.legalName}.
             </p>
           ) : null}
           <p className="ob-note">
@@ -387,11 +407,11 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
           </p>
           <div className="ob-actions">
             <button type="button" className="ob-primary" onClick={() => { window.location.href = draft.mapId ? `/erp#/workflows/process-maps/${draft.mapId}` : "/erp"; }}>
-              Open your process map
+              Open your process tree
             </button>
             {demoEntity ? (
               <button type="button" className="ob-btn" disabled={busy} onClick={() => switchToDemoEntity(demoEntity.tag)}>
-                Open the demo entity ({demoEntity.tag})
+                Open {demoEntity.legalName}
               </button>
             ) : null}
             <button type="button" className="ob-btn" onClick={() => setReviewing(true)}>
@@ -493,8 +513,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
               <input value={logo} onChange={(e) => setLogo(e.target.value)} placeholder="e.g. HT or https://…/logo.png" />
             </label>
             <p className="ob-note">
-              Your business becomes {data.workingEntity}: it is renamed to your business name, keeping its books. Nothing else is
-              renamed.
+              Your business keeps its books and takes the name you enter here. Nothing else is renamed.
             </p>
             <div className="ob-actions">
               <button type="button" className="ob-primary" disabled={busy} onClick={continueBusiness}>Continue</button>
@@ -523,14 +542,14 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
                 <p>
                   Module preset:{" "}
                   {vertical.modulesOff.length ? (
-                    <>switches off {vertical.modulesOff.map((m) => data.modules.find((mod) => mod.id === m)?.label || m).join(", ")} for your business entity</>
+                    <>switches off {vertical.modulesOff.map((m) => data.modules.find((mod) => mod.id === m)?.label || m).join(", ")} for your business</>
                   ) : (
                     <>no modules switched off for this vertical</>
                   )}
-                  . Templates, fields, and process maps come with the demo data in the next step, when a demo exists.
+                  . Templates, fields, and process trees come with the demo data in the next step, when a demo exists.
                 </p>
                 <p className="ob-note">
-                  The preset is per user and per entity: it hides those modules in your sidebar for {data.workingEntity} only. The
+                  The preset is per user and per business: it hides those modules in your sidebar for your business only. The
                   global Modules switches and role permissions are untouched.
                 </p>
               </>
@@ -540,7 +559,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
             <div className="ob-actions">
               <button type="button" className="ob-primary" disabled={busy || !vertical} onClick={continueVertical}>Apply this vertical</button>
               <button type="button" className="ob-btn" disabled={busy} onClick={() => goTo(3)}>Skip</button>
-              <button type="button" className="ob-btn" disabled={busy} onClick={() => setStep(1)}>Back</button>
+              <button type="button" className="ob-btn" disabled={busy} onClick={() => goTo(1)}>Back</button>
               <button type="button" className="ob-link" disabled={busy} onClick={defer}>Finish later</button>
             </div>
           </section>
@@ -559,19 +578,19 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
                 <div className="ob-cards">
                   <button type="button" className={startChoice === "clean" ? "ob-pick selected" : "ob-pick"} onClick={() => setStartChoice("clean")}>
                     <strong>Start clean</strong>
-                    <span>Your business entity starts empty. The My Business sample rows are cleared from it; your books stay as seeded.</span>
+                    <span>Your business starts empty. The My Business sample rows are cleared from it; your books stay as seeded.</span>
                   </button>
                   <button type="button" className={startChoice === "demo" ? "ob-pick selected" : "ob-pick"} disabled={!vertical?.demoSlug && !draft.demoSlug} onClick={() => setStartChoice("demo")}>
                     <strong>Start with demo data</strong>
                     <span>
                       {vertical?.demoSlug || draft.demoSlug
-                        ? `Loads the ${vertical?.demoSlug || draft.demoSlug} demo into a fresh entity, so you can explore with example data while your business entity starts clean.`
+                        ? `Loads the ${vertical?.demoSlug || draft.demoSlug} demo into a demo company, so you can explore with example data while your business starts clean.`
                         : "No demo data exists for this vertical yet. Pick a vertical with a demo, or start clean."}
                     </span>
                   </button>
                 </div>
                 <p className="ob-note">
-                  Clean start clears the Demo Company sample rows from your business entity (customers, deals, jobs, tasks, and the other
+                  Clean start clears the Demo Company sample rows from your business (customers, deals, jobs, tasks, and the other
                   operational tables) plus the bank-feed inbox. It never touches the chart of accounts, journal entries, or bank
                   accounts, so the books stay balanced.
                 </p>
@@ -584,8 +603,8 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
                     />
                     <span>
                       Remove the pre-loaded demo companies (
-                      {removableDemos.map((e) => `${e.tag} · ${e.legalName}`).join("; ")}). This deletes them and all
-                      their records, so only your business stays. Your business entity is never touched.
+                      {removableDemos.map((e) => e.legalName).join("; ")}). This deletes them and all
+                      their records, so only your business stays. Your business is never touched.
                     </span>
                   </label>
                 ) : null}
@@ -594,7 +613,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
             <div className="ob-actions">
               <button type="button" className="ob-primary" disabled={busy || status.completed || draft.startApplied} onClick={continueStart}>Apply and continue</button>
               <button type="button" className="ob-btn" disabled={busy} onClick={() => goTo(4)}>Skip</button>
-              <button type="button" className="ob-btn" disabled={busy} onClick={() => setStep(2)}>Back</button>
+              <button type="button" className="ob-btn" disabled={busy} onClick={() => goTo(2)}>Back</button>
               <button type="button" className="ob-link" disabled={busy} onClick={defer}>Finish later</button>
             </div>
           </section>
@@ -603,7 +622,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
         {step === 4 ? (
           <section>
             <h2>4 · Your team</h2>
-            <p>People in your business entity{data.team.length ? ":" : " — none yet."}</p>
+            <p>People in your business{data.team.length ? ":" : ": none yet."}</p>
             {data.team.length ? (
               <ul className="ob-list">
                 {data.team.map((p) => (
@@ -631,13 +650,13 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
             </div>
             <p className="ob-note">
               Roles are the existing ones: {data.roles.join(", ")}. A person added here gets a sign-in user with that role and access
-              to your business entity.
+              to your business.
             </p>
             <div className="ob-actions">
               <button type="button" className="ob-btn" disabled={busy} onClick={addPerson}>Add person</button>
               <button type="button" className="ob-primary" disabled={busy} onClick={() => goTo(5)}>Continue</button>
               <button type="button" className="ob-btn" disabled={busy} onClick={() => goTo(5)}>Skip</button>
-              <button type="button" className="ob-btn" disabled={busy} onClick={() => setStep(3)}>Back</button>
+              <button type="button" className="ob-btn" disabled={busy} onClick={() => goTo(3)}>Back</button>
               <button type="button" className="ob-link" disabled={busy} onClick={defer}>Finish later</button>
             </div>
           </section>
@@ -652,7 +671,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
                 <li key={m.id}>
                   <label className="ob-check">
                     <input type="checkbox" checked={!modulesOff.includes(m.id)} onChange={() => toggleModule(m.id)} />
-                    <span><strong>{m.label}</strong> — {m.desc}</span>
+                    <span><strong>{m.label}</strong>: {m.desc.replace(/\s*[\u2014\u2013]\s*/g, ", ")}</span>
                   </label>
                 </li>
               ))}
@@ -660,7 +679,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
             <div className="ob-actions">
               <button type="button" className="ob-primary" disabled={busy} onClick={continueModules}>Continue</button>
               <button type="button" className="ob-btn" disabled={busy} onClick={() => goTo(6)}>Skip</button>
-              <button type="button" className="ob-btn" disabled={busy} onClick={() => setStep(4)}>Back</button>
+              <button type="button" className="ob-btn" disabled={busy} onClick={() => goTo(4)}>Back</button>
               <button type="button" className="ob-link" disabled={busy} onClick={defer}>Finish later</button>
             </div>
           </section>
@@ -689,7 +708,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
             <div className="ob-actions">
               <button type="button" className="ob-primary" disabled={busy} onClick={continueBranding}>Continue</button>
               <button type="button" className="ob-btn" disabled={busy} onClick={() => goTo(7)}>Skip</button>
-              <button type="button" className="ob-btn" disabled={busy} onClick={() => setStep(5)}>Back</button>
+              <button type="button" className="ob-btn" disabled={busy} onClick={() => goTo(5)}>Back</button>
               <button type="button" className="ob-link" disabled={busy} onClick={defer}>Finish later</button>
             </div>
           </section>
@@ -715,7 +734,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
             <div className="ob-actions">
               <button type="button" className="ob-primary" disabled={busy} onClick={() => continueIntegrations(true)}>Save keys and continue</button>
               <button type="button" className="ob-btn" disabled={busy} onClick={() => continueIntegrations(false)}>Skip</button>
-              <button type="button" className="ob-btn" disabled={busy} onClick={() => setStep(6)}>Back</button>
+              <button type="button" className="ob-btn" disabled={busy} onClick={() => goTo(6)}>Back</button>
               <button type="button" className="ob-link" disabled={busy} onClick={defer}>Finish later</button>
             </div>
           </section>
@@ -724,7 +743,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
         {step === 8 ? (
           <section>
             <h2>8 · First process</h2>
-            <p>Pick a starter process map, or copy one of the demo maps into your business. Or skip: finish creates a blank first process for you.</p>
+            <p>Pick a starter process tree, or copy one of the demo trees into your business. Or skip this step. Finishing creates a first process tree for you.</p>
             <div className="ob-cards">
               {data.templates.map((t) => (
                 <button key={t.id} type="button" className={mapPick === `template:${t.id}` ? "ob-pick selected" : "ob-pick"} onClick={() => setMapPick(`template:${t.id}`)}>
@@ -735,15 +754,15 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
               {demoMaps.map((m) => (
                 <button key={m.id} type="button" className={mapPick === `demo:${m.id}` ? "ob-pick selected" : "ob-pick"} onClick={() => setMapPick(`demo:${m.id}`)}>
                   <strong>Copy: {m.title}</strong>
-                  <span>From the demo entity, copied into {draft.businessName || "your business"}.</span>
+                  <span>From the demo company, copied into {draft.businessName || "your business"}.</span>
                 </button>
               ))}
             </div>
             {draft.mapId ? <p className="ob-note">Already created: {draft.mapTitle}. Picking another replaces it as your first process.</p> : null}
             <div className="ob-actions">
-              <button type="button" className="ob-primary" disabled={busy} onClick={continueMap}>Create map and continue</button>
+              <button type="button" className="ob-primary" disabled={busy} onClick={continueMap}>Create process tree and continue</button>
               <button type="button" className="ob-btn" disabled={busy} onClick={() => goTo(9)}>Skip</button>
-              <button type="button" className="ob-btn" disabled={busy} onClick={() => setStep(7)}>Back</button>
+              <button type="button" className="ob-btn" disabled={busy} onClick={() => goTo(7)}>Back</button>
               <button type="button" className="ob-link" disabled={busy} onClick={defer}>Finish later</button>
             </div>
           </section>
@@ -754,30 +773,30 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
             <h2>9 · Finish</h2>
             <ul className="ob-list">
               <li>Business: <strong>{draft.businessName || businessName || "Not set"}</strong>{vertical ? ` · ${vertical.name}` : ""}</li>
-              <li>Start: <strong>{draft.startApplied ? (draft.startChoice === "demo" ? `Demo data (${draft.demoEntityTag}${demoEntity ? ` · ${demoEntity.legalName}` : ""})` : "Clean start") : "Skipped — sample data left as seeded"}</strong></li>
-              <li>Team: <strong>{`${data.team.length} ${data.team.length === 1 ? "person" : "people"} in your business entity`}</strong></li>
+              <li>Start: <strong>{draft.startApplied ? (draft.startChoice === "demo" ? `Demo data${demoEntity ? ` in ${demoEntity.legalName}` : ""}` : "Clean start") : "Skipped, sample data left as seeded"}</strong></li>
+              <li>Team: <strong>{`${data.team.length} ${data.team.length === 1 ? "person" : "people"} in your business`}</strong></li>
               <li>Modules off: <strong>{modulesOff.length ? modulesOff.length : "none"}</strong></li>
               <li>Stripe: <strong>{data.integrations.stripe ? "Connected" : "Not connected"}</strong></li>
               <li>Groq: <strong>{data.integrations.groq ? "Connected" : "Not connected"}</strong></li>
-              <li>First process: <strong>{draft.mapTitle || "A blank first process will be created"}</strong></li>
+              <li>First process: <strong>{draft.mapTitle || "A first process tree will be created"}</strong></li>
             </ul>
             {demoEntity ? (
               <p className="ob-note">
-                Demo data lives in <strong>{demoEntity.tag} · {demoEntity.legalName}</strong>, not in your business entity. Use the
-                button below to make it your default entity and open the app; if the app opens in your business entity, use the Entity
-                switcher at the top of the sidebar to open the demo entity. When you finish, the demo data is removed, so only your
+                Demo data lives in <strong>{demoEntity.legalName}</strong>, separate from your business. Use the
+                button below to open it. If the app opens on your business, use the business switcher at the top of
+                the sidebar and pick {demoEntity.legalName}. When you finish, the demo data is removed, so only your
                 business data stays. Take a last look before finishing if you want to keep exploring it.
               </p>
             ) : null}
-            <p className="ob-note">Finishing marks setup done, so it never shows again, and opens your process map.</p>
+            <p className="ob-note">Finishing marks setup done and opens your process tree. You can review setup later from Settings, then Company setup.</p>
             <div className="ob-actions">
-              <button type="button" className="ob-primary" disabled={busy} onClick={finish}>Finish and open my process map</button>
+              <button type="button" className="ob-primary" disabled={busy} onClick={finish}>Finish and open my process tree</button>
               {demoEntity ? (
                 <button type="button" className="ob-btn" disabled={busy} onClick={() => switchToDemoEntity(demoEntity.tag)}>
-                  Switch to the demo entity ({demoEntity.tag})
+                  Open {demoEntity.legalName} first
                 </button>
               ) : null}
-              <button type="button" className="ob-btn" disabled={busy} onClick={() => setStep(8)}>Back</button>
+              <button type="button" className="ob-btn" disabled={busy} onClick={() => goTo(8)}>Back</button>
               <button type="button" className="ob-link" disabled={busy} onClick={defer}>Finish later</button>
             </div>
           </section>

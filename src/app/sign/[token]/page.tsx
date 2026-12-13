@@ -11,10 +11,14 @@ type Envelope = {
   id: string;
   title: string;
   status: string;
+  businessName?: string;
   signerName: string | null;
   signerEmail: string | null;
   fileName: string | null;
   fileUrl: string | null;
+  expiresAt?: string | null;
+  declinedAt?: string | null;
+  declineReason?: string | null;
 };
 type Proposal = {
   id: string;
@@ -46,6 +50,10 @@ export default function SignPage({ params }: { params: Promise<{ token: string }
   const [textValues, setTextValues] = useState<Record<string, string>>({});
   const [done, setDone] = useState<{ signedUrl?: string } | null>(null);
   const [signing, setSigning] = useState(false);
+  const [closed, setClosed] = useState<string>("");
+  const [declineReason, setDeclineReason] = useState("");
+  const [declining, setDeclining] = useState(false);
+  const [declined, setDeclined] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
 
@@ -60,7 +68,15 @@ export default function SignPage({ params }: { params: Promise<{ token: string }
         if (!j.ok) {
           setError(j.error ?? "That signing link is not valid.");
         } else if (j.alreadySigned) {
-          setError("This document is already signed.");
+          setClosed("This document is already signed.");
+        } else if (j.declined) {
+          setClosed(
+            "This document was declined" +
+              (j.envelope?.declinedAt ? " on " + String(j.envelope.declinedAt).slice(0, 10) : "") +
+              (j.envelope?.declineReason ? ". Reason: " + j.envelope.declineReason : ".")
+          );
+        } else if (j.expired) {
+          setClosed("This signing link has expired. Ask the sender for a fresh link.");
         } else {
           setEnvelope(j.envelope);
           setProposal(j.proposal || null);
@@ -122,10 +138,47 @@ export default function SignPage({ params }: { params: Promise<{ token: string }
       });
   };
 
+  const decline = () => {
+    if (!name.trim()) {
+      setError("Type your name to decline.");
+      return;
+    }
+    if (!declineReason.trim()) {
+      setError("Give a reason for declining.");
+      return;
+    }
+    setDeclining(true);
+    setError("");
+    fetch("/api/esign/decline", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, signerName: name.trim(), reason: declineReason.trim() }),
+    })
+      .then((r) => r.json())
+      .then((j) => {
+        setDeclining(false);
+        if (!j.ok) {
+          setError(j.error ?? "Could not record that decline.");
+          return;
+        }
+        setDeclined(true);
+      })
+      .catch(() => {
+        setDeclining(false);
+        setError("Could not reach the server to decline.");
+      });
+  };
+
   return (
     <main style={{ fontFamily: "system-ui", maxWidth: 760, margin: "2rem auto", padding: "0 1rem" }}>
       <h1>Sign a document</h1>
       {loading ? <p>Loading…</p> : null}
+      {!loading && closed && !done && !declined ? <p>{closed}</p> : null}
+      {!loading && declined ? (
+        <p>
+          <strong>Declined.</strong> Your reason was recorded and sent back with this document record.
+        </p>
+      ) : null}
       {!loading && error && !done ? <p style={{ color: "#b91c1c" }}>{error}</p> : null}
       {!loading && done ? (
         <div>
@@ -137,10 +190,16 @@ export default function SignPage({ params }: { params: Promise<{ token: string }
           )}
         </div>
       ) : null}
-      {!loading && envelope && !done ? (
+      {!loading && envelope && !done && !declined ? (
         <div>
           <h2>{envelope.title}</h2>
           <p>Signer: {envelope.signerName || envelope.signerEmail || "Signer"}</p>
+          {envelope.businessName ? <p>From: {envelope.businessName}</p> : null}
+          {envelope.expiresAt ? (
+            <p style={{ fontSize: "0.85rem", color: "#6b7280" }}>
+              This signing link expires {String(envelope.expiresAt).slice(0, 10)}.
+            </p>
+          ) : null}
           {envelope.fileUrl ? (
             <iframe src={envelope.fileUrl} title={envelope.title} style={{ width: "100%", height: 480, border: "1px solid #d1d5db" }} />
           ) : null}
@@ -247,6 +306,22 @@ export default function SignPage({ params }: { params: Promise<{ token: string }
           <p style={{ fontSize: "0.85rem", color: "#6b7280" }}>
             By signing you agree this is your signature on this document. Actus records when you opened this link and when you signed.
           </p>
+          <h3>Decline this document</h3>
+          <p>
+            <label>
+              Reason for declining{" "}
+              <textarea
+                value={declineReason}
+                onChange={(e) => setDeclineReason(e.target.value)}
+                placeholder="Tell the sender why"
+                rows={3}
+                style={{ display: "block", width: "100%", padding: "0.25rem", marginTop: "0.25rem" }}
+              />
+            </label>
+          </p>
+          <button type="button" onClick={decline} disabled={declining} style={{ padding: "0.5rem 1rem" }}>
+            {declining ? "Declining…" : "Decline"}
+          </button>
         </div>
       ) : null}
     </main>
