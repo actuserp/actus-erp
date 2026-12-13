@@ -31,6 +31,13 @@
 import type { ActusDb } from "./db";
 import { getDbRows } from "./saved-search";
 import { localToday } from "./crm-server";
+import {
+  countCategories,
+  loadCategorizedProcesses,
+  processesOnSide,
+  type CategorizedProcess,
+  type CategoryCounts,
+} from "./process-categories";
 
 // ---------------------------------------------------------------------------
 // Input rows (plain values, resolved by column label)
@@ -50,6 +57,10 @@ export type ConstraintInput = {
   invoices: ConstraintInvoice[];
   tickets: ConstraintTicket[];
   tasks: ConstraintTask[];
+  // Workflows and process trees with their supply, demand, or
+  // operations category. Optional so older callers and fixtures keep
+  // working; the page prompts to categorize when none are tagged.
+  processes?: CategorizedProcess[];
 };
 
 export const EMPTY_INPUT: ConstraintInput = {
@@ -103,6 +114,13 @@ export type ConstraintAnalysis = {
   funnel: FunnelStage[];
   bottleneck: { stage: FunnelStageKey; label: string; detail: string } | null;
   prescriptions: ConstraintPrescription[];
+  // Processes sitting on the constrained side, most painful first.
+  // Empty when the verdict is unknown or nothing is categorized yet.
+  constrainedProcesses: CategorizedProcess[];
+  // Operations processes support both sides, so they are listed as
+  // supporting signals and never named as the constraint.
+  operationsProcesses: CategorizedProcess[];
+  categoryCounts: CategoryCounts;
   coverage: { deals: number; quotes: number; orders: number; invoices: number; tickets: number; tasks: number };
 };
 
@@ -192,7 +210,9 @@ export async function loadConstraintInput(db: ActusDb, entityLabel: string | nul
 }
 
 export async function analyzeConstraints(db: ActusDb, entityLabel: string | null = null, asOf: string = localToday()): Promise<ConstraintAnalysis> {
-  return analyzeConstraintInput(await loadConstraintInput(db, entityLabel), asOf);
+  const input = await loadConstraintInput(db, entityLabel);
+  input.processes = await loadCategorizedProcesses(db, entityLabel);
+  return analyzeConstraintInput(input, asOf);
 }
 
 // ---------------------------------------------------------------------------
@@ -528,6 +548,8 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     });
   }
 
+  const processes = input.processes ?? [];
+  const constrainedSide = verdict === "supply" ? "Supply" : verdict === "demand" ? "Demand" : null;
   return {
     verdict,
     verdictReason,
@@ -537,6 +559,9 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     funnel,
     bottleneck,
     prescriptions: prescriptions.slice(0, 4),
+    constrainedProcesses: constrainedSide ? processesOnSide(processes, constrainedSide) : [],
+    operationsProcesses: processesOnSide(processes, "Operations"),
+    categoryCounts: countCategories(processes),
     coverage: {
       deals: input.deals.length,
       quotes: input.quotes.length,

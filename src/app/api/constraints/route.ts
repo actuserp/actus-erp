@@ -12,6 +12,7 @@
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
 import { analyzeConstraints } from "@/lib/constraints";
+import { ensureProcessCategoryColumns } from "@/lib/process-categories";
 import { isItemVisible } from "@/lib/visibility";
 
 export const dynamic = "force-dynamic";
@@ -24,6 +25,7 @@ export async function GET(request: Request) {
   const visible = await isItemVisible(db, session.defaultEntity, "constraints", session.role, session.userId);
   if (!visible) return authJson({ error: "Constraints is not visible for your role." }, 403);
   try {
+    await ensureProcessCategoryColumns(db);
     const analysis = await analyzeConstraints(db, session.defaultEntity);
     return authJson(analysis);
   } catch (err) {

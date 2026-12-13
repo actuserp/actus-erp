@@ -24,6 +24,16 @@ import StandaloneShell from "@/components/StandaloneShell";
 type Signal = { id: string; label: string; side: "supply" | "demand"; detail: string; weight: number; count: number };
 type FunnelStage = { stage: string; label: string; measured: string; detail: string; health: "good" | "weak" | "unknown" };
 type Prescription = { title: string; detail: string; side: "supply" | "demand" };
+type CategorizedProcess = {
+  id: string;
+  title: string;
+  kind: "workflow" | "process tree";
+  category: "Demand" | "Supply" | "Operations" | "";
+  pain: number;
+  painLabel: string;
+  href: string;
+};
+const CATEGORY_DOT: Record<string, string> = { Demand: "#0072b2", Supply: "#d55e00", Operations: "#009e73" };
 
 type Analysis = {
   verdict: "supply" | "demand" | "unknown";
@@ -34,6 +44,9 @@ type Analysis = {
   funnel: FunnelStage[];
   bottleneck: { stage: string; label: string; detail: string } | null;
   prescriptions: Prescription[];
+  constrainedProcesses: CategorizedProcess[];
+  operationsProcesses: CategorizedProcess[];
+  categoryCounts: { Demand: number; Supply: number; Operations: number; uncategorized: number; total: number };
   coverage: { deals: number; quotes: number; orders: number; invoices: number; tickets: number; tasks: number };
 };
 
@@ -197,6 +210,67 @@ export default function ConstraintsPage() {
               ))}
             </tbody>
           </table>
+          <h2>Processes on the constrained side</h2>
+          {analysis.categoryCounts.Demand + analysis.categoryCounts.Supply + analysis.categoryCounts.Operations === 0 ? (
+            <p>
+              No processes are categorized yet. Open a workflow or a process tree and set its Category to Demand,
+              Supply, or Operations, and this section will name the processes sitting on the constrained side.
+            </p>
+          ) : analysis.verdict === "unknown" ? (
+            <p>
+              The verdict is not clear yet, so no side is named. Categorized so far: {analysis.categoryCounts.Demand}{" "}
+              demand, {analysis.categoryCounts.Supply} supply, {analysis.categoryCounts.Operations} operations
+              {analysis.categoryCounts.uncategorized > 0
+                ? `, and ${analysis.categoryCounts.uncategorized} still uncategorized`
+                : ""}
+              .
+            </p>
+          ) : analysis.constrainedProcesses.length === 0 ? (
+            <p>
+              No {analysis.verdict} processes are categorized yet. Tag the {analysis.verdict} side of the process
+              tree and the processes to fix first will list here, most painful first.
+            </p>
+          ) : (
+            <>
+              <p>
+                These {analysis.verdict} processes sit on the constrained side, most painful first. Fixing them is
+                where the constraint loosens.
+              </p>
+              <ol>
+                {analysis.constrainedProcesses.map((proc) => (
+                  <li key={proc.kind + proc.id}>
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        display: "inline-block",
+                        width: 10,
+                        height: 10,
+                        borderRadius: "50%",
+                        background: CATEGORY_DOT[proc.category] ?? "#999",
+                        marginRight: 8,
+                      }}
+                    />
+                    <a href={proc.href}>{proc.title}</a> ({proc.kind}, {proc.painLabel})
+                  </li>
+                ))}
+              </ol>
+            </>
+          )}
+          {analysis.operationsProcesses.length > 0 && (
+            <>
+              <h3>Operations processes</h3>
+              <p>
+                These support both sides, so they are signals to watch rather than the constraint itself:{" "}
+                {analysis.operationsProcesses.map((proc, i) => (
+                  <span key={proc.kind + proc.id}>
+                    {i > 0 ? ", " : ""}
+                    <a href={proc.href}>{proc.title}</a>
+                  </span>
+                ))}
+                .
+              </p>
+            </>
+          )}
           <h2>What to fix first</h2>
           <ol>
             {analysis.prescriptions.map((p) => (

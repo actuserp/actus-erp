@@ -6,6 +6,7 @@ import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTr
 import { normalizeCellValue } from "@/lib/csv-import";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 import { handleOnboardingSave } from "@/lib/onboarding";
+import { defaultCategoryFor } from "@/lib/process-categories";
 
 export const dynamic = "force-dynamic";
 
@@ -63,6 +64,16 @@ export async function POST(request: Request) {
     for (const [colId, value] of Object.entries(body.customValues || {})) {
       if (!knownIds.has(colId)) continue;
       await insertVal.run(parsed.key, colId, body.id, JSON.stringify(value ?? ""));
+    }
+    // A new workflow or process tree gets a starting category from its
+    // title when the caller did not pick one. The user can change it
+    // wherever the process is edited.
+    if (
+      (parsed.key === "workflows:workflows" || parsed.key === "workflows:process-maps") &&
+      knownIds.has("category") &&
+      !(body.customValues && "category" in body.customValues)
+    ) {
+      await insertVal.run(parsed.key, "category", body.id, JSON.stringify(defaultCategoryFor({ title: String(body.cells[1] ?? "") })));
     }
     await insertMeta(db, parsed.key, body.id, localToday(), actor);
     await db.exec("COMMIT");

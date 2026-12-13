@@ -76,6 +76,26 @@
     "label": "Process tree",
     "type": "map",
     "position": 4
+   },
+   {
+    "id": "category",
+    "label": "Category",
+    "type": "select",
+    "options": [
+     {
+      "label": "Demand",
+      "color": "#0072b2"
+     },
+     {
+      "label": "Supply",
+      "color": "#d55e00"
+     },
+     {
+      "label": "Operations",
+      "color": "#009e73"
+     }
+    ],
+    "position": 5
    }
   ],
   "sales:quotes-and-proposals": [
@@ -403,6 +423,28 @@
     "multi": true,
     "position": 0
    }
+  ],
+  "workflows:process-maps": [
+   {
+    "id": "category",
+    "label": "Category",
+    "type": "select",
+    "options": [
+     {
+      "label": "Demand",
+      "color": "#0072b2"
+     },
+     {
+      "label": "Supply",
+      "color": "#d55e00"
+     },
+     {
+      "label": "Operations",
+      "color": "#009e73"
+     }
+    ],
+    "position": 0
+   }
   ]
  },
  "values": {
@@ -474,6 +516,16 @@
     "wf2": "pm3",
     "wf3": "pm2",
     "wf4": "pm4"
+   },
+   "category": {
+    "wf1": "Demand",
+    "wf2": "Operations",
+    "wf3": "Supply",
+    "wf4": "Demand",
+    "wf5": "Supply",
+    "wf6": "Operations",
+    "wf7": "Operations",
+    "wf8": "Demand"
    }
   },
   "sales:quotes-and-proposals": {
@@ -1100,6 +1152,19 @@
     "ba1": "ac1",
     "ba2": "ac6",
     "ba4": "ac7"
+   }
+  },
+  "workflows:process-maps": {
+   "category": {
+    "pm1": "Demand",
+    "pm2": "Supply",
+    "pm3": "Operations",
+    "pm4": "Supply",
+    "pm5": "Demand",
+    "pm6": "Supply",
+    "pm7": "Supply",
+    "pm8": "Operations",
+    "pm-e1-onboarding": "Supply"
    }
   }
  }

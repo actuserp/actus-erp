@@ -203,7 +203,7 @@ function seedTypeOf(raw: string | undefined): string {
 
 type CrmJson = Record<string, { records: Record<string, unknown>[] } & Record<string, unknown>>;
 type CustomColumnsJson = {
-  columns: Record<string, { id: string; label: string; type: string; options?: string[]; target?: string; multi?: boolean; position: number }[]>;
+  columns: Record<string, { id: string; label: string; type: string; options?: unknown[]; target?: string; multi?: boolean; position: number }[]>;
   values: Record<string, Record<string, Record<string, string>>>;
 };
 

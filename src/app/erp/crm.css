@@ -1317,3 +1317,13 @@ table.db tr.acct-subtotal td { font-weight: 700; border-top: 1px solid var(--lin
 .setting-row > span { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 2 1 320px; }
 .setting-row input, .setting-row select { min-width: 150px; flex: 1 1 150px; }
 .file-thumb { width: 44px; height: 44px; object-fit: cover; border-radius: 6px; vertical-align: middle; }
+
+/* Supply, demand, operations categories (Dec 12, 2026) */
+.cat-strip { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; padding: 10px 14px; margin: 0 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card-bg); font-size: 13.5px; }
+.cat-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: baseline; }
+.cat-strip-none { color: var(--text-soft); }
+.cat-legend { display: inline-flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--text-soft); }
+.map-cat-lbl { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; }
+.map-node.cat-demand { border-color: #0072b2; }
+.map-node.cat-supply { border-color: #d55e00; }
+.map-node.cat-operations { border-color: #009e73; }
