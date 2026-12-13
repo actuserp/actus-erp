@@ -86,7 +86,8 @@ export async function POST(request: Request) {
       if (c.type === "created_time" || c.type === "created_by" || c.type === "updated_time" || c.type === "updated_by") continue;
       const opts = c.options ? (JSON.parse(c.options) as unknown[]) : undefined;
       const labels = Array.isArray(opts) ? opts.map((o) => (typeof o === "string" ? o : (o as { label: string }).label)) : undefined;
-      await insertVal.run(parsed.key, c.col_id, id, JSON.stringify(seedDefaultFor(c.type, labels)));
+      const isCategory = c.col_id === "category" && (parsed.key === "workflows:workflows" || parsed.key === "workflows:process-maps");
+      await insertVal.run(parsed.key, c.col_id, id, JSON.stringify(isCategory ? "" : seedDefaultFor(c.type, labels)));
     }
     await insertMeta(db, parsed.key, id, localToday(), actor);
     await db.exec("COMMIT");

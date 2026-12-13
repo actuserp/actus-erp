@@ -1,6 +1,7 @@
 import { getDb } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
 import { loadState } from "@/lib/state";
+import { ensureProcessCategoryColumns } from "@/lib/process-categories";
 import { resolveActingUser } from "@/lib/column-access";
 import { jsonResponse } from "@/lib/crm-server";
 
@@ -17,5 +18,8 @@ export async function GET(request: Request) {
   const session = await getSessionUser(request);
   const asUser = new URL(request.url).searchParams.get("asUser");
   const caller = await resolveActingUser(db, session, asUser);
+  // Existing installs gain the Category column and demo categories on
+  // first boot after the update. Idempotent, never overwrites a value.
+  await ensureProcessCategoryColumns(db);
   return jsonResponse(await loadState(db, caller ?? undefined));
 }

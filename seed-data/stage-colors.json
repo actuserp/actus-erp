@@ -130,5 +130,17 @@
   "Failed": {
     "bg": "#f7e3e1",
     "fg": "#9c3830"
+  },
+  "Demand": {
+    "bg": "#dcecf7",
+    "fg": "#00517f"
+  },
+  "Supply": {
+    "bg": "#fbe7d7",
+    "fg": "#8f3f00"
+  },
+  "Operations": {
+    "bg": "#d9f0e7",
+    "fg": "#00664a"
   }
 }

@@ -4966,6 +4966,53 @@ export function initCrmApp(data, session) {
         var byCol = (SEED_CUSTOM_VALUES[dbKey] = SEED_CUSTOM_VALUES[dbKey] || {});
         (byCol[colId] = byCol[colId] || {})[rowId] = value;
       }
+      /* Supply, demand, operations categories (Dec 12, 2026). Every
+         workflow and process tree carries one category: Demand is how
+         customers get acquired, Supply is how the work gets delivered
+         after the sale, Operations is the internal work supporting
+         both sides. Colors mirror src/lib/process-categories.ts. */
+      var PROCESS_CATEGORIES = [
+        { name: "Demand", color: "#0072b2", meaning: "How customers get acquired" },
+        { name: "Supply", color: "#d55e00", meaning: "How the work gets delivered after the sale" },
+        { name: "Operations", color: "#009e73", meaning: "Internal work that supports both sides" }
+      ];
+      function processCategoryOf(dbKey, rowId) {
+        var v = seedCustomValue(dbKey, "category", rowId);
+        return PROCESS_CATEGORIES.some(function (c) { return c.name === v; }) ? v : "";
+      }
+      function categoryLegendHtml() {
+        return '<span class="cat-legend">' + PROCESS_CATEGORIES.map(function (c) {
+          return '<span class="cat-legend-item" title="' + esc(c.meaning) + '"><span class="cat-dot" style="background:' + c.color + '"></span>' + c.name + "</span>";
+        }).join("") + "</span>";
+      }
+      /* Summary strip for the workflows and process trees lists: count
+         and share per category, so an operations-heavy tree reads at
+         a glance. Counts only the rows on screen for this entity. */
+      function categoryStripHtml(dbKey, rows) {
+        if (dbKey !== "workflows:workflows" && dbKey !== "workflows:process-maps") return "";
+        var counts = { Demand: 0, Supply: 0, Operations: 0, none: 0 };
+        rows.forEach(function (r) {
+          var c = processCategoryOf(dbKey, r[0]);
+          if (c) counts[c] += 1; else counts.none += 1;
+        });
+        var categorized = counts.Demand + counts.Supply + counts.Operations;
+        var parts = PROCESS_CATEGORIES.map(function (c) {
+          var share = categorized ? Math.round(counts[c.name] / categorized * 100) : 0;
+          return '<span class="cat-strip-item" title="' + esc(c.meaning) + '"><span class="cat-dot" style="background:' + c.color + '"></span><strong>' + c.name + "</strong> " + counts[c.name] + (categorized ? " (" + share + "%)" : "") + "</span>";
+        }).join("");
+        var none = counts.none ? '<span class="cat-strip-none">' + counts.none + " uncategorized. Open one and set its Category.</span>" : "";
+        return '<div class="cat-strip" aria-label="Processes by category">' + parts + none + "</div>";
+      }
+      function categorySelectHtml(id, current) {
+        return '<select id="' + id + '" aria-label="Category"><option value="">Uncategorized</option>' +
+          PROCESS_CATEGORIES.map(function (c) {
+            return '<option value="' + c.name + '"' + (current === c.name ? " selected" : "") + ">" + c.name + "</option>";
+          }).join("") + "</select>";
+      }
+      function saveProcessCategory(dbKey, rowId, value) {
+        setSeedCustomValue(dbKey, "category", rowId, value);
+        api.saveSeedCustomValue(dbKey, "category", rowId, value).catch(function (e) { console.warn("category save failed", e); });
+      }
       function seedValueForCol(row, col) {
         /* Live profitability column (feature f22): computed from jobs,
            time, expenses and invoices, in the job's own entity. */
@@ -16399,6 +16446,7 @@ export function initCrmApp(data, session) {
         var view = activeView(dbKey);
         var rows = seedVisibleRows(dbKey, sd);
         if (dbKey === "workflows:process-maps") rows = rows.concat(userMapRows());
+        var catStrip = categoryStripHtml(dbKey, rows);
         rows = applyViewLimit(rows, view);
         /* MULTI-ENTITY (Part 3): say why a table is empty when entity
            scoping hid every row, instead of leaving a bare "No records". */
@@ -16416,7 +16464,7 @@ export function initCrmApp(data, session) {
         else if (view.type === "map") body = seedMapViewHtml(dbKey, sd, rows, view);
         else if (view.type === "chart") body = chartViewHtml(dbKey, view);
         else body = seedTableView(dbKey, sd, rows);
-        $("pageInner").innerHTML = (dbKey === "reporting:ai-assistant" ? '<section class="exp-panel"><h2>Ask the AI assistant</h2><p class="result-note">Chat answers from your ERP data. Past questions, answers, and ratings are listed in the table below.</p><p><a class="btn btn-primary" href="/ai">Open AI chat</a></p></section>' : "") + (dbKey === "databases:data-import-and-export" ? exportImportHtml() : "") + (dbKey === "meetings:meetings" ? meetingsHeaderHtml() : "") + (dbKey === SOCIAL_DB_KEY ? socialHeaderHtml() : "") + '<div class="viewbar-sticky">' + viewBar(null) + seedToolbarHtml(dbKey, rows.length, sd.rows.length + mapTotal) + "</div>" + scopeHtml + body;
+        $("pageInner").innerHTML = (dbKey === "reporting:ai-assistant" ? '<section class="exp-panel"><h2>Ask the AI assistant</h2><p class="result-note">Chat answers from your ERP data. Past questions, answers, and ratings are listed in the table below.</p><p><a class="btn btn-primary" href="/ai">Open AI chat</a></p></section>' : "") + (dbKey === "databases:data-import-and-export" ? exportImportHtml() : "") + (dbKey === "meetings:meetings" ? meetingsHeaderHtml() : "") + (dbKey === SOCIAL_DB_KEY ? socialHeaderHtml() : "") + '<div class="viewbar-sticky">' + viewBar(null) + seedToolbarHtml(dbKey, rows.length, sd.rows.length + mapTotal) + "</div>" + catStrip + scopeHtml + body;
         bindSeedPageEvents(dbKey, sd, view);
         if (view.type === "chart") bindChartView(dbKey, view);
         if (dbKey === SOCIAL_DB_KEY) bindSocialHeader();
@@ -18432,6 +18480,8 @@ export function initCrmApp(data, session) {
       function mapNodeHtml(n) {
         var g = mapActiveGraph();
         var cls = "map-node node-" + (n.kind === "gateway-if" ? "decision" : (n.kind === "gateway-merge" ? "merge" : n.kind));
+        var treeCat = MB && MB.map ? processCategoryOf("workflows:process-maps", MB.map.id) : "";
+        if (treeCat) cls += " cat-" + treeCat.toLowerCase();
         var sel = MB.selNode === n.id ? " selected" : "";
         var inner = "";
         if (n.kind === "start" || n.kind === "end") {
@@ -18503,6 +18553,8 @@ export function initCrmApp(data, session) {
           '<div class="map-toolbar">' +
           '<button type="button" class="btn" id="mapBack">← Process trees</button>' +
           '<input id="mapTitleInput" class="map-title-input" type="text" value="' + esc(m.title) + '" aria-label="Process tree title">' +
+          '<label class="map-cat-lbl">Category ' + categorySelectHtml("mapCategorySelect", processCategoryOf("workflows:process-maps", m.id)) + "</label>" +
+          categoryLegendHtml() +
           '<span class="map-phase" role="group" aria-label="Current or future state">' + phaseBtns + "</span>" +
           '<span class="map-total" title="Estimated cost of running this process each month, from the time and rate on each step.' + (unplaced > 0 ? " The recorded steps are not on the canvas yet, so there is no cost to show." : "") + '">' + totalHtml + "</span>" +
           '<span class="spacer"></span>' +
@@ -18751,6 +18803,11 @@ export function initCrmApp(data, session) {
         if (psb) psb.addEventListener("click", mapPlaceSeedSteps);
         var asb = $("mapAddStepBtn");
         if (asb) asb.addEventListener("click", mapAddStep);
+        var mcs = $("mapCategorySelect");
+        if (mcs) mcs.addEventListener("change", function () {
+          saveProcessCategory("workflows:process-maps", MB.map.id, mcs.value);
+          renderMapBuilder();
+        });
         var ew = $("mapEditWorkflowBtn");
         if (ew) ew.addEventListener("click", function () { openWorkflow(ew.getAttribute("data-wf-id")); });
         /* Relation chips in the workflow bar open their records. */
@@ -19566,6 +19623,7 @@ export function initCrmApp(data, session) {
           '<label class="map-f-lbl">Role<input class="map-f" id="wfRole" type="text" value="' + esc(role) + '"' + dis + '></label>' +
           '<label class="map-f-lbl">Owner<input class="map-f" id="wfOwner" type="text" value="' + esc(owner) + '" placeholder="Who owns this workflow"' + dis + '></label>' +
           '<label class="map-f-lbl">Entity<select class="map-f" id="wfEntity"' + dis + '>' + entityOpts + "</select></label>" +
+          '<label class="map-f-lbl">Category' + categorySelectHtml("wfCategory", processCategoryOf("workflows:workflows", wfId)).replace("<select ", '<select class="map-f" ') + "</label>" +
           "</div>" +
           '<section class="wf-section"><h3>Process tree</h3>' +
           '<p class="result-note">The workflow\'s steps live on its tree. Open the tree to move blocks on the canvas; edit the steps below to change what they say and cost.</p>' +
@@ -19609,6 +19667,11 @@ export function initCrmApp(data, session) {
         if (role) role.addEventListener("change", function () { saveCell(5, role.value); toast("Saved."); });
         var ent = $("wfEntity");
         if (ent) ent.addEventListener("change", function () { saveCell(6, ent.value); renderWorkflowBuilder(); toast("Saved."); });
+        var wcat = $("wfCategory");
+        if (wcat) wcat.addEventListener("change", function () {
+          saveProcessCategory(dbKey, wfId, wcat.value);
+          toast("Saved.");
+        });
         var own = $("wfOwner");
         if (own) own.addEventListener("change", function () {
           setSeedCustomValue(dbKey, "owner", wfId, own.value.trim());
