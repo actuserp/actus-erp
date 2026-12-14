@@ -6230,6 +6230,7 @@ export function initCrmApp(data, session) {
          copy in step so the sidebar, tab list, and header repaint
          with the emoji right away. Explicit Save still works. */
       function saveTabIcon(tab, value) {
+        if (tab.config && tab.config.locked) { toast("This tab is locked. Unlock it at the top of the tab first."); return; }
         tab.icon = value;
         api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, icon: value }).then(function (res) {
           if (res && res.ok && res.tab) tab.icon = res.tab.icon;
@@ -6240,6 +6241,7 @@ export function initCrmApp(data, session) {
       /* Rename any custom tab, main or sub-tab, any time. The new
          name saves at once and survives reload. */
       function saveTabRename(tab, name) {
+        if (tab.config && tab.config.locked) { toast("This tab is locked. Unlock it at the top of the tab first."); return false; }
         var clean = String(name || "").trim();
         if (!clean) { toast("Give the tab a name first."); return false; }
         if (clean === tab.label) return true;
@@ -6259,6 +6261,7 @@ export function initCrmApp(data, session) {
         return '<span class="tab-color-dot" style="background:' + TAB_COLOR_DOTS[color] + '" aria-hidden="true"></span>';
       }
       function saveTabColor(tab, color) {
+        if (tab.config && tab.config.locked) { toast("This tab is locked. Unlock it at the top of the tab first."); return; }
         tab.config = tab.config || {};
         if (color) tab.config.color = color; else delete tab.config.color;
         api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, config: { color: color || "" } }).then(function () { renderPage(); });
@@ -7210,6 +7213,7 @@ export function initCrmApp(data, session) {
         return targets;
       }
       function deleteCustomTabFlow(tab) {
+        if (tab.config && tab.config.locked) { toast("This tab is locked. Unlock it at the top of the tab first."); return; }
         var descendants = customTabDescendants(tab);
         var childCount = descendants.length;
         var childNote = childCount ? " Deleting this main tab also deletes its " + childCount + " sub-tab" + (childCount === 1 ? "" : "s") + ". The data choice below covers their databases too." : "";
@@ -7302,6 +7306,9 @@ export function initCrmApp(data, session) {
         var head = '<div class="page-head"><span class="page-icon">' + smallIcon(tab.icon) + '</span><div><h1>' + tabColorDot(tab) + esc(tab.label) + '</h1>' +
           '<p class="page-sub">' + esc(entityDisplayName(state.activeEntity)) + " · " +
           (isMainTab ? "Main tab, a container for its sub-tabs" : esc(tab.kind) + " sub-tab") + "</p>" +
+          (canChangeTabs() && isMainTab
+            ? '<p class="tab-lock-row"><button type="button" class="btn" id="customTabLockBtn" title="' + (tab.config && tab.config.locked ? "Locked. Click to unlock this tab." : "Lock this tab so it cannot be renamed, deleted, or restyled.") + '" aria-label="' + (tab.config && tab.config.locked ? "Unlock this tab" : "Lock this tab") + '">' + smallIcon(tab.config && tab.config.locked ? "lock" : "unlock") + "</button></p>"
+            : "") +
           (canChangeTabs()
             ? '<p class="tab-rename-row"><input id="customTabRename" type="text" value="' + esc(tab.label) + '" aria-label="Tab name"> ' +
               '<button type="button" class="btn" id="customTabRenameBtn">Rename tab</button> ' +
@@ -7385,6 +7392,15 @@ export function initCrmApp(data, session) {
             if (e.key === "Enter") { e.preventDefault(); saveTabRename(tab, renameInput.value); }
           });
         }
+        var lockBtn = $("customTabLockBtn");
+        if (lockBtn) lockBtn.addEventListener("click", function () {
+          var locked = !(tab.config && tab.config.locked);
+          tab.config = tab.config || {};
+          if (locked) tab.config.locked = true; else delete tab.config.locked;
+          api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, config: { locked: locked } }).then(function () { renderPage(); });
+          renderPage();
+          toast(locked ? "Tab locked: " + tab.label + "." : "Tab unlocked: " + tab.label + ".");
+        });
         var optionsBtn = $("customTabOptionsBtn");
         if (optionsBtn) optionsBtn.addEventListener("click", function () { customTabMenuFlow(tab.id); });
         Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-open-custom]"), function (b) {

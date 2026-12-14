@@ -351,14 +351,24 @@ export function cleanTabColor(value: unknown): string {
 
 function cleanConfig(kind: WorkspaceTabKind, config: Record<string, unknown>): Record<string, unknown> {
   const color = cleanTabColor(config.color);
+  const locked = config.locked === true;
   if (kind === "page") {
     const out: Record<string, unknown> = { blocks: cleanPageBlocks(config.blocks) };
     if (config.setup === true) out.setup = true;
     if (color) out.color = color;
+    if (locked) out.locked = true;
     return out;
   }
-  return color ? { color } : {};
+  const out: Record<string, unknown> = {};
+  if (color) out.color = color;
+  if (locked) out.locked = true;
+  return out;
 }
+
+export function tabIsLocked(tab: WorkspaceTab): boolean {
+  return tab.config.locked === true;
+}
+const LOCKED_MSG = "This tab is locked. Unlock it at the top of the tab first.";
 
 /** Preconfigured database templates for the inline tab setup. */
 export const TAB_TEMPLATES: Record<string, { label: string; cols: [string, string?][] }> = {
@@ -582,6 +592,11 @@ export async function updateWorkspaceTab(
     .get(id, entity)) as TabRecord | undefined;
   if (!row) throw new Error("That tab does not exist in this entity.");
   const tab = rowToTab(row);
+  if (tabIsLocked(tab)) {
+    const unlocking = patch.config !== undefined && patch.config.locked === false &&
+      patch.label === undefined && patch.icon === undefined && patch.visible === undefined && patch.position === undefined;
+    if (!unlocking) throw new Error(LOCKED_MSG);
+  }
   if (patch.label !== undefined) tab.label = cleanLabel(patch.label);
   if (patch.icon !== undefined) tab.icon = cleanIcon(patch.icon);
   if (patch.visible !== undefined) tab.visible = patch.visible === true;
@@ -758,6 +773,7 @@ export async function deleteWorkspaceTab(
     .get(id, entity)) as TabRecord | undefined;
   if (!row) throw new Error("That tab does not exist in this entity.");
   const tab = rowToTab(row);
+  if (tabIsLocked(tab)) throw new Error(LOCKED_MSG);
   /* Sub-tabs can hold sub-tabs. Collect every descendant first so
      deleting a tab never leaves an orphan behind, and so the
      delete-data choice covers database sub-tabs too. */
@@ -866,6 +882,7 @@ export async function configureWorkspaceTab(
   if (!row) throw new Error("That tab does not exist in this entity.");
   if (!isWorkspaceTabKind(input.kind)) throw new Error("Pick what this tab shows first.");
   const tab = rowToTab(row);
+  if (tabIsLocked(tab)) throw new Error(LOCKED_MSG);
   if (input.label !== undefined && input.label.trim()) tab.label = cleanLabel(input.label);
   if (input.icon !== undefined) tab.icon = cleanIcon(input.icon);
   let target = (input.target || "").trim();

@@ -169,3 +169,29 @@ test("duplicate tab setup without records, color dot persists", async () => {
   assert.match(app, /Keep the data\. The tab goes away/);
   assert.match(app, /Delete the data too/);
 });
+
+test("lock toggle prevents rename, delete, icon, color until unlocked", async () => {
+  const row = { id: "tab-fire", entity: "Entity 8", parent_key: "", kind: "page", label: "Fire Tab", icon: "emoji:\u{1F525}", target: "", config: JSON.stringify({ blocks: [], locked: true }), position: 900000, visible: 1 };
+  const db = {
+    prepare(sql) {
+      return {
+        async get() { return sql.includes("workspace_tabs") ? { ...row } : undefined; },
+        async all() { return []; },
+        async run(...args) { if (sql.startsWith("UPDATE workspace_tabs")) { row.label = args[0]; row.icon = args[1]; row.config = args[4]; } },
+      };
+    },
+    async exec() {},
+  };
+  await assert.rejects(() => wt.updateWorkspaceTab(db, "Entity 8", "tab-fire", { label: "Nope" }, "Brendan Steele"), /locked/);
+  await assert.rejects(() => wt.updateWorkspaceTab(db, "Entity 8", "tab-fire", { icon: "star" }, "Brendan Steele"), /locked/);
+  await assert.rejects(() => wt.updateWorkspaceTab(db, "Entity 8", "tab-fire", { config: { color: "red" } }, "Brendan Steele"), /locked/);
+  await assert.rejects(() => wt.deleteWorkspaceTab(db, "Entity 8", "tab-fire", "Brendan Steele"), /locked/);
+  const unlocked = await wt.updateWorkspaceTab(db, "Entity 8", "tab-fire", { config: { locked: false } }, "Brendan Steele");
+  assert.equal(unlocked.config.locked, undefined);
+  const renamed = await wt.updateWorkspaceTab(db, "Entity 8", "tab-fire", { label: "Flame Tab" }, "Brendan Steele");
+  assert.equal(renamed.label, "Flame Tab");
+  assert.match(app, /customTabLockBtn/);
+  assert.match(app, /Lock this tab so it cannot be renamed, deleted, or restyled/);
+  // No pin, move-business, description, recent, or collapse-all controls.
+  assert.doesNotMatch(app, /Collapse all/);
+});
