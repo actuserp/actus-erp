@@ -6,9 +6,8 @@
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
 import { analyzeConstraints, resolveConstraintEntity } from "@/lib/constraints";
-import { actusStarterPage } from "@/lib/website/builder";
 import {
-  createDraftPage,
+  ensureActusStarterDraft,
   decideWebsiteProposal,
   listWebsiteProposals,
   proposeAiDraft,
@@ -82,17 +81,11 @@ export async function POST(request: Request) {
       return authJson({ proposals, verdict: analysis.verdict });
     }
     if (action === "actus-starter") {
-      // Existing installs get the Actus starter as a fresh unpublished
-      // draft in their own business. An existing slug is never
-      // overwritten; the draft takes the next free suffix.
-      const created = await createDraftPage(db, {
-        title: "Actus ERP home",
-        data: actusStarterPage(),
-        entity,
-        siteName: "Actus ERP",
-        actor,
-      });
-      return authJson({ page: created });
+      // Existing installs get the Actus starter as an unpublished
+      // draft in their own business, once: a repeat call returns
+      // the existing draft instead of a suffixed copy.
+      const page = await ensureActusStarterDraft(db, { entity, actor });
+      return authJson({ page });
     }
     if (action === "decide") {
       const id = String(body.id ?? "");

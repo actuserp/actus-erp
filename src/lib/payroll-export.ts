@@ -113,6 +113,39 @@ export function liveExportBlocker(originator: PayrollOriginator | null): string 
 
 export type ProviderExportRow = { name: string; netCents: number; accountType: string };
 
+/** The only payroll download formats. Anything else is refused, never treated as the live NACHA file. */
+export const PAYROLL_FORMATS = ["nacha", "provider", "json"] as const;
+export type PayrollFormat = (typeof PAYROLL_FORMATS)[number];
+
+export function parsePayrollFormat(value: string | null | undefined): PayrollFormat | null {
+  const v = (value || "nacha").trim().toLowerCase();
+  return (PAYROLL_FORMATS as readonly string[]).includes(v) ? (v as PayrollFormat) : null;
+}
+
+export type ProviderStub = {
+  name: string;
+  netCents: number;
+  accountType: string;
+  /** The stub resolved to an employee record. */
+  resolved: boolean;
+  /** Bank details on file. Irrelevant to the provider file, which carries no bank numbers. */
+  hasBankDetails: boolean;
+};
+
+/**
+ * Who the provider export pays: every resolved stub with net pay,
+ * including employees with no bank details on file in Actus. The
+ * provider holds their bank details (that is why this file carries
+ * none), so filtering on Actus bank details silently dropped them
+ * from the pay run. Only unresolved stubs and zero-net stubs stay
+ * out; the json format lists those with reasons.
+ */
+export function selectProviderRows(stubs: ProviderStub[]): ProviderExportRow[] {
+  return stubs
+    .filter((s) => s.resolved && s.netCents > 0)
+    .map((s) => ({ name: s.name, netCents: s.netCents, accountType: s.accountType }));
+}
+
 /** Reviewed provider export: names and net pay only, no bank numbers. */
 export function buildProviderCsv(input: {
   runLabel: string;

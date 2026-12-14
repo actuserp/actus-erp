@@ -66,8 +66,8 @@ function fakeDb() {
             const conds = m[2].split(" AND ").map((c) => c.split("=")[0].trim());
             return rows(m[1]).filter((r) => conds.every((c, i) => String(r[c]) === String(args[i]))).map((r) => ({ id: r.id }));
           }
-          if ((m = q.match(/SELECT sop_version FROM process_sop_acks WHERE entity=\? AND sop_id=\? AND person=\?/))) {
-            return rows("process_sop_acks").filter((r) => r.entity === args[0] && r.sop_id === args[1] && r.person === args[2]);
+          if ((m = q.match(/SELECT sop_version FROM process_sop_acks WHERE entity=\? AND sop_id=\? AND sop_version=\? AND person=\?/))) {
+            return rows("process_sop_acks").filter((r) => r.entity === args[0] && r.sop_id === args[1] && r.sop_version === args[2] && r.person === args[3]);
           }
           if ((m = q.match(/SELECT node_id,step_id,event_type,actor,queue,assigned_role,note,created_at FROM process_step_events WHERE run_id=\?/))) {
             return rows("process_step_events").filter((r) => r.run_id === args[0])

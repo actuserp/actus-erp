@@ -45,8 +45,25 @@ function isMissingTable(err: unknown): boolean {
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export function assertIsoDate(date: string, label: string): string {
-  if (!ISO_DATE.test(date)) throw new Error(`${label} must be a date like 2026-12-31.`);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || "");
+  if (!m) throw new Error(`${label} must be a date like 2026-12-31.`);
+  // A real calendar date, not just the shape: 2026-02-30 and
+  // 2026-13-01 would otherwise slip past the period lock, which
+  // compares date strings.
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (d.getUTCFullYear() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1 || d.getUTCDate() !== Number(m[3])) {
+    throw new Error(`${label} must be a real calendar date like 2026-12-31.`);
+  }
   return date;
+}
+
+export function isIsoDate(date: string): boolean {
+  try {
+    assertIsoDate(date, "Date");
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 type Row = Record<string, unknown>;

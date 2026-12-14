@@ -312,8 +312,12 @@ function pageFromRow(row: SeedRow): WebsitePage {
   };
 }
 
-function pageCells(p: WebsitePage): unknown[] {
-  return [p.id, p.title, p.slug, p.status, JSON.stringify(p.body), "", p.template, p.updated, "", "", "", "", "", ""];
+function pageCells(p: WebsitePage, entity = ""): unknown[] {
+  // Columns: Page, Slug, Status, Body, Preview token, Template,
+  // Updated, Site, Publish at, Unpublish at, Author, Category,
+  // Type, Entity. The Entity cell is the owning business; leaving
+  // it blank stranded MCP-created pages in Entity 1.
+  return [p.id, p.title, p.slug, p.status, JSON.stringify(p.body), "", p.template, p.updated, "", "", "", "", "Page", entity];
 }
 
 export async function listPages(db: ActusDb, entity?: string | null): Promise<WebsitePage[]> {
@@ -354,7 +358,7 @@ export async function createPage(
       updated: localToday(),
       body,
     };
-    await insertSeedRow(db, WEBSITE_PAGE_DB, page.id, pageCells(page));
+    await insertSeedRow(db, WEBSITE_PAGE_DB, page.id, pageCells(page, auth.entity ?? ""));
     await logAiChange(db, auth, "create_page", page.id, "Created draft page \"" + title + "\" (" + slug + ").");
     return page;
   });
@@ -412,8 +416,8 @@ function postFromRow(row: SeedRow): WebsitePost {
   };
 }
 
-function postCells(p: WebsitePost): unknown[] {
-  return [p.id, p.title, p.slug, "", "", p.status, p.category, "", "", JSON.stringify(p.body), "", p.published, "", "", "", ""];
+function postCells(p: WebsitePost, entity = ""): unknown[] {
+  return [p.id, p.title, p.slug, "", "", p.status, p.category, "", "", JSON.stringify(p.body), "", p.published, "", "", "", entity];
 }
 
 export async function listPosts(db: ActusDb, entity?: string | null): Promise<WebsitePost[]> {
@@ -447,7 +451,7 @@ export async function createPost(
       published: "",
       body,
     };
-    await insertSeedRow(db, WEBSITE_POST_DB, post.id, postCells(post));
+    await insertSeedRow(db, WEBSITE_POST_DB, post.id, postCells(post, auth.entity ?? ""));
     await logAiChange(db, auth, "create_post", post.id, "Created draft post \"" + title + "\" (" + slug + ").");
     return post;
   });

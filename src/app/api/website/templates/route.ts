@@ -16,7 +16,7 @@ import { getPostType, loadTemplates } from "@/lib/website/post-types";
 import { isPuckData } from "@/lib/website/types";
 import { newWebsiteId, upsertWebsiteRow } from "@/lib/website/admin";
 import { getTemplate, STARTER_TEMPLATES } from "@/lib/website/templates";
-import { DB, insertRow, listPages, listSites, logActivity, setPuck } from "@/lib/website/store";
+import { DB, insertRow, listPages, listRows, listSites, logActivity, setPuck, updateRow } from "@/lib/website/store";
 import { localToday } from "@/lib/crm-server";
 import { requireWebsiteAdminAuth, websiteErrorResponse } from "@/lib/website";
 import { validatePuckData } from "@/lib/website/puck-data";
@@ -58,27 +58,50 @@ export async function POST(request: Request) {
     postTypeId?: string;
     puck?: unknown;
     templateId?: string;
+    entity?: string;
   };
   // Starter-template import (G): { templateId }.
   if (typeof body.templateId === "string" && body.templateId) {
     const template = await getTemplate(body.templateId);
     if (!template) return jsonResponse({ ok: false, error: "Unknown template" }, 400);
+    // Owning business: the caller's active business when it exists
+    // on this install, else the template's business when that
+    // exists, else the first business. Pages imported with a blank
+    // Entity read as Entity 1, so on an install where Entity 1 was
+    // deleted they showed on the unscoped dashboard and in no
+    // business's editor or Pages table.
+    const entityRows = await listRows("users:entities").catch(() => []);
+    const entityTags = entityRows.map((r) => String(r.Entity ?? "")).filter(Boolean);
+    const requested = typeof body.entity === "string" ? body.entity.trim() : "";
+    const ownerEntity =
+      (requested && entityTags.includes(requested) ? requested : "") ||
+      (entityTags.includes(template.entity) ? template.entity : "") ||
+      entityTags[0] ||
+      template.entity;
     let site = (await listSites()).find((s) => s.name === template.siteName);
     if (!site) {
       const id = await insertRow(DB.sites, {
         Site: template.siteName,
-        Entity: template.entity,
+        Entity: ownerEntity,
         Domain: template.domain,
         Status: "Draft",
         "Staging URL": "https://staging.example.com/" + template.id,
       });
-      site = { id, name: template.siteName, entity: template.entity, domain: template.domain, status: "Draft", stagingUrl: "" };
+      site = { id, name: template.siteName, entity: ownerEntity, domain: template.domain, status: "Draft", stagingUrl: "" };
+    } else if (!entityTags.includes(site.entity)) {
+      await updateRow(DB.sites, site.id, { Entity: ownerEntity });
+      site = { ...site, entity: ownerEntity };
     }
     const created: { id: string; title: string; slug: string; updated: boolean }[] = [];
     for (const page of template.pages) {
       const puck = validatePuckData(page.puck) ?? page.puck;
       const existing = (await listPages()).find((p) => p.site === template.siteName && p.slug === page.slug);
       if (existing) {
+        // Re-import repairs a page stranded by an older import.
+        const row = (await listRows(DB.pages)).find((r) => String(r.id) === existing.id);
+        if (!entityTags.includes(String(row?.Entity ?? ""))) {
+          await updateRow(DB.pages, existing.id, { Entity: ownerEntity });
+        }
         await setPuck(existing.id, puck);
         created.push({ id: existing.id, title: page.title, slug: page.slug, updated: true });
         continue;
@@ -88,6 +111,7 @@ export async function POST(request: Request) {
         Slug: page.slug,
         Site: template.siteName,
         Status: "Draft",
+        Entity: ownerEntity,
         Type: page.type,
         Updated: localToday(),
       });
@@ -95,7 +119,7 @@ export async function POST(request: Request) {
       created.push({ id, title: page.title, slug: page.slug, updated: false });
     }
     await logActivity("Imported starter template", "Ron Burgundy", template.name + " -> " + template.siteName);
-    return jsonResponse({ ok: true, site: site.name, pages: created });
+    return jsonResponse({ ok: true, site: site.name, entity: ownerEntity, pages: created });
   }
   // Saved theme template (C): { name, kind, postTypeId, puck }.
   if (typeof body.name !== "string" || !body.name.trim()) return jsonResponse({ error: "name required" }, 400);

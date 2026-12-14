@@ -8,8 +8,8 @@ import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
 import { resolveConstraintEntity } from "@/lib/constraints";
 import {
-  ackSop, approveSkillVersion, compareDesigns, createProposal, decideProposal,
-  getDesignChoice, getRun, listProposals, listRuns, listSkillVersions,
+  ackSop, approveSkillVersion, approvedSkillPrompt, compareDesigns, createProposal, decideProposal,
+  getDesignChoice, getRun, getVersion, listProposals, listRuns, listSkillVersions,
   listVersions, publishSkillVersion, publishVersion, recordDesignChoice,
   startRun, transitionRun, PHASES, type Phase, type ProcessGraph,
 } from "@/lib/process-execution";
@@ -40,11 +40,24 @@ export async function GET(request: Request) {
       return authJson({ ...detail, ...props });
     }
     const mapId = params.get("mapId") ?? "";
+    const runRows = (await listRuns(db, entity, mapId)) as Record<string, unknown>[];
+    // Enrich each run with its current node and outgoing branches
+    // so the panel can offer explicit branch buttons at a decision
+    // instead of a Complete button that would pick a branch.
+    const runs = await Promise.all(runRows.map(async (run) => {
+      const version = await getVersion(db, entity, String(run.version_id)).catch(() => null);
+      const node = version?.graph.nodes.find((n) => n.id === run.current_node_id);
+      const branches = version && node
+        ? version.graph.edges.filter((e) => e.from === node.id)
+            .map((e) => ({ edgeId: e.id, label: e.label || e.id }))
+        : [];
+      return { ...run, currentNodeKind: node?.kind ?? "", branches };
+    }));
     return authJson({
       entity,
       versions: mapId ? await listVersions(db, entity, mapId) : [],
       choice: mapId ? await getDesignChoice(db, entity, mapId) : null,
-      runs: await listRuns(db, entity, mapId),
+      runs,
       ...(await listProposals(db, entity)),
     });
   } catch (err) {
@@ -85,8 +98,10 @@ export async function POST(request: Request) {
       if (!text(body, "versionId") || !text(body, "idempotencyKey")) {
         return authJson({ error: "Publish a version first; a run needs its version and an idempotency key." }, 400);
       }
+      const phase = text(body, "phase");
       return authJson(await startRun(db, entity, {
         versionId: text(body, "versionId"),
+        phase: isPhase(phase) ? phase : undefined,
         linkedDbKey: text(body, "linkedDbKey"), linkedRecordId: text(body, "linkedRecordId"),
         linkedTitle: text(body, "linkedTitle"), idempotencyKey: text(body, "idempotencyKey"),
       }, session.name));
@@ -109,7 +124,10 @@ export async function POST(request: Request) {
       if (!skill) return authJson({ error: "Skill not found for this business." }, 404);
       const examples = Array.isArray(body.examples) ? body.examples : [];
       return authJson(await publishSkillVersion(db, entity, skill.id,
-        { name: skill.name, instructions: skill.instructions, contextNotes: skill.contextNotes, tools: skill.tools },
+        {
+          name: skill.name, instructions: skill.instructions, contextNotes: skill.contextNotes,
+          memoryNotes: skill.memoryNotes, examples: skill.examples, tools: skill.tools,
+        },
         examples, body.approved !== false, session.name));
     }
     if (action === "approve-skill-version") {
@@ -125,7 +143,13 @@ export async function POST(request: Request) {
       const skillId = text(body, "skillId");
       const skill = skillId ? await getSkill(db, entity, skillId) : null;
       const versions = skillId ? await listSkillVersions(db, entity, skillId) : [];
-      const approved = versions.find((v) => Number(v.approved) === 1);
+      // Execute the approved snapshot, not the live skill row: the
+      // skill may have been edited since that version was approved,
+      // and the proposal records the approved version number, so
+      // the prompt has to be that version's text. With no approved
+      // version, the live skill runs as an unapproved draft (v0)
+      // and the proposal review still gates the output.
+      const approved = approvedSkillPrompt(versions);
       let draft = text(body, "draft");
       let model = text(body, "model");
       let error = "";
@@ -144,8 +168,9 @@ export async function POST(request: Request) {
             const pub = await getApiKeyPublic(db, entity, key.id);
             model = pub?.model || provider.defaultModel;
             draft = await chatWithProvider(provider, pub ?? key, decrypted.secret, [
-              { role: "system", content: (skill?.instructions || "Draft the step output.") +
-                (skill?.contextNotes ? "\nContext: " + skill.contextNotes : "") },
+              { role: "system", content: approved ? approved.system
+                : (skill?.instructions || "Draft the step output.") +
+                  (skill?.contextNotes ? "\nContext: " + skill.contextNotes : "") },
               { role: "user", content: text(body, "input") || text(body, "beforeText") },
             ]);
           } catch (err) {
@@ -157,7 +182,7 @@ export async function POST(request: Request) {
       const costUsd = Math.max(0, Number(body.costUsd) || 0);
       const result = await createProposal(db, entity, {
         runId: text(body, "runId"), nodeId: text(body, "nodeId"), stepId: text(body, "stepId"),
-        skillId, skillVersion: approved ? Number(approved.version_no) : 0,
+        skillId, skillVersion: approved ? approved.versionNo : 0,
         model, beforeText: text(body, "beforeText"), afterText: draft,
         costUsd, minutesSaved, error,
         idempotencyKey: text(body, "idempotencyKey") || `run-skill-${Date.now()}`,

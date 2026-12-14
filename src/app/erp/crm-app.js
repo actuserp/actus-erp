@@ -6799,6 +6799,12 @@ export function initCrmApp(data, session) {
          and took 3-4 clicks to get back; that remap is gone. */
       function sidebarGroupFor() {
         if (state.page) return null;
+        /* A custom link tab to Team channels opens the channels page
+           with state.selected on the tab (or its parent), not on
+           "channels". The channel picker lives in the channels
+           sidebar group, so route by the page on screen or the
+           picker never renders and only the selected channel shows. */
+        if (state.module === "channels" && state.sub === "team-channels") return "channels";
         var sel = state.selected;
         if (sel === "bpic" || sel === "research") return "bpic";
         if (sel === "mbp") return "mbp";
@@ -8300,7 +8306,14 @@ export function initCrmApp(data, session) {
             if (col.type === "relation") saveRelationEditor(dbKey, col, "ep");
             if (changed) {
               var valueMap = optionValueRemap(dbKey, col, origOpts, kept);
-              updateColumnOptions(dbKey, colId, finalOpts, valueMap);
+              var renames = [];
+              kept.forEach(function (o) {
+                var m = /^opt:(\d+):/.exec(o.key);
+                if (m && origOpts[Number(m[1])] && origOpts[Number(m[1])].label !== o.label) {
+                  renames.push({ oldLabel: origOpts[Number(m[1])].label, newLabel: o.label });
+                }
+              });
+              updateColumnOptions(dbKey, colId, finalOpts, valueMap, renames);
             }
             closeModal(); renderPage();
             toast("Property updated.");
@@ -8511,7 +8524,7 @@ export function initCrmApp(data, session) {
         var col = colById(dbKey, colId);
         if (col) list.push({ id: colId, label: col.label, type: col.type, options: newOptions, custom: !!col.custom });
       }
-      function updateColumnOptions(dbKey, colId, newOptions, valueMap) {
+      function updateColumnOptions(dbKey, colId, newOptions, valueMap, optionRenames) {
         var col = colById(dbKey, colId);
         setColOptionsInMemory(dbKey, colId, newOptions);
         if (valueMap) {
@@ -8519,6 +8532,9 @@ export function initCrmApp(data, session) {
         }
         var patch = { options: newOptions };
         if (valueMap) patch.values = valueMap;
+        /* Explicit renames let the server carry stage meaning
+           mappings even when no record uses the renamed stage. */
+        if (optionRenames && optionRenames.length) patch.optionRenames = optionRenames;
         api.updateColumn(dbKey, colId, patch);
         renderPage();
       }
@@ -8602,7 +8618,7 @@ export function initCrmApp(data, session) {
             values[rowIdOf(dbKey, row)] = newLabel;
           }
         });
-        updateColumnOptions(dbKey, colId, opts, values);
+        updateColumnOptions(dbKey, colId, opts, values, [{ oldLabel: oldLabel, newLabel: newLabel }]);
         if (!quiet) toast("Option renamed to \u201C" + newLabel + "\u201D.");
       }
       /* Properties panel option renames are staged in a draft until Done,
@@ -17049,6 +17065,49 @@ export function initCrmApp(data, session) {
         var idx = wbColIdx(sd, label);
         return idx < 0 ? "" : (row[idx + 1] == null ? "" : row[idx + 1]);
       }
+      /* One page store, one scope (Dec 14, 2026 live verify): the
+         dashboard, the editor list, and the Pages table all read
+         website:pages through the same entity scope, so a page
+         shows in its owning business everywhere or nowhere. This
+         deliberately skips seedVisibleRows: that helper also
+         applies the table search query and column filters, so a
+         leftover Pages search emptied the editor list while the
+         dashboard (then unscoped) still listed every page. */
+      function websiteVisibleRows(dbKey, sd) {
+        if (!sd) return [];
+        /* The React editor deletes through the API and navigates
+           back here; drop its row from the in-memory store so the
+           list and dashboard do not resurrect it until reload. */
+        if (dbKey === "website:pages" && window.__actusDeletedWebsitePageId) {
+          var deletedId = window.__actusDeletedWebsitePageId;
+          window.__actusDeletedWebsitePageId = null;
+          sd.rows = sd.rows.filter(function (row) { return row[0] !== deletedId; });
+        }
+        return sd.rows.filter(function (row) { return seedRowVisible(dbKey, row); });
+      }
+      /* Delete a website page from the dashboard row or the editor
+         list. The confirmation names the page and the business it
+         is removed from. */
+      function bindWebsitePageDeletes() {
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-page-delete]"), function (el) {
+          el.addEventListener("click", function () {
+            var id = el.getAttribute("data-page-delete");
+            var label = el.getAttribute("data-page-delete-label") || id;
+            openModal("Delete this website page?", 'Delete website page "' + label + '"? It is removed from ' + entityDisplayName(state.activeEntity) + ".",
+              '<p class="m-sub" style="margin:0">This cannot be undone.</p>', "Delete page", function () {
+              closeModal();
+              apiCall("/api/seed-rows/delete", { dbKey: "website:pages", rowId: id }).then(function (res) {
+                if (res && (res.ok || res.deleted)) {
+                  var pages = seedDb("website", "pages");
+                  if (pages) pages.rows = pages.rows.filter(function (r) { return r[0] !== id; });
+                  toast("Website page deleted: " + label + ".");
+                  renderPage();
+                } else toast((res && res.error) || "Could not delete that page.");
+              }).catch(function () { toast("Could not delete that page."); });
+              });
+          });
+        });
+      }
       /* Website dashboard: counts of published and draft pages and posts,
          categories, tags, media and redirects, recent posts, and links
          out to the public site. */
@@ -17060,10 +17119,18 @@ export function initCrmApp(data, session) {
         var media = seedDb("website", "media");
         var redirects = seedDb("website", "redirects");
         var sites = seedDb("website", "sites");
-        var site = sites && sites.rows[0] ? sites.rows[0] : null;
+        /* Scoped to the active business, like the editor list and
+           the Pages table. Counting every business here listed
+           another business's pages on a dashboard whose editor
+           then showed none of them. */
+        var pageRows = websiteVisibleRows("website:pages", pages);
+        var postRows = websiteVisibleRows("website:posts", posts);
+        var siteRows = websiteVisibleRows("website:sites", sites);
+        var site = siteRows[0] || null;
         function count(sd, pred) {
           if (!sd) return 0;
-          return sd.rows.filter(pred || function () { return true; }).length;
+          var rows = sd === pages ? pageRows : sd === posts ? postRows : websiteVisibleRows("website:" + (sd === cats ? "categories" : sd === tags ? "tags" : sd === media ? "media" : "redirects"), sd);
+          return rows.filter(pred || function () { return true; }).length;
         }
         var pubPages = count(pages, function (r) { return wbCell(pages, r, "Status") === "Published"; });
         var draftPages = count(pages, function (r) { return wbCell(pages, r, "Status") === "Draft"; });
@@ -17071,7 +17138,7 @@ export function initCrmApp(data, session) {
         var pubPosts = count(posts, function (r) { return wbCell(posts, r, "Status") === "Published"; });
         var draftPosts = count(posts, function (r) { return wbCell(posts, r, "Status") === "Draft"; });
         var otherPosts = count(posts, function (r) { var st = wbCell(posts, r, "Status"); return st !== "Published" && st !== "Draft"; });
-        var recent = (posts ? posts.rows.slice() : []).sort(function (a, b) {
+        var recent = postRows.slice().sort(function (a, b) {
           return String(wbCell(posts, b, "Publish date")).localeCompare(String(wbCell(posts, a, "Publish date")));
         }).slice(0, 5);
         function stat(label, value) {
@@ -17084,16 +17151,20 @@ export function initCrmApp(data, session) {
           var link = status === "Published" && slug ? '<a href="/site/' + esc(slug) + '" target="_blank" rel="noreferrer">' + title + "</a>" : title;
           return "<tr><td>" + link + "</td><td>" + esc(status) + "</td><td>" + esc(String(wbCell(posts, r, "Publish date") || "")) + "</td></tr>";
         }).join("") : '<tr><td colspan="3">No posts yet.</td></tr>';
-        var pagesHtml = (pages ? pages.rows : []).map(function (r) {
+        var pagesHtml = pageRows.map(function (r) {
           var slug = String(wbCell(pages, r, "Slug") || "");
           var status = String(wbCell(pages, r, "Status") || "");
-          var title = esc(cellText(r[1]));
+          var titleText = cellText(r[1]);
+          var title = esc(titleText);
           var link = status === "Published" && slug ? '<a href="/site/' + esc(slug) + '" target="_blank" rel="noreferrer">' + title + "</a>" : title;
-          return "<tr><td>" + link + "</td><td>" + esc(status) + "</td><td>" + esc(slug) + "</td></tr>";
-        }).join("") || '<tr><td colspan="3">No pages yet.</td></tr>';
+          return "<tr><td>" + link + "</td><td>" + esc(status) + "</td><td>" + esc(slug) + "</td>" +
+            '<td><a class="btn" href="#/website/editor/' + esc(String(r[0])) + '">Open in editor</a> ' +
+            '<button type="button" class="btn" data-page-delete="' + esc(String(r[0])) + '" data-page-delete-label="' + esc(titleText) + '" aria-label="Delete page ' + esc(titleText) + '">Delete page</button></td></tr>';
+        }).join("") || '<tr><td colspan="4">No pages for ' + esc(entityDisplayName(state.activeEntity)) + ' yet. Add one from the Pages table or the website editor.</td></tr>';
+        var siteDomain = site ? String(wbCell(sites, site, "Domain") || "") : "";
         $("pageInner").innerHTML =
           '<div class="wb-dashboard"><h2>Website</h2>' +
-          (site ? '<p class="panel-sub">' + esc(cellText(site[1])) + (site[2] ? " · " + esc(String(site[2])) : "") + ' · <a href="/site" target="_blank" rel="noreferrer">View public site</a></p>' : '<p class="panel-sub"><a href="/site" target="_blank" rel="noreferrer">View public site</a></p>') +
+          (site ? '<p class="panel-sub">' + esc(cellText(site[1])) + (siteDomain ? " · " + esc(siteDomain) : "") + ' · <a href="/site" target="_blank" rel="noreferrer">View public site</a></p>' : '<p class="panel-sub">No site for ' + esc(entityDisplayName(state.activeEntity)) + ' yet. <a href="/site" target="_blank" rel="noreferrer">View public site</a></p>') +
           '<div class="wb-stats">' +
           stat("Published pages", pubPages) + stat("Draft pages", draftPages) + stat("Scheduled or in review pages", otherPages) +
           stat("Published posts", pubPosts) + stat("Draft posts", draftPosts) + stat("Scheduled or in review posts", otherPosts) +
@@ -17101,8 +17172,9 @@ export function initCrmApp(data, session) {
           stat("Media files", count(media)) + stat("Redirects", count(redirects)) +
           "</div>" +
           '<h3>Recent posts</h3><table class="wb-table"><thead><tr><th>Post</th><th>Status</th><th>Publish date</th></tr></thead><tbody>' + recentHtml + "</tbody></table>" +
-          '<h3>Pages</h3><table class="wb-table"><thead><tr><th>Page</th><th>Status</th><th>Slug</th></tr></thead><tbody>' + pagesHtml + "</tbody></table>" +
+          '<h3>Pages</h3><table class="wb-table"><thead><tr><th>Page</th><th>Status</th><th>Slug</th><th>Actions</th></tr></thead><tbody>' + pagesHtml + "</tbody></table>" +
           '<p class="result-note">Pages and posts are built in the visual editor as Puck blocks and published from the record panel. Changing the slug of a published page writes a redirect, so the old link keeps working.</p></div>';
+        bindWebsitePageDeletes();
       }
       /* Record-panel extras for a website page or post: Body validity,
          public / preview links, and the guarded Publish / Unpublish
@@ -22881,39 +22953,37 @@ export function initCrmApp(data, session) {
       }
       function renderWebsiteEditorList() {
         var sd = seedDb("website", "pages");
-        /* Entity scoped (audit Dec 14): the editor list matches the
-           Pages table for the active business, never every page. */
-        var rows = sd ? seedVisibleRows("website:pages", sd) : [];
+        /* Entity scoped, same store and scope as the dashboard and
+           the Pages table (websiteVisibleRows). A leftover table
+           search or filter must not empty this list. */
+        var rows = websiteVisibleRows("website:pages", sd);
         var cards = rows.map(function (r) {
           var title = String(wbCell(sd, r, "Page") || "Untitled page");
           var slug = String(wbCell(sd, r, "Slug") || "");
           var status = String(wbCell(sd, r, "Status") || "Draft");
-          return '<div class="website-list-row"><div><strong>' + esc(title) + '</strong> <span class="website-editor-status">' + esc(status) + '</span><br><span class="website-editor-slug">' + (slug ? "/" + esc(slug) : "No slug yet") + '</span></div>' +
+          var hay = (title + " " + slug + " " + status).toLowerCase();
+          return '<div class="website-list-row" data-page-search="' + esc(hay) + '"><div><strong>' + esc(title) + '</strong> <span class="website-editor-status">' + esc(status) + '</span><br><span class="website-editor-slug">' + (slug ? "/" + esc(slug) : "No slug yet") + '</span></div>' +
             '<span style="flex:1"></span><a class="btn btn-primary" href="#/website/editor/' + esc(String(r[0])) + '">Open in editor</a>' +
-            '<button type="button" class="btn" data-page-delete="' + esc(String(r[0])) + '" data-page-delete-label="' + esc(title) + '">Delete page</button></div>';
+            '<button type="button" class="btn" data-page-delete="' + esc(String(r[0])) + '" data-page-delete-label="' + esc(title) + '" aria-label="Delete page ' + esc(title) + '">Delete page</button></div>';
         }).join("");
         $("pageInner").innerHTML =
           '<h2 class="page-title">Website editor</h2>' +
-          '<p class="result-note">Pick a page to open it in the visual editor. Pages are built from blocks, and the AI writes the same blocks, never raw code.</p>' +
-          '<div class="website-list">' + (cards || '<p>No pages yet. Add one from the Pages table.</p>') + '</div>' +
+          '<p class="result-note">Pick a page to open it in the visual editor. Pages are built from blocks, and the AI writes the same blocks, never raw code. Showing pages for ' + esc(entityDisplayName(state.activeEntity)) + '.</p>' +
+          '<div class="m-field" style="margin-bottom:12px"><label for="websiteEditorSearch">Search pages</label><input id="websiteEditorSearch" type="search" placeholder="Search by page name, slug, or status" aria-label="Search pages"></div>' +
+          '<div class="website-list">' + (cards || '<p>No pages for ' + esc(entityDisplayName(state.activeEntity)) + ' yet. Add one with + New page below, or from the Pages table.</p>') + '<p id="websiteEditorNoMatch" class="result-note" style="display:none">No pages match that search in ' + esc(entityDisplayName(state.activeEntity)) + '.</p></div>' +
           '<div class="meetings-actions" style="margin-top:14px"><button type="button" class="btn btn-primary" id="websiteNewPage">+ New page</button></div>';
-        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-page-delete]"), function (el) {
-          el.addEventListener("click", function () {
-            var id = el.getAttribute("data-page-delete");
-            var label = el.getAttribute("data-page-delete-label") || id;
-            openModal("Delete this website page?", 'Delete website page "' + label + '"? It is removed from ' + entityDisplayName(state.activeEntity) + ".",
-              '<p class="m-sub" style="margin:0">This cannot be undone.</p>', "Delete page", function () {
-              closeModal();
-              apiCall("/api/seed-rows/delete", { dbKey: "website:pages", rowId: id }).then(function (res) {
-              if (res && (res.ok || res.deleted)) {
-                var pages = seedDb("website", "pages");
-                if (pages) pages.rows = pages.rows.filter(function (r) { return r[0] !== id; });
-                toast("Website page deleted: " + label + ".");
-                renderPage();
-              } else toast((res && res.error) || "Could not delete that page.");
-            }).catch(function () { toast("Could not delete that page."); });
-              });
+        bindWebsitePageDeletes();
+        var search = $("websiteEditorSearch");
+        if (search) search.addEventListener("input", function () {
+          var q = search.value.trim().toLowerCase();
+          var shown = 0;
+          Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-page-search]"), function (el) {
+            var hit = !q || el.getAttribute("data-page-search").indexOf(q) !== -1;
+            el.style.display = hit ? "" : "none";
+            if (hit) shown += 1;
           });
+          var none = $("websiteEditorNoMatch");
+          if (none) none.style.display = shown === 0 ? "" : "none";
         });
         var nb = $("websiteNewPage");
         if (nb) nb.addEventListener("click", function () {
@@ -22999,9 +23069,15 @@ export function initCrmApp(data, session) {
             for (var i = 0; i < pageCols.length; i++) if (pageCols[i][0] === label) return String(row[i + 1] || "");
             return "";
           };
-          var pageEntity = cellByLabel("Entity");
-          if (pageEntity && pageEntity !== state.activeEntity && canAccessEntity(pageEntity)) {
-            toast("That page belongs to " + entityDisplayName(pageEntity) + ". Switch businesses to edit it.");
+          /* Editable in its owning business only: a blank tag reads
+             as Entity 1, the same rule the lists use. Opening the
+             editor anyway let a page be edited (and saved) from a
+             business whose dashboard and Pages table never list it. */
+          var pageEntity = cellByLabel("Entity") || "Entity 1";
+          if (pageEntity !== state.activeEntity) {
+            websiteEditorMountedId = null;
+            $("pageInner").innerHTML = '<div class="placeholder-box"><h2>That page belongs to ' + esc(entityDisplayName(pageEntity)) + '</h2><p><strong>' + esc(cellByLabel("Page") || "Untitled page") + '</strong> is a ' + esc(entityDisplayName(pageEntity)) + ' page. Switch businesses above to ' + esc(entityDisplayName(pageEntity)) + ' to open it in the editor.</p><p><a class="btn btn-primary" href="#/website/website-editor">Back to Website editor</a></p></div>';
+            return;
           }
           mount(host, {
             pageId: String(row[0]),
@@ -23150,7 +23226,11 @@ export function initCrmApp(data, session) {
             if (!$("mapRunsList")) return;
             if (data.choice) MB.chosenPhase = data.choice.chosen_phase;
             var versions = data.versions || [], runs = data.runs || [];
-            MB.latestVersionId = versions.length ? versions[0].id : null;
+            /* The run starts from the design on screen, so the
+               version is the latest published for THIS phase, never
+               a newer publish from another phase. */
+            var phaseVersion = versions.filter(function (v) { return v.phase === MB.phase; })[0];
+            MB.latestVersionId = phaseVersion ? phaseVersion.id : null;
             var h = "";
             if (versions.length) h += '<p class="result-note">Published: ' + versions.map(function (v) { return esc(v.phase) + " v" + v.version_no; }).join(", ") + "</p>";
             if (!runs.length) h += '<p class="result-note">No runs yet. Publish a version, name the job or order, and start the first run.</p>';
@@ -23159,13 +23239,31 @@ export function initCrmApp(data, session) {
               var runLabel = run.linked_title || ("Run " + (runIdx + 1) + " of " + esc(MB.map.title));
               h += '<div class="map-run-row"><strong>' + esc(runLabel) + "</strong> <span>" + esc(run.status) + "</span> " +
                 '<span class="result-note">started ' + esc(String(run.started_at || "").slice(0, 16).replace("T", " ")) + " by " + esc(run.started_by || "") + "</span> " +
-                (run.status !== "completed" ?
-                  '<button type="button" class="btn btn-small" data-run-act="start-step" data-run-id="' + run.id + '">Start step</button>' +
-                  '<button type="button" class="btn btn-small" data-run-act="complete-step" data-run-id="' + run.id + '">Complete step</button>' +
-                  '<button type="button" class="btn btn-small" data-run-act="reopen-step" data-run-id="' + run.id + '">Reopen</button>' +
-                  '<button type="button" class="btn btn-small" data-run-act="pause" data-run-id="' + run.id + '">Pause</button>' +
-                  '<button type="button" class="btn btn-small" data-run-act="resume" data-run-id="' + run.id + '">Resume</button>' +
-                  '<button type="button" class="btn btn-small" data-run-skill="' + run.id + '">Run skill</button>' : "") +
+                (run.status !== "completed" ? (function () {
+                  var branches = run.branches || [];
+                  var controls = "";
+                  if (run.currentNodeKind === "gateway-if" || run.status === "waiting-decision") {
+                    /* A decision is routed by picking a branch, never
+                       by completing it into the first branch. */
+                    controls += branches.map(function (br) {
+                      return '<button type="button" class="btn btn-small" data-run-act="choose-branch" data-edge-id="' + esc(br.edgeId) + '" data-run-id="' + run.id + '">Branch: ' + esc(br.label) + "</button>";
+                    }).join("");
+                  } else {
+                    controls += '<button type="button" class="btn btn-small" data-run-act="start-step" data-run-id="' + run.id + '">Start step</button>';
+                    if (branches.length > 1) {
+                      controls += branches.map(function (br) {
+                        return '<button type="button" class="btn btn-small" data-run-act="complete-step" data-edge-id="' + esc(br.edgeId) + '" data-run-id="' + run.id + '">Complete via ' + esc(br.label) + "</button>";
+                      }).join("");
+                    } else {
+                      controls += '<button type="button" class="btn btn-small" data-run-act="complete-step" data-run-id="' + run.id + '">Complete step</button>';
+                    }
+                  }
+                  controls += '<button type="button" class="btn btn-small" data-run-act="reopen-step" data-run-id="' + run.id + '">Reopen</button>' +
+                    '<button type="button" class="btn btn-small" data-run-act="pause" data-run-id="' + run.id + '">Pause</button>' +
+                    '<button type="button" class="btn btn-small" data-run-act="resume" data-run-id="' + run.id + '">Resume</button>' +
+                    '<button type="button" class="btn btn-small" data-run-skill="' + run.id + '">Run skill</button>';
+                  return controls;
+                })() : "") +
                 "</div>";
             });
             var props = data.proposals || [];
@@ -23188,8 +23286,19 @@ export function initCrmApp(data, session) {
           .catch(function () { var e2 = $("mapRunsList"); if (e2) e2.innerHTML = '<p class="result-note">Runs could not load. The doctor applies migration 0022 on first run.</p>'; });
       }
       function bindMapRunPanel() {
+        /* loadMapRuns refreshes only the runs list, then rebinds.
+           Controls outside that list (Choose, Publish, Start)
+           survive the refresh, so binding must be once per element
+           or every refresh stacks another click handler and one
+           click fires the action several times. Fresh list buttons
+           are new elements and bind normally. */
+        function bindOnce(el, fn) {
+          if (!el || el.dataset.runBound) return;
+          el.dataset.runBound = "1";
+          el.addEventListener("click", fn);
+        }
         Array.prototype.forEach.call(document.querySelectorAll("[data-choose-phase]"), function (b) {
-          b.addEventListener("click", function () {
+          bindOnce(b, function () {
             mapRunApi({ action: "choose-design", mapId: MB.map.id, phase: b.getAttribute("data-choose-phase") }).then(function (res) {
               if (res.error) { toast(res.error); return; }
               MB.chosenPhase = res.chosenPhase; toast("Chosen alternative recorded."); renderMapBuilder();
@@ -23197,35 +23306,35 @@ export function initCrmApp(data, session) {
           });
         });
         var pub = $("mapPublishBtn");
-        if (pub) pub.addEventListener("click", function () {
+        bindOnce(pub, function () {
           mapRunApi({ action: "publish", mapId: MB.map.id, phase: MB.phase, graph: mapActiveGraph() }).then(function (res) {
             if (res.error) { toast(res.error); return; }
             MB.latestVersionId = res.id; toast("Published version " + res.versionNo + ". It cannot be edited; publish again for changes."); loadMapRuns();
           });
         });
         var start = $("mapStartRunBtn");
-        if (start) start.addEventListener("click", function () {
-          if (!MB.latestVersionId) { toast("Publish a version first, then start a run."); return; }
+        bindOnce(start, function () {
+          if (!MB.latestVersionId) { toast("Publish this design first, then start a run from it."); return; }
           var title = ($("mapRunLinked") && $("mapRunLinked").value.trim()) || "";
           if (!title) { toast("Name the job or order for this run first, so runs stay labeled."); return; }
           if (start.disabled) return;
           start.disabled = true;
-          mapRunApi({ action: "start-run", versionId: MB.latestVersionId, linkedTitle: title, idempotencyKey: "ui-" + MB.map.id + "-" + title.toLowerCase().replace(/[^a-z0-9]+/g, "-") }).then(function (res) {
+          mapRunApi({ action: "start-run", versionId: MB.latestVersionId, phase: MB.phase, linkedTitle: title, idempotencyKey: "ui-" + MB.map.id + "-" + title.toLowerCase().replace(/[^a-z0-9]+/g, "-") }).then(function (res) {
             start.disabled = false;
             if (res.error) { toast(res.error); return; }
             toast("Run started" + (title ? " for " + title : "") + "."); loadMapRuns();
           });
         });
         Array.prototype.forEach.call(document.querySelectorAll("[data-run-act]"), function (b) {
-          b.addEventListener("click", function () {
-            mapRunApi({ action: "transition", runId: b.getAttribute("data-run-id"), stepAction: b.getAttribute("data-run-act"), idempotencyKey: "ui-" + Date.now() + "-" + Math.random().toString(36).slice(2) }).then(function (res) {
+          bindOnce(b, function () {
+            mapRunApi({ action: "transition", runId: b.getAttribute("data-run-id"), stepAction: b.getAttribute("data-run-act"), edgeId: b.getAttribute("data-edge-id") || "", idempotencyKey: "ui-" + Date.now() + "-" + Math.random().toString(36).slice(2) }).then(function (res) {
               if (res.error) { toast(res.error); return; }
               loadMapRuns();
             });
           });
         });
         Array.prototype.forEach.call(document.querySelectorAll("[data-run-skill]"), function (b) {
-          b.addEventListener("click", function () {
+          bindOnce(b, function () {
             var g = mapActiveGraph();
             var step = (g.steps || []).filter(function (st) { return st.skillId; })[0];
             mapRunApi({ action: "run-skill", runId: b.getAttribute("data-run-skill"), skillId: step ? step.skillId : "", stepId: step ? step.id : "", input: MB.map.title, minutesSaved: step ? Number(step.minutesPerRun) || 0 : 0, idempotencyKey: "ui-skill-" + Date.now() }).then(function (res) {
@@ -23235,7 +23344,7 @@ export function initCrmApp(data, session) {
           });
         });
         Array.prototype.forEach.call(document.querySelectorAll("[data-prop-decide]"), function (b) {
-          b.addEventListener("click", function () {
+          bindOnce(b, function () {
             mapRunApi({ action: "decide-proposal", proposalId: b.getAttribute("data-prop-id"), decision: b.getAttribute("data-prop-decide") }).then(function (res) {
               if (res.error) { toast(res.error); return; }
               toast("Draft " + b.getAttribute("data-prop-decide") + "."); loadMapRuns();

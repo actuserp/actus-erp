@@ -9,6 +9,7 @@ import type { ActusDb } from "@/lib/db";
 import { createExperiment } from "@/lib/constraints";
 import { stringifyPuckBody, validatePuckData, type PuckData } from "./puck-data";
 import {
+  actusStarterPage,
   buildAiDraftPage,
   conversionProposals,
   databasePreset,
@@ -236,6 +237,34 @@ export async function createDraftPage(
     )
     .run(pageId, today, input.actor, today, input.actor);
   return { pageId, slug };
+}
+
+/**
+ * The Actus starter draft for one business, created once. A second
+ * call (reinstall, repair, or clicking Actus starter draft again)
+ * returns the existing page in that business instead of piling up
+ * actus-home-2, actus-home-3 copies. The seeded wb-actus-home row
+ * counts when the repair has scoped it to this business.
+ */
+export async function ensureActusStarterDraft(
+  db: ActusDb,
+  input: { entity: string; actor: string }
+): Promise<{ pageId: string; slug: string; created: boolean }> {
+  const table = await listSeedRows(db, "website:pages");
+  const existing = table.rows.find(
+    (r) =>
+      (r.get("Entity") || "Entity 1") === input.entity &&
+      (r.id === "wb-actus-home" || r.get("Slug") === "actus-home" || r.get("Page") === "Actus ERP home")
+  );
+  if (existing) return { pageId: existing.id, slug: existing.get("Slug") || "actus-home", created: false };
+  const created = await createDraftPage(db, {
+    title: "Actus ERP home",
+    data: actusStarterPage(),
+    entity: input.entity,
+    siteName: "Actus ERP",
+    actor: input.actor,
+  });
+  return { ...created, created: true };
 }
 
 // ---- AI drafts and proposals --------------------------------------------------

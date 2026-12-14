@@ -314,8 +314,17 @@ export async function exportTemplate(db: ActusDb, entity: string, opts: ExportOp
   const modeRows = await tryAll<{ mode: string }>(db, "SELECT mode FROM entity_workspace WHERE entity = ?", [tag]);
   const mode = modeRows[0]?.mode === "starter" || modeRows[0]?.mode === "full" ? (modeRows[0].mode as WorkspaceMode) : null;
 
-  // Databases owned by another business's custom tabs stay behind:
-  // their names and fields are that business's setup, not this one's.
+  // Databases owned only by another business's custom tabs stay
+  // behind: their names and fields are that business's setup, not
+  // this one's. A schema this business also points a tab at is
+  // shared setup, so it travels with this business's export even
+  // when another business uses it too.
+  const ownTabTargets = new Set(
+    tabs
+      .filter((t) => t.kind === "database" || t.kind === "link")
+      .map((t) => text(t.target))
+      .filter(Boolean)
+  );
   const otherTabTargets = new Set(
     (
       await tryAll<{ target: string }>(
@@ -323,7 +332,9 @@ export async function exportTemplate(db: ActusDb, entity: string, opts: ExportOp
         "SELECT target FROM workspace_tabs WHERE entity <> ? AND kind = 'database'",
         [tag]
       )
-    ).map((r) => r.target)
+    )
+      .map((r) => r.target)
+      .filter((target) => !ownTabTargets.has(target))
   );
   const deleted = new Set(
     (await tryAll<{ key: string }>(db, "SELECT key FROM meta WHERE key LIKE 'deleted-db:%'")).map((r) =>
@@ -571,12 +582,25 @@ function roleList(v: unknown): string[] {
  * already present. Existing schemas, views, fields, roles, column
  * orders, workspace mode, and AI settings are never overwritten.
  */
+export type InstallTemplateOptions = {
+  /**
+   * Role of the person installing. Only an Admin install may widen
+   * an existing column-access restriction or flip a hidden page
+   * visible; any other role (the default) installs the rest of the
+   * template with those widening grants stripped, so a Manager
+   * cannot grant their own role access an Admin had restricted.
+   */
+  actorRole?: string;
+};
+
 export async function installTemplate(
   db: ActusDb,
   entity: string,
   template: PortableTemplate,
-  actor: string
+  actor: string,
+  options: InstallTemplateOptions = {}
 ): Promise<InstallResult> {
+  const mayWidenAccess = options.actorRole === "Admin";
   const checked = validateTemplate(template);
   if (!checked.ok) throw new Error("Refusing to install an invalid template: " + checked.errors.join("; "));
   const t = checked.template;
@@ -595,6 +619,7 @@ export async function installTemplate(
   const chartIdMap = new Map(t.dashboards.savedSearches.map((s) => [text(s.id), itemId("chart", text(s.id))]));
   const dashboardIdMap = new Map(t.dashboards.layouts.map((d) => [text(d.id), itemId("dashboard", text(d.id))]));
   const tabIdMap = new Map(t.sidebar.tabs.map((tab) => [text(tab.id), itemId("tab", text(tab.id))]));
+  const mapIdMap = new Map(t.maps.map((m) => [text(m.id), itemId("map", text(m.id))]));
 
   const remapGraph = (graph: unknown): unknown => {
     const walk = (v: unknown): unknown => {
@@ -604,6 +629,11 @@ export async function installTemplate(
         for (const [k, val] of Object.entries(v)) {
           if (k === "skillId" && typeof val === "string" && skillIdMap.has(val)) out[k] = skillIdMap.get(val);
           else if (k === "sopId" && typeof val === "string" && sopIdMap.has(val)) out[k] = sopIdMap.get(val);
+          // Sub-process nodes point at another map by its source id.
+          // Remap to the installed copy; a sub-map the template does
+          // not carry becomes unlinked instead of pointing at the
+          // source install's map (another business, or nothing).
+          else if (k === "subMapId" && typeof val === "string" && val !== "") out[k] = mapIdMap.get(val) ?? null;
           else out[k] = walk(val);
         }
         return out;
@@ -870,8 +900,23 @@ export async function installTemplate(
         .get(text(c.dbKey), text(c.colId))
         .catch(() => undefined)) as Record<string, unknown> | undefined;
       const union = (a: unknown, b: unknown) => [...new Set([...roleList(a), ...roleList(b)])];
-      const viewRoles = union(parseJson(existing?.view_roles, []), c.viewRoles);
-      const editRoles = union(parseJson(existing?.edit_roles, []), c.editRoles);
+      // Never widen an existing restriction unless an Admin is
+      // installing. A dimension (view or edit) is restricted when
+      // either its role list or its user list is non-empty; adding
+      // template roles to a restricted dimension grants new people
+      // access, so a non-Admin install keeps the existing list. An
+      // unrestricted dimension may still take the template list,
+      // which only narrows it. No existing row means unrestricted,
+      // so creating the template row only narrows too.
+      const keepUnlessNarrowing = (existingRoles: unknown, existingUsers: unknown, templateRoles: unknown) => {
+        if (mayWidenAccess || !existing) return union(existingRoles, templateRoles);
+        const restricted = roleList(existingRoles).length > 0 || roleList(existingUsers).length > 0;
+        return restricted ? roleList(existingRoles) : roleList(templateRoles);
+      };
+      const viewRoles = keepUnlessNarrowing(
+        parseJson(existing?.view_roles, []), parseJson(existing?.view_users, []), c.viewRoles);
+      const editRoles = keepUnlessNarrowing(
+        parseJson(existing?.edit_roles, []), parseJson(existing?.edit_users, []), c.editRoles);
       await db
         .prepare("INSERT INTO column_access (db_key, col_id, view_roles, view_users, edit_roles, edit_users) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (db_key, col_id) DO UPDATE SET view_roles = EXCLUDED.view_roles, edit_roles = EXCLUDED.edit_roles")
         .run(
@@ -882,14 +927,19 @@ export async function installTemplate(
       bump(existing ? alreadyPresent : created, "columnAccess");
     }
     for (const p of t.roles.pageVisibility) {
-      const had = await exists(
-        db,
-        "SELECT item_key FROM page_visibility WHERE entity_id = ? AND item_key = ? AND subject_type = 'role' AND subject_id = ?",
-        [tag, text(p.itemKey), text(p.role)]
-      );
-      await db
-        .prepare("INSERT INTO page_visibility (entity_id, item_key, subject_type, subject_id, visible, updated_at) VALUES (?, ?, 'role', ?, ?, now()) ON CONFLICT (entity_id, item_key, subject_type, subject_id) DO UPDATE SET visible = EXCLUDED.visible, updated_at = now()")
-        .run(tag, text(p.itemKey), text(p.role), p.visible ? 1 : 0);
+      const existingPage = (await db
+        .prepare("SELECT visible FROM page_visibility WHERE entity_id = ? AND item_key = ? AND subject_type = 'role' AND subject_id = ?")
+        .get(tag, text(p.itemKey), text(p.role))
+        .catch(() => undefined)) as { visible: unknown } | undefined;
+      const had = existingPage !== undefined && existingPage !== null;
+      // Same rule as column access: a non-Admin install must not
+      // flip a page an Admin hid from a role back to visible.
+      const widening = had && Number(existingPage.visible) !== 1 && Boolean(p.visible);
+      if (!(widening && !mayWidenAccess)) {
+        await db
+          .prepare("INSERT INTO page_visibility (entity_id, item_key, subject_type, subject_id, visible, updated_at) VALUES (?, ?, 'role', ?, ?, now()) ON CONFLICT (entity_id, item_key, subject_type, subject_id) DO UPDATE SET visible = EXCLUDED.visible, updated_at = now()")
+          .run(tag, text(p.itemKey), text(p.role), p.visible ? 1 : 0);
+      }
       bump(had ? alreadyPresent : created, "pageVisibility");
     }
 

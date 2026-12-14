@@ -678,35 +678,62 @@ export const DB_KEY_SOURCE: Record<string, ConstraintSource> = {
   "projects:tasks": "tasks",
 };
 
-export async function carryStageMeaningRename(
+export type StageRename = { oldLabel: string; newLabel: string };
+
+/** Carry explicit mappings across one or more option renames in a
+ *  single edit. All affected rows are read before any write, so a
+ *  swap (A to B and B to A in the same edit) keeps each meaning
+ *  with its stage instead of clobbering the other. Options and
+ *  record values are shared across businesses in these databases,
+ *  so every business mapping for the renamed stage moves, each
+ *  keeping its own meaning. Returns mapping rows moved. */
+export async function carryStageMeaningRenames(
   db: ActusDb,
   dbKey: string,
-  oldLabel: string,
-  newLabel: string
+  renames: StageRename[]
 ): Promise<number> {
   const source = DB_KEY_SOURCE[dbKey];
-  if (!source || !oldLabel.trim() || !newLabel.trim() || stageKey(oldLabel) === stageKey(newLabel)) return 0;
+  const clean = renames.filter(
+    (r) => r.oldLabel.trim() && r.newLabel.trim() && stageKey(r.oldLabel) !== stageKey(r.newLabel)
+  );
+  if (!source || !clean.length) return 0;
   try {
     await ensureConstraintTables(db);
-    const rows = (await db
-      .prepare("SELECT entity, meaning FROM constraint_stage_meanings WHERE source = ? AND stage_key = ?")
-      .all(source, stageKey(oldLabel))) as { entity: string; meaning: string }[];
-    for (const row of rows) {
+    const moves: { entity: string; meaning: string; rename: StageRename }[] = [];
+    for (const rename of clean) {
+      const rows = (await db
+        .prepare("SELECT entity, meaning FROM constraint_stage_meanings WHERE source = ? AND stage_key = ?")
+        .all(source, stageKey(rename.oldLabel))) as { entity: string; meaning: string }[];
+      for (const row of rows) moves.push({ ...row, rename });
+    }
+    // Delete every old key first (swap safety), then insert new keys.
+    for (const move of moves) {
+      await db
+        .prepare("DELETE FROM constraint_stage_meanings WHERE entity = ? AND source = ? AND stage_key = ?")
+        .run(move.entity, source, stageKey(move.rename.oldLabel));
+    }
+    for (const move of moves) {
       await db
         .prepare(
           `INSERT INTO constraint_stage_meanings (entity, source, stage_key, stage_label, meaning, updated_by, updated_at)
            VALUES (?, ?, ?, ?, ?, '', ?)
            ON CONFLICT (entity, source, stage_key) DO UPDATE SET stage_label = excluded.stage_label, meaning = excluded.meaning`
         )
-        .run(row.entity, source, stageKey(newLabel), newLabel.trim(), row.meaning, new Date().toISOString());
-      await db
-        .prepare("DELETE FROM constraint_stage_meanings WHERE entity = ? AND source = ? AND stage_key = ?")
-        .run(row.entity, source, stageKey(oldLabel));
+        .run(move.entity, source, stageKey(move.rename.newLabel), move.rename.newLabel.trim(), move.meaning, new Date().toISOString());
     }
-    return rows.length;
+    return moves.length;
   } catch {
     return 0;
   }
+}
+
+export async function carryStageMeaningRename(
+  db: ActusDb,
+  dbKey: string,
+  oldLabel: string,
+  newLabel: string
+): Promise<number> {
+  return carryStageMeaningRenames(db, dbKey, [{ oldLabel, newLabel }]);
 }
 
 function experimentFromRow(r: Record<string, unknown>): ExperimentSummary {
@@ -900,7 +927,10 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
   const openDeals = pick(input.deals, dealMeaning, ["open"]);
   const wonDeals = pick(input.deals, dealMeaning, ["committed", "completed"]);
   const newLeads = openDeals.filter((d) => EARLY_DEAL_KEYS.has(stageKey(d.stage)));
-  const decidedQuotes = input.quotes.filter((_, i) => quoteMeaning[i] === "committed" || quoteMeaning[i] === "cancelled");
+  // A completed/invoiced quote was accepted before it completed, so
+  // it belongs in the decided population (and the accepted count
+  // below); excluding it understated both.
+  const decidedQuotes = input.quotes.filter((_, i) => quoteMeaning[i] === "committed" || quoteMeaning[i] === "completed" || quoteMeaning[i] === "cancelled");
   const acceptedQuotes = pick(input.quotes, quoteMeaning, ["committed", "completed"]);
   const committedOrders = pick(input.orders, orderMeaning, ["committed"]);
   const openOrders = pick(input.orders, orderMeaning, ["open", "committed"]);
@@ -1447,7 +1477,13 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     const hoursPerJob = avgHoursPerJob ?? 20;
     if (avgHoursPerJob === null) assumptions.push("Hours per job assume 20 until booked hours per order are recorded.");
     const capacityJobs = extraHours / hoursPerJob;
-    const demandCap = expectedWins + overdueOrders.length + committedOrders.length;
+    // Backlog is the union of overdue and committed orders: an overdue
+    // committed order is one job, not two, so adding both lists
+    // double counted it in the demand cap.
+    const backlogOrders = input.orders.filter(
+      (_, i) => orderMeaning[i] === "committed" || ((orderMeaning[i] === "open") && isPast(input.orders[i].due, asOf))
+    );
+    const demandCap = expectedWins + backlogOrders.length;
     const incrementalJobs = Math.min(capacityJobs, Math.max(demandCap, 0));
     const amount = Math.round(incrementalJobs * contributionPerJob - changeCost);
     profitUnlocked = {
