@@ -12,6 +12,7 @@ import {
   ensureProcessCategoryColumns,
   isProcessCategory,
 } from "@/lib/process-categories";
+import { guardSeedRowWrite } from "@/lib/write-guards";
 
 export const dynamic = "force-dynamic";
 
@@ -49,7 +50,8 @@ export async function POST(request: Request) {
     await ensureProcessCategoryColumns(db);
   }
   const session = await getSessionUser(request);
-  const actor = actorName(await resolveActingUser(db, session, body.actor), body.actor);
+  const caller = await resolveActingUser(db, session, body.actor);
+  const actor = actorName(caller, body.actor);
   const parsed = await parseDbKey(db, body.dbKey);
   if (!parsed || parsed.kind !== "seed") return jsonResponse({ error: "unknown seeded database" }, 404);
   const dbRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(parsed.key)) as { cols: string } | undefined;
@@ -63,6 +65,12 @@ export async function POST(request: Request) {
   });
   if (body.customValues && isProcessCategory(body.customValues.category)) {
     body.cells = applyCategoryToCells(cols, body.cells, body.customValues.category);
+  }
+  try {
+    await guardSeedRowWrite(db, parsed.key, cols, null, body.cells, caller?.entities, caller?.name);
+  } catch (err) {
+    const status = (err as { status?: number }).status ?? 500;
+    return jsonResponse({ error: err instanceof Error ? err.message : "That create was refused." }, status);
   }
   const existing = await db.prepare("SELECT id FROM seed_rows WHERE db_key = ? AND id = ?").get(parsed.key, body.id);
   if (existing) return jsonResponse({ error: "a row with that id already exists" }, 409);

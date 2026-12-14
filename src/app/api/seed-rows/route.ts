@@ -4,6 +4,8 @@ import { insertMeta, jsonResponse, localToday, parseDbKey, seedDefaultFor } from
 import { canViewColumn, listColumnAccess, resolveActingUser } from "@/lib/column-access";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTrailDb, logAudit, seedRowEntity } from "@/lib/audit";
+import { filterSeedRows } from "@/lib/company-access";
+import { guardSeedRowWrite } from "@/lib/write-guards";
 
 export const dynamic = "force-dynamic";
 
@@ -22,13 +24,37 @@ export async function GET(request: Request) {
   const rows = (await db
     .prepare("SELECT cells FROM seed_rows WHERE db_key = ? ORDER BY position ASC")
     .all(parsed.key)) as { cells: string }[];
-  const cells = rows.map((r) => JSON.parse(r.cells) as unknown[]);
+  let cells = rows.map((r) => JSON.parse(r.cells) as unknown[]);
   // Per-column access (Dec 11, 2026): values in columns the caller may
   // not see are blanked in place (removing a cell would shift every
   // later column). Identity is the Supabase session when one exists,
   // else the ?asUser= name.
   const session = await getSessionUser(request);
-  const caller = await resolveActingUser(db, session, new URL(request.url).searchParams.get("asUser"));
+  if (!session) return jsonResponse({ error: "Not signed in" }, 401);
+  const caller = await resolveActingUser(db, session, null);
+  if (caller?.entities) {
+    const cols = JSON.parse(dbRow.cols) as [string, string?][];
+    cells = filterSeedRows(parsed.key, cols, cells, caller.entities, caller.name);
+    if (parsed.key === "accounting:journal-lines") {
+      const entryRows = (await db
+        .prepare("SELECT cells FROM seed_rows WHERE db_key = 'accounting:journal-entries'")
+        .all()) as { cells: string }[];
+      const entryColsRow = (await db
+        .prepare("SELECT cols FROM seed_dbs WHERE key = 'accounting:journal-entries'")
+        .get()) as { cols: string } | undefined;
+      const entryCols = entryColsRow ? (JSON.parse(entryColsRow.cols) as [string, string?][]) : [];
+      const visible = new Set(
+        filterSeedRows(
+          "accounting:journal-entries",
+          entryCols,
+          entryRows.map((r) => JSON.parse(r.cells) as unknown[]),
+          caller.entities,
+          caller.name
+        ).map((r) => String(r[0]))
+      );
+      cells = cells.filter((r) => visible.has(String(r[2] ?? "")));
+    }
+  }
   if (caller && caller.role !== "Admin") {
     const rules = (await listColumnAccess(db))[parsed.key] || {};
     for (const [colId, rule] of Object.entries(rules)) {
@@ -60,7 +86,8 @@ export async function POST(request: Request) {
   if (isAuditTrailDb(body.dbKey)) return jsonResponse({ error: AUDIT_IMMUTABLE_ERROR }, 403);
   const db = getDb();
   const session = await getSessionUser(request);
-  const actor = actorName(await resolveActingUser(db, session, body.actor), body.actor);
+  const caller = await resolveActingUser(db, session, body.actor);
+  const actor = actorName(caller, body.actor);
   const parsed = await parseDbKey(db, body.dbKey);
   if (!parsed || parsed.kind !== "seed") return jsonResponse({ error: "unknown seeded database" }, 404);
   const dbRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(parsed.key)) as { cols: string } | undefined;
@@ -140,6 +167,12 @@ export async function POST(request: Request) {
       }
       cells[slugIdx + 1] = slug;
     }
+  }
+  try {
+    await guardSeedRowWrite(db, parsed.key, cols, null, cells, caller?.entities, caller?.name);
+  } catch (err) {
+    const status = (err as { status?: number }).status ?? 500;
+    return jsonResponse({ error: err instanceof Error ? err.message : "That create was refused." }, status);
   }
   const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = ?").get(parsed.key)) as {
     m: number;

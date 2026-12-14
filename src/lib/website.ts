@@ -59,7 +59,7 @@ export const WEBSITE_LOG_DB = "website:ai-change-log";
 // below is a no-op. Columns the hook writes: [Target, Kind, Body, Actor, When].
 export const WEBSITE_VERSION_DB = "website:page-versions";
 
-export const WEBSITE_SCOPES = ["pages", "posts", "media", "seo", "social"] as const;
+export const WEBSITE_SCOPES = ["read", "pages", "posts", "media", "seo", "social"] as const;
 export type WebsiteScope = (typeof WEBSITE_SCOPES)[number];
 
 export type WebsiteStatus = "Draft" | "Published";
@@ -216,6 +216,20 @@ async function readSeedRows(db: ActusDb, dbKey: string): Promise<SeedRow[]> {
   return rows.map((r) => ({ id: r.id, cells: JSON.parse(r.cells) as unknown[] }));
 }
 
+/** Rows belonging to one business (blank tag reads as the default). */
+export async function readSeedRowsForEntity(db: ActusDb, dbKey: string, entity?: string | null): Promise<SeedRow[]> {
+  const rows = await readSeedRows(db, dbKey);
+  if (!entity) return rows;
+  const colsRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(dbKey)) as
+    | { cols: string }
+    | undefined;
+  if (!colsRow) return rows;
+  const cols = JSON.parse(colsRow.cols) as [string, string?][];
+  const idx = cols.findIndex((c) => c[0] === "Entity");
+  if (idx < 0) return rows;
+  return rows.filter((r) => (String(r.cells[idx + 1] ?? "").trim() || "Entity 1") === entity);
+}
+
 async function nextPosition(db: ActusDb, dbKey: string): Promise<number> {
   const row = await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = ?").get(dbKey) as {
     m: number;
@@ -302,12 +316,12 @@ function pageCells(p: WebsitePage): unknown[] {
   return [p.id, p.title, p.slug, p.status, JSON.stringify(p.body), "", p.template, p.updated, "", "", "", "", "", ""];
 }
 
-export async function listPages(db: ActusDb): Promise<WebsitePage[]> {
-  return (await readSeedRows(db, WEBSITE_PAGE_DB)).map(pageFromRow);
+export async function listPages(db: ActusDb, entity?: string | null): Promise<WebsitePage[]> {
+  return (await readSeedRowsForEntity(db, WEBSITE_PAGE_DB, entity)).map(pageFromRow);
 }
 
-export async function getPage(db: ActusDb, id: string): Promise<WebsitePage> {
-  const row = (await readSeedRows(db, WEBSITE_PAGE_DB)).find((r) => r.id === id);
+export async function getPage(db: ActusDb, id: string, entity?: string | null): Promise<WebsitePage> {
+  const row = (await readSeedRowsForEntity(db, WEBSITE_PAGE_DB, entity)).find((r) => r.id === id);
   if (!row) throw new WebsiteHttpError(404, "no page " + id + ".");
   return pageFromRow(row);
 }
@@ -402,8 +416,8 @@ function postCells(p: WebsitePost): unknown[] {
   return [p.id, p.title, p.slug, "", "", p.status, p.category, "", "", JSON.stringify(p.body), "", p.published, "", "", "", ""];
 }
 
-export async function listPosts(db: ActusDb): Promise<WebsitePost[]> {
-  return (await readSeedRows(db, WEBSITE_POST_DB)).map(postFromRow);
+export async function listPosts(db: ActusDb, entity?: string | null): Promise<WebsitePost[]> {
+  return (await readSeedRowsForEntity(db, WEBSITE_POST_DB, entity)).map(postFromRow);
 }
 
 export async function getPost(db: ActusDb, id: string): Promise<WebsitePost> {
@@ -545,8 +559,8 @@ function mediaFromRow(row: SeedRow): WebsiteMedia {
   };
 }
 
-export async function listMedia(db: ActusDb): Promise<WebsiteMedia[]> {
-  return (await readSeedRows(db, WEBSITE_MEDIA_DB)).map(mediaFromRow);
+export async function listMedia(db: ActusDb, entity?: string | null): Promise<WebsiteMedia[]> {
+  return (await readSeedRowsForEntity(db, WEBSITE_MEDIA_DB, entity)).map(mediaFromRow);
 }
 
 const MEDIA_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".pdf", ".mp4", ".webm", ".mov", ".mp3", ".wav"]);
@@ -734,7 +748,7 @@ export async function createMcpToken(
   const scopes = (Array.isArray(input.scopes) ? input.scopes : []).filter((s): s is WebsiteScope =>
     (WEBSITE_SCOPES as readonly string[]).includes(s)
   );
-  if (scopes.length === 0) throw new WebsiteHttpError(400, "pick at least one scope: pages, posts, media, seo, social.");
+  if (scopes.length === 0) throw new WebsiteHttpError(400, "pick at least one scope: read, pages, posts, media, seo, social.");
   const raw = generateRawToken();
   const token: McpTokenDisplay & { token: string } = {
     id: newId("we-tok-"),
@@ -752,7 +766,7 @@ export async function createMcpToken(
       token.canPublish ? "Yes" : "No",
       token.created,
       hashToken(raw),
-      typeof input.entity === "string" ? input.entity : "",
+      typeof input.entity === "string" && input.entity ? input.entity : "Entity 1",
     ]);
   });
   return token;

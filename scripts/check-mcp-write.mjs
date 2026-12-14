@@ -141,11 +141,15 @@ async function callToolRefused(client, name, args) {
 const { getDb } = await import("../src/lib/db.ts");
 const db = getDb();
 const { createMcpToken, listMcpTokens, revokeMcpToken, listAiChangeLog } = await import("../src/lib/website.ts");
+const { saveSettings } = await import("../src/lib/ai.ts");
+// Batch A P0: MCP is off by default; this scratch check opts in.
+await saveSettings(db, "Entity 1", { mcpEnabled: true });
 const { POST: deleteSeedRowRoute } = await import("../src/app/api/seed-rows/delete/route.ts");
 
 const draftTok = await createMcpToken(db, {
   name: "check-mcp-write draft " + RUN,
-  scopes: ["pages", "posts", "media", "seo"],
+  scopes: ["read", "pages", "posts", "media", "seo"],
+  entity: "Entity 1",
   canPublish: false,
 });
 check("create draft-only token", typeof draftTok.token === "string" && draftTok.token.startsWith("actus_mcp_"));
@@ -154,7 +158,8 @@ const draftTokenId = draftTok.id;
 
 const pubTok = await createMcpToken(db, {
   name: "check-mcp-write publish " + RUN,
-  scopes: ["pages", "posts", "media", "seo"],
+  scopes: ["read", "pages", "posts", "media", "seo"],
+  entity: "Entity 1",
   canPublish: true,
 });
 check("create publish token", typeof pubTok.token === "string" && pubTok.token.startsWith("actus_mcp_"));
@@ -164,6 +169,7 @@ const pubTokenId = pubTok.id;
 const seoTok = await createMcpToken(db, {
   name: "check-mcp-write seo-only " + RUN,
   scopes: ["seo"],
+  entity: "Entity 1",
   canPublish: false,
 });
 check("create seo-only token", typeof seoTok.token === "string" && seoTok.token.startsWith("actus_mcp_"));
@@ -172,7 +178,8 @@ const seoTokenId = seoTok.id;
 
 const socialTok = await createMcpToken(db, {
   name: "check-mcp-write social " + RUN,
-  scopes: ["social"],
+  scopes: ["read", "social"],
+  entity: "Entity 1",
   canPublish: false,
 });
 check("create social token", typeof socialTok.token === "string" && socialTok.token.startsWith("actus_mcp_"));
@@ -245,17 +252,22 @@ if (pageId) {
 }
 
 // ---- MCP: refused calls ----
-const noTokenClient = await mcpClient(null);
-const noToken = await callToolRefused(noTokenClient, "create_page", { title: "No token", slug: "/mcp-smoke-no-token-" + RUN });
-check("create_page with no token is refused", noToken.refused && /token/i.test(noToken.text), noToken.text.slice(0, 120));
+// Batch A P0: no token or an unknown token cannot even connect.
+let noTokenText = "";
+try {
+  await mcpClient(null);
+} catch (err) {
+  noTokenText = err.message;
+}
+check("connecting with no token is refused", /token/i.test(noTokenText), noTokenText.slice(0, 120));
 
-const wrongClient = await mcpClient("actus_mcp_this-token-does-not-exist");
-const wrong = await callToolRefused(wrongClient, "create_page", { title: "Wrong token", slug: "/mcp-smoke-wrong-" + RUN });
-check(
-  "create_page with a wrong token is refused",
-  wrong.refused && /unknown|invalid/i.test(wrong.text),
-  wrong.text.slice(0, 120)
-);
+let wrongText = "";
+try {
+  await mcpClient("actus_mcp_this-token-does-not-exist");
+} catch (err) {
+  wrongText = err.message;
+}
+check("connecting with a wrong token is refused", /token/i.test(wrongText), wrongText.slice(0, 120));
 
 const seoClient = await mcpClient(seoToken);
 const scope = await callToolRefused(seoClient, "create_page", { title: "Wrong scope", slug: "/mcp-smoke-scope-" + RUN });
@@ -311,12 +323,12 @@ try {
   check("draft_social_post with a social token creates a DRAFT", false, err.message.slice(0, 120));
 }
 
-const noSocialToken = await callToolRefused(noTokenClient, "draft_social_post", {
+const noSocialToken = await callToolRefused(draftClient, "draft_social_post", {
   text: "No token social post",
   platform: "linkedin",
 });
 check(
-  "draft_social_post with no token is refused",
+  "draft_social_post without the social scope is refused",
   noSocialToken.refused && /token/i.test(noSocialToken.text),
   noSocialToken.text.slice(0, 120)
 );
@@ -382,8 +394,6 @@ if (socialPostId) {
 }
 await socialClient.close();
 await draftClient.close();
-await noTokenClient.close();
-await wrongClient.close();
 await seoClient.close();
 
 // ---- REST equivalents ----

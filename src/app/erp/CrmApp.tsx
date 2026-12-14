@@ -102,6 +102,23 @@ export default function CrmApp({ initialData }: { initialData: Record<string, un
     const root = rootRef.current;
     if (!root || root.dataset.crmInit === "1") return;
     root.dataset.crmInit = "1";
+    // Batch A P0: the signed-out page carries no business payload.
+    // Once signed in, load the company-scoped boot payload and maps
+    // from the session-gated API routes, then start the shell.
+    if ((initialData as { signedOut?: boolean }).signedOut) {
+      Promise.all([
+        fetch("/api/state").then((r) => (r.ok ? r.json() : Promise.reject(new Error("state")))),
+        fetch("/api/maps").then((r) => (r.ok ? r.json() : { maps: {} })),
+      ])
+        .then(([state, maps]) => {
+          initCrmApp({ ...state, maps: maps.maps || {}, version: initialData.version }, session);
+        })
+        .catch(() => {
+          root.dataset.crmInit = "";
+          setGateRun((n) => n + 1);
+        });
+      return;
+    }
     initCrmApp(initialData, session);
     // The guard above keeps React StrictMode's dev double-effect from
     // initializing (and double-binding every listener) twice.

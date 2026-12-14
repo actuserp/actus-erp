@@ -510,18 +510,13 @@ async function seedLiveFixtures() {
   );
 }
 
-liveTest("live: a column hidden from a Viewer is blanked by GET /api/seed-rows and kept for the Admin", async () => {
+liveTest("live: GET /api/seed-rows signed out returns no rows (Batch A P0)", async () => {
   await seedLiveFixtures();
   await setColumnAccess(db, "test:colheaders", "c1", { viewRoles: ["Admin"] });
   const { GET } = await import("../src/app/api/seed-rows/route.ts");
   const viewerRes = await GET(new Request("http://localhost/api/seed-rows?dbKey=test:colheaders&asUser=Sam%20Viewer"));
-  assert.equal(viewerRes.status, 200);
-  const viewer = await viewerRes.json();
-  assert.equal(viewer.rows[0][1], "Alpha", "the title stays visible");
-  assert.equal(viewer.rows[0][2], "", "the hidden column value must be blanked for the Viewer");
-  assert.equal(viewer.rows[0][3], 42, "other columns are untouched");
-  const adminRes = await GET(new Request("http://localhost/api/seed-rows?dbKey=test:colheaders&asUser=Brendan%20Steele"));
-  assert.equal((await adminRes.json()).rows[0][2], "s3cr3t", "the Admin still sees the value");
+  assert.equal(viewerRes.status, 401, "signed-out reads return no business rows");
+  assert.ok(!(await viewerRes.text()).includes("s3cr3t"));
 });
 
 liveTest("live: a read-only column rejects a write via the API, an editable one does not", async () => {
@@ -607,14 +602,10 @@ liveTest("live: column access is admin-only over HTTP, and the order route valid
   assert.equal(badDb.status, 404);
 });
 
-liveTest("live: GET /api/state strips a hidden CRM value for a Viewer and keeps it for the Admin", async () => {
+liveTest("live: GET /api/state signed out returns no payload (Batch A P0)", async () => {
   await setColumnAccess(db, "crm:deals", "value", { viewRoles: ["Admin"] });
   const { GET } = await import("../src/app/api/state/route.ts");
   const viewerRes = await GET(new Request("http://localhost/api/state?asUser=Sam%20Viewer"));
-  assert.equal(viewerRes.status, 200);
-  const viewer = await viewerRes.json();
-  assert.equal(viewer.dbs.deals.records[0].name, "Deal Two", "the record itself is still returned");
-  assert.equal("value" in viewer.dbs.deals.records[0], false, "the hidden value must not be in the payload");
-  const adminRes = await GET(new Request("http://localhost/api/state?asUser=Brendan%20Steele"));
-  assert.equal((await adminRes.json()).dbs.deals.records[0].value, 5000, "the Admin still gets the value");
+  assert.equal(viewerRes.status, 401, "signed-out state returns no business payload");
+  assert.ok(!(await viewerRes.text()).includes("Deal Two"));
 });

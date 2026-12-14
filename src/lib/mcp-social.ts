@@ -375,13 +375,16 @@ export async function scheduleSocialPost(
 // refused with the valid ones named.
 export async function listSocialPosts(
   db: ActusDb,
-  opts: { status?: string; limit?: number; offset?: number } = {}
+  opts: { status?: string; limit?: number; offset?: number; entity?: string } = {}
 ): Promise<{ posts: SocialPostRecord[]; total: number; limit: number; offset: number }> {
   const limit = opts.limit ?? 50;
   const offset = opts.offset ?? 0;
   const table = await listSeedRows(db, SOCIAL_DB_KEY);
   if (table.cols.length === 0) return { posts: [], total: 0, limit, offset };
   let rows = table.rows;
+  if (opts.entity) {
+    rows = rows.filter((r) => (r.get("Entity").trim() || "Entity 1") === opts.entity);
+  }
   if (opts.status) {
     const wanted = String(opts.status).trim().toLowerCase();
     const match = SOCIAL_STATUSES.find((s) => s.toLowerCase() === wanted);

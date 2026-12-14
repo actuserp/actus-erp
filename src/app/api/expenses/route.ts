@@ -50,6 +50,8 @@ import {
   readSeedTable,
   updateSeedCell,
 } from "@/lib/automation/store";
+import { allocateJournalIds, withJournalLock } from "@/lib/journal-posting";
+import { assertPeriodOpen } from "@/lib/period-close";
 
 export const dynamic = "force-dynamic";
 
@@ -332,12 +334,26 @@ async function postToAccounting(
   reportNum: string,
   total: number
 ): Promise<{ entryId: string; entryNumber: string }> {
+  return withJournalLock(() => postToAccountingLocked(db, reportId, reportNum, total));
+}
+
+async function postToAccountingLocked(
+  db: ReturnType<typeof getDb>,
+  reportId: string,
+  reportNum: string,
+  total: number
+): Promise<{ entryId: string; entryNumber: string }> {
   const plan = await planPosting(db, reportId, reportNum, total);
   const today = localToday();
-  const entryNumber = "JE-" + (await nextJournalNumber(db));
-  const entryId = await nextSeedId(db, ENTRIES_KEY, "je");
+  let entryId = "";
+  let entryNumber = "";
   await db.exec("BEGIN");
   try {
+    await assertPeriodOpen(db, DEFAULT_ENTITY, today);
+    const allocated = await allocateJournalIds(db, plan.debits.length + 1);
+    entryNumber = allocated.entryNumber;
+    entryId = allocated.entryId;
+    let lineIdx = 0;
     await insertSeedRow(db, ENTRIES_KEY, entryId, [
       entryId,
       entryNumber,
@@ -351,7 +367,7 @@ async function postToAccounting(
     // scripts/check-accounting.mjs enforce it on the books.
     for (const debit of plan.debits) {
       const code = CATEGORY_ACCOUNT_CODE[debit.category.toLowerCase()] ?? "5800";
-      const lineId = await nextSeedId(db, JOURNAL_LINES_KEY, "jl");
+      const lineId = allocated.lineIds[lineIdx++];
       await insertSeedRow(db, JOURNAL_LINES_KEY, lineId, [
         lineId,
         entryNumber + " - " + code + " " + debit.accountLabel,
@@ -362,7 +378,7 @@ async function postToAccounting(
         debit.title,
       ]);
     }
-    const creditId = await nextSeedId(db, JOURNAL_LINES_KEY, "jl");
+    const creditId = allocated.lineIds[lineIdx++];
     await insertSeedRow(db, JOURNAL_LINES_KEY, creditId, [
       creditId,
       entryNumber + " - " + CASH_ACCOUNT_CODE + " Business checking",

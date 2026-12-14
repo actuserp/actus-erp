@@ -1,0 +1,163 @@
+// Period close (Batch A P0, Dec 14, 2026).
+//
+// Closing a period locks journal writes dated inside it for one
+// business. Every journal write path asks assertPeriodOpen first:
+// the shared posting helper, expense posting, Stripe payment
+// posting, bank-feed posting (through the helper), and the generic
+// seed-row routes when they touch journal entries or lines.
+// Corrections to a posted entry go through a linked reversal dated
+// in an open period. Reopening needs an admin, a reason, and leaves
+// an audit entry naming who reopened it and why.
+
+import type { ActusDb } from "./db";
+import { logAudit } from "./audit";
+
+export type PeriodClose = {
+  id: string;
+  entity: string;
+  periodStart: string;
+  periodEnd: string;
+  status: "closed" | "reopened";
+  closedBy: string;
+  closedAt: string;
+  reopenedBy: string;
+  reopenedAt: string;
+  reopenReason: string;
+};
+
+export class PeriodClosedError extends Error {
+  status = 409;
+  constructor(entity: string, date: string) {
+    super(
+      `That period is closed for this business, so a journal entry dated ${date} cannot be posted. ` +
+        "Post a reversal or correction in an open period, or ask an admin to reopen the period."
+    );
+    this.name = "PeriodClosedError";
+    void entity;
+  }
+}
+
+function isMissingTable(err: unknown): boolean {
+  const e = err as { code?: string; message?: string };
+  return e?.code === "42P01" || /relation .* does not exist|no such table/i.test(e?.message ?? "");
+}
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function assertIsoDate(date: string, label: string): string {
+  if (!ISO_DATE.test(date)) throw new Error(`${label} must be a date like 2026-12-31.`);
+  return date;
+}
+
+type Row = Record<string, unknown>;
+function fromRow(r: Row): PeriodClose {
+  return {
+    id: String(r.id ?? ""),
+    entity: String(r.entity ?? ""),
+    periodStart: String(r.period_start ?? ""),
+    periodEnd: String(r.period_end ?? ""),
+    status: r.status === "reopened" ? "reopened" : "closed",
+    closedBy: String(r.closed_by ?? ""),
+    closedAt: String(r.closed_at ?? ""),
+    reopenedBy: String(r.reopened_by ?? ""),
+    reopenedAt: String(r.reopened_at ?? ""),
+    reopenReason: String(r.reopen_reason ?? ""),
+  };
+}
+
+export async function listPeriodCloses(db: ActusDb, entity: string): Promise<PeriodClose[]> {
+  try {
+    const rows = (await db
+      .prepare("SELECT * FROM period_closes WHERE entity = ? ORDER BY period_start ASC")
+      .all(entity)) as Row[];
+    return rows.map(fromRow);
+  } catch (err) {
+    if (isMissingTable(err)) return [];
+    throw err;
+  }
+}
+
+/** The closed period covering `date` for this business, or null. */
+export async function closedPeriodFor(db: ActusDb, entity: string, date: string): Promise<PeriodClose | null> {
+  if (!ISO_DATE.test(date)) return null;
+  try {
+    const row = (await db
+      .prepare(
+        "SELECT * FROM period_closes WHERE entity = ? AND status = 'closed' AND period_start <= ? AND period_end >= ? ORDER BY period_start DESC LIMIT 1"
+      )
+      .get(entity, date, date)) as Row | undefined;
+    return row ? fromRow(row) : null;
+  } catch (err) {
+    if (isMissingTable(err)) return null;
+    throw err;
+  }
+}
+
+export async function assertPeriodOpen(db: ActusDb, entity: string, date: string): Promise<void> {
+  const closed = await closedPeriodFor(db, entity, date);
+  if (closed) throw new PeriodClosedError(entity, date);
+}
+
+export async function closePeriod(
+  db: ActusDb,
+  input: { entity: string; periodStart: string; periodEnd: string; actor: string }
+): Promise<PeriodClose> {
+  assertIsoDate(input.periodStart, "Period start");
+  assertIsoDate(input.periodEnd, "Period end");
+  if (input.periodEnd < input.periodStart) throw new Error("Period end must be on or after period start.");
+  const existing = await closedPeriodFor(db, input.entity, input.periodStart);
+  if (existing && existing.periodStart === input.periodStart && existing.periodEnd === input.periodEnd) {
+    return existing;
+  }
+  const id = "pc-" + input.entity.replace(/[^A-Za-z0-9]+/g, "-").toLowerCase() + "-" + input.periodStart + "-" + input.periodEnd;
+  const now = new Date().toISOString();
+  await db
+    .prepare(
+      `INSERT INTO period_closes (id, entity, period_start, period_end, status, closed_by, closed_at, reopened_by, reopened_at, reopen_reason)
+       VALUES (?, ?, ?, ?, 'closed', ?, ?, '', '', '')
+       ON CONFLICT (id) DO UPDATE SET status = 'closed', closed_by = excluded.closed_by, closed_at = excluded.closed_at`
+    )
+    .run(id, input.entity, input.periodStart, input.periodEnd, input.actor, now);
+  await logAudit(db, {
+    action: "event",
+    dbKey: "accounting:journal-entries",
+    dbLabel: "Journal entries",
+    rowId: id,
+    title: `Closed the period ${input.periodStart} to ${input.periodEnd}`,
+    actor: input.actor,
+    entity: input.entity,
+    detail: `Closed the period ${input.periodStart} to ${input.periodEnd}. Journal writes dated in this period are locked for this business.`,
+  });
+  const rows = await listPeriodCloses(db, input.entity);
+  return rows.find((r) => r.id === id) as PeriodClose;
+}
+
+export async function reopenPeriod(
+  db: ActusDb,
+  input: { entity: string; periodStart: string; periodEnd: string; actor: string; reason: string }
+): Promise<PeriodClose> {
+  const reason = input.reason.trim();
+  if (!reason) throw new Error("Reopening a closed period needs a reason for the audit trail.");
+  const rows = await listPeriodCloses(db, input.entity);
+  const target = rows.find(
+    (r) => r.periodStart === input.periodStart && r.periodEnd === input.periodEnd && r.status === "closed"
+  );
+  if (!target) throw new Error("That period is not closed for this business.");
+  const now = new Date().toISOString();
+  await db
+    .prepare(
+      "UPDATE period_closes SET status = 'reopened', reopened_by = ?, reopened_at = ?, reopen_reason = ? WHERE id = ?"
+    )
+    .run(input.actor, now, reason, target.id);
+  await logAudit(db, {
+    action: "event",
+    dbKey: "accounting:journal-entries",
+    dbLabel: "Journal entries",
+    rowId: target.id,
+    title: `Reopened the period ${target.periodStart} to ${target.periodEnd}`,
+    actor: input.actor,
+    entity: input.entity,
+    detail: `Reopened the period ${target.periodStart} to ${target.periodEnd}. Reason: ${reason}`,
+  });
+  return { ...target, status: "reopened", reopenedBy: input.actor, reopenedAt: now, reopenReason: reason };
+}

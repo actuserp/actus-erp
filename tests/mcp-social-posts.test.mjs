@@ -384,23 +384,28 @@ liveTest("MCP route: social write tools require a token with the social scope", 
   const base = "http://127.0.0.1:" + port;
   const clients = [];
   try {
+    const ai = await import("../src/lib/ai.ts");
+    await ai.saveSettings(liveDb, "Entity 1", { mcpEnabled: true });
     const socialTok = await website.createMcpToken(liveDb, {
       name: "mcp-social test",
-      scopes: ["social"],
+      scopes: ["read", "social"],
       canPublish: false,
+      entity: "Entity 1",
     });
     const pagesTok = await website.createMcpToken(liveDb, {
       name: "mcp-social pages-only test",
-      scopes: ["pages"],
+      scopes: ["read", "pages"],
       canPublish: false,
+      entity: "Entity 1",
     });
 
-    const reader = await mcpClient(base, null);
+    await assert.rejects(() => mcpClient(base, null), /token/i, "no token cannot connect");
+    const reader = await mcpClient(base, socialTok.token);
     clients.push(reader);
     const listed = textOf(await reader.callTool({ name: "list_social_posts", arguments: {} }));
-    assert.ok(listed.total >= 8, "list_social_posts works without a token, total=" + listed.total);
+    assert.ok(listed.total >= 8, "list_social_posts works with a read token, total=" + listed.total);
     const conns = textOf(await reader.callTool({ name: "list_social_connections", arguments: {} }));
-    assert.ok(Array.isArray(conns.connections), "list_social_connections works without a token");
+    assert.ok(Array.isArray(conns.connections), "list_social_connections works with a read token");
     const { tools } = await reader.listTools();
     const names = tools.map((t) => t.name);
     for (const name of ["list_social_connections", "list_social_posts", "draft_social_post", "schedule_social_post"]) {
@@ -413,15 +418,11 @@ liveTest("MCP route: social write tools require a token with the social scope", 
 
     const before = textOf(await reader.callTool({ name: "list_social_posts", arguments: {} })).total;
 
-    const noToken = await callTool(reader, "draft_social_post", { text: "No token post", platform: "linkedin" });
-    assert.equal(noToken.isError, true, "draft without a token must be refused");
-    assert.match(noToken.text, /token/i);
-
-    const wrong = await mcpClient(base, "actus_mcp_this-token-does-not-exist");
-    clients.push(wrong);
-    const wrongCall = await callTool(wrong, "draft_social_post", { text: "Wrong token post", platform: "linkedin" });
-    assert.equal(wrongCall.isError, true, "draft with an unknown token must be refused");
-    assert.match(wrongCall.text, /Unknown MCP token/);
+    await assert.rejects(
+      () => mcpClient(base, "actus_mcp_this-token-does-not-exist"),
+      /token/i,
+      "an unknown token cannot connect"
+    );
 
     const pagesOnly = await mcpClient(base, pagesTok.token);
     clients.push(pagesOnly);

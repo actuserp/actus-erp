@@ -41,6 +41,8 @@ import { getDb } from "./db";
 import { insertMeta, localToday, touchMeta } from "./crm-server";
 import { accountIdByCode, type CoaRow } from "./accounting";
 import { logStripePayment } from "./audit";
+import { allocateJournalIds, withJournalLock } from "./journal-posting";
+import { assertPeriodOpen } from "./period-close";
 
 export const INVOICES_DB = "accounting:invoices-and-payments";
 export const PAYMENTS_DB = "accounting:payments";
@@ -266,6 +268,13 @@ export async function recordStripePayment(
   input: RecordStripePaymentInput,
   db: ActusDb = getDb()
 ): Promise<RecordStripePaymentResult> {
+  return withJournalLock(() => recordStripePaymentLocked(input, db));
+}
+
+async function recordStripePaymentLocked(
+  input: RecordStripePaymentInput,
+  db: ActusDb
+): Promise<RecordStripePaymentResult> {
   await ensureStripeEventTable(db);
   await ensureStripeColumn(db, PAYMENTS_DB, COL_STRIPE_PAYMENT_ID, "Stripe payment");
   await ensureStripeColumn(db, INVOICES_DB, COL_STRIPE_SESSION_ID, "Stripe session");
@@ -371,10 +380,11 @@ export async function recordStripePayment(
     // debit Cash, credit Receivables, balanced, in the invoice's
     // entity (from the invoice's own posting entry, Entity 1 when
     // the invoice has none).
-    const jeId = await nextId(db, ENTRIES_DB, "je");
-    const jeNum = await nextDocNumber(db, ENTRIES_DB, 1, "JE");
-    const jeNumber = "JE-" + jeNum;
     const entity = await invoiceEntity(db, invoice);
+    await assertPeriodOpen(db, entity, date);
+    const allocated = await allocateJournalIds(db, 2);
+    const jeId = allocated.entryId;
+    const jeNumber = allocated.entryNumber;
     const coa = (
       (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ?").all(COA_DB)) as { cells: string }[]
     ).map((r) => JSON.parse(r.cells) as unknown as CoaRow);
@@ -384,10 +394,8 @@ export async function recordStripePayment(
     const memo = "Payment " + payNumber + " received";
     await insertSeedRow(db, ENTRIES_DB, jeId, [jeId, jeNumber, date, memo, entity]);
     await insertMeta(db, ENTRIES_DB, jeId, localToday(), CREATED_BY);
-    const jlId1 = await nextId(db, LINES_DB, "jl");
-    // The second line id is the next one after the first: compute it
-    // from the ids present plus the one just claimed.
-    const jlId2 = await nextLineIdAfter(db, jlId1);
+    const jlId1 = allocated.lineIds[0];
+    const jlId2 = allocated.lineIds[1];
     await insertSeedRow(db, LINES_DB, jlId1, [
       jlId1,
       jeNumber + " - " + CASH_ACCOUNT_CODE + " Business checking",

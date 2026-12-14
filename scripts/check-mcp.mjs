@@ -84,7 +84,9 @@ async function connectClient() {
   for (let attempt = 1; attempt <= CONNECT_ATTEMPTS; attempt++) {
     const candidate = new Client({ name: "actus-mcp-check", version: "0.1.0" }, { capabilities: {} });
     try {
-      await candidate.connect(new StreamableHTTPClientTransport(new URL(MCP_URL)));
+      await candidate.connect(new StreamableHTTPClientTransport(new URL(MCP_URL), {
+        requestInit: { headers: { Authorization: "Bearer " + (process.env.ACTUS_MCP_READ_TOKEN || "") } },
+      }));
       return candidate;
     } catch (err) {
       lastErr = err;
@@ -213,7 +215,7 @@ if (!firstReport) {
 
 // Website read tools work without a token.
 const pages = textOf(await client.callTool({ name: "list_pages", arguments: {} }));
-check("list_pages works without a token", (pages.pages ?? []).length >= 2, (pages.pages ?? []).length + " pages");
+check("list_pages works with a read token", (pages.pages ?? []).length >= 2, (pages.pages ?? []).length + " pages");
 const home = (pages.pages ?? []).find((p) => p.slug === "home");
 check("list_pages includes the seeded Home page as published", !!home && home.status === "Published", home ? home.id : "no home page");
 if (home) {
@@ -227,9 +229,9 @@ check("list_templates returns templates", (templates.templates ?? []).length >= 
 
 // Social read tools work without a token.
 const socialPosts = textOf(await client.callTool({ name: "list_social_posts", arguments: {} }));
-check("list_social_posts works without a token", (socialPosts.posts ?? []).length >= 8, (socialPosts.posts ?? []).length + " posts");
+check("list_social_posts works with a read token", (socialPosts.posts ?? []).length >= 8, (socialPosts.posts ?? []).length + " posts");
 const socialConns = textOf(await client.callTool({ name: "list_social_connections", arguments: {} }));
-check("list_social_connections works without a token", Array.isArray(socialConns.connections), (socialConns.connections ?? []).length + " connections");
+check("list_social_connections works with a read token", Array.isArray(socialConns.connections), (socialConns.connections ?? []).length + " connections");
 
 let writeResult = null;
 let writeThrew = null;

@@ -259,10 +259,25 @@ export async function runSavedSearch(
   db: ActusDb,
   def: SavedSearchDef,
   today: string = localToday(),
-  hiddenColIds: Iterable<string> = []
+  hiddenColIds: Iterable<string> = [],
+  scopeEntity?: string | null
 ): Promise<RunResult | null> {
-  const data = await getDbRows(db, def.dbKey);
-  if (!data) return null;
+  const raw = await getDbRows(db, def.dbKey);
+  if (!raw) return null;
+  // Company isolation (Batch A P0): rows for other businesses never
+  // enter the filters, groups, or totals.
+  let data = raw;
+  if (scopeEntity) {
+    const entityCol = raw.cols.find((c) => c.label === "Entity" || c.id === "entity");
+    if (entityCol) {
+      data = {
+        cols: raw.cols,
+        rows: raw.rows.filter(
+          (r) => (String(r.values[entityCol.id] ?? "").trim() || "Entity 1") === scopeEntity
+        ),
+      };
+    }
+  }
   // Column access (Dec 12, 2026): a chart that reads a column the
   // caller cannot see returns no data at all, so totals never reveal
   // hidden values. Reports keep their table behavior; the guard is

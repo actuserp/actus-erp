@@ -4,6 +4,8 @@ import { insertMeta, jsonResponse, localToday } from "@/lib/crm-server";
 import { firstDeniedWriteColumn, resolveActingUser } from "@/lib/column-access";
 import { AUDIT_DB_KEY, actorName, auditDbLabel, logAudit } from "@/lib/audit";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
+import { guardCrmWrite } from "@/lib/write-guards";
+import { CompanyAccessError } from "@/lib/company-access";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +29,12 @@ export async function POST(request: Request) {
   if (caller && caller.role !== "Admin") {
     const denied = await firstDeniedWriteColumn(db, "crm:" + body.db, null, body.record, caller);
     if (denied) return jsonResponse({ error: "Column \"" + denied + "\" is read-only for your role." }, 403);
+  }
+  try {
+    guardCrmWrite(null, body.record, caller?.entities);
+  } catch (err) {
+    if (err instanceof CompanyAccessError) return jsonResponse({ error: err.message }, 403);
+    throw err;
   }
   await db.exec("BEGIN");
   try {

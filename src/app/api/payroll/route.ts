@@ -6,24 +6,20 @@
 // Payroll page flags that employee plainly before the download, and
 // ?format=json lists exactly who was included and who was excluded.
 //
-// Originator routing: Actus stores no routing number for the employer's
-// own bank (accounting:bank-accounts has names, not routings), so the
-// file header and batch carry the standard NACHA test routing 021000021
-// and the Payroll account's bank name. The receiving bank swaps in the
-// real ODFI routing when the file is uploaded; the entry records (the
-// part built from employee bank details) are real. Employee routings in
-// the seed are fictional test values with valid check digits.
+// Batch A P0: live export is disabled until originator settings and
+// a verified bank test file exist for the business (see
+// src/lib/payroll-export.ts). No test routing value is ever written
+// into a live file. The reviewed payroll-provider export
+// (?format=provider) carries names and net pay only.
 //
 // Layout: every record is exactly 94 characters; the file is padded with
 // 9-records to a multiple of 10. Amounts are integer cents.
 import { getDb } from "@/lib/db";
+import { getSessionUser } from "@/lib/auth";
 import { jsonResponse } from "@/lib/crm-server";
+import { buildProviderCsv, getPayrollOriginator, liveExportBlocker } from "@/lib/payroll-export";
+import { normalizeEntityTag } from "@/lib/company-access";
 
-// Standard NACHA test routing: the originator's bank routing is not
-// stored in Actus yet (see header comment). Its first 8 digits are the
-// originating DFI id used in batch headers and trace numbers.
-const TEST_ODFI_ROUTING = "021000021";
-const ORIGIN_DFI = TEST_ODFI_ROUTING.slice(0, 8);
 
 type Row = unknown[];
 
@@ -74,6 +70,8 @@ function routingCheckDigit(first8: string): number {
 }
 
 export async function GET(req: Request) {
+  const session = await getSessionUser(req);
+  if (!session) return jsonResponse({ error: "Not signed in" }, 401);
   const db = getDb();
   const url = new URL(req.url);
   const runId = url.searchParams.get("run") || "";
@@ -90,6 +88,15 @@ export async function GET(req: Request) {
   const run = runs.rows.find((r) => String(r[0]) === runId);
   if (!run) return jsonResponse({ error: "unknown pay run " + runId }, 404);
   const runLabel = cell(run, runIdx.label) || runId;
+  const entity = normalizeEntityTag(cell(run, colIdx(runs.cols, "Entity")));
+  if (!session.entities.includes(entity)) {
+    return jsonResponse({ error: "You do not have access to that business." }, 403);
+  }
+  const originator = await getPayrollOriginator(db, entity);
+  const blocker = liveExportBlocker(originator);
+  if (format === "nacha" && blocker) {
+    return jsonResponse({ error: blocker, liveExportBlocked: true }, 409);
+  }
   const payDate = parsePayDate(cell(run, runIdx.payDate));
   if (!payDate) {
     return jsonResponse({ error: "pay run " + runLabel + " has no pay date, so no effective entry date can be set" }, 400);
@@ -166,13 +173,10 @@ export async function GET(req: Request) {
   const entities = await table(db, "users:entities");
   const ent = entities.rows.find((r) => cell(r, 0) === "Entity 1") || entities.rows[0];
   const companyName = ent ? cell(ent, colIdx(entities.cols, "Legal name")) || "Demo Company" : "Demo Company";
-  const taxDigits = (ent ? cell(ent, colIdx(entities.cols, "Tax ID")) : "").replace(/\D/g, "");
-  const companyId = (" " + taxDigits).slice(-10).padStart(10, " ");
-  // The payroll account's bank is the originating bank (name only; its
-  // routing is not stored, so the test routing above stands in).
-  const banks = await table(db, "accounting:bank-accounts");
-  const bankRow = banks.rows.find((r) => cell(r, 0) === "Payroll account");
-  const originBankName = bankRow ? cell(bankRow, colIdx(banks.cols, "Bank")) || "Gotham National Bank" : "Gotham National Bank";
+  const companyId = (" " + (originator?.companyId || "").replace(/[^A-Za-z0-9]/g, "")).slice(-10).padStart(10, " ");
+  const originBankName = originator?.bankName || "";
+  const originRouting = originator?.routingNumber || "";
+  const ORIGIN_DFI = originRouting.slice(0, 8);
 
   const now = new Date();
   const p2 = (n: number) => String(n).padStart(2, "0");
@@ -189,7 +193,7 @@ export async function GET(req: Request) {
     "1" +
       "01" +
       " " +
-      TEST_ODFI_ROUTING +
+      originRouting +
       padRight(companyId, 10) +
       fileDate +
       fileTime +
@@ -271,6 +275,26 @@ export async function GET(req: Request) {
   }
   const file = lines.join("\n") + "\n";
 
+  if (format === "provider") {
+    const csv = buildProviderCsv({
+      runLabel,
+      payDate: cell(run, runIdx.payDate),
+      providerName: originator?.providerName || "",
+      rows: included.map((e) => ({
+        name: e.name,
+        netCents: e.cents,
+        accountType: e.code === "32" ? "Savings" : "Checking",
+      })),
+    });
+    const safe = runLabel.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || runId;
+    return new Response(csv, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="payroll-provider-' + safe + '.csv"',
+      },
+    });
+  }
   if (format === "json") {
     return jsonResponse({
       run: runId,
@@ -282,8 +306,9 @@ export async function GET(req: Request) {
       excluded,
       totalCreditCents: totalCredit,
       entryHash,
-      recordCount: lines.length,
-      file,
+      recordCount: blocker ? 0 : lines.length,
+      liveExportBlocked: blocker,
+      file: blocker ? null : file,
     });
   }
 

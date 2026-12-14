@@ -1,29 +1,40 @@
 import { getMapsDb } from "@/lib/db";
+import { getSessionUser } from "@/lib/auth";
 import { jsonResponse } from "@/lib/crm-server";
 import { loadMaps } from "@/lib/state";
+import { saveMap, MapConflictError, type MapGraph } from "@/lib/maps";
+import { CompanyAccessError } from "@/lib/company-access";
 
 export const dynamic = "force-dynamic";
 
-// Process maps, stored in the separate maps database so a reseed
-// of the main database never wipes a map the user built. GET lists
-// every saved map; POST upserts one map (all four phases).
-export async function GET() {
-  return jsonResponse({ maps: loadMaps(getMapsDb()) });
+// Process maps (Batch A P0): session required, company-scoped reads
+// and writes, awaited commit, stale-edit rejection by revision.
+// A signed-out caller gets 401 and no map data.
+export async function GET(request: Request) {
+  const session = await getSessionUser(request);
+  if (!session) return jsonResponse({ error: "Not signed in" }, 401);
+  return jsonResponse({ maps: await loadMaps(getMapsDb(), session.entities) });
 }
 
-type Graph = { nodes: unknown[]; edges: unknown[]; steps: unknown[] };
-
 export async function POST(request: Request) {
-  const body = (await request.json()) as {
+  const session = await getSessionUser(request);
+  if (!session) return jsonResponse({ error: "Not signed in" }, 401);
+  let body: {
     id?: string;
     title?: string;
     seedKey?: string | null;
-    current?: Graph;
-    afterA?: Graph | null;
-    afterB?: Graph | null;
-    afterC?: Graph | null;
+    current?: MapGraph;
+    afterA?: MapGraph | null;
+    afterB?: MapGraph | null;
+    afterC?: MapGraph | null;
     entity?: string | null;
+    revision?: number | null;
   };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return jsonResponse({ error: "Invalid JSON body" }, 400);
+  }
   if (
     typeof body.id !== "string" ||
     !body.id ||
@@ -35,32 +46,31 @@ export async function POST(request: Request) {
   ) {
     return jsonResponse({ error: "id, title and a current graph are required" }, 400);
   }
-  const db = getMapsDb();
-  const today = new Date().toISOString().slice(0, 10);
-  db.prepare(
-    `INSERT INTO process_maps (id, title, seed_key, current_json, after_a_json, after_b_json, after_c_json, updated_at, entity)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET
-       title = excluded.title,
-       seed_key = excluded.seed_key,
-       current_json = excluded.current_json,
-       after_a_json = excluded.after_a_json,
-       after_b_json = excluded.after_b_json,
-       after_c_json = excluded.after_c_json,
-       updated_at = excluded.updated_at,
-       entity = excluded.entity`
-  ).run(
-    body.id,
-    body.title,
-    body.seedKey ?? null,
-    JSON.stringify(body.current),
-    body.afterA ? JSON.stringify(body.afterA) : null,
-    body.afterB ? JSON.stringify(body.afterB) : null,
-    body.afterC ? JSON.stringify(body.afterC) : null,
-    today,
-    // ENTITY SCOPING (Stream 3): a tree belongs to one entity. A save
-    // with no entity keeps the working default, Entity 1.
-    typeof body.entity === "string" && body.entity ? body.entity : "Entity 1"
-  );
-  return jsonResponse({ ok: true, updatedAt: today });
+  try {
+    const saved = await saveMap(
+      getMapsDb(),
+      {
+        id: body.id,
+        title: body.title,
+        seedKey: body.seedKey ?? null,
+        current: body.current,
+        afterA: body.afterA ?? null,
+        afterB: body.afterB ?? null,
+        afterC: body.afterC ?? null,
+        entity: body.entity ?? session.defaultEntity,
+        revision: typeof body.revision === "number" ? body.revision : null,
+      },
+      session.entities
+    );
+    return jsonResponse(saved);
+  } catch (err) {
+    if (err instanceof MapConflictError) {
+      return jsonResponse({ error: err.message, currentRevision: err.currentRevision }, 409);
+    }
+    if (err instanceof CompanyAccessError) return jsonResponse({ error: err.message }, 403);
+    return jsonResponse(
+      { error: "Could not save that process tree. Nothing was saved; try again." },
+      500
+    );
+  }
 }

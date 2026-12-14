@@ -186,7 +186,7 @@ export function initCrmApp(data, session) {
         updateView: function (dbKey, viewId, patch) { return apiCall("/api/views/update", { dbKey: dbKey, viewId: viewId, patch: patch }); },
         deleteView: function (dbKey, viewId) { return apiCall("/api/views/delete", { dbKey: dbKey, viewId: viewId }); },
         setActiveView: function (dbKey, viewId) { return apiCall("/api/views/active", { dbKey: dbKey, viewId: viewId }); },
-        saveMap: function (map) { return apiCall("/api/maps", { id: map.id, title: map.title, seedKey: map.seedKey || null, current: map.current, afterA: map.afterA, afterB: map.afterB, afterC: map.afterC, entity: map.entity || "Entity 1" }); },
+        saveMap: function (map) { return apiCall("/api/maps", { id: map.id, title: map.title, seedKey: map.seedKey || null, current: map.current, afterA: map.afterA, afterB: map.afterB, afterC: map.afterC, entity: map.entity || "Entity 1", revision: typeof map.revision === "number" ? map.revision : null }).then(function (res) { if (res && res.ok && typeof res.revision === "number") { map.revision = res.revision; if (MAPS[map.id]) MAPS[map.id].revision = res.revision; } return res; }); },
         createSeedRow: function (dbKey, opts) { return withAutomationEffects(apiCall("/api/seed-rows", Object.assign({ dbKey: dbKey }, opts || {}))); },
         demoLoad: function (vertical) { return apiCall("/api/demo", { vertical: vertical }); },
         createSeedRowWith: function (dbKey, id, cells, customValues) { return withAutomationEffects(apiCall("/api/seed-rows/create", { dbKey: dbKey, id: id, cells: cells, customValues: customValues || {} })); },
@@ -10862,6 +10862,7 @@ export function initCrmApp(data, session) {
          row, so the token stops working immediately. */
       function renderMcpTokensPage() {
         var scopes = [
+          ["read", "Read", "Read this business's records over MCP"],
           ["pages", "Pages", "Create and update pages"],
           ["posts", "Posts", "Create and update posts"],
           ["media", "Media", "Upload files to the media library"],
@@ -10932,7 +10933,7 @@ export function initCrmApp(data, session) {
           fetch("/api/website/tokens", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name: name, scopes: chosen, canPublish: $("mcpTokPublish").checked })
+            body: JSON.stringify({ name: name, scopes: chosen, canPublish: $("mcpTokPublish").checked, entity: state.activeEntity })
           }).then(function (res) { return res.json().then(function (d) { return { ok: res.ok, d: d }; }); }).then(function (r) {
             if (!r.ok || !r.d.token) { toast((r.d && r.d.error) || "Could not create that token."); return; }
             $("mcpTokNew").style.display = "";
@@ -16415,7 +16416,7 @@ export function initCrmApp(data, session) {
         });
         var dl = $("prDownload");
         if (dl) dl.addEventListener("click", function () {
-          if (PAYROLL.done) downloadFile("/api/payroll?run=" + encodeURIComponent(PAYROLL.done.runId) + "&format=nacha", "nacha-" + PAYROLL.done.runLabel + ".txt");
+          if (PAYROLL.done) downloadFile("/api/payroll?run=" + encodeURIComponent(PAYROLL.done.runId) + "&format=provider", "payroll-provider-" + PAYROLL.done.runLabel + ".csv");
         });
         var oj = $("prOpenJe");
         if (oj) oj.addEventListener("click", function () {
@@ -16543,13 +16544,13 @@ export function initCrmApp(data, session) {
           (bankOk
             ? "<p class=\"result-note\">Direct deposit: " + payrollBankNote(empRow) + ".</p>"
             : "<p class=\"result-note\"><strong>No bank details on file for " + esc(empName) + "</strong>, so this stub was left out of the pay run's direct-deposit file. Add bank details on the employee record to include them next time.</p>") +
-          (runId ? '<p><button type="button" class="btn" id="psNacha">Download direct-deposit file (NACHA) for this run</button></p>' : "") +
+          (runId ? '<p><button type="button" class="btn" id="psNacha">Download payroll-provider export for this run</button></p>' : "") +
           "</div>";
         return { html: h, runId: runId };
       }
       function bindPayStubPanel(runId) {
         var b = $("psNacha");
-        if (b && runId) b.addEventListener("click", function () { downloadFile("/api/payroll?run=" + encodeURIComponent(runId) + "&format=nacha", "nacha-" + runId + ".txt"); });
+        if (b && runId) b.addEventListener("click", function () { downloadFile("/api/payroll?run=" + encodeURIComponent(runId) + "&format=provider", "payroll-provider-" + runId + ".csv"); });
       }
       /* ================= Website builder (module 15, builder B) =================
          Content model + publishing + public site. Pages and posts are
@@ -22187,9 +22188,11 @@ export function initCrmApp(data, session) {
         MB.map.updatedAt = new Date().toISOString().slice(0, 10);
         var saved = JSON.parse(JSON.stringify(MB.map));
         api.saveMap(MB.map).then(function (res) {
-          if (!res || res.error) return;
+          if (!res || res.ok === false || res.error) { if (MB) MB.dirty = true; return; }
           if (!MB || MB.map.id !== saved.id) return;
+          saved.revision = res.revision;
           MAPS[MB.map.id] = saved;
+          MB.map.revision = res.revision;
           MB.dirty = false;
           if (showToast) toast("Process tree saved.");
           renderMapBuilder();
@@ -23277,7 +23280,8 @@ export function initCrmApp(data, session) {
         mp.updatedAt = new Date().toISOString().slice(0, 10);
         var saved = JSON.parse(JSON.stringify(mp));
         api.saveMap(mp).then(function (res) {
-          if (!res || res.error) return;
+          if (!res || res.ok === false || res.error) return;
+          saved.revision = res.revision;
           MAPS[mp.id] = saved;
         });
       }
