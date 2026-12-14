@@ -31,7 +31,16 @@ export async function GET(request: Request) {
   try {
     await ensureProcessCategoryColumns(db);
     const analysis = await analyzeConstraints(db, entity);
-    return authJson({ ...analysis, entity });
+    // Business name for display; the tag stays internal.
+    let entityName = "";
+    try {
+      const rows = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:entities'").all()) as { cells: string }[];
+      for (const r of rows) {
+        const cells = JSON.parse(r.cells) as unknown[];
+        if (String(cells[1] ?? "") === entity) entityName = String(cells[2] ?? "");
+      }
+    } catch { /* name is display only */ }
+    return authJson({ ...analysis, entity, entityName });
   } catch (err) {
     return authJson({ error: err instanceof Error ? err.message : "Could not read the business data." }, 502);
   }

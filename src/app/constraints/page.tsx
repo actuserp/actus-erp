@@ -49,6 +49,7 @@ type Analysis = {
   categoryCounts: { Demand: number; Supply: number; Operations: number; uncategorized: number; total: number };
   coverage: { deals: number; quotes: number; orders: number; invoices: number; tickets: number; tasks: number };
   entity?: string;
+  entityName?: string;
 };
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
@@ -175,7 +176,7 @@ export default function ConstraintsPage() {
           <h2>{verdictTitle(analysis.verdict)}</h2>
           <p>
             {analysis.verdictReason} Confidence: {analysis.confidence}. Measured {analysis.measuredAt}
-            {analysis.entity ? ` in ${analysis.entity}` : ""} from{" "}
+            {analysis.entityName ? ` in ${analysis.entityName}` : ""} from{" "}
             {analysis.coverage.deals} deals, {analysis.coverage.quotes} quotes, {analysis.coverage.orders} orders,{" "}
             {analysis.coverage.invoices} invoices, {analysis.coverage.tickets} support tickets, and{" "}
             {analysis.coverage.tasks} tasks.

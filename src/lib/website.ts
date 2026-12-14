@@ -44,6 +44,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { insertMeta, localToday, touchMeta } from "./crm-server";
 import { uploadToStorageUnique } from "./uploads";
+import { withPreservedEntityCell } from "./website/admin";
 import type { ActusDb } from "./db";
 
 
@@ -123,6 +124,8 @@ export type McpTokenAuth = {
   name: string;
   scopes: WebsiteScope[];
   canPublish: boolean;
+  /** Business tag the token belongs to, for scoped log rows. */
+  entity?: string;
 };
 
 export type McpTokenDisplay = {
@@ -221,6 +224,7 @@ async function nextPosition(db: ActusDb, dbKey: string): Promise<number> {
 }
 
 async function insertSeedRow(db: ActusDb, dbKey: string, id: string, cells: unknown[]): Promise<void> {
+  cells = await withPreservedEntityCell(db, dbKey, cells, null);
   await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?)").run(
     dbKey,
     id,
@@ -231,6 +235,8 @@ async function insertSeedRow(db: ActusDb, dbKey: string, id: string, cells: unkn
 }
 
 async function updateSeedRow(db: ActusDb, dbKey: string, id: string, cells: unknown[]): Promise<void> {
+  const existing = (await readSeedRows(db, dbKey)).find((r) => r.id === id);
+  cells = await withPreservedEntityCell(db, dbKey, cells, existing?.cells ?? null);
   await db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = ? AND id = ?").run(JSON.stringify(cells), dbKey, id);
   await touchMeta(db, dbKey, id, "Ron Burgundy");
 }
@@ -721,7 +727,7 @@ export async function listMcpTokens(db: ActusDb): Promise<McpTokenDisplay[]> {
 
 export async function createMcpToken(
   db: ActusDb,
-  input: { name: string; scopes: string[]; canPublish: boolean }
+  input: { name: string; scopes: string[]; canPublish: boolean; entity?: string }
 ): Promise<McpTokenDisplay & { token: string }> {
   const name = typeof input.name === "string" ? input.name.trim() : "";
   if (!name) throw new WebsiteHttpError(400, "name is required, e.g. Claude Desktop.");
@@ -746,6 +752,7 @@ export async function createMcpToken(
       token.canPublish ? "Yes" : "No",
       token.created,
       hashToken(raw),
+      typeof input.entity === "string" ? input.entity : "",
     ]);
   });
   return token;
@@ -767,7 +774,7 @@ export async function validateMcpToken(db: ActusDb, raw: string | null | undefin
     const have = Buffer.from(String(row.cells[5] ?? ""), "utf8");
     if (have.length === want.length && timingSafeEqual(have, want)) {
       const display = tokenRowToDisplay(row);
-      return { tokenId: display.id, name: display.name, scopes: display.scopes, canPublish: display.canPublish };
+      return { tokenId: display.id, name: display.name, scopes: display.scopes, canPublish: display.canPublish, entity: String(row.cells[6] ?? "") };
     }
   }
   return null;
@@ -900,7 +907,7 @@ export type WebsiteAuthInfo = {
   token: string;
   clientId: string;
   scopes: string[];
-  extra: { tokenId: string; name: string; canPublish: boolean; invalidToken?: boolean };
+  extra: { tokenId: string; name: string; canPublish: boolean; entity?: string; invalidToken?: boolean };
 };
 
 export async function buildAuthInfo(db: ActusDb, request: Request): Promise<WebsiteAuthInfo | undefined> {
@@ -916,7 +923,7 @@ export async function buildAuthInfo(db: ActusDb, request: Request): Promise<Webs
     token: auth.tokenId,
     clientId: auth.tokenId,
     scopes: [...auth.scopes, ...(auth.canPublish ? ["publish"] : [])],
-    extra: { tokenId: auth.tokenId, name: auth.name, canPublish: auth.canPublish },
+    extra: { tokenId: auth.tokenId, name: auth.name, canPublish: auth.canPublish, entity: auth.entity ?? "" },
   };
 }
 
@@ -938,6 +945,7 @@ export function requireMcpAuth(extra: { authInfo?: unknown } | undefined, scope:
     name: info.extra.name,
     scopes: info.scopes.filter((s): s is WebsiteScope => (WEBSITE_SCOPES as readonly string[]).includes(s)),
     canPublish: info.extra.canPublish === true,
+    entity: info.extra.entity ?? "",
   };
   if (scope === "publish") {
     if (!auth.canPublish) {
@@ -966,7 +974,7 @@ export async function listAiChangeLog(db: ActusDb): Promise<AiChangeLogEntry[]> 
 // the write, so a failed write leaves no log row behind.
 export async function logAiChange(db: ActusDb, auth: McpTokenAuth, tool: string, target: string, change: string): Promise<void> {
   const id = newId("we-log-");
-  await insertSeedRow(db, WEBSITE_LOG_DB, id, [id, auth.name, tool, target, change, new Date().toISOString()]);
+  await insertSeedRow(db, WEBSITE_LOG_DB, id, [id, auth.name, tool, target, change, new Date().toISOString(), auth.entity ?? ""]);
 }
 
 // Snapshot the previous Puck body into website:page-versions, when that
