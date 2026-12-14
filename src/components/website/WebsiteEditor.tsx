@@ -46,6 +46,7 @@ export type WebsiteEditorProps = {
   initialBody: string;
   jobs: WebsiteJob[];
   versions: WebsiteVersion[];
+  siteSlug?: string;
 };
 
 // website:pages columns: 0 Page, 1 Slug, 2 Status, 3 Body.
@@ -112,7 +113,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
   const [initialData] = useState<PuckData>(
     () => parsePuckBody(props.initialBody) || createEmptyPage(props.pageTitle)
   );
-  const [versions, setVersions] = useState<WebsiteVersion[]>(props.versions);
+  const [versions, setVersions] = useState<WebsiteVersion[]>(() => [...new Map(props.versions.map((v) => [v.id, v])).values()]);
   const [status, setStatus] = useState(props.pageStatus);
   const [title, setTitle] = useState(props.pageTitle);
   const [aiPrompt, setAiPrompt] = useState("");
@@ -192,7 +193,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
         await savePageBody(props.pageId, data);
         if (puckTitle(data)) setTitle(puckTitle(data));
         const version = await createVersion(props.pageId, nextStatus === "Published" ? "publish" : "manual", data);
-        setVersions((v) => [version, ...v]);
+        setVersions((v) => [version, ...v.filter((x) => x.id !== version.id)]);
         if (nextStatus) {
           await savePageStatus(props.pageId, nextStatus);
           setStatus(nextStatus);
@@ -282,7 +283,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
       if (!next) throw new Error("The AI returned page data the editor could not use.");
       applyData(next);
       const version = await createVersion(props.pageId, "ai", next);
-      setVersions((v) => [version, ...v]);
+      setVersions((v) => [version, ...v.filter((x) => x.id !== version.id)]);
       await savePageBody(props.pageId, next);
       if (puckTitle(next)) setTitle(puckTitle(next));
       setAiNote(
@@ -307,7 +308,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
       setSaveNote(`Restored ${version.label}. Save to keep it.`);
       try {
         const saved = await createVersion(props.pageId, "restore", data);
-        setVersions((v) => [saved, ...v]);
+        setVersions((v) => [saved, ...v.filter((x) => x.id !== saved.id)]);
         await savePageBody(props.pageId, data);
         if (puckTitle(data)) setTitle(puckTitle(data));
         setSaveNote(`Restored ${version.label} and saved.`);
@@ -352,7 +353,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
         <button type="button" className="btn" onClick={() => setShowProposals((s) => !s)}>
           Proposals ({proposals.filter((x) => x.status === "pending").length})
         </button>
-        <a className="btn" href={`/website-preview/main-site/${props.pageSlug}`} target="_blank" rel="noreferrer">
+        <a className="btn" href={`/website-preview/${props.siteSlug || "main-site"}/${props.pageSlug}`} target="_blank" rel="noreferrer">
           Staging preview
         </a>
         <button type="button" className="btn btn-primary" onClick={() => handleSave()}>

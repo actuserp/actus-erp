@@ -790,6 +790,20 @@ export async function completeExperiment(
   return rows.find((e) => e.id === id) ?? null;
 }
 
+export async function deleteExperiment(
+  db: ActusDb,
+  entity: string,
+  id: string
+): Promise<boolean> {
+  await ensureConstraintTables(db);
+  const rows = (await db
+    .prepare("SELECT id FROM constraint_experiments WHERE entity = ? AND id = ?")
+    .all(entity, id)) as { id: string }[];
+  if (!rows.length) return false;
+  await db.prepare("DELETE FROM constraint_experiments WHERE entity = ? AND id = ?").run(entity, id);
+  return true;
+}
+
 export async function getVerdictOverride(db: ActusDb, entity: string): Promise<VerdictOverride | null> {
   const row = (await db
     .prepare(

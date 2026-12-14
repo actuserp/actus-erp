@@ -2,7 +2,7 @@ import { getMapsDb } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
 import { jsonResponse } from "@/lib/crm-server";
 import { loadMaps } from "@/lib/state";
-import { saveMap, MapConflictError, type MapGraph } from "@/lib/maps";
+import { saveMap, deleteMap, MapConflictError, type MapGraph } from "@/lib/maps";
 import { CompanyAccessError } from "@/lib/company-access";
 
 export const dynamic = "force-dynamic";
@@ -14,6 +14,24 @@ export async function GET(request: Request) {
   const session = await getSessionUser(request);
   if (!session) return jsonResponse({ error: "Not signed in" }, 401);
   return jsonResponse({ maps: await loadMaps(getMapsDb(), session.entities) });
+}
+
+export async function DELETE(request: Request) {
+  const session = await getSessionUser(request);
+  if (!session) return jsonResponse({ error: "Not signed in" }, 401);
+  if (session.role !== "Admin" && session.role !== "Manager") {
+    return jsonResponse({ error: "Admin or Manager only" }, 403);
+  }
+  const id = new URL(request.url).searchParams.get("id") || "";
+  if (!id) return jsonResponse({ error: "id required" }, 400);
+  try {
+    const deleted = await deleteMap(getMapsDb(), id, session.entities);
+    if (!deleted) return jsonResponse({ error: "That process tree does not belong to this business." }, 404);
+    return jsonResponse({ ok: true, id });
+  } catch (err) {
+    if (err instanceof CompanyAccessError) return jsonResponse({ error: err.message }, 403);
+    return jsonResponse({ error: "Could not delete that process tree." }, 500);
+  }
 }
 
 export async function POST(request: Request) {

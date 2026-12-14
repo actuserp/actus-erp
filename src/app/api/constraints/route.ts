@@ -19,6 +19,7 @@ import {
   clearVerdictOverride,
   completeExperiment,
   createExperiment,
+  deleteExperiment,
   isConstraintSource,
   isStageMeaning,
   resolveConstraintEntity,
@@ -163,6 +164,12 @@ export async function POST(request: Request) {
       if (!id) return authJson({ error: "Pick the experiment to complete." }, 400);
       const done = await completeExperiment(db, entity, id, number(body, "resultValue"), text(body, "resultNote"));
       if (!done) return authJson({ error: "That experiment does not belong to this business." }, 404);
+    } else if (action === "delete-experiment") {
+      if (!canManage) return authJson({ error: "Admin or Manager only" }, 403);
+      const id = text(body, "id");
+      if (!id) return authJson({ error: "Pick the experiment to delete." }, 400);
+      const deleted = await deleteExperiment(db, entity, id);
+      if (!deleted) return authJson({ error: "That experiment does not belong to this business." }, 404);
     } else if (action === "override") {
       if (session.role !== "Admin") return authJson({ error: "Admin only" }, 403);
       const verdict = text(body, "verdict");

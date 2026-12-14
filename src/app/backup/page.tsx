@@ -34,6 +34,17 @@ type BackupCounts = {
 };
 
 const boxStyle: React.CSSProperties = { padding: "0.75rem", borderRadius: 8, marginBottom: "1rem" };
+const cardStyle: React.CSSProperties = {
+  border: "1px solid #e5e7eb", borderRadius: 12, padding: "1rem 1.25rem",
+  marginBottom: "1rem", background: "#ffffff", boxShadow: "0 1px 2px rgba(16,24,40,0.06)",
+};
+const buttonStyle: React.CSSProperties = {
+  border: "1px solid #d1d5db", borderRadius: 8, padding: "0.5rem 0.9rem",
+  background: "#111827", color: "#ffffff", cursor: "pointer", fontWeight: 600,
+};
+const inputStyle: React.CSSProperties = {
+  border: "1px solid #d1d5db", borderRadius: 8, padding: "0.45rem 0.6rem", width: "22rem", maxWidth: "100%",
+};
 
 const ENCRYPTED_BACKUP_KIND = "actus-backup-encrypted";
 
@@ -249,7 +260,7 @@ function BackupInner() {
   const passphraseMismatch = passphrase !== "" && confirmPassphrase !== "" && passphrase !== confirmPassphrase;
 
   return (
-    <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
+    <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem", color: "#111827", lineHeight: 1.5 }}>
       <h1>Backups</h1>
       <p>
         Download the whole install as one JSON file, or restore one. A backup holds every data
@@ -268,7 +279,7 @@ function BackupInner() {
         </p>
       ) : null}
 
-      <h2>Download a backup</h2>
+      <section style={cardStyle}><h2 style={{ marginTop: 0 }}>Download a backup</h2>
       <div style={{ ...boxStyle, background: "#fffbeb", border: "1px solid #fcd34d" }}>
         <strong>A backup holds your business data.</strong> Customer, financial, payroll and
         business records are all in the file. An unencrypted backup can be read by anyone who
@@ -286,7 +297,7 @@ function BackupInner() {
             autoComplete="new-password"
             onChange={(e) => setPassphrase(e.target.value)}
             placeholder="Leave empty for an unencrypted backup"
-            style={{ width: "22rem" }}
+            style={inputStyle}
           />
         </label>
       </p>
@@ -298,16 +309,16 @@ function BackupInner() {
             value={confirmPassphrase}
             autoComplete="new-password"
             onChange={(e) => setConfirmPassphrase(e.target.value)}
-            style={{ width: "22rem" }}
+            style={inputStyle}
           />
         </label>{" "}
         {passphraseMismatch ? <span style={{ color: "#b91c1c" }}>The two passphrases do not match.</span> : null}
       </p>
       <p>
-        <button onClick={() => downloadBackup(true)} disabled={working || passphrase.length < 8 || passphraseMismatch}>
+        <button style={buttonStyle} onClick={() => downloadBackup(true)} disabled={working || passphrase.length < 8 || passphraseMismatch}>
           {working ? "Preparing…" : "Download encrypted backup"}
         </button>{" "}
-        <button onClick={() => downloadBackup(false)} disabled={working || !unencryptedAck}>
+        <button style={buttonStyle} onClick={() => downloadBackup(false)} disabled={working || !unencryptedAck}>
           {working ? "Preparing…" : "Download unencrypted backup"}
         </button>
       </p>
@@ -323,7 +334,7 @@ function BackupInner() {
         Actus version made it, and its checksum is verified on restore.
       </p>
 
-      <h2>Restore a backup</h2>
+      </section><section style={cardStyle}><h2 style={{ marginTop: 0 }}>Restore a backup</h2>
       <p>
         Upload a backup file, preview what it holds against this install, then confirm. Restoring
         replaces every data table with the backup's rows. A backup that does not match this install
@@ -354,13 +365,13 @@ function BackupInner() {
                   value={restorePassphrase}
                   autoComplete="current-password"
                   onChange={(e) => setRestorePassphrase(e.target.value)}
-                  style={{ width: "22rem" }}
+                  style={inputStyle}
                 />
               </label>
             </p>
           ) : null}
           <p>
-            <button onClick={previewRestore} disabled={working}>
+            <button style={buttonStyle} onClick={previewRestore} disabled={working}>
               {working ? "Checking…" : "Preview restore"}
             </button>{" "}
             <button onClick={resetRestore} disabled={working} type="button">
@@ -414,7 +425,7 @@ function BackupInner() {
             <p>The backup matches this install. Restoring will replace every data table with the backup's rows.</p>
           )}
           <p>
-            <button onClick={restore} disabled={working || (preview.warnings.length > 0 && !acknowledged)}>
+            <button style={buttonStyle} onClick={restore} disabled={working || (preview.warnings.length > 0 && !acknowledged)}>
               {working ? "Restoring…" : "Restore backup"}
             </button>
           </p>
@@ -426,6 +437,29 @@ function BackupInner() {
           {restored.crmRecords} CRM records ({restored.entities.join(", ") || "no entities"}).
         </p>
       ) : null}
+      </section>
+      <section id="recovery-rehearsal" style={cardStyle}>
+        <h2 style={{ marginTop: 0 }}>Recovery rehearsal</h2>
+        <p>
+          A rehearsal proves a backup restores before you need it. It restores into a blank
+          project database, never this live install, then checks counts, journal balance,
+          attachment links, identities to recreate, and keys to re-enter.
+        </p>
+        <ol style={{ paddingLeft: "1.25rem" }}>
+          <li>Download a backup above and keep its passphrase with it.</li>
+          <li>Create a blank Supabase project and apply migrations to it.</li>
+          <li>
+            Run the rehearsal script against that blank project only. It refuses to run
+            against the live database and refuses a target that already holds rows.
+          </li>
+          <li>Read the report: counts match, debits equal credits, and missing attachments are named.</li>
+        </ol>
+        <pre style={{ background: "#f9fafb", border: "1px solid #e5e7eb", borderRadius: 8, padding: "0.75rem", overflowX: "auto", fontSize: "0.85rem" }}>
+{`ACTUS_REHEARSAL_DATABASE_URL=<blank project url> \
+  node scripts/recovery-rehearsal.mjs --backup backup.json --confirm-blank`}
+        </pre>
+        <p>Run a rehearsal after any big change and before relying on a backup for a move.</p>
+      </section>
     </main>
   );
 }
