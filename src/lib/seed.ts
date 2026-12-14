@@ -423,6 +423,39 @@ export async function seedPrivateData(db: ActusDb): Promise<{ databases: number;
         }
       }
     }
+    // The private bundle adds the Actus ERP business, so the seeded
+    // Actus starter draft (scoped to Demo by the public seed) moves
+    // to its owning business. Same row id, never a duplicate.
+    {
+      const entityRows = (await db
+        .prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:entities'")
+        .all()) as { cells: string }[];
+      let actusTag = "";
+      for (const r of entityRows) {
+        const cells = JSON.parse(r.cells) as unknown[];
+        if (String(cells[2] ?? "") === "Actus ERP") actusTag = String(cells[1] ?? "");
+      }
+      if (actusTag) {
+        for (const [dbKey, id] of [["website:pages", "wb-actus-home"], ["website:sites", "wb-site-actus"]] as const) {
+          const def = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(dbKey)) as
+            | { cols: string }
+            | undefined;
+          const row = (await db
+            .prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?")
+            .get(dbKey, id)) as { cells: string } | undefined;
+          if (!def || !row) continue;
+          const cols = JSON.parse(def.cols) as [string, string?][];
+          const idx = cols.findIndex((c) => c[0] === "Entity");
+          if (idx < 0) continue;
+          const cells = JSON.parse(row.cells) as unknown[];
+          while (cells.length <= idx + 1) cells.push("");
+          if (String(cells[idx + 1] ?? "") !== actusTag) {
+            cells[idx + 1] = actusTag;
+            await updateRow.run(JSON.stringify(cells), dbKey, id);
+          }
+        }
+      }
+    }
     await db.exec("COMMIT");
     return { databases, rows, crm: crmCount };
   } catch (err) {
@@ -618,6 +651,41 @@ export async function insertVerticalDemo(
   return { crm: crmCount, seedRows: seedCount, customValues: customCount };
 }
 
+/**
+ * The business that owns the seeded Actus starter draft. On a
+ * private install that is the Actus ERP business; on a public
+ * Demo-only install there is no such business, so the draft stays
+ * in Demo (Entity 1) where a new user can open it in the editor.
+ */
+export function actusDraftOwnerTag(seed: SeedJson): string {
+  const entities = seed["users:entities"];
+  if (entities) {
+    for (const row of entities.rows) {
+      const cells = row as unknown[];
+      if (String(cells[2] ?? "") === "Actus ERP" && String(cells[1] ?? "")) return String(cells[1]);
+    }
+  }
+  return "Entity 1";
+}
+
+/** Scope the seeded Actus draft page and site to their owner. */
+export function retagActusDraftRows(seed: SeedJson): string {
+  const owner = actusDraftOwnerTag(seed);
+  for (const [dbKey, id] of [["website:pages", "wb-actus-home"], ["website:sites", "wb-site-actus"]] as const) {
+    const table = seed[dbKey];
+    if (!table) continue;
+    const idx = table.cols.findIndex((c) => c[0] === "Entity");
+    if (idx < 0) continue;
+    for (const row of table.rows) {
+      const cells = row as unknown[];
+      if (String(cells[0]) !== id) continue;
+      while (cells.length <= idx + 1) cells.push("");
+      cells[idx + 1] = owner;
+    }
+  }
+  return owner;
+}
+
 export async function seedDatabase(db: ActusDb): Promise<void> {
   // Overlay reads: on a private install (seed-data-private/ present)
   // the private seed merges over the public Demo-only seed, so a fresh
@@ -625,6 +693,10 @@ export async function seedDatabase(db: ActusDb): Promise<void> {
   // only. See readSeedJson() for the per-file merge rules.
   const crm = readSeedJson<CrmJson>("crm.json");
   const seed = readSeedJson<SeedJson>("seed.json");
+  // The Actus starter draft belongs to the Actus ERP business when
+  // this install has one, not to Demo. Seeding it into Demo left
+  // the Actus business editor empty on the private install.
+  retagActusDraftRows(seed);
 
   // Native accounting (module 8): refuse to seed an unbalanced book.
   // A bad journal entry fails loudly here instead of shipping bad books.

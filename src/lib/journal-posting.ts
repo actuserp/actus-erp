@@ -13,7 +13,7 @@
 // entryId, accountId, debit, credit, memo].
 import type { ActusDb } from "./db";
 import { insertMeta, localToday } from "./crm-server";
-import { assertPeriodOpen } from "./period-close";
+import { assertIsoDate, assertPeriodOpen, isIsoDate } from "./period-close";
 
 export const ENTRIES_DB = "accounting:journal-entries";
 export const LINES_DB = "accounting:journal-lines";
@@ -103,6 +103,10 @@ async function insertSeedRow(db: ActusDb, dbKey: string, id: string, cells: unkn
 
 function validate(input: PostJournalEntryInput): JournalLineInput[] {
   if (!input.date) throw new Error("A journal entry needs a date.");
+  // Strict calendar date: a malformed date would bypass the
+  // period-close lock (which compares ISO strings) and land in the
+  // books as an unparseable entry date.
+  assertIsoDate(input.date, "Journal entry date");
   if (!input.memo) throw new Error("A journal entry needs a memo.");
   if (!input.entity) throw new Error("A journal entry needs a business.");
   if (!input.lines.length) throw new Error("A journal entry needs at least one line.");
@@ -173,6 +177,13 @@ export async function reverseJournalEntry(
     .get(ENTRIES_DB, input.entryId)) as { cells: string } | undefined;
   if (!entryRow) throw new Error("That journal entry does not exist.");
   const entry = JSON.parse(entryRow.cells) as unknown[];
+  assertIsoDate(input.date, "Reversal date");
+  const originalDate = String(entry[2] ?? "");
+  if (isIsoDate(originalDate) && input.date < originalDate) {
+    throw new Error(
+      `A reversal cannot be dated before the entry it reverses (${originalDate}). Pick the original date or a later date in an open period.`
+    );
+  }
   const entryNumber = String(entry[1] ?? input.entryId);
   const entity = String(entry[4] ?? "") || "Entity 1";
   const lineRows = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ?").all(LINES_DB)) as {

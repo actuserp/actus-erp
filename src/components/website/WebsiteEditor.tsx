@@ -206,6 +206,23 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
     [props.pageId]
   );
 
+  const handleDelete = useCallback(async () => {
+    if (!window.confirm(`Delete website page "${title}"? This removes the page and cannot be undone.`)) return;
+    try {
+      const res = await fetch("/api/seed-rows/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dbKey: "website:pages", rowId: props.pageId }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; deleted?: boolean; error?: string };
+      if (!res.ok || !(json.ok || json.deleted)) throw new Error(json.error || `Delete failed (${res.status}).`);
+      (window as unknown as { __actusDeletedWebsitePageId?: string }).__actusDeletedWebsitePageId = props.pageId;
+      window.location.hash = "#/website/website-editor";
+    } catch (err) {
+      setSaveNote(err instanceof Error ? err.message : "Delete failed.");
+    }
+  }, [props.pageId, title]);
+
   const handlePublish = useCallback(
     async (data: Data) => {
       const valid = validatePuckData(data);
@@ -356,6 +373,9 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
         <a className="btn" href={`/website-preview/${props.siteSlug || "main-site"}/${props.pageSlug}`} target="_blank" rel="noreferrer">
           Staging preview
         </a>
+        <button type="button" className="btn" onClick={handleDelete} aria-label={`Delete page ${title}`}>
+          Delete page
+        </button>
         <button type="button" className="btn btn-primary" onClick={() => handleSave()}>
           Save
         </button>

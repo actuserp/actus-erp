@@ -63,7 +63,15 @@ function AdminInner() {
   }, [refresh]);
 
   const importTemplate = async (id: string) => {
-    const j = await api("/api/website/templates", { method: "POST", body: JSON.stringify({ templateId: id }) });
+    // Import into the active business so the new pages show in that
+    // business's editor, dashboard, and Pages table.
+    let entity = "";
+    try {
+      entity = window.localStorage.getItem("actus-entity-choice") || "";
+    } catch {
+      entity = "";
+    }
+    const j = await api("/api/website/templates", { method: "POST", body: JSON.stringify({ templateId: id, entity }) });
     setMsg(j.ok ? `Imported ${id}: ${(j.pages as Json[]).length} pages created.` : `Import failed: ${j.error}`);
     refresh();
   };

@@ -562,6 +562,9 @@ export type SweepRepairPlan = {
   bankAccountsRemoved: number;
   strandedTestNotesRemoved: number;
   websiteMurphyRetagged: number;
+  /** Website pages, posts, and sites re-scoped to their owning
+   *  business, plus a missing Actus starter draft inserted once. */
+  websitePagesRescoped: number;
   demoTag: string;
 };
 
@@ -725,6 +728,7 @@ export function planSweepRepair(
     bankAccountsRemoved: 0,
     strandedTestNotesRemoved: 0,
     websiteMurphyRetagged: 0,
+    websitePagesRescoped: 0,
     demoTag: "",
   };
   const dirty = new Map<string, { dbKey: string; id: string; cells: unknown[] }>();
@@ -1563,6 +1567,137 @@ export function planSweepRepair(
     }
   }
 
+  // Website page ownership (Dec 14, 2026 live verify). Template
+  // import and MCP page creation wrote pages with a blank Entity
+  // cell, which reads as Entity 1: on an install where Entity 1 was
+  // deleted those pages listed on the then-unscoped dashboard and
+  // in no business's editor or Pages table. The seeded Actus
+  // starter draft was also scoped to Demo instead of the Actus ERP
+  // business. A page belongs to the business that owns its site;
+  // stranded pages (blank, a deleted tag, or mis-homed into Demo by
+  // the corrective pass above) move to that owner. A page already
+  // scoped to a real business is left alone, Murphy Bed Plans
+  // pages included. Idempotent: once scoped, nothing moves again.
+  {
+    const legalByTag = new Map<string, string>();
+    let actusTag = "";
+    if (entitiesTable) {
+      const tagIdx = colIdx(entitiesTable, "Entity");
+      const legalIdx = colIdx(entitiesTable, "Legal name");
+      for (const cells of entitiesTable.rows.values()) {
+        const tag = String(cells[tagIdx + 1] || "");
+        const legal = String(cells[legalIdx + 1] || "");
+        if (tag) legalByTag.set(tag, legal);
+        if (legal === "Actus ERP") actusTag = tag;
+      }
+    }
+    const demoOwner = demoTag || (entityTags.includes("Entity 1") ? "Entity 1" : entityTags[0] || "");
+    const validTag = (v: unknown) => {
+      const tag = String(v || "").trim();
+      return tag && entityTags.includes(tag) ? tag : "";
+    };
+    // Re-scope one row. A row the corrective pass just planned to
+    // insert must be fixed in its insert cells: an UPDATE against a
+    // row that does not exist yet would silently do nothing and the
+    // insert would land with the old tag.
+    const rescope = (dbKey: string, id: string, entityIdx: number, owner: string) => {
+      const planned = plan.inserts.find((i) => i.dbKey === dbKey && i.id === id);
+      const cells = planned ? planned.cells : touch(dbKey, id);
+      if (!cells) return;
+      while (cells.length <= entityIdx + 1) cells.push("");
+      cells[entityIdx + 1] = owner;
+      tables.get(dbKey)?.rows.set(id, cells);
+      plan.websitePagesRescoped += 1;
+    };
+    // Site owners first: the site row's own tag when it names a real
+    // business, the Actus ERP business for the Actus site, the
+    // consultant template's business for the Consulting site, and
+    // Demo for the seeded Main and Landscaping sites.
+    const siteOwner = new Map<string, string>();
+    const sitesTable = tables.get("website:sites");
+    if (sitesTable) {
+      const entityIdx = colIdx(sitesTable, "Entity");
+      for (const [id, cells] of sitesTable.rows) {
+        const name = String(cells[1] || "");
+        const current = entityIdx >= 0 ? String(cells[entityIdx + 1] || "") : "";
+        let owner = validTag(current);
+        if (name === "Actus ERP" && actusTag) owner = actusTag;
+        else if (!owner && name === "Consulting site" && entityTags.includes("Entity 2")) owner = "Entity 2";
+        else if (!owner) owner = demoOwner;
+        if (name && owner) siteOwner.set(name, owner);
+        const stranded = !validTag(current);
+        if (entityIdx >= 0 && owner && current !== owner && (stranded || (name === "Actus ERP" && actusTag))) {
+          rescope("website:sites", id, entityIdx, owner);
+        }
+      }
+    }
+    for (const dbKey of ["website:pages", "website:posts"]) {
+      const table = tables.get(dbKey);
+      if (!table) continue;
+      const entityIdx = colIdx(table, "Entity");
+      const siteIdx = colIdx(table, "Site");
+      if (entityIdx < 0) continue;
+      for (const [id, cells] of table.rows) {
+        const current = String(cells[entityIdx + 1] || "");
+        const siteName = siteIdx >= 0 ? String(cells[siteIdx + 1] || "") : "";
+        const isActusDraft = id === "wb-actus-home" || siteName === "Actus ERP";
+        let owner = siteOwner.get(siteName) || "";
+        if (isActusDraft && actusTag) owner = actusTag;
+        if (!owner && !validTag(current)) owner = demoOwner;
+        if (!owner || current === owner) continue;
+        const stranded = !validTag(current);
+        // The corrective pass above homes every blank or Entity 1
+        // website row into Demo, including Consulting and Actus
+        // pages. Those two sites are never Demo sites when their
+        // owner is another business, so a Demo tag there is the
+        // mis-homing, not a choice.
+        const misHomedDemo =
+          demoOwner !== "" && current === demoOwner && owner !== demoOwner &&
+          (siteName === "Consulting site" || siteName === "Actus ERP" || isActusDraft);
+        if (!stranded && !misHomedDemo && !(isActusDraft && actusTag)) continue;
+        rescope(dbKey, id, entityIdx, owner);
+      }
+    }
+    // Missing Actus starter draft or site (an install seeded before
+    // they shipped): insert the seeded row once, scoped to its
+    // owner. An existing Actus home page in that business, under
+    // any id, means the draft already exists and nothing inserts.
+    if (bundle) {
+      const owner = actusTag || demoOwner;
+      const pagesTable = tables.get("website:pages");
+      const seedPage = (bundle.seed["website:pages"]?.rows ?? []).find((r) => String(r[0]) === "wb-actus-home");
+      if (owner && pagesTable && seedPage && !pagesTable.rows.has("wb-actus-home")) {
+        const entityIdx = colIdx(pagesTable, "Entity");
+        const slugIdx = colIdx(pagesTable, "Slug");
+        const already = [...pagesTable.rows.values()].some((cells) => {
+          const tag = entityIdx >= 0 ? String(cells[entityIdx + 1] || "") || "Entity 1" : "";
+          return tag === owner && (String(cells[1] || "") === "Actus ERP home" || (slugIdx >= 0 && String(cells[slugIdx + 1] || "") === "actus-home"));
+        });
+        if (!already && entityIdx >= 0) {
+          const cells = seedPage.slice();
+          while (cells.length <= entityIdx + 1) cells.push("");
+          cells[entityIdx + 1] = owner;
+          plan.inserts.push({ dbKey: "website:pages", id: "wb-actus-home", cells });
+          pagesTable.rows.set("wb-actus-home", cells);
+          plan.websitePagesRescoped += 1;
+        }
+      }
+      const seedSite = (bundle.seed["website:sites"]?.rows ?? []).find((r) => String(r[0]) === "wb-site-actus");
+      if (owner && sitesTable && seedSite && !sitesTable.rows.has("wb-site-actus")) {
+        const entityIdx = colIdx(sitesTable, "Entity");
+        const already = [...sitesTable.rows.values()].some((cells) => String(cells[1] || "") === "Actus ERP");
+        if (!already && entityIdx >= 0) {
+          const cells = seedSite.slice();
+          while (cells.length <= entityIdx + 1) cells.push("");
+          cells[entityIdx + 1] = owner;
+          plan.inserts.push({ dbKey: "website:sites", id: "wb-site-actus", cells });
+          sitesTable.rows.set("wb-site-actus", cells);
+          plan.websitePagesRescoped += 1;
+        }
+      }
+    }
+  }
+
   const mergedUpdates = new Map(correctiveUpdates);
   for (const [key, u] of dirty) mergedUpdates.set(key, u);
   plan.updates = [...mergedUpdates.values()];
@@ -1660,6 +1795,7 @@ export type DataRepairReport = {
     bankAccountsRemoved: number;
     strandedTestNotesRemoved: number;
     websiteMurphyRetagged: number;
+    websitePagesRescoped: number;
     dashboardsBackfilled: number;
     savedSearchesBackfilled: number;
     emptyTestOrphansRemoved: string[];
@@ -2037,6 +2173,7 @@ export async function applyDataRepair(
     );
   if (bankFeedTagged) parts.push(`${bankFeedTagged} pooled bank feed rows tagged ${bankFeedEntity}`);
   if (sweep.websiteMurphyRetagged) parts.push(`${sweep.websiteMurphyRetagged} website rows scoped to Murphy Bed Plans`);
+  if (sweep.websitePagesRescoped) parts.push(`${sweep.websitePagesRescoped} website pages scoped to their owning business`);
   if (dashboardsBackfilled) parts.push(`${dashboardsBackfilled} dashboards scoped to Demo Company`);
   if (savedSearchesBackfilled) parts.push(`${savedSearchesBackfilled} charts and reports scoped to Demo Company`);
   if (keptDatabases.length)
@@ -2092,6 +2229,7 @@ export async function applyDataRepair(
       bankAccountsRemoved: sweep.bankAccountsRemoved,
       strandedTestNotesRemoved: sweep.strandedTestNotesRemoved,
       websiteMurphyRetagged: sweep.websiteMurphyRetagged,
+      websitePagesRescoped: sweep.websitePagesRescoped,
       dashboardsBackfilled,
       savedSearchesBackfilled,
       emptyTestOrphansRemoved: emptyTestOrphans,

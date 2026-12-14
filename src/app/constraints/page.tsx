@@ -101,6 +101,7 @@ export default function ConstraintsPage() {
   const [expForm, setExpForm] = useState({ title: "", owner: "", targetMetric: "supply score", targetValue: "", reviewDate: "", intervention: "" });
   const [ovrForm, setOvrForm] = useState({ verdict: "supply", cause: "", evidence: "", reviewDate: "", owner: "" });
   const [resultForms, setResultForms] = useState<Record<string, { value: string; note: string }>>({});
+  const [expQuery, setExpQuery] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -214,7 +215,8 @@ export default function ConstraintsPage() {
         <p>
           The one constraint holding the business back, named from live data. Supply and demand
           evidence compete openly: tied evidence reads mixed, thin evidence reads insufficient,
-          and neither is dressed up as a verdict.
+          and neither is dressed up as a verdict. <a href="#experiments">Jump to experiments</a> to
+          search, complete, or delete one.
         </p>
         <p style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
           <button onClick={load} disabled={loading}>
@@ -470,18 +472,37 @@ export default function ConstraintsPage() {
               ))}
             </ol>
 
-            <h2>Experiments</h2>
+            <h2 id="experiments">Experiments</h2>
+            <p style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+              <label>
+                Search experiments{" "}
+                <input
+                  style={{ ...inputStyle, minWidth: 260 }}
+                  type="search"
+                  placeholder="Search by title, owner, or status"
+                  aria-label="Search experiments"
+                  value={expQuery}
+                  onChange={(e) => setExpQuery(e.target.value)}
+                />
+              </label>
+              <span>
+                {analysis.experiments.filter((e) => !expQuery.trim() || `${e.title} ${e.owner} ${e.status} ${e.targetMetric}`.toLowerCase().includes(expQuery.trim().toLowerCase())).length} of {analysis.experiments.length} experiments
+              </span>
+            </p>
             {analysis.experiments.length === 0 ? (
               <p>No experiments yet. Start one from the top prescription and its baseline is kept from today.</p>
+            ) : analysis.experiments.filter((e) => !expQuery.trim() || `${e.title} ${e.owner} ${e.status} ${e.targetMetric}`.toLowerCase().includes(expQuery.trim().toLowerCase())).length === 0 ? (
+              <p>No experiments match that search in this business.</p>
             ) : (
               <ul>
-                {analysis.experiments.map((e) => (
+                {analysis.experiments.filter((e) => !expQuery.trim() || `${e.title} ${e.owner} ${e.status} ${e.targetMetric}`.toLowerCase().includes(expQuery.trim().toLowerCase())).map((e) => (
                   <li key={e.id} style={{ marginBottom: "1rem" }}>
                     <strong>{e.title}</strong> ({e.status}). Owner {e.owner || "not named"}, review {e.reviewDate || "not set"}.
                     Target: {e.targetMetric} to {e.targetValue} from a baseline of {e.baselineValue}.
                     {e.intervention ? ` Intervention: ${e.intervention}` : ""}
                     <button
                       disabled={saving !== ""}
+                      aria-label={`Delete experiment ${e.title}`}
                       style={{ marginLeft: "0.5rem" }}
                       onClick={() => {
                         if (window.confirm(`Delete experiment "${e.title}"? This removes it from this business.`)) {

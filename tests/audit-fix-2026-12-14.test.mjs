@@ -41,7 +41,7 @@ test("delete UI exists for experiment, process tree, workflow, and website page"
 });
 
 test("website editor list is entity scoped and staging uses the page site", () => {
-  assert.match(crm, /seedVisibleRows\("website:pages", sd\)/);
+  assert.match(crm, /websiteVisibleRows\("website:pages", sd\)/);
   assert.match(crm, /siteSlug: slugify\(cellByLabel\("Site"\)/);
   const editor = read("src/components/website/WebsiteEditor.tsx");
   assert.match(editor, /website-preview\/\$\{props\.siteSlug/);

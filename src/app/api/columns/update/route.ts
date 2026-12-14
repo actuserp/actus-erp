@@ -3,7 +3,7 @@ import { getSessionUser } from "@/lib/auth";
 import { baseSchema, dropDependentViews, jsonResponse, parseDbKey } from "@/lib/crm-server";
 import { firstNonEditableColumn, resolveActingUser } from "@/lib/column-access";
 import { AUDIT_DB_KEY, actorName, auditDbLabel, logAuditEvent } from "@/lib/audit";
-import { carryStageMeaningRename } from "@/lib/constraints";
+import { carryStageMeaningRenames, type StageRename } from "@/lib/constraints";
 import {
   encodeRelationOptions,
   parseRelationConfig,
@@ -34,6 +34,7 @@ export async function POST(request: Request) {
     target?: string;
     relation?: Partial<RelationConfig>;
     confirmClear?: boolean;
+    optionRenames?: unknown;
   };
   if (typeof body.dbKey !== "string" || typeof body.colId !== "string") {
     return jsonResponse({ error: "dbKey and colId required" }, 400);
@@ -124,37 +125,56 @@ export async function POST(request: Request) {
   const typeChanged = newType !== null && oldType !== null && newType !== oldType;
   // Batch B (ID 22): an option rename carries any explicit stage
   // meaning mapping to the new name, so the constraint finder reads
-  // the renamed stage the same way. The pair is derived from the
-  // converted values against the stored values before the write.
-  let stageRename: { oldLabel: string; newLabel: string } | null = null;
-  if (body.values && typeof body.values === "object" && body.options !== undefined) {
-    try {
-      const newLabels = [...new Set(Object.values(body.values).map((v) => String(v ?? "")).filter(Boolean))];
-      const oldLabels = new Set<string>();
-      if (parsed.kind === "crm") {
-        const rows = (await db.prepare("SELECT id, data FROM crm_records WHERE db = ?").all(parsed.db)) as { id: string; data: string }[];
-        for (const row of rows) {
-          if (!(row.id in body.values)) continue;
-          const rec = JSON.parse(row.data) as Record<string, unknown>;
-          const old = String(rec[body.colId] ?? "");
-          if (old) oldLabels.add(old);
+  // the renamed stage the same way. Scope: only the Stage/Status
+  // column of a constraint source database carries mappings.
+  // Renaming an option on any other column (Source, Department,
+  // and so on) must not move a stage mapping that happens to share
+  // the label. The client sends the renames it staged, which also
+  // covers a stage no record currently uses; without them, renames
+  // are derived from the converted values as old to new pairs, so
+  // several renames in one edit all carry, not just a lone pair.
+  let stageRenames: StageRename[] = [];
+  {
+    const colLabel = existing?.label
+      ?? (await baseSchema(db, parsed).catch(() => [])).find((c) => c.id === body.colId)?.label
+      ?? "";
+    const isStageColumn = colLabel === "Stage" || colLabel === "Status";
+    if (isStageColumn && Array.isArray(body.optionRenames)) {
+      stageRenames = body.optionRenames
+        .filter((r): r is StageRename =>
+          !!r && typeof r === "object" &&
+          typeof (r as StageRename).oldLabel === "string" &&
+          typeof (r as StageRename).newLabel === "string")
+        .map((r) => ({ oldLabel: r.oldLabel, newLabel: r.newLabel }));
+    }
+    if (isStageColumn && !stageRenames.length && body.values && typeof body.values === "object" && body.options !== undefined) {
+      try {
+        const pairs = new Map<string, StageRename>();
+        const notePair = (oldLabel: string, newLabel: string) => {
+          if (oldLabel && newLabel && oldLabel !== newLabel) {
+            pairs.set(oldLabel + "\u0000" + newLabel, { oldLabel, newLabel });
+          }
+        };
+        if (parsed.kind === "crm") {
+          const rows = (await db.prepare("SELECT id, data FROM crm_records WHERE db = ?").all(parsed.db)) as { id: string; data: string }[];
+          for (const row of rows) {
+            if (!(row.id in body.values)) continue;
+            const rec = JSON.parse(row.data) as Record<string, unknown>;
+            notePair(String(rec[body.colId] ?? ""), String(body.values[row.id] ?? ""));
+          }
+        } else if (parsed.kind === "seed" && /^c\d+$/.test(body.colId)) {
+          const idx = Number(body.colId.slice(1));
+          const rows = (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = ?").all(parsed.key)) as { id: string; cells: string }[];
+          for (const row of rows) {
+            if (!(row.id in body.values)) continue;
+            const cells = JSON.parse(row.cells) as unknown[];
+            notePair(String(cells[idx + 1] ?? ""), String(body.values[row.id] ?? ""));
+          }
         }
-      } else if (parsed.kind === "seed" && /^c\d+$/.test(body.colId)) {
-        const idx = Number(body.colId.slice(1));
-        const rows = (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = ?").all(parsed.key)) as { id: string; cells: string }[];
-        for (const row of rows) {
-          if (!(row.id in body.values)) continue;
-          const cells = JSON.parse(row.cells) as unknown[];
-          const old = String(cells[idx + 1] ?? "");
-          if (old) oldLabels.add(old);
-        }
+        stageRenames = [...pairs.values()];
+      } catch {
+        stageRenames = [];
       }
-      if (oldLabels.size === 1 && newLabels.length === 1) {
-        const oldLabel = [...oldLabels][0];
-        if (oldLabel !== newLabels[0]) stageRename = { oldLabel, newLabel: newLabels[0] };
-      }
-    } catch {
-      stageRename = null;
     }
   }
   await db.exec("BEGIN");
@@ -262,7 +282,7 @@ export async function POST(request: Request) {
       after: newType ?? newLabel ?? "",
     });
   }
-  if (stageRename) await carryStageMeaningRename(db, parsed.key, stageRename.oldLabel, stageRename.newLabel);
+  if (stageRenames.length) await carryStageMeaningRenames(db, parsed.key, stageRenames);
   // Two-way relation: create or refresh the reciprocal column on the
   // target database and recompute its backlinks from this column.
   // Turning two-way off never deletes the reciprocal column or its

@@ -2,9 +2,13 @@
 // one finalized pay run, built from the employee bank details stored on
 // hr:employees. One batch, PPD (prearranged payment and deposit), credits
 // only: one entry detail per stub whose employee has bank details on
-// file. An employee with no bank details is left OUT of the file; the
-// Payroll page flags that employee plainly before the download, and
-// ?format=json lists exactly who was included and who was excluded.
+// file. An employee with no bank details is left OUT of the NACHA
+// file; the Payroll page flags that employee plainly before the
+// download, and ?format=json lists exactly who was included and who
+// was excluded. The provider export includes that employee: it
+// carries no bank numbers, so missing Actus bank details are no
+// reason to drop them from the pay run. An unknown format is a 400,
+// never the live file.
 //
 // Batch A P0: live export is disabled until originator settings and
 // a verified bank test file exist for the business (see
@@ -17,7 +21,14 @@
 import { getDb } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
 import { jsonResponse } from "@/lib/crm-server";
-import { buildProviderCsv, getPayrollOriginator, liveExportBlocker } from "@/lib/payroll-export";
+import {
+  buildProviderCsv,
+  getPayrollOriginator,
+  liveExportBlocker,
+  parsePayrollFormat,
+  selectProviderRows,
+  type ProviderStub,
+} from "@/lib/payroll-export";
 import { normalizeEntityTag } from "@/lib/company-access";
 
 
@@ -51,6 +62,10 @@ function num(row: Row, idx: number): number {
 function parsePayDate(iso: string): { yymmdd: string; mmddyy: string } | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
   if (!m) return null;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (d.getUTCFullYear() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1 || d.getUTCDate() !== Number(m[3])) {
+    return null;
+  }
   return { yymmdd: m[1].slice(2) + m[2] + m[3], mmddyy: m[2] + m[3] + m[1].slice(2) };
 }
 
@@ -75,7 +90,13 @@ export async function GET(req: Request) {
   const db = getDb();
   const url = new URL(req.url);
   const runId = url.searchParams.get("run") || "";
-  const format = url.searchParams.get("format") || "nacha";
+  const format = parsePayrollFormat(url.searchParams.get("format"));
+  if (!format) {
+    return jsonResponse(
+      { error: "Unknown payroll format. Use format=nacha, format=provider, or format=json." },
+      400
+    );
+  }
   if (!runId) return jsonResponse({ error: "run required" }, 400);
 
   const runs = await table(db, "hr:payroll");
@@ -136,10 +157,25 @@ export async function GET(req: Request) {
   type Entry = { id: string; name: string; routing8: string; check: number; account: string; code: string; cents: number };
   const included: Entry[] = [];
   const excluded: { name: string; reason: string }[] = [];
+  const providerStubs: ProviderStub[] = [];
   for (const s of runStubs) {
     const emp = resolveEmployee(cell(s, stubIdx.employee));
     const name = emp ? cell(emp, empIdx.name) : cell(s, stubIdx.employee);
     const cents = Math.round(num(s, stubIdx.net) * 100);
+    const routingDigits = emp ? cell(emp, empIdx.routing).replace(/\D/g, "") : "";
+    providerStubs.push({
+      name,
+      netCents: cents,
+      accountType: emp
+        ? cell(emp, empIdx.acctType).toLowerCase().startsWith("sav")
+          ? "Savings"
+          : cell(emp, empIdx.acctType).trim()
+            ? "Checking"
+            : ""
+        : "",
+      resolved: Boolean(emp),
+      hasBankDetails: Boolean(emp && routingDigits.length === 9 && cell(emp, empIdx.account).trim()),
+    });
     if (!emp) {
       excluded.push({ name, reason: "no employee record found" });
       continue;
@@ -280,11 +316,10 @@ export async function GET(req: Request) {
       runLabel,
       payDate: cell(run, runIdx.payDate),
       providerName: originator?.providerName || "",
-      rows: included.map((e) => ({
-        name: e.name,
-        netCents: e.cents,
-        accountType: e.code === "32" ? "Savings" : "Checking",
-      })),
+      // Every payable stub, bank details or not: the provider file
+      // carries no bank numbers, so Actus bank details must not
+      // decide who gets paid through the provider.
+      rows: selectProviderRows(providerStubs),
     });
     const safe = runLabel.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || runId;
     return new Response(csv, {

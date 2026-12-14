@@ -13,7 +13,10 @@
 //
 // Every request is session gated and scoped to a business the user
 // may access. Export and install need Admin or Manager, because a
-// template changes setup for the whole business. Business names
+// template changes setup for the whole business. Only an Admin
+// install may widen existing column-access or page-visibility
+// restrictions; a Manager install strips those widening grants
+// (see installTemplate). Business names
 // stay user-facing; entity tags stay internal.
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
@@ -120,7 +123,7 @@ export async function POST(request: Request) {
     if (action === "install-builtin") {
       const template = BUILTIN_TEMPLATES.find((t) => t.id === body.templateId);
       if (!template) return authJson({ error: "Pick an included template first." }, 400);
-      const result = await installTemplate(db, entity, template, session.name);
+      const result = await installTemplate(db, entity, template, session.name, { actorRole: session.role });
       return authJson({ ok: true, entityName, ...result });
     }
     if (action === "preview" || action === "import") {
@@ -136,7 +139,7 @@ export async function POST(request: Request) {
           },
         });
       }
-      const result = await installTemplate(db, entity, checked.template, session.name);
+      const result = await installTemplate(db, entity, checked.template, session.name, { actorRole: session.role });
       return authJson({ ok: true, entityName, ...result });
     }
     return authJson({ error: "Action must be install-builtin, preview, or import." }, 400);

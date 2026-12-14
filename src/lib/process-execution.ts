@@ -300,7 +300,7 @@ async function queueNode(
 
 export async function startRun(
   db: ActusDb, entity: string,
-  input: { versionId: string; linkedDbKey?: string; linkedRecordId?: string; linkedTitle?: string; idempotencyKey: string },
+  input: { versionId: string; phase?: Phase; linkedDbKey?: string; linkedRecordId?: string; linkedTitle?: string; idempotencyKey: string },
   actor: string, at = nowIso()
 ) {
   const existing = (await db.prepare(
@@ -309,6 +309,12 @@ export async function startRun(
   if (existing) return { run: existing, created: false };
   const version = await getVersion(db, entity, input.versionId);
   if (!version) throw new Error("Publish a version first, then start a run from it.");
+  // A run starts from the design on screen: a version published
+  // from another phase (Current vs Future A/B/C) is never silently
+  // substituted just because it was published most recently.
+  if (input.phase && version.phase !== input.phase) {
+    throw new Error(`That published version is ${String(version.phase)}, not ${input.phase}. Publish the ${input.phase} design, then start the run.`);
+  }
   const run: Record<string, unknown> = {
     id: newId("run"), entity, version_id: input.versionId, map_id: version.map_id,
     linked_db_key: input.linkedDbKey ?? "", linked_record_id: input.linkedRecordId ?? "",
@@ -372,18 +378,39 @@ export async function transitionRun(
 
   if (input.action === "start-step") {
     if (step?.sopId && step.sopVersion) {
+      // Acks are stored per version, so a person can hold rows for
+      // v2 and v3 at once. Ask for this step's exact version:
+      // reading any row for the SOP could return the old version
+      // and block (or pass) against the wrong acknowledgment.
       const ack = await db.prepare(
-        "SELECT sop_version FROM process_sop_acks WHERE entity=? AND sop_id=? AND person=?"
-      ).get(entity, step.sopId, actor) as { sop_version: string } | undefined;
+        "SELECT sop_version FROM process_sop_acks WHERE entity=? AND sop_id=? AND sop_version=? AND person=?"
+      ).get(entity, step.sopId, step.sopVersion, actor) as { sop_version: string } | undefined;
       if (sopAckNeeded(step, ack?.sop_version ?? null)) {
         throw new Error(`Acknowledge SOP ${step.sopId} version ${step.sopVersion} before starting this step.`);
       }
     }
     await addEvent(db, runId, entity, node, "started", actor, input.idempotencyKey, input.note ?? "", at);
   } else if (input.action === "complete-step") {
-    await addEvent(db, runId, entity, node, "completed", actor, input.idempotencyKey, input.note ?? "", at);
-    const next = nextNodes(graph, node.id)[0];
+    // Completing must never choose a decision branch implicitly:
+    // on a decision node, or a task with several outgoing
+    // connections, the branch has to be picked explicitly.
+    if (node.kind === "gateway-if") {
+      throw new Error("This is a decision. Pick one of its branches instead of completing it.");
+    }
+    if (node.kind !== "task" && node.kind !== "sub-process") {
+      throw new Error("Only a step can be completed.");
+    }
+    const outgoing = graph.edges.filter((e) => e.from === node.id);
+    if (!outgoing.length) throw new Error("This step has no outgoing connection.");
+    let edge = outgoing[0];
+    if (outgoing.length > 1) {
+      const picked = outgoing.find((e) => e.id === input.edgeId);
+      if (!picked) throw new Error("This step branches. Pick which connection to follow (edgeId).");
+      edge = picked;
+    }
+    const next = graph.nodes.find((n) => n.id === edge.to);
     if (!next) throw new Error("This step has no outgoing connection.");
+    await addEvent(db, runId, entity, node, "completed", actor, input.idempotencyKey, input.note ?? "", at);
     await queueNode(db, run, graph, next, actor, input.idempotencyKey, at);
   } else if (input.action === "reopen-step") {
     await addEvent(db, runId, entity, node, "reopened", actor, input.idempotencyKey, input.note ?? "", at);
@@ -423,6 +450,7 @@ export async function transitionRun(
 }
 
 export async function ackSop(db: ActusDb, entity: string, sopId: string, sopVersion: string, person: string) {
+  if (!sopId.trim() || !sopVersion.trim()) throw new Error("Name the SOP and the exact version being acknowledged.");
   await db.prepare(
     `INSERT INTO process_sop_acks (entity,sop_id,sop_version,person,acked_at) VALUES (?,?,?,?,?)
      ON CONFLICT (entity,sop_id,sop_version,person) DO UPDATE SET acked_at=EXCLUDED.acked_at`
@@ -461,6 +489,32 @@ export async function approveSkillVersion(db: ActusDb, entity: string, skillId: 
   ).run(entity, skillId, versionNo) as { changes?: number; rowCount?: number };
   if ((res.changes ?? res.rowCount ?? 1) === 0) throw new Error("Skill version not found.");
   return { skillId, approvedVersion: versionNo };
+}
+
+export type SkillVersionRow = {
+  version_no?: unknown; approved?: unknown;
+  snapshot?: unknown; examples?: unknown;
+};
+/** The system prompt for running a skill: the APPROVED version's
+ *  snapshot, never the live skill row, which may have been edited
+ *  since approval. Returns null when no version is approved, so
+ *  the caller decides the unapproved fallback explicitly. */
+export function approvedSkillPrompt(versions: SkillVersionRow[]): { versionNo: number; system: string } | null {
+  const approved = versions.find((v) => Number(v.approved) === 1);
+  if (!approved) return null;
+  const snap = (approved.snapshot && typeof approved.snapshot === "object")
+    ? approved.snapshot as Record<string, unknown> : {};
+  const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+  const examples = Array.isArray(approved.examples) && approved.examples.length
+    ? JSON.stringify(approved.examples)
+    : text(snap.examples);
+  const parts = [
+    text(snap.instructions) || "Draft the step output.",
+    text(snap.contextNotes) ? "Context: " + text(snap.contextNotes) : "",
+    text(snap.memoryNotes) ? "Memory: " + text(snap.memoryNotes) : "",
+    examples ? "Examples: " + examples : "",
+  ].filter(Boolean);
+  return { versionNo: Number(approved.version_no) || 0, system: parts.join("\n") };
 }
 
 export async function createProposal(

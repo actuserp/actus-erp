@@ -6,6 +6,14 @@
 // no longer matches the stored one answers 409 instead of silently
 // overwriting a newer edit. Reloading reads the committed graph and
 // revision back, so what saved is what reloads.
+//
+// Saves and deletes serialize on an in-process queue: the app holds
+// one Postgres connection per process (src/lib/db.ts), so two
+// concurrent saves would otherwise share one transaction. The
+// second BEGIN is a no-op warning, the first COMMIT commits both
+// saves, and a rollback for one save undoes the other. The queue
+// keeps each save's BEGIN..COMMIT indivisible in this process, the
+// same pattern journal posting uses.
 
 import type { ActusDb } from "./db";
 import { assertEntityAccess, normalizeEntityTag } from "./company-access";
@@ -37,6 +45,13 @@ export class MapConflictError extends Error {
   }
 }
 
+let mapQueue: Promise<unknown> = Promise.resolve();
+function withMapLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = mapQueue.then(fn, fn);
+  mapQueue = run.catch(() => undefined);
+  return run;
+}
+
 async function hasRevisionColumn(db: ActusDb): Promise<boolean> {
   try {
     await db.prepare("SELECT revision FROM process_maps LIMIT 1").all();
@@ -47,6 +62,14 @@ async function hasRevisionColumn(db: ActusDb): Promise<boolean> {
 }
 
 export async function deleteMap(
+  db: ActusDb,
+  id: string,
+  callerEntities: string[] | null
+): Promise<boolean> {
+  return withMapLock(() => deleteMapLocked(db, id, callerEntities));
+}
+
+async function deleteMapLocked(
   db: ActusDb,
   id: string,
   callerEntities: string[] | null
@@ -69,6 +92,14 @@ export async function deleteMap(
 }
 
 export async function saveMap(
+  db: ActusDb,
+  input: SaveMapInput,
+  callerEntities: string[] | null
+): Promise<{ ok: true; updatedAt: string; revision: number; entity: string }> {
+  return withMapLock(() => saveMapLocked(db, input, callerEntities));
+}
+
+async function saveMapLocked(
   db: ActusDb,
   input: SaveMapInput,
   callerEntities: string[] | null
