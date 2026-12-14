@@ -14,7 +14,12 @@ by members only, and that includes admins: an admin who is not a
 member cannot read a private channel.
 
 Channels show in the full workspace under Channels in the left
-rail, with an unread badge. The starter workspace starts with
+rail, with an unread badge. The layout is Slack-style: the channel
+list lives in the Channels sidebar with search, a show-archived
+toggle, unread badges, and the New channel button, and the main
+pane shows the selected channel, its messages, and the composer.
+The sidebar carries no Add sub-tab or Add or hide tabs buttons;
+tab customization stays in Account and on other module sidebars. The starter workspace starts with
 Channels hidden, like every tab outside the standard starter set.
 Turn Channels on in Add or hide tabs, or add it as a link tab under
 any tab. The standard starter set is unchanged.

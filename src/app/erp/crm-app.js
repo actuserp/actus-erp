@@ -5192,7 +5192,7 @@ export function initCrmApp(data, session) {
         } else {
           state.notFound = null;
         }
-        if (mod === "channels" && page === "team-channels" && parts[2]) CH.pendingId = parts[2];
+        if (mod === "channels" && page === "team-channels" && parts[2]) chSetPending(parts[2]);
         if (mod === "workflows" && page === "process-maps" && parts[2]) state.mapId = parts[2];
         /* Full-page workflow builder: #/workflows/workflows/:id opens
            the workflow itself, not the table and not its tree. */
@@ -7609,6 +7609,12 @@ export function initCrmApp(data, session) {
 
       function renderSubSidebar() {
         var el = $("subSidebar");
+        /* The Channels sidebar holds a search box and re-renders on
+           every channel refresh, so keep focus and caret where the
+           user left them. */
+        var activeEl = document.activeElement;
+        var focusId = activeEl && el.contains(activeEl) ? activeEl.id : "";
+        var selStart = activeEl && typeof activeEl.selectionStart === "number" ? activeEl.selectionStart : null;
         /* A utility page has no module: the second sidebar stays closed. */
         var group = sidebarGroupFor();
         if (!group) {
@@ -7662,6 +7668,12 @@ export function initCrmApp(data, session) {
              Murphy content lives in its own mbp:content database, and
              Research stays nested under BPIC only. */
           sections = [{ title: null, items: toItems("mbp") }];
+        } else if (group === "channels") {
+          /* Slack layout (Brendan, Dec 14, 2026): the channel list
+             itself lives in this sidebar, where the tab buttons used
+             to sit. The main pane shows the selected channel only.
+             Custom sub-tabs under Channels still list below it. */
+          sections = [];
         } else if (customParent) {
           sections = [{ title: null, items: [] }];
         } else if (group === "library") {
@@ -7684,7 +7696,7 @@ export function initCrmApp(data, session) {
             '<span class="ic">' + smallIcon(s.icon) + '</span><span class="lbl">' + esc(s.label) + '</span>' +
             (s.count == null ? "" : '<span class="count">' + s.count + "</span>") + "</button>";
         }
-        var items = sections.map(function (sec) {
+        var items = (group === "channels" ? chSidebarHtml() : "") + sections.map(function (sec) {
           return (sec.title ? '<div class="sub-section">' + esc(sec.title) + "</div>" : "") + sec.items.map(itemHtml).join("");
         }).join("");
         /* Custom sub-tabs under this tab, in dragged order. The
@@ -7706,8 +7718,14 @@ export function initCrmApp(data, session) {
           '<div class="sub-title"><span class="ic">' + smallIcon(m.icon) + "</span>" + esc(m.label) +
             (customParent && !customParent.parentKey && canChangeTabs() ? tabLockBtnHtml(customParent, "sidebarTabLockBtn") : "") + "</div>" +
           '<nav class="sub-nav" aria-label="' + esc(m.label) + ' pages">' + items + "</nav>" +
-          (canChangeTabs() ? '<button type="button" class="btn sub-new-db" id="subAddTabBtn">+ Add sub-tab</button>' : "") +
-          '<button type="button" class="btn sub-new-db" id="subCustomizeBtn">Add or hide tabs</button>';
+          /* Channels has one page, so the two tab-customization
+             buttons would outweigh the module itself in its sidebar
+             (Brendan, Dec 14, 2026). They stay in every other module
+             sidebar, on module overviews, and in Account > Add or
+             hide tabs. */
+          (group === "channels" ? "" :
+            (canChangeTabs() ? '<button type="button" class="btn sub-new-db" id="subAddTabBtn">+ Add sub-tab</button>' : "") +
+            '<button type="button" class="btn sub-new-db" id="subCustomizeBtn">Add or hide tabs</button>');
         var satb = $("subAddTabBtn");
         if (satb) satb.addEventListener("click", function () { addTabFlow(group, m.label); });
         var scb = $("subCustomizeBtn");
@@ -7720,6 +7738,16 @@ export function initCrmApp(data, session) {
         if (sideLock && customParent) sideLock.addEventListener("click", function (e) { e.stopPropagation(); toggleTabLock(customParent); });
         var back = $("subBack");
         if (back) back.addEventListener("click", function () { el.classList.remove("open"); });
+        if (group === "channels") bindChannelSidebar(el);
+        if (focusId) {
+          var next = $(focusId);
+          if (next) {
+            next.focus();
+            if (selStart !== null && next.setSelectionRange) {
+              try { next.setSelectionRange(selStart, selStart); } catch (e) { /* search inputs */ }
+            }
+          }
+        }
       }
 
       /* ================= Page shell ================= */
@@ -9239,7 +9267,14 @@ export function initCrmApp(data, session) {
       }
       function renderModuleOverview() {
         var m = moduleById(state.module);
-        if (m.id === "channels" && CH.entity !== state.activeEntity) refreshChannels();
+        if (m.id === "channels") {
+          /* Slack layout: Channels has one page, so its overview is
+             the selected channel itself, list in the sidebar. */
+          state.sub = "team-channels";
+          renderChannelsPage();
+          refreshChannels();
+          return;
+        }
         var subs = subList(m.id).concat(seedOnlySubs(m.id));
         var rows = subs.map(function (s) {
           var attrs = s.db ? ' data-goto-db="' + s.db + '"' : ' data-goto-sub="' + m.id + ":" + s.key + '"';
@@ -18572,6 +18607,7 @@ export function initCrmApp(data, session) {
         unreadTotal: 0,
         activeId: null,
         pendingId: null,
+        pendingAttempts: 0,
         messages: [],
         messagesChannelId: null,
         refreshQueued: false,
@@ -18595,6 +18631,17 @@ export function initCrmApp(data, session) {
       }
       function channelsPageOpen() {
         return state.module === "channels" && state.sub === "team-channels" && !state.page;
+      }
+      /* A pending pick is a channel deep link (or a just-created
+         channel) waiting for the list to catch up. Setting a new
+         pick resets its retry budget; clearing drops the pick. */
+      function chSetPending(id) {
+        CH.pendingId = id || null;
+        CH.pendingAttempts = 0;
+      }
+      function chClearPending() {
+        CH.pendingId = null;
+        CH.pendingAttempts = 0;
       }
       function chCanPost() {
         if (isPreviewing()) return false;
@@ -18689,8 +18736,24 @@ export function initCrmApp(data, session) {
           }
           if (CH.pendingId) {
             var pending = CH.channels.filter(function (c) { return c.id === CH.pendingId || c.name === CH.pendingId; })[0];
-            if (pending) { CH.activeId = pending.id; CH.pendingId = null; }
-            else CH.refreshQueued = true; /* stale list: keep the pick for the retry */
+            if (pending) { CH.activeId = pending.id; chClearPending(); }
+            else if (!channelsPageOpen()) {
+              /* Left the Channels page: the pick can no longer be
+                 honored, so drop it instead of retrying on every
+                 background poll. */
+              chClearPending();
+            } else if (CH.pendingAttempts < 2) {
+              /* Stale list (a just-created channel may not be in it
+                 yet): keep the pick for at most two immediate
+                 retries. A deleted, renamed, or other-business
+                 channel never appears, so an unbounded retry here
+                 re-requested the list forever. */
+              CH.pendingAttempts += 1;
+              CH.refreshQueued = true;
+            } else {
+              chClearPending();
+              CH.activeId = null; /* fall back to the first channel below */
+            }
           }
           if (!CH.activeId || !chActive()) {
             var first = CH.channels.filter(function (c) { return !c.archived; })[0] || CH.channels[0];
@@ -18744,7 +18807,7 @@ export function initCrmApp(data, session) {
         });
       }
       function openChannelsPage(channelId) {
-        if (channelId) CH.pendingId = channelId;
+        if (channelId) chSetPending(channelId);
         state.hiddenPageKey = "channels:team-channels";
         goToSub("channels", "team-channels");
         refreshChannels();
@@ -18848,6 +18911,9 @@ export function initCrmApp(data, session) {
           return c.name.toLowerCase().indexOf(q) !== -1 || (c.topic || "").toLowerCase().indexOf(q) !== -1;
         });
         if (!visible.length) {
+          if (!CH.channels.length && (CH.loading || CH.entity !== state.activeEntity)) {
+            return '<p class="result-note">Loading channels...</p>';
+          }
           return '<p class="result-note">No channels match. Create the first one with New channel.</p>';
         }
         return visible.map(function (c) {
@@ -18864,6 +18930,56 @@ export function initCrmApp(data, session) {
             "</button>";
         }).join("");
       }
+      /* The channel list in the Channels sidebar: search, archived
+         toggle, unread badges, selected state, New channel. The
+         main pane never repeats this list. */
+      function chSidebarHtml() {
+        return '<div class="ch-side" aria-label="Channels">' +
+          '<div class="ch-side-head">' +
+          (chCanPost() ? '<button type="button" class="btn btn-primary btn-small" id="chNewBtn">New channel</button>' : "") +
+          "</div>" +
+          '<p class="ch-meta">' + esc(businessName(state.activeEntity)) + " team talk, next to the work.</p>" +
+          '<input id="chListSearch" type="search" placeholder="Search channels" aria-label="Search channels" value="' + esc(CH.listQuery) + '">' +
+          '<label class="ch-archived-toggle"><input type="checkbox" id="chShowArchived"' + (CH.showArchived ? " checked" : "") + "> Show archived</label>" +
+          '<nav class="ch-list" aria-label="Channel list">' + chChannelListHtml() + "</nav></div>";
+      }
+      function chOpenChannel(channelId) {
+        CH.activeId = channelId;
+        CH.messages = [];
+        CH.messagesChannelId = null;
+        CH.threadParent = null;
+        CH.threadMessages = [];
+        CH.searchResults = null;
+        CH.drafts.main = "";
+        CH.drafts.thread = "";
+        if (channelsPageOpen()) {
+          closeSidebarMobile();
+          renderChannelsPage();
+          renderSidebar();
+          refreshChannelMessages(true);
+        } else {
+          state.hiddenPageKey = "channels:team-channels";
+          goToSub("channels", "team-channels");
+          refreshChannelMessages(true);
+        }
+      }
+      function bindChannelSidebar(el) {
+        var newBtn = $("chNewBtn");
+        if (newBtn) newBtn.addEventListener("click", function () { createChannelFlow(null); });
+        var listSearch = $("chListSearch");
+        if (listSearch) listSearch.addEventListener("input", function () {
+          CH.listQuery = listSearch.value;
+          renderSubSidebar();
+        });
+        var showArchived = $("chShowArchived");
+        if (showArchived) showArchived.addEventListener("change", function () {
+          CH.showArchived = showArchived.checked;
+          renderSubSidebar();
+        });
+        Array.prototype.forEach.call(el.querySelectorAll("[data-ch-open]"), function (btn) {
+          btn.addEventListener("click", function () { chOpenChannel(btn.getAttribute("data-ch-open")); });
+        });
+      }
       function renderChannelsPage() {
         var host = $("pageInner");
         if (!host) return;
@@ -18878,7 +18994,8 @@ export function initCrmApp(data, session) {
         var main = "";
         if (!channel) {
           main = '<div class="empty-state"><p><strong>No channels yet in ' + esc(businessName(state.activeEntity)) + '.</strong></p>' +
-            "<p>Create one for the team, or open a project, job, company, deal, task, workflow, or process tree and create its channel from the record.</p></div>";
+            "<p>Create one for the team, or open a project, job, company, deal, task, workflow, or process tree and create its channel from the record.</p>" +
+            (chCanPost() ? '<p><button type="button" class="btn btn-primary" id="chNewBtnEmpty">New channel</button></p>' : "") + "</div>";
         } else {
           var linked = "";
           if (channel.linkedKind) {
@@ -18941,16 +19058,12 @@ export function initCrmApp(data, session) {
               : '<p class="result-note">No replies yet.</p>') +
             "</div>" + chComposerHtml("thread", "Reply in thread") + "</aside>";
         }
+        /* Slack layout: the channel list lives in the Channels
+           sidebar (chSidebarHtml). This pane is the selected
+           channel, its messages, and the composer, with the thread
+           panel beside it. */
         host.innerHTML =
           '<div class="ch-layout">' +
-          '<section class="ch-sidebar" aria-label="Channels">' +
-          '<div class="ch-sidebar-head"><h2>Channels</h2>' +
-          (chCanPost() ? '<button type="button" class="btn btn-primary btn-small" id="chNewBtn">New channel</button>' : "") +
-          "</div>" +
-          '<p class="ch-meta">' + esc(businessName(state.activeEntity)) + " team talk, next to the work.</p>" +
-          '<input id="chListSearch" type="search" placeholder="Search channels" aria-label="Search channels" value="' + esc(CH.listQuery) + '">' +
-          '<label class="ch-archived-toggle"><input type="checkbox" id="chShowArchived"' + (CH.showArchived ? " checked" : "") + "> Show archived</label>" +
-          '<div class="ch-list">' + chChannelListHtml() + "</div></section>" +
           '<section class="ch-main">' + header + main + "</section>" +
           thread +
           "</div>";
@@ -19030,7 +19143,7 @@ export function initCrmApp(data, session) {
               if (!res || !res.ok) return;
               closeModal();
               closePanel();
-              CH.pendingId = res.channel.id;
+              chSetPending(res.channel.id);
               toast("Channel #" + res.channel.name + " created.");
               openChannelsPage(res.channel.id);
             });
@@ -19217,32 +19330,12 @@ export function initCrmApp(data, session) {
       }
       function bindChannelsPage() {
         var host = $("pageInner");
-        var newBtn = $("chNewBtn");
-        if (newBtn) newBtn.addEventListener("click", function () { createChannelFlow(null); });
-        var listSearch = $("chListSearch");
-        if (listSearch) listSearch.addEventListener("input", function () {
-          CH.listQuery = listSearch.value;
-          renderChannelsPage();
-        });
-        var showArchived = $("chShowArchived");
-        if (showArchived) showArchived.addEventListener("change", function () {
-          CH.showArchived = showArchived.checked;
-          renderChannelsPage();
-        });
-        Array.prototype.forEach.call(host.querySelectorAll("[data-ch-open]"), function (btn) {
-          btn.addEventListener("click", function () {
-            CH.activeId = btn.getAttribute("data-ch-open");
-            CH.messages = [];
-            CH.messagesChannelId = null;
-            CH.threadParent = null;
-            CH.threadMessages = [];
-            CH.searchResults = null;
-            CH.drafts.main = "";
-            CH.drafts.thread = "";
-            renderChannelsPage();
-            refreshChannelMessages(true);
-          });
-        });
+        /* New channel, list search, archived toggle, and channel
+           picks bind in the sidebar (bindChannelSidebar). The empty
+           state keeps its own New channel button for narrow screens
+           where the sidebar is a closed drawer. */
+        var newBtnEmpty = $("chNewBtnEmpty");
+        if (newBtnEmpty) newBtnEmpty.addEventListener("click", function () { createChannelFlow(null); });
         var channel = chActive();
         var joinBtn = $("chJoinBtn");
         if (joinBtn && channel) joinBtn.addEventListener("click", function () {
