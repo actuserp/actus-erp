@@ -3,6 +3,8 @@ import { getSessionUser } from "@/lib/auth";
 import { resolveActingUser } from "@/lib/column-access";
 import { deleteMeta, jsonResponse } from "@/lib/crm-server";
 import { AUDIT_DB_KEY, actorName, auditDbLabel, logAudit } from "@/lib/audit";
+import { guardCrmWrite } from "@/lib/write-guards";
+import { CompanyAccessError } from "@/lib/company-access";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +23,8 @@ export async function POST(request: Request) {
   }
   const db = getDb();
   const session = await getSessionUser(request);
-  const actor = actorName(await resolveActingUser(db, session, body.actor), body.actor);
+  const caller = await resolveActingUser(db, session, body.actor);
+  const actor = actorName(caller, body.actor);
   // Audit trail (bug 8): capture the name before the delete removes it.
   const doomed = await db.prepare("SELECT data FROM crm_records WHERE db = ? AND id = ?").get(body.db, body.id) as
     | { data: string }
@@ -31,6 +34,12 @@ export async function POST(request: Request) {
     doomedRec = doomed ? (JSON.parse(doomed.data) as Record<string, unknown>) : {};
   } catch {
     doomedRec = {};
+  }
+  try {
+    guardCrmWrite(doomedRec, null, caller?.entities);
+  } catch (err) {
+    if (err instanceof CompanyAccessError) return jsonResponse({ error: err.message }, 403);
+    throw err;
   }
   const clearLink = async (targetDb: string, field: string): Promise<void> => {
     const rows = (await db.prepare("SELECT id, data FROM crm_records WHERE db = ?").all(targetDb)) as {

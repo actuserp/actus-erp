@@ -361,12 +361,12 @@ liveTest("creating a key for an unknown provider or without a key is refused", a
 
 // --- Live: settings ----------------------------------------------------------
 
-liveTest("settings default to ask-first with MCP on, and save round-trips", async () => {
+liveTest("settings default to ask-first with MCP off, and save round-trips", async () => {
   const defaults = await ai.getSettings(liveDb, ENTITY);
   assert.equal(defaults.approvalMode, "ask");
-  assert.equal(defaults.mcpEnabled, true);
+  assert.equal(defaults.mcpEnabled, false, "Batch A P0: MCP is disabled by default");
   assert.equal(defaults.defaultApiKeyId, "");
-  assert.equal(await ai.isMcpEnabled(liveDb, ENTITY), true);
+  assert.equal(await ai.isMcpEnabled(liveDb, ENTITY), false);
 
   const key = await ai.createApiKey(liveDb, ENTITY, { provider: "chatgpt", label: "Chat test", key: "sk-test-0000" }, "Tester");
   const saved = await ai.saveSettings(liveDb, ENTITY, {
@@ -415,7 +415,7 @@ liveTest("linking an unknown task, skill, or key is refused", async () => {
 // --- Live: chat grounding ----------------------------------------------------
 
 liveTest("chat context lists the ERP catalog and the records that match the question", async () => {
-  const context = await ai.buildChatContext(liveDb, "Demo admin user");
+  const context = await ai.buildChatContext(liveDb, "Demo admin user", { entity: ENTITY, caller: { name: "Tester", role: "Admin", entities: [ENTITY] } });
   assert.match(context, /Databases in this ERP:/);
   assert.match(context, /crm:deals/);
   assert.match(context, /Demo/i, "a seeded Demo record should match the question's keywords");
@@ -424,7 +424,7 @@ liveTest("chat context lists the ERP catalog and the records that match the ques
 });
 
 liveTest("chat context says plainly when nothing matches", async () => {
-  const context = await ai.buildChatContext(liveDb, "zqxwvutlpnm");
+  const context = await ai.buildChatContext(liveDb, "zqxwvutlpnm", { entity: ENTITY, caller: { name: "Tester", role: "Admin", entities: [ENTITY] } });
   assert.match(context, /No ERP records matched/);
 });
 

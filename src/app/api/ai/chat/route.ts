@@ -11,8 +11,7 @@ import { isItemVisible } from "@/lib/visibility";
 import {
   aiProvider,
   aiTableError,
-  buildChatContext,
-  chatbotSystemPrompt,
+  buildChatMessages,
   chatWithProvider,
   getDecryptedApiKey,
   getSettings,
@@ -36,7 +35,7 @@ export async function POST(request: Request) {
   const message = typeof body.message === "string" ? body.message.trim() : "";
   if (!message) return authJson({ error: "Ask something first." }, 400);
   const db = getDb();
-  if (!(await isItemVisible(db, session.defaultEntity, "ai", session.role, session.userId))) {
+  if (!(await isItemVisible(db, entity, "ai", session.role, session.userId))) {
     return authJson({ error: "AI is not visible for your role." }, 403);
   }
   try {
@@ -62,12 +61,12 @@ export async function POST(request: Request) {
           .slice(-10)
           .map((m) => ({ role: m.role as "user" | "assistant", content: m.content }))
       : [];
-    const context = await buildChatContext(db, message);
-    const messages: AiChatMessage[] = [
-      { role: "system", content: chatbotSystemPrompt(context) },
-      ...history,
-      { role: "user", content: message },
-    ];
+    const messages = await buildChatMessages(
+      db,
+      message,
+      { entity, caller: { name: session.name, role: session.role, userId: session.userId, entities: session.entities } },
+      history
+    );
     const reply = await chatWithProvider(provider, found.key, found.secret, messages);
     return authJson({ reply, provider: provider.label, keyLabel: found.key.label });
   } catch (err) {

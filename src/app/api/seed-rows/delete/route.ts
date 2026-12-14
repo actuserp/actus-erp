@@ -4,6 +4,7 @@ import { resolveActingUser } from "@/lib/column-access";
 import { deleteMeta, jsonResponse, parseDbKey } from "@/lib/crm-server";
 import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTrailDb, logAudit, seedRowEntity } from "@/lib/audit";
 import { deleteProcessTreeCanvas } from "@/lib/process-categories";
+import { guardSeedRowWrite, seedCols } from "@/lib/write-guards";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +17,8 @@ export async function POST(request: Request) {
   if (isAuditTrailDb(body.dbKey)) return jsonResponse({ error: AUDIT_IMMUTABLE_ERROR }, 403);
   const db = getDb();
   const session = await getSessionUser(request);
-  const actor = actorName(await resolveActingUser(db, session, body.actor), body.actor);
+  const caller = await resolveActingUser(db, session, body.actor);
+  const actor = actorName(caller, body.actor);
   const parsed = await parseDbKey(db, body.dbKey);
   if (!parsed || parsed.kind !== "seed") return jsonResponse({ error: "unknown seeded database" }, 404);
   // Audit trail (bug 8): capture the title before the delete removes it.
@@ -30,6 +32,13 @@ export async function POST(request: Request) {
     doomedCells = doomed ? (JSON.parse(doomed.cells) as unknown[]) : [];
   } catch {
     doomedCells = [];
+  }
+  try {
+    const cols = (await seedCols(db, parsed.key)) || [];
+    await guardSeedRowWrite(db, parsed.key, cols, doomedCells.length ? doomedCells : null, null, caller?.entities, caller?.name);
+  } catch (err) {
+    const status = (err as { status?: number }).status ?? 500;
+    return jsonResponse({ error: err instanceof Error ? err.message : "That delete was refused." }, status);
   }
   await db.exec("BEGIN");
   try {

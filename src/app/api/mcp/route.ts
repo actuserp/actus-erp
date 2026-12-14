@@ -35,6 +35,7 @@ import { getDb } from "@/lib/db";
 import { isMcpEnabled } from "@/lib/ai";
 import { getRecord, listDatabases, listRecords, runSavedSearchById, searchRecords } from "@/lib/mcp-tools";
 import { draftSocialPost, listSocialConnections, listSocialPosts, scheduleSocialPost } from "@/lib/mcp-social";
+import { validateMcpToken, parseBearerToken } from "@/lib/website";
 import {
   buildAuthInfo,
   createPage,
@@ -70,10 +71,12 @@ function textResult(value: unknown) {
 const puckBody = z.record(z.string(), z.unknown()).optional();
 const seoSchema = z.union([z.record(z.string(), z.unknown()), z.string()]).optional();
 
-async function createSession(entity: string): Promise<{ transport: WebStandardStreamableHTTPServerTransport }> {
+async function createSession(entity: string, auth: { scopes: string[] }): Promise<{ transport: WebStandardStreamableHTTPServerTransport }> {
   const server = new McpServer({ name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION });
   const readOnly = { readOnlyHint: true } as const;
   const write = { readOnlyHint: false } as const;
+  const scope = { entity };
+  const requireRead = (extra: { authInfo?: unknown }) => requireMcpAuth(extra, "read");
 
   server.registerTool(
     "list_databases",
@@ -83,7 +86,7 @@ async function createSession(entity: string): Promise<{ transport: WebStandardSt
       inputSchema: {},
       annotations: readOnly,
     },
-    async () => textResult({ databases: await listDatabases(getDb()) })
+    async (_args, extra) => { requireRead(extra); return textResult({ databases: await listDatabases(getDb(), scope) }); }
   );
 
   server.registerTool(
@@ -96,7 +99,7 @@ async function createSession(entity: string): Promise<{ transport: WebStandardSt
       },
       annotations: readOnly,
     },
-    async ({ dbKey, id }) => textResult(await getRecord(getDb(), dbKey, id))
+    async ({ dbKey, id }, extra) => { requireRead(extra); return textResult(await getRecord(getDb(), dbKey, id, scope)); }
   );
 
   server.registerTool(
@@ -110,7 +113,7 @@ async function createSession(entity: string): Promise<{ transport: WebStandardSt
       },
       annotations: readOnly,
     },
-    async ({ dbKey, limit, offset }) => textResult(await listRecords(getDb(), dbKey, limit, offset))
+    async ({ dbKey, limit, offset }, extra) => { requireRead(extra); return textResult(await listRecords(getDb(), dbKey, limit, offset, scope)); }
   );
 
   server.registerTool(
@@ -124,7 +127,7 @@ async function createSession(entity: string): Promise<{ transport: WebStandardSt
       },
       annotations: readOnly,
     },
-    async ({ query, dbKey }) => textResult(await searchRecords(getDb(), query, dbKey))
+    async ({ query, dbKey }, extra) => { requireRead(extra); return textResult(await searchRecords(getDb(), query, dbKey, scope)); }
   );
 
   server.registerTool(
@@ -137,7 +140,7 @@ async function createSession(entity: string): Promise<{ transport: WebStandardSt
       },
       annotations: readOnly,
     },
-    async ({ id }) => textResult(await runSavedSearchById(getDb(), id))
+    async ({ id }, extra) => { requireRead(extra); return textResult(await runSavedSearchById(getDb(), id, scope)); }
   );
 
   // ---- Website tools: the same Puck JSON the visual editor uses. ----
@@ -147,23 +150,23 @@ async function createSession(entity: string): Promise<{ transport: WebStandardSt
   server.registerTool(
     "list_pages",
     {
-      description: "List every website page (id, title, slug, Draft/Published status, template, Puck JSON body). No token needed.",
+      description: "List every website page (id, title, slug, Draft/Published status, template, Puck JSON body). Needs a token with the read scope for this business.",
       inputSchema: {},
       annotations: readOnly,
     },
-    async () => textResult({ pages: await listPages(getDb()) })
+    async (_args, extra) => { requireRead(extra); return textResult({ pages: await listPages(getDb(), entity) }); }
   );
 
   server.registerTool(
     "get_page",
     {
-      description: "Get one website page by id, with its Puck JSON body. No token needed.",
+      description: "Get one website page by id, with its Puck JSON body. Needs a token with the read scope for this business.",
       inputSchema: {
         id: z.string().describe("Page id, e.g. wpg-home."),
       },
       annotations: readOnly,
     },
-    async ({ id }) => textResult({ page: await getPage(getDb(), id) })
+    async ({ id }, extra) => { requireRead(extra); return textResult({ page: await getPage(getDb(), id, entity) }); }
   );
 
   server.registerTool(
@@ -223,11 +226,11 @@ async function createSession(entity: string): Promise<{ transport: WebStandardSt
   server.registerTool(
     "list_posts",
     {
-      description: "List every website post (id, title, slug, status, category, Puck JSON body). No token needed.",
+      description: "List every website post (id, title, slug, status, category, Puck JSON body). Needs a token with the read scope for this business.",
       inputSchema: {},
       annotations: readOnly,
     },
-    async () => textResult({ posts: await listPosts(getDb()) })
+    async (_args, extra) => { requireRead(extra); return textResult({ posts: await listPosts(getDb(), entity) }); }
   );
 
   server.registerTool(
@@ -273,21 +276,21 @@ async function createSession(entity: string): Promise<{ transport: WebStandardSt
   server.registerTool(
     "list_templates",
     {
-      description: "List the starter templates (id, name, description, Puck JSON body) a new page can be created from. No token needed.",
+      description: "List the starter templates (id, name, description, Puck JSON body) a new page can be created from. Needs a token with the read scope for this business.",
       inputSchema: {},
       annotations: readOnly,
     },
-    async () => textResult({ templates: await listTemplates(getDb()) })
+    async (_args, extra) => { requireRead(extra); return textResult({ templates: await listTemplates(getDb()) }); }
   );
 
   server.registerTool(
     "list_media",
     {
-      description: "List the website media library (id, filename, URL, alt text, size, uploaded date). No token needed.",
+      description: "List the website media library (id, filename, URL, alt text, size, uploaded date). Needs a token with the read scope for this business.",
       inputSchema: {},
       annotations: readOnly,
     },
-    async () => textResult({ media: await listMedia(getDb()) })
+    async (_args, extra) => { requireRead(extra); return textResult({ media: await listMedia(getDb(), entity) }); }
   );
 
   server.registerTool(
@@ -313,13 +316,13 @@ async function createSession(entity: string): Promise<{ transport: WebStandardSt
     "get_seo",
     {
       description:
-        "Get the SEO fields for a page or post: SEO title, meta description, focus keyphrase, and schema (JSON-LD object). When nothing was set yet it returns defaults from the page/post title, with exists:false. No token needed.",
+        "Get the SEO fields for a page or post: SEO title, meta description, focus keyphrase, and schema (JSON-LD object). When nothing was set yet it returns defaults from the page/post title, with exists:false. Needs a token with the read scope for this business.",
       inputSchema: {
         target: z.string().describe("Page or post id, e.g. wpg-home."),
       },
       annotations: readOnly,
     },
-    async ({ target }) => textResult({ seo: await getSeo(getDb(), target) })
+    async ({ target }, extra) => { requireRead(extra); return textResult({ seo: await getSeo(getDb(), target) }); }
   );
 
   server.registerTool(
@@ -353,18 +356,18 @@ async function createSession(entity: string): Promise<{ transport: WebStandardSt
     "list_social_connections",
     {
       description:
-        "List the connected social accounts (network, label, and for Facebook the Page id). Drafting a post needs a connected account for its network. No token needed.",
+        "List the connected social accounts (network, label, and for Facebook the Page id). Drafting a post needs a connected account for its network. Needs a token with the read scope for this business.",
       inputSchema: {},
       annotations: readOnly,
     },
-    async () => textResult({ connections: await listSocialConnections(getDb()) })
+    async (_args, extra) => { requireRead(extra); return textResult({ connections: await listSocialConnections(getDb()) }); }
   );
 
   server.registerTool(
     "list_social_posts",
     {
       description:
-        "List the social posts in the Social media database: drafts, scheduled posts, published posts, and failures. Filter by status (Draft, Scheduled, Publishing, Published, Failed). No token needed.",
+        "List the social posts in the Social media database: drafts, scheduled posts, published posts, and failures. Filter by status (Draft, Scheduled, Publishing, Published, Failed). Needs a token with the read scope for this business.",
       inputSchema: {
         status: z.string().optional().describe("Only posts with this status, e.g. Scheduled."),
         limit: z.number().int().min(1).max(200).optional().default(50).describe("Rows per page, 1-200, default 50."),
@@ -372,7 +375,7 @@ async function createSession(entity: string): Promise<{ transport: WebStandardSt
       },
       annotations: readOnly,
     },
-    async ({ status, limit, offset }) => textResult(await listSocialPosts(getDb(), { status, limit, offset }))
+    async ({ status, limit, offset }, extra) => { requireRead(extra); return textResult(await listSocialPosts(getDb(), { status, limit, offset, entity })); }
   );
 
   server.registerTool(
@@ -396,7 +399,7 @@ async function createSession(entity: string): Promise<{ transport: WebStandardSt
       return textResult({
         post: await draftSocialPost(
           getDb(),
-          { ...args, entity: args.entity ?? entity },
+          { ...args, entity },
           { createdBy: auth.name }
         ),
       });
@@ -426,7 +429,7 @@ async function createSession(entity: string): Promise<{ transport: WebStandardSt
       return textResult({
         post: await scheduleSocialPost(
           getDb(),
-          { ...args, entity: args.entity ?? entity },
+          { ...args, entity },
           { createdBy: auth.name }
         ),
       });
@@ -453,13 +456,23 @@ async function createSession(entity: string): Promise<{ transport: WebStandardSt
 // session to resume, so GET (SSE stream) and DELETE (end session) have
 // nothing to do and answer 405.
 export async function POST(request: Request) {
-  // MCP enable switch (Dec 10, 2026, AI section): the AI tab's MCP
-  // sub-tab lets an admin turn the server off for a company. No
-  // settings row means enabled, so installs that predate the AI
-  // section keep today's behavior. The entity comes from ?entity=
-  // (default Entity 1), the same convention as the other
-  // entity-scoped routes; a self-deploy is one company per deploy.
-  const entity = new URL(request.url).searchParams.get("entity") || "Entity 1";
+  // Disabled by default (Batch A P0): an admin turns MCP on per
+  // business in the AI tab. The token binds the connection to one
+  // business; a ?entity= naming another business is refused, never
+  // honored. Revoking the token stops the next request.
+  const raw = parseBearerToken(request);
+  const auth = await validateMcpToken(getDb(), raw);
+  if (!auth) {
+    return Response.json(
+      { error: "MCP needs a valid token. Create one in Settings, MCP tokens, and connect with Authorization: Bearer <token>." },
+      { status: 401 }
+    );
+  }
+  const entity = auth.entity || "Entity 1";
+  const requested = new URL(request.url).searchParams.get("entity");
+  if (requested && requested !== entity) {
+    return Response.json({ error: "That token belongs to a different business." }, { status: 403 });
+  }
   if (!(await isMcpEnabled(getDb(), entity))) {
     return Response.json(
       { error: "The MCP server is turned off for this company. An admin can turn it back on in the AI tab, MCP." },
@@ -467,7 +480,7 @@ export async function POST(request: Request) {
     );
   }
   const authInfo = await buildAuthInfo(getDb(), request);
-  const session = await createSession(entity);
+  const session = await createSession(entity, auth);
   return session.transport.handleRequest(request, { authInfo });
 }
 

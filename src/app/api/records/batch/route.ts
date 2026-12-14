@@ -5,6 +5,8 @@ import { firstDeniedWriteColumn, resolveActingUser, restoreHiddenValues } from "
 import { AUDIT_DB_KEY, actorName, auditDbLabel, logAudit } from "@/lib/audit";
 import { cellValueError, normalizeCellValue, relationSelfLinkError } from "@/lib/csv-import";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
+import { guardCrmWrite } from "@/lib/write-guards";
+import { CompanyAccessError } from "@/lib/company-access";
 
 export const dynamic = "force-dynamic";
 
@@ -43,6 +45,18 @@ export async function POST(request: Request) {
       if (denied) return jsonResponse({ error: "Column \"" + denied + "\" is read-only for your role." }, 403);
       await restoreHiddenValues(db, dbKey, beforeById.get(item.rec.id) ?? null, item.rec, caller);
     }
+  }
+  // Company isolation (Batch A P0): every record in the batch, stored
+  // and incoming, must belong to a business the caller is assigned to.
+  try {
+    for (const item of body.records) {
+      if (!item || typeof item.db !== "string" || !item.rec || typeof item.rec.id !== "string") continue;
+      if (item.db !== "deals" && item.db !== "contacts" && item.db !== "companies") continue;
+      guardCrmWrite(beforeById.get(item.rec.id) ?? null, item.rec, caller?.entities);
+    }
+  } catch (err) {
+    if (err instanceof CompanyAccessError) return jsonResponse({ error: err.message }, 403);
+    throw err;
   }
   // Server-side validation (Dec 12, 2026 sweep): an existing record
   // may not have its name cleared to blank, a relation may not link a

@@ -24,15 +24,16 @@
 // stays unposted forever and re-accepting it returns alreadyPosted
 // with no entry, so the seeded anchors never move.
 //
-// The caller owns the transaction (BEGIN/COMMIT): the route wraps the
-// whole accept in one, and the column is created here first with IF
-// NOT EXISTS so accept still works on a database whose owner has not
-// run `npm run db:migrate` yet.
+// The whole accept runs under the journal lock in one transaction
+// (Batch A P0), so two accepts cannot interleave on the shared
+// connection or claim the same journal number. The column is created
+// here first with IF NOT EXISTS so accept still works on a database
+// whose owner has not run `npm run db:migrate` yet.
 import type { ActusDb } from "./db";
 import { getDb } from "./db";
 import { accountIdByCode, type CoaRow } from "./accounting";
 import { feedTxnJson, type FeedTxnRow } from "./bank-feed";
-import { postJournalEntry } from "./journal-posting";
+import { postJournalEntry, withJournalLock } from "./journal-posting";
 
 export const BANK_ACCOUNTS_DB = "accounting:bank-accounts";
 export const COA_DB = "accounting:chart-of-accounts";
@@ -95,7 +96,7 @@ async function entryNumberFor(db: ActusDb, entryId: string): Promise<string | nu
  * that name the transaction belongs to. Throws with a plain message
  * for every case the route turns into a 400/404.
  */
-export async function postFeedTransaction(
+async function postFeedTransactionInTx(
   db: ActusDb,
   txnId: string,
   opts: { accountId?: string | null; entity?: string | null } = {}
@@ -149,6 +150,7 @@ export async function postFeedTransaction(
   const catLabel = categorized ? categorized[2] + " " + categorized[1] : accountId;
   const bankLabel = bankAccount[2] + " " + bankAccount[1];
   const posted = await postJournalEntry(db, {
+    inTransaction: true,
     date: row.date,
     memo: memo.slice(0, 200),
     entity,
@@ -176,4 +178,22 @@ export async function acceptFeedTransaction(
   opts: { accountId?: string | null; entity?: string | null } = {}
 ): Promise<PostFeedTransactionResult> {
   return postFeedTransaction(getDb(), txnId, opts);
+}
+
+export async function postFeedTransaction(
+  db: ActusDb,
+  txnId: string,
+  opts: { accountId?: string | null; entity?: string | null } = {}
+): Promise<PostFeedTransactionResult> {
+  return withJournalLock(async () => {
+    await db.exec("BEGIN");
+    try {
+      const result = await postFeedTransactionInTx(db, txnId, opts);
+      await db.exec("COMMIT");
+      return result;
+    } catch (err) {
+      try { await db.exec("ROLLBACK"); } catch { /* nothing to roll back */ }
+      throw err;
+    }
+  });
 }

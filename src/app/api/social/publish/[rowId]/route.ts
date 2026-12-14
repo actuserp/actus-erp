@@ -14,6 +14,7 @@
 import { getDb } from "@/lib/db";
 import { fullSchema, jsonResponse, parseDbKey } from "@/lib/crm-server";
 import { authJson, getSessionUser } from "@/lib/auth";
+import { normalizeEntityTag } from "@/lib/company-access";
 import { logSocialPublished } from "@/lib/audit";
 import { publishSocialPost } from "@/lib/social";
 
@@ -72,6 +73,9 @@ export async function POST(_request: Request, { params }: { params: Promise<{ ro
     .map((p) => p.trim())
     .filter(Boolean);
 
+  if (!session.entities.includes(normalizeEntityTag(cellAt(cells, idxEntity)))) {
+    return jsonResponse({ ok: false, error: "You do not have access to that business." }, 403);
+  }
   const writeBack = async (status: string, link: string, error: string) => {
     const next = [...cells];
     const set = (idx: number, value: string) => {

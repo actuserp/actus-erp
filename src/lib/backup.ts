@@ -373,8 +373,35 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
       { name: "after_c_json", json: true, nullable: true },
       { name: "updated_at" },
       { name: "entity" },
+      { name: "revision", num: true, nullable: true },
     ],
     orderBy: "updated_at, id",
+  },
+  // Batch A P0 (migration 0020): period closes, payroll originator
+  // settings, and recovery rehearsal records restore with the books.
+  period_closes: {
+    cols: [
+      { name: "id" }, { name: "entity" }, { name: "period_start" }, { name: "period_end" },
+      { name: "status" }, { name: "closed_by" }, { name: "closed_at" },
+      { name: "reopened_by" }, { name: "reopened_at" }, { name: "reopen_reason" },
+    ],
+    orderBy: "entity, period_start",
+  },
+  payroll_originator_settings: {
+    cols: [
+      { name: "entity" }, { name: "routing_number" }, { name: "company_id" }, { name: "bank_name" },
+      { name: "bank_test_verified_at" }, { name: "bank_test_verified_by" },
+      { name: "provider_name" }, { name: "provider_reviewed_at" }, { name: "provider_reviewed_by" },
+      { name: "updated_at" },
+    ],
+    orderBy: "entity",
+  },
+  recovery_rehearsals: {
+    cols: [
+      { name: "id" }, { name: "started_at" }, { name: "finished_at" },
+      { name: "duration_ms", num: true }, { name: "status" }, { name: "detail" },
+    ],
+    orderBy: "started_at",
   },
   stripe_webhook_events: {
     cols: [
@@ -618,7 +645,7 @@ async function selectTableRows(
   try {
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
-    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "waitlist_signups" || table.startsWith("team_channel")) && isMissingTableError(err)) return [];
+    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals") && isMissingTableError(err)) return [];
     // A column added by a later migration (quote_id, migration 0008)
     // does not exist yet on an older database: retry without it and
     // read it as null, so export and counts keep working there. Only

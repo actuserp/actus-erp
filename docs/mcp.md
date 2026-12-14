@@ -19,14 +19,17 @@ header; the client sends that header on later requests. `GET` on the
 same URL opens the server-to-client SSE stream; `DELETE` ends the
 session.
 
-The server only runs on this computer, next to the app. Start the app
-first (`start.bat`, or `npm run dev`), then connect. The read tools
-need no auth, which matches the app itself (no sign-in until module
-11). The website write tools need a token first, so no write tool is
-ever exposed without auth. Full sign-in and per-user access arrive
-with module 11.
+MCP is **off by default** (Batch A P0, Dec 14, 2026). An owner turns
+it on per business in the AI settings, and every tool, read or write,
+needs a per-connection token bound to that business. A token created
+for one business can never read or write another business, and a
+request that names a different business is refused. Revoking a token
+stops it on the next request. Installs that had already saved MCP on
+keep that choice; installs with no saved choice start off. Tokens
+created before this change have no `read` scope, so recreate them
+with the read scope checked before using the read tools.
 
-## Read tools (no token needed)
+## Read tools (token with the `read` scope)
 
 | Tool | What it does |
 | --- | --- |
@@ -88,8 +91,9 @@ configuration, because Actus cannot show it again. Only the token's
 SHA-256 hash is stored, never the token itself. Revoke a token from
 the same page; it stops working immediately.
 
-Scopes (which sections a token may write):
+Scopes (what a token may do, always inside its one business):
 
+- `read`: read records, pages, posts, media, and social posts.
 - `pages`: create and update pages.
 - `posts`: create and update posts.
 - `media`: upload media.
@@ -105,9 +109,9 @@ Send the token on every MCP request:
 Authorization: Bearer actus_mcp_...
 ```
 
-A write call with no token, an unknown token, or a token without the
-needed scope is refused with an error naming the problem. Read tools
-keep working without a token on the same connection.
+A call with no token, an unknown or revoked token, MCP turned off
+for the token's business, or a token without the needed scope is
+refused before any tool runs.
 
 ## REST equivalents
 
@@ -127,7 +131,7 @@ API under `/api/website`, behind the same Bearer token check:
 | Get / update SEO | `GET /api/website/seo?target=<id>` / `PUT /api/website/seo` |
 | AI change log | `GET /api/website/ai-change-log` |
 
-Reads are public, like the rest of the local app. Writes return 401
+Writes return 401
 with no token or an unknown token, and 403 when the token lacks the
 scope or publish permission. Token management itself
 (`GET` / `POST /api/website/tokens`, `DELETE /api/website/tokens/<id>`)

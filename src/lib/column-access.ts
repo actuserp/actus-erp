@@ -62,10 +62,10 @@ export type ColumnAccessInput = {
 };
 
 /** The caller an access check runs as, or null when unidentified. */
-export type Caller = { name: string; role: string; userId?: string } | null;
+export type Caller = { name: string; role: string; userId?: string; entities?: string[]; defaultEntity?: string } | null;
 
 /** A Supabase session user, as getSessionUser returns it. */
-export type SessionLike = { name: string; role: string; userId: string } | null;
+export type SessionLike = { name: string; role: string; userId: string; entities?: string[]; defaultEntity?: string } | null;
 
 function asList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -282,9 +282,39 @@ export async function resolveActingUser(
   session: SessionLike,
   actorName?: string | null
 ): Promise<Caller> {
-  if (session) return { name: session.name, role: session.role, userId: session.userId };
+  if (session) {
+    return {
+      name: session.name,
+      role: session.role,
+      userId: session.userId,
+      ...(session.entities ? { entities: session.entities } : {}),
+      ...(session.defaultEntity ? { defaultEntity: session.defaultEntity } : {}),
+    };
+  }
   if (typeof actorName === "string" && actorName.trim() !== "") {
-    return (await lookupUserByName(db, actorName.trim())) ?? null;
+    const user = await lookupUserByName(db, actorName.trim());
+    if (!user) return null;
+    // Company assignment for the named actor, so write routes can
+    // enforce isolation even on a local install without a session.
+    // A session, when one exists, always wins over the actor name.
+    try {
+      const rows = (await db
+        .prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:entity-access'")
+        .all()) as { cells: string }[];
+      for (const row of rows) {
+        const cells = JSON.parse(row.cells) as unknown[];
+        if (String(cells[1] ?? "") !== user.name) continue;
+        const entities = String(cells[2] ?? "")
+          .split(",")
+          .map((e) => e.trim())
+          .filter((e) => /^Entity \d+$/.test(e));
+        if (!entities.length) continue;
+        return { ...user, entities, defaultEntity: String(cells[3] ?? "") || entities[0] };
+      }
+    } catch {
+      // No access table yet: the caller stays unscoped.
+    }
+    return user;
   }
   return null;
 }

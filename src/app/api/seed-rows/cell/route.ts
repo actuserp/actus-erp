@@ -7,6 +7,7 @@ import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTr
 import { cellValueError, normalizeCellValue, relationSelfLinkError } from "@/lib/csv-import";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 import { handleOnboardingSave } from "@/lib/onboarding";
+import { guardSeedRowWrite } from "@/lib/write-guards";
 
 export const dynamic = "force-dynamic";
 
@@ -72,9 +73,16 @@ export async function POST(request: Request) {
     | undefined;
   if (!row) return jsonResponse({ error: "row not found" }, 404);
   const cells = JSON.parse(row.cells) as unknown[];
+  const beforeCells = cells.slice();
   const beforeValue = cells[body.seedIdx + 1];
   const columnName = cols[body.seedIdx]?.[0] ?? "";
   cells[body.seedIdx + 1] = storedValue;
+  try {
+    await guardSeedRowWrite(db, parsed.key, cols, beforeCells, cells, caller?.entities, caller?.name);
+  } catch (err) {
+    const status = (err as { status?: number }).status ?? 500;
+    return jsonResponse({ error: err instanceof Error ? err.message : "That change was refused." }, status);
+  }
   await db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = ? AND id = ?").run(
     JSON.stringify(cells),
     parsed.key,

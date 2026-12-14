@@ -47,7 +47,7 @@
 import crypto from "node:crypto";
 import { decryptApiKey, encryptApiKey } from "./ai-crypto";
 import type { ActusDb } from "./db";
-import { listDatabases, searchRecords } from "./mcp-tools";
+import { listDatabases, searchRecords, type ReadScope } from "./mcp-tools";
 import { getDbRows } from "./saved-search";
 import { logAuditEvent } from "./audit";
 
@@ -525,7 +525,7 @@ export function defaultSettings(entityId: string): AiSettings {
     approvalMode: "ask",
     defaultApiKeyId: "",
     chatbotApiKeyId: "",
-    mcpEnabled: true,
+    mcpEnabled: false,
     updatedAt: "",
   };
 }
@@ -581,7 +581,7 @@ export async function saveSettings(
   return next;
 }
 
-/** Whether the MCP server answers for a company. No settings row means enabled (the current behavior). */
+/** Whether the MCP server answers for a company. Disabled by default (Batch A P0): no settings row means off; an admin turns it on per business. */
 export async function isMcpEnabled(db: ActusDb, entityId: string): Promise<boolean> {
   const settings = await getSettings(db, entityId);
   return settings.mcpEnabled;
@@ -805,15 +805,18 @@ function chatKeywords(message: string): string[] {
  * keywords, using the same read functions the MCP server uses. The
  * chatbot never sees anything outside this context.
  */
-export async function buildChatContext(db: ActusDb, message: string): Promise<string> {
+export async function buildChatContext(db: ActusDb, message: string, scope: ReadScope): Promise<string> {
+  // Batch A P0: retrieval is scoped to the asking user, their
+  // business, and the fields their role may see. Nothing outside
+  // that scope enters the provider payload.
   const lines: string[] = [];
-  const dbs = await listDatabases(db);
+  const dbs = await listDatabases(db, scope);
   lines.push("Databases in this ERP:");
   for (const d of dbs) lines.push(`- ${d.label} (${d.key}): ${d.rowCount} rows`);
   const keywords = chatKeywords(message);
   const matches: string[] = [];
   for (const kw of keywords) {
-    const found = await searchRecords(db, kw);
+    const found = await searchRecords(db, kw, undefined, scope);
     for (const m of found.matches.slice(0, 10)) {
       const values = Object.entries(m.values)
         .map(([k, v]) => `${k}: ${v}`)
@@ -842,8 +845,23 @@ export function chatbotSystemPrompt(context: string): string {
   );
 }
 
+/** The exact provider payload for one chat turn, scoped as above. */
+export async function buildChatMessages(
+  db: ActusDb,
+  message: string,
+  scope: ReadScope,
+  history: AiChatMessage[] = []
+): Promise<AiChatMessage[]> {
+  const context = await buildChatContext(db, message, scope);
+  return [
+    { role: "system", content: chatbotSystemPrompt(context) },
+    ...history,
+    { role: "user", content: message },
+  ];
+}
+
 // The MCP tools the read-only server exposes, for the MCP sub-tab.
-// Read-only ERP tools need no token; website write tools need a
+// Every tool needs a company-bound token: reads need the read scope; writes need a
 // per-connection token with the right scope (Settings, MCP tokens).
 export const MCP_READ_TOOLS: { name: string; detail: string }[] = [
   { name: "list_databases", detail: "List every Actus database with its row count." },

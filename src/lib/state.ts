@@ -15,6 +15,7 @@ import { collectEntrySources, repairBooks, type RepairEntity } from "./journal-r
 import type { CoaRow as AcctCoaRow, EntryRow as AcctEntryRow, LineRow as AcctLineRow } from "./accounting";
 import { loadDashboards, loadSavedSearches } from "./saved-search";
 import { listWorkspaceModes, listWorkspaceTabs } from "./workspace-tabs";
+import { crmRecordVisible, filterSeedRows, normalizeEntityTag } from "./company-access";
 
 function readJson<T>(name: string): T {
   return JSON.parse(fs.readFileSync(path.join(seedDataDir(), name), "utf8")) as T;
@@ -108,7 +109,8 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
       .prepare("SELECT data FROM crm_records WHERE db = ? ORDER BY position ASC")
       .all(dbName)) as { data: string }[];
     const { records: _seedRecords, ...rest } = meta;
-    dbs[dbName] = { ...rest, records: rows.map((r) => JSON.parse(r.data)) };
+    const records = rows.map((r) => JSON.parse(r.data) as Record<string, unknown>);
+    dbs[dbName] = { ...rest, records: caller?.entities ? records.filter((r) => crmRecordVisible(r, caller.entities)) : records };
   }
 
   // Seeded sub-databases: columns and rows from the database.
@@ -121,7 +123,43 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
     const rows = (await db
       .prepare("SELECT cells FROM seed_rows WHERE db_key = ? ORDER BY position ASC")
       .all(sdb.key)) as { cells: string }[];
-    seed[sdb.key] = { cols: JSON.parse(sdb.cols), rows: rows.map((r) => JSON.parse(r.cells)) };
+    const cols = JSON.parse(sdb.cols) as [string, string?][];
+    const parsedRows = rows.map((r) => JSON.parse(r.cells) as unknown[]);
+    seed[sdb.key] = {
+      cols,
+      rows: caller?.entities ? filterSeedRows(sdb.key, cols, parsedRows, caller.entities, caller.name) : parsedRows,
+    };
+  }
+
+  // Tables without an Entity column that still carry another
+  // business's data: journal lines belong to their entry, audit rows
+  // name their business in the change text, and the multi-company
+  // list names companies. Filter all three for a restricted caller.
+  if (caller?.entities) {
+    const entries = seed["accounting:journal-entries"];
+    const lines = seed["accounting:journal-lines"];
+    if (entries && lines) {
+      const visibleEntries = new Set((entries.rows as unknown[][]).map((r) => String(r[0])));
+      const entryIdx = (lines.cols as [string, string?][]).findIndex((c) => c[0] === "Entry");
+      lines.rows = (lines.rows as unknown[][]).filter((r) =>
+        visibleEntries.has(String(r[entryIdx + 1] ?? "").replace(/^@sb:accounting:journal-entries:/, ""))
+      );
+    }
+    const audit = seed["users:audit-trail"];
+    if (audit) {
+      audit.rows = (audit.rows as unknown[][]).filter((r) => {
+        const text = r.map((c) => String(c ?? "")).join(" ");
+        const tags = text.match(/Entity \d+/g) || [];
+        return tags.every((t) => caller.entities!.includes(t));
+      });
+    }
+    const multi = seed["users:multi-company"];
+    const entDb = seed["users:entities"];
+    if (multi && entDb) {
+      const legalIdx = (entDb.cols as [string, string?][]).findIndex((c) => c[0] === "Legal name");
+      const names = new Set((entDb.rows as unknown[][]).map((r) => String(r[legalIdx + 1] ?? "")));
+      multi.rows = (multi.rows as unknown[][]).filter((r) => names.has(String(r[1] ?? "")));
+    }
   }
 
   // User-added columns.
@@ -334,15 +372,27 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
   // layouts, seeded from seed-data/saved-searches.json. The client renders
   // charts and runs reports from these definitions; the API routes persist
   // edits the user makes in the chart builder.
-  const savedSearches = await loadSavedSearches(db);
-  const dashboards = await loadDashboards(db);
+  const allSavedSearches = await loadSavedSearches(db);
+  const allDashboards = await loadDashboards(db);
+  const savedSearches = caller?.entities
+    ? allSavedSearches.filter((x) => !x.entity || caller.entities!.includes(x.entity))
+    : allSavedSearches;
+  const dashboards = caller?.entities
+    ? allDashboards.filter((x) => !x.entity || caller.entities!.includes(x.entity))
+    : allDashboards;
 
   // Custom tabs and explicit workspace modes (Dec 13, 2026). A
   // database that predates migration 0014 reads as none of either,
   // and the client default rule puts Demo entities in the starter
   // workspace and every other entity in the full workspace.
-  const workspaceTabs = await listWorkspaceTabs(db);
-  const workspaceModes = await listWorkspaceModes(db);
+  const allWorkspaceTabs = await listWorkspaceTabs(db);
+  const allWorkspaceModes = await listWorkspaceModes(db);
+  const workspaceTabs = caller?.entities
+    ? allWorkspaceTabs.filter((t) => caller.entities!.includes(t.entity))
+    : allWorkspaceTabs;
+  const workspaceModes = caller?.entities
+    ? Object.fromEntries(Object.entries(allWorkspaceModes).filter(([tag]) => caller.entities!.includes(tag)))
+    : allWorkspaceModes;
 
   // Per-column access (Dec 11, 2026) and per-database column order, both
   // shipped to the client so it can hide columns and order them without
@@ -512,6 +562,40 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
     plaid = { configured: false, connected: false, entity: null, institution: null, lastSyncAt: null, lastError: null, lastPullCount: 0, accounts: [] };
   }
 
+  if (caller?.entities) {
+    bankFeed = {
+      txns: (bankFeed.txns as { entity?: string | null }[]).filter(
+        (t) => !t.entity || caller.entities!.includes(normalizeEntityTag(t.entity))
+      ),
+      rules: bankFeed.rules,
+    };
+    if (plaid.entity && !caller.entities.includes(plaid.entity)) {
+      plaid = { configured: false, connected: false, entity: null, institution: null, lastSyncAt: null, lastError: null, lastPullCount: 0, accounts: [] };
+    }
+    // Custom values and record meta for rows the caller cannot see
+    // must not ride along either.
+    const visibleIds = new Map<string, Set<string>>();
+    for (const [key, entry] of Object.entries(seed)) {
+      visibleIds.set(key, new Set((entry.rows as unknown[][]).map((r) => String(r[0]))));
+    }
+    for (const key of Object.keys(customValues)) {
+      const visible = visibleIds.get(key);
+      if (!visible) continue;
+      for (const colId of Object.keys(customValues[key])) {
+        for (const rowId of Object.keys(customValues[key][colId])) {
+          if (!visible.has(rowId)) delete customValues[key][colId][rowId];
+        }
+      }
+    }
+    for (const key of Object.keys(meta)) {
+      const visible = visibleIds.get(key);
+      if (!visible) continue;
+      for (const rowId of Object.keys(meta[key])) {
+        if (!visible.has(rowId)) delete meta[key][rowId];
+      }
+    }
+  }
+
   return {
     owners,
     stages,
@@ -545,12 +629,11 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
 // Process maps, loaded from the separate maps database (see
 // getMapsDb): one record per saved map, keyed by id. The graph
 // JSON for each phase is parsed here so the client gets objects.
-export async function loadMaps(db: ActusDb): Promise<Record<string, unknown>> {
-  const rows = (await db
-    .prepare(
-      "SELECT id, title, seed_key, current_json, after_a_json, after_b_json, after_c_json, updated_at, entity FROM process_maps ORDER BY updated_at DESC"
-    )
-    .all()) as {
+export async function loadMaps(
+  db: ActusDb,
+  entities?: string[] | null
+): Promise<Record<string, unknown>> {
+  let rows: {
     id: string;
     title: string;
     seed_key: string | null;
@@ -560,9 +643,25 @@ export async function loadMaps(db: ActusDb): Promise<Record<string, unknown>> {
     after_c_json: string | null;
     updated_at: string;
     entity: string | null;
+    revision?: number | null;
   }[];
+  try {
+    rows = (await db
+      .prepare(
+        "SELECT id, title, seed_key, current_json, after_a_json, after_b_json, after_c_json, updated_at, entity, revision FROM process_maps ORDER BY updated_at DESC"
+      )
+      .all()) as typeof rows;
+  } catch {
+    // A database that predates migration 0020 has no revision yet.
+    rows = (await db
+      .prepare(
+        "SELECT id, title, seed_key, current_json, after_a_json, after_b_json, after_c_json, updated_at, entity FROM process_maps ORDER BY updated_at DESC"
+      )
+      .all()) as typeof rows;
+  }
   const out: Record<string, unknown> = {};
   for (const r of rows) {
+    if (entities && !entities.includes(normalizeEntityTag(r.entity))) continue;
     out[r.id] = {
       id: r.id,
       title: r.title,
@@ -575,6 +674,7 @@ export async function loadMaps(db: ActusDb): Promise<Record<string, unknown>> {
       // ENTITY SCOPING (Stream 3): a map saved before the entity
       // column existed belongs to Entity 1 by default.
       entity: r.entity || "Entity 1",
+      revision: typeof r.revision === "number" ? r.revision : 1,
     };
   }
   return out;

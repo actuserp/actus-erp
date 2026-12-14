@@ -11,6 +11,8 @@
 // never touches the books.
 
 import { getDb } from "@/lib/db";
+import { getSessionUser } from "@/lib/auth";
+import { normalizeEntityTag } from "@/lib/company-access";
 import { jsonResponse } from "@/lib/crm-server";
 import {
   colIndex,
@@ -44,6 +46,8 @@ async function ratingsFor(db: ReturnType<typeof getDb>, reviewId: string) {
 }
 
 export async function POST(request: Request) {
+  const session = await getSessionUser(request);
+  if (!session) return jsonResponse({ error: "Not signed in" }, 401);
   const body = (await request.json()) as {
     action?: string;
     reviewId?: string;
@@ -58,6 +62,13 @@ export async function POST(request: Request) {
   const db = getDb();
   const revTable = await readSeedTable(db, REVIEWS_KEY);
   const revRow = revTable?.rows.find((r) => r.id === body.reviewId);
+  if (revRow && revTable) {
+    const iEntity = await colIndex(revTable.cols, "Entity");
+    const entity = normalizeEntityTag(iEntity >= 0 ? revRow.cells[iEntity + 1] : "");
+    if (!session.entities.includes(entity)) {
+      return jsonResponse({ error: "You do not have access to that business." }, 403);
+    }
+  }
   if (!revRow) return jsonResponse({ error: "review not found" }, 404);
   const iStatus = await colIndex(revTable!.cols, "Status");
   const status = String(revRow.cells[iStatus + 1] ?? "");

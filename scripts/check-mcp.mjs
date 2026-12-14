@@ -84,7 +84,9 @@ async function connectClient() {
   for (let attempt = 1; attempt <= CONNECT_ATTEMPTS; attempt++) {
     const candidate = new Client({ name: "actus-mcp-check", version: "0.1.0" }, { capabilities: {} });
     try {
-      await candidate.connect(new StreamableHTTPClientTransport(new URL(MCP_URL)));
+      await candidate.connect(new StreamableHTTPClientTransport(new URL(MCP_URL), {
+        requestInit: { headers: { Authorization: "Bearer " + (process.env.ACTUS_MCP_READ_TOKEN || "") } },
+      }));
       return candidate;
     } catch (err) {
       lastErr = err;

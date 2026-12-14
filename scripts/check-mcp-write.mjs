@@ -141,11 +141,15 @@ async function callToolRefused(client, name, args) {
 const { getDb } = await import("../src/lib/db.ts");
 const db = getDb();
 const { createMcpToken, listMcpTokens, revokeMcpToken, listAiChangeLog } = await import("../src/lib/website.ts");
+const { saveSettings } = await import("../src/lib/ai.ts");
+// Batch A P0: MCP is off by default; this scratch check opts in.
+await saveSettings(db, "Entity 1", { mcpEnabled: true });
 const { POST: deleteSeedRowRoute } = await import("../src/app/api/seed-rows/delete/route.ts");
 
 const draftTok = await createMcpToken(db, {
   name: "check-mcp-write draft " + RUN,
-  scopes: ["pages", "posts", "media", "seo"],
+  scopes: ["read", "pages", "posts", "media", "seo"],
+  entity: "Entity 1",
   canPublish: false,
 });
 check("create draft-only token", typeof draftTok.token === "string" && draftTok.token.startsWith("actus_mcp_"));
@@ -154,7 +158,8 @@ const draftTokenId = draftTok.id;
 
 const pubTok = await createMcpToken(db, {
   name: "check-mcp-write publish " + RUN,
-  scopes: ["pages", "posts", "media", "seo"],
+  scopes: ["read", "pages", "posts", "media", "seo"],
+  entity: "Entity 1",
   canPublish: true,
 });
 check("create publish token", typeof pubTok.token === "string" && pubTok.token.startsWith("actus_mcp_"));
@@ -164,6 +169,7 @@ const pubTokenId = pubTok.id;
 const seoTok = await createMcpToken(db, {
   name: "check-mcp-write seo-only " + RUN,
   scopes: ["seo"],
+  entity: "Entity 1",
   canPublish: false,
 });
 check("create seo-only token", typeof seoTok.token === "string" && seoTok.token.startsWith("actus_mcp_"));
@@ -172,7 +178,8 @@ const seoTokenId = seoTok.id;
 
 const socialTok = await createMcpToken(db, {
   name: "check-mcp-write social " + RUN,
-  scopes: ["social"],
+  scopes: ["read", "social"],
+  entity: "Entity 1",
   canPublish: false,
 });
 check("create social token", typeof socialTok.token === "string" && socialTok.token.startsWith("actus_mcp_"));

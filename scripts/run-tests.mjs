@@ -273,6 +273,19 @@ try {
     const { seedDatabase } = await import("../src/lib/seed.ts");
     const { getDb, closeDb } = await import("../src/lib/db.ts");
     await seedDatabase(getDb());
+    // Batch A P0: MCP is off by default and reads need a company-bound
+    // read token. The scratch install opts in explicitly, the same way
+    // an owner would, and the read smoke gets that token.
+    const { saveSettings } = await import("../src/lib/ai.ts");
+    const { createMcpToken } = await import("../src/lib/website.ts");
+    await saveSettings(getDb(), "Entity 1", { mcpEnabled: true });
+    const readTok = await createMcpToken(getDb(), {
+      name: "check-mcp read",
+      scopes: ["read"],
+      canPublish: false,
+      entity: "Entity 1",
+    });
+    process.env.ACTUS_MCP_READ_TOKEN = readTok.token;
     await closeDb();
     console.log(`Scratch database ${scratchDb} migrated and seeded (dropped after a passing run).`);
 
@@ -295,6 +308,7 @@ try {
     await runOrFail("check-mcp", () =>
       runNode(path.join(root, "scripts", "check-mcp.mjs"), {
         ACTUS_URL: BASE,
+        ACTUS_MCP_READ_TOKEN: process.env.ACTUS_MCP_READ_TOKEN,
         // The saved-search stamp check reads last_run from the scratch
         // database directly; the API list is session-gated.
         ACTUS_SCRATCH_DATABASE_URL: scratchUrl,

@@ -1,0 +1,97 @@
+// Server-side write guards (Batch A P0, Dec 14, 2026): company
+// isolation and period-close locks for the generic record routes.
+// The client entity switcher is never trusted; the caller's assigned
+// businesses come from the session (or the named actor on a local
+// install) and both the stored row and the incoming row must belong
+// to one of them. Journal entry and line writes also respect the
+// period-close lock for the entry's business and date.
+
+import type { ActusDb } from "./db";
+import { CompanyAccessError, normalizeEntityTag, rowEntityTag, seedRowVisible } from "./company-access";
+import { assertPeriodOpen } from "./period-close";
+
+export async function seedCols(db: ActusDb, dbKey: string): Promise<[string, string?][] | null> {
+  const row = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(dbKey)) as
+    | { cols: string }
+    | undefined;
+  return row ? (JSON.parse(row.cols) as [string, string?][]) : null;
+}
+
+export async function seedRowCells(db: ActusDb, dbKey: string, rowId: string): Promise<unknown[] | null> {
+  const row = (await db
+    .prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?")
+    .get(dbKey, rowId)) as { cells: string } | undefined;
+  return row ? (JSON.parse(row.cells) as unknown[]) : null;
+}
+
+async function journalEntryDateEntity(
+  db: ActusDb,
+  entryId: string
+): Promise<{ date: string; entity: string } | null> {
+  const cells = await seedRowCells(db, "accounting:journal-entries", entryId.replace(/^@sb:accounting:journal-entries:/, ""));
+  if (!cells) return null;
+  return { date: String(cells[2] ?? ""), entity: normalizeEntityTag(cells[4]) };
+}
+
+/**
+ * Refuse a seeded-row write that crosses a company boundary or lands
+ * in a closed period. `before` is the stored row (null on create),
+ * `after` the incoming row (null on delete).
+ */
+export async function guardSeedRowWrite(
+  db: ActusDb,
+  dbKey: string,
+  cols: [string, string?][],
+  before: unknown[] | null,
+  after: unknown[] | null,
+  entities: string[] | null | undefined,
+  callerName?: string
+): Promise<void> {
+  if (entities) {
+    if (before && !seedRowVisible(dbKey, cols, before, entities, callerName)) {
+      throw new CompanyAccessError();
+    }
+    if (after && !seedRowVisible(dbKey, cols, after, entities, callerName)) {
+      throw new CompanyAccessError();
+    }
+    // The entities and access tables themselves: only an admin
+    // assigned to every business named may change them. A restricted
+    // caller editing assignments could grant themselves a business.
+    if ((dbKey === "users:entity-access" || dbKey === "users:entities") && before && after) {
+      const beforeTag = rowEntityTag(cols, before);
+      const afterTag = rowEntityTag(cols, after);
+      if (dbKey === "users:entities" && (beforeTag !== afterTag || !entities.includes(afterTag || ""))) {
+        throw new CompanyAccessError();
+      }
+    }
+  }
+  if (dbKey === "accounting:journal-entries") {
+    for (const cells of [before, after]) {
+      if (!cells) continue;
+      await assertPeriodOpen(db, normalizeEntityTag(cells[4]), String(cells[2] ?? ""));
+    }
+  }
+  if (dbKey === "accounting:journal-lines") {
+    const entryIdx = cols.findIndex((c) => c[0] === "Entry");
+    for (const cells of [before, after]) {
+      if (!cells || entryIdx < 0) continue;
+      const entry = await journalEntryDateEntity(db, String(cells[entryIdx + 1] ?? ""));
+      if (entry) {
+        if (entities && !entities.includes(entry.entity)) throw new CompanyAccessError();
+        await assertPeriodOpen(db, entry.entity, entry.date);
+      }
+    }
+  }
+}
+
+export function guardCrmWrite(
+  before: Record<string, unknown> | null,
+  after: Record<string, unknown> | null,
+  entities: string[] | null | undefined
+): void {
+  if (!entities) return;
+  for (const rec of [before, after]) {
+    if (!rec) continue;
+    if (!entities.includes(normalizeEntityTag(rec.entity))) throw new CompanyAccessError();
+  }
+}

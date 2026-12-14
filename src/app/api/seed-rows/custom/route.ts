@@ -9,6 +9,7 @@ import {
   ensureProcessCategoryColumns,
   isProcessCategory,
 } from "@/lib/process-categories";
+import { guardSeedRowWrite, seedCols, seedRowCells } from "@/lib/write-guards";
 
 export const dynamic = "force-dynamic";
 
@@ -69,6 +70,14 @@ export async function POST(request: Request) {
     if (selfError) return jsonResponse({ error: selfError }, 400);
   }
   const storedValue = normalizeCellValue(type, body.value ?? "");
+  try {
+    const cols = (await seedCols(db, parsed.key)) || [];
+    const rowCells = await seedRowCells(db, parsed.key, body.rowId);
+    await guardSeedRowWrite(db, parsed.key, cols, rowCells, rowCells, caller?.entities, caller?.name);
+  } catch (err) {
+    const status = (err as { status?: number }).status ?? 500;
+    return jsonResponse({ error: err instanceof Error ? err.message : "That change was refused." }, status);
+  }
   const beforeRow = (await db
     .prepare("SELECT value FROM custom_values WHERE db_key = ? AND col_id = ? AND row_id = ?")
     .get(parsed.key, body.colId, body.rowId)) as { value: string } | undefined;
