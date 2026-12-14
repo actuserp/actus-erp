@@ -10,6 +10,9 @@ import { WEBSITE_DBS, newWfId, type FormField } from "@/lib/website/types";
 import { uploadToStorage } from "@/lib/uploads";
 import { jsonResponse } from "@/lib/crm-server";
 import crypto from "node:crypto";
+import { FormRateLimiter, guardFormSubmission } from "@/lib/website/builder";
+
+const rateLimiter = new FormRateLimiter(5, 10 * 60 * 1000);
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -30,11 +33,21 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   // Conditional logic (feature 30): only visible fields are validated
   // or stored; a value smuggled in for a hidden field is dropped.
   const shown = visibleFields(fields, values);
-  const missing = shown.filter((f) => f.required && !String(values[f.id] ?? "").trim()).map((f) => f.label);
-  if (missing.length) return jsonResponse({ error: "missing required fields", missing }, 400);
   const emailField = shown.find((f) => f.type === "email");
-  if (emailField && values[emailField.id] && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values[emailField.id])) {
-    return jsonResponse({ error: "invalid email" }, 400);
+  const guard = guardFormSubmission({
+    values,
+    required: shown.filter((f) => f.required).map((f) => ({ id: f.id, label: f.label })),
+    emailFieldId: emailField?.id,
+  });
+  if (!guard.ok) {
+    return jsonResponse({ error: guard.error, ...(guard.missing ? { missing: guard.missing } : {}) }, guard.status);
+  }
+  const caller =
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    request.headers.get("x-real-ip") ||
+    "unknown";
+  if (!rateLimiter.check(`${id}:${caller}`)) {
+    return jsonResponse({ error: "too many submissions, please wait a few minutes" }, 429);
   }
 
   // File uploads (feature 31): same 10 MB cap and UUID naming as the
@@ -66,7 +79,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   const submissionId = newWfId("s");
   await insertSeedRow(db, WEBSITE_DBS.submissions, [submissionId, id, name, email, message, today, "", ""], "Ron Burgundy");
 
-  const lead = await createCrmLead(db, { name, email, message, formName: formRow.get("Form"), uploadUrls });
+  const lead = await createCrmLead(db, { name, email, message, formName: formRow.get("Form"), uploadUrls, entity: formRow.get("Entity") || undefined });
   await setSeedCell(db, WEBSITE_DBS.submissions, submissionId, "CRM deal", lead.dealId);
   return jsonResponse({ ok: true, submissionId, contactId: lead.contactId, dealId: lead.dealId, uploadUrls });
 }

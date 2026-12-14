@@ -19,6 +19,7 @@ import { getTemplate, STARTER_TEMPLATES } from "@/lib/website/templates";
 import { DB, insertRow, listPages, listSites, logActivity, setPuck } from "@/lib/website/store";
 import { localToday } from "@/lib/crm-server";
 import { requireWebsiteAdminAuth, websiteErrorResponse } from "@/lib/website";
+import { validatePuckData } from "@/lib/website/puck-data";
 
 export const dynamic = "force-dynamic";
 
@@ -75,9 +76,10 @@ export async function POST(request: Request) {
     }
     const created: { id: string; title: string; slug: string; updated: boolean }[] = [];
     for (const page of template.pages) {
+      const puck = validatePuckData(page.puck) ?? page.puck;
       const existing = (await listPages()).find((p) => p.site === template.siteName && p.slug === page.slug);
       if (existing) {
-        await setPuck(existing.id, page.puck);
+        await setPuck(existing.id, puck);
         created.push({ id: existing.id, title: page.title, slug: page.slug, updated: true });
         continue;
       }
@@ -89,7 +91,7 @@ export async function POST(request: Request) {
         Type: page.type,
         Updated: localToday(),
       });
-      await setPuck(id, page.puck);
+      await setPuck(id, puck);
       created.push({ id, title: page.title, slug: page.slug, updated: false });
     }
     await logActivity("Imported starter template", "Ron Burgundy", template.name + " -> " + template.siteName);

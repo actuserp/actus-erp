@@ -620,6 +620,16 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
   },
   // Batch D portable templates (migration 0023): which templates a
   // business carries restores with the rest of the install.
+  // Website builder approval queue (migration 0024).
+  website_proposals: {
+    cols: [
+      { name: "id" }, { name: "entity" }, { name: "kind" }, { name: "title" },
+      { name: "detail" }, { name: "status" }, { name: "page_id" },
+      { name: "experiment_id" }, { name: "payload_json" }, { name: "created_by" },
+      { name: "created_at" }, { name: "decided_by" }, { name: "decided_at" },
+    ],
+    orderBy: "entity, created_at",
+  },
   template_installs: {
     cols: [
       { name: "entity" }, { name: "template_id" }, { name: "template_name" },

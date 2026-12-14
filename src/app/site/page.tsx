@@ -9,6 +9,8 @@ import type { Metadata } from "next";
 import { parsePuckBody } from "@/lib/website/puck-data";
 import { findPublishedPage, getSite, listPages, listPublishedPosts } from "@/lib/website/data";
 import { PostCard, PuckBlocks } from "@/lib/website/render-components";
+import { getDb } from "@/lib/db";
+import { loadWebsiteBlockData } from "@/lib/website/builder-server";
 import { getSchemaForTarget } from "@/lib/website/seo";
 import { absolutizeSchemaUrl, seoMetadataFor, siteOrigin } from "./seo-helpers";
 
@@ -28,6 +30,7 @@ export default async function SiteHomePage() {
   const hasHero = data?.content.some((b) => b.type === "Hero");
   const posts = await listPublishedPosts();
   const pages = (await listPages()).filter((p) => p.status === "Published" && p.slug !== "home");
+  const blockData = data ? await loadWebsiteBlockData(getDb(), data, site?.entity || null) : undefined;
   const schema = home ? absolutizeSchemaUrl(await getSchemaForTarget(home.id, undefined, "/"), await siteOrigin()) : null;
 
   return (
@@ -38,7 +41,7 @@ export default async function SiteHomePage() {
       {home && data ? (
         <>
           {!hasHero ? <h1>{home.title}</h1> : null}
-          <PuckBlocks data={data} />
+          <PuckBlocks data={data} blockData={blockData} />
         </>
       ) : (
         <>

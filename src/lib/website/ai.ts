@@ -255,15 +255,32 @@ function templateRefine(data: PuckData, instruction: string): PuckData {
 
 const BLOCK_SHAPE = `Blocks (only these types, with these props):
 - Hero { heading, subheading, ctaLabel, ctaHref, align ("left"|"center"), background ("light"|"dark") }
+- Header { logoText, links: [{ label, href }], sticky }
 - Features { heading, subheading, items: [{ title, text }] }
+- Columns { heading, columns, items: [{ title, text }] }
 - Pricing { heading, subheading, plans: [{ name, price, period, features: [string], highlighted: boolean }] }
 - Testimonials { heading, items: [{ quote, author, role }] }
 - Faq { heading, items: [{ question, answer }] }
-- Gallery { heading, images: [{ src, alt }] } (use https://picsum.photos/seed/<word>/800/600 image URLs)
-- ContactForm { heading, subheading, buttonLabel }
-- Footer { businessName, tagline, phone, email }
+- Accordion { heading, items: [{ title, content }] }
+- Tabs { heading, tabs: [{ label, content }] }
+- Gallery { heading, images: [{ src, alt }] }
+- Text { text }
+- Heading { text, level }
+- Image { src, alt, caption }
+- Button { label, href, align }
+- BeforeAfter { beforeLabel, afterLabel, beforeImage, afterImage }
+- Countdown { label, targetDate }
+- SortableTable { heading, columns: [string], rows: [[string]] }
+- ContactForm { heading, subheading, buttonLabel, formId }
+- QuoteRequest { heading, service, formId }
+- Booking { heading, service, formId }
+- ClickToCall { phone, whatsapp }
 - JobsList { heading, subheading, showClosed: boolean }
-Return ONLY a JSON object: {"root":{"props":{"title":"..."}},"content":[{"type":"Hero","props":{...}}, ...],"zones":{}}. No markdown, no explanation.`;
+- DatabaseSection { heading, preset, dbKey, titleField, subtitleField, bodyField, publishField, layout, limit }
+- Footer { businessName, tagline, phone, email, links: [{ label, href }] }
+Every block may also carry paddingY, mobilePaddingY, backgroundColor, backgroundImage, backgroundVideo, animation ("none"|"fade-up"|"fade-in"), and hideOnMobile.
+Root props may carry design { fontHeading, fontBody, colorPrimary, colorSecondary, colorBackground, colorText, sectionPadding, headerText, footerText }.
+Never return raw HTML or CSS. Return ONLY a JSON object: {"root":{"props":{"title":"..."}},"content":[{"type":"Hero","props":{...}}, ...],"zones":{}}. No markdown, no explanation.`;
 
 async function groqChat(system: string, user: string, key: string): Promise<string> {
   const res = await fetch(GROQ_URL, {

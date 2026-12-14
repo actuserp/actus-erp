@@ -22,7 +22,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Puck, usePuck, type Data, type PuckAction } from "@measured/puck";
 import "@measured/puck/puck.css";
-import { puckConfig, WebsiteJobsProvider, WEBSITE_VIEWPORTS, type WebsiteJob } from "./puck-config";
+import { puckConfig, WEBSITE_VIEWPORTS, type WebsiteJob } from "./puck-config";
+import { WebsiteDataProvider, type WebsiteBlockData } from "./block-components";
+import { diffPuckData } from "@/lib/website/builder";
 import PostSeoPanel from "./PostSeoPanel";
 import { createEmptyPage, extractPuckSeoText, parsePuckBody, stringifyPuckBody, validatePuckData, type PuckData, type PuckSeoText } from "@/lib/website/puck-data";
 
@@ -122,9 +124,37 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
   const [showBlocks, setShowBlocks] = useState(false);
   const [blockTypes, setBlockTypes] = useState<string[]>(() => initialData.content.map((c) => c.type));
   const [showSeo, setShowSeo] = useState(false);
+  const [showDiff, setShowDiff] = useState(false);
+  const [blockData, setBlockData] = useState<WebsiteBlockData>({ jobs: props.jobs, records: {} });
+  const [proposals, setProposals] = useState<{ id: string; kind: string; title: string; detail: string; status: string }[]>([]);
+  const [showProposals, setShowProposals] = useState(false);
   const [seoText, setSeoText] = useState<PuckSeoText>({ bodyText: "", headings: [], images: [] });
   const dataRef = useRef<PuckData>(initialData);
   const dispatchRef = useRef<((a: PuckAction) => void) | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    fetch("/api/website/block-data", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ data: initialData }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (live && json?.blockData) setBlockData(json.blockData as WebsiteBlockData);
+      })
+      .catch(() => undefined);
+    fetch("/api/website/proposals")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (live && Array.isArray(json?.proposals)) setProposals(json.proposals);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const onDispatch = useCallback((d: (a: PuckAction) => void) => {
     dispatchRef.current = d;
@@ -179,9 +209,56 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
     async (data: Data) => {
       const valid = validatePuckData(data);
       if (valid) dataRef.current = valid;
-      await handleSave("Published");
+      // Save the draft and version first, then publish through the
+      // guarded route so slug and body checks always run.
+      await handleSave();
+      const res = await fetch("/api/website/publish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dbKey: "website:pages", id: props.pageId, action: "publish" }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; url?: string };
+      if (!res.ok || !json.ok) {
+        setSaveNote(json.error || `Publish failed (${res.status}). The draft is saved.`);
+        return;
+      }
+      setStatus("Published");
+      setSaveNote(`Published at ${json.url || "/site/" + props.pageSlug}. Version saved.`);
     },
-    [handleSave]
+    [handleSave, props.pageId, props.pageSlug]
+  );
+
+  const proposalAction = useCallback(
+    async (action: string, extra: Record<string, unknown> = {}) => {
+      setSaveNote("Working on proposals...");
+      try {
+        const res = await fetch("/api/website/proposals", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action, ...extra }),
+        });
+        const json = (await res.json().catch(() => ({}))) as {
+          proposal?: { id: string; kind: string; title: string; detail: string; status: string };
+          proposals?: { id: string; kind: string; title: string; detail: string; status: string }[];
+          error?: string;
+        };
+        if (!res.ok) throw new Error(json.error || `Proposal request failed (${res.status}).`);
+        const fresh = json.proposals ?? (json.proposal ? [json.proposal] : []);
+        setProposals((prev) => {
+          const ids = new Set(fresh.map((f) => f.id));
+          return [...fresh, ...prev.filter((x) => !ids.has(x.id))];
+        });
+        setShowProposals(true);
+        setSaveNote(
+          action === "decide"
+            ? "Decision saved. Approved proposals create an unpublished draft."
+            : `${fresh.length} proposal${fresh.length === 1 ? "" : "s"} ready for approval. Nothing was published.`
+        );
+      } catch (err) {
+        setSaveNote(err instanceof Error ? err.message : "Proposal request failed.");
+      }
+    },
+    []
   );
 
   const handleAi = useCallback(async () => {
@@ -269,6 +346,15 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
         <button type="button" className="btn" onClick={() => setShowVersions((s) => !s)}>
           Versions ({versions.length})
         </button>
+        <button type="button" className="btn" onClick={() => setShowDiff((s) => !s)}>
+          Visual diff
+        </button>
+        <button type="button" className="btn" onClick={() => setShowProposals((s) => !s)}>
+          Proposals ({proposals.filter((x) => x.status === "pending").length})
+        </button>
+        <a className="btn" href={`/website-preview/main-site/${props.pageSlug}`} target="_blank" rel="noreferrer">
+          Staging preview
+        </a>
         <button type="button" className="btn btn-primary" onClick={() => handleSave()}>
           Save
         </button>
@@ -352,6 +438,17 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
                   <button type="button" className="btn" onClick={() => handleRestore(v)}>
                     Restore
                   </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={async () => {
+                      await handleRestore(v);
+                      const data = parsePuckBody(v.body);
+                      if (data) await handlePublish(data as unknown as Data);
+                    }}
+                  >
+                    Roll back and publish
+                  </button>
                 </li>
               ))}
             </ul>
@@ -362,8 +459,90 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
         </div>
       ) : null}
 
+      {showDiff ? (
+        <div className="website-editor-versions" data-testid="website-editor-diff">
+          <h3>Visual diff against the last saved version</h3>
+          {versions.length === 0 ? (
+            <p>No saved version yet. Save once, then edits show here.</p>
+          ) : (
+            (() => {
+              const diff = diffPuckData(parsePuckBody(versions[0].body), dataRef.current);
+              return (
+                <ul>
+                  {diff.added.map((b) => (
+                    <li key={b.id}>Added {b.type}</li>
+                  ))}
+                  {diff.removed.map((b) => (
+                    <li key={b.id}>Removed {b.type}</li>
+                  ))}
+                  {diff.changed.map((b) => (
+                    <li key={b.id}>
+                      Changed {b.type}: {b.fields.join(", ")}
+                    </li>
+                  ))}
+                  {diff.moved.map((b) => (
+                    <li key={b.id}>
+                      Moved {b.type} from position {b.from + 1} to {b.to + 1}
+                    </li>
+                  ))}
+                  {diff.added.length + diff.removed.length + diff.changed.length + diff.moved.length === 0 ? (
+                    <li>No changes since the last saved version.</li>
+                  ) : null}
+                </ul>
+              );
+            })()
+          )}
+        </div>
+      ) : null}
+
+      {showProposals ? (
+        <div className="website-editor-versions" data-testid="website-editor-proposals">
+          <h3>Approval queue</h3>
+          <p className="website-editor-note">
+            AI drafts, conversion ideas, and constraint website actions wait here. Approval creates an
+            unpublished draft. Publishing stays your call in the editor.
+          </p>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+            <button type="button" className="btn" onClick={() => proposalAction("ai-draft", { instruction: aiPrompt.trim() || "A landing page for our best offer" })}>
+              AI draft for approval
+            </button>
+            <button type="button" className="btn" onClick={() => proposalAction("conversion", { pageId: props.pageId })}>
+              Conversion checks
+            </button>
+            <button type="button" className="btn" onClick={() => proposalAction("constraint")}>
+              Constraint website actions
+            </button>
+            <button type="button" className="btn" onClick={() => proposalAction("actus-starter")}>
+              Actus starter draft
+            </button>
+          </div>
+          {proposals.length === 0 ? (
+            <p>No proposals yet.</p>
+          ) : (
+            <ul>
+              {proposals.map((x) => (
+                <li key={x.id}>
+                  <strong>{x.title}</strong> · {x.status}
+                  <div>{x.detail}</div>
+                  {x.status === "pending" ? (
+                    <>
+                      <button type="button" className="btn" onClick={() => proposalAction("decide", { id: x.id, approve: true })}>
+                        Approve draft
+                      </button>
+                      <button type="button" className="btn" onClick={() => proposalAction("decide", { id: x.id, approve: false })}>
+                        Reject
+                      </button>
+                    </>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : null}
+
       <div className="website-editor-canvas">
-        <WebsiteJobsProvider jobs={props.jobs}>
+        <WebsiteDataProvider data={blockData}>
           <Puck
             config={puckConfig}
             data={initialData as unknown as Data}
@@ -379,7 +558,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
             viewports={WEBSITE_VIEWPORTS}
             renderHeaderActions={() => <DispatchCapture onDispatch={onDispatch} />}
           />
-        </WebsiteJobsProvider>
+        </WebsiteDataProvider>
       </div>
     </div>
   );
