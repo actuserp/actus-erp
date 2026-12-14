@@ -4,6 +4,15 @@ import { baseSchema, dropDependentViews, jsonResponse, parseDbKey } from "@/lib/
 import { firstNonEditableColumn, resolveActingUser } from "@/lib/column-access";
 import { AUDIT_DB_KEY, actorName, auditDbLabel, logAuditEvent } from "@/lib/audit";
 import { carryStageMeaningRename } from "@/lib/constraints";
+import {
+  encodeRelationOptions,
+  parseRelationConfig,
+  readColumnValues,
+  relationConversionPreview,
+  relationTargetOf,
+  syncReciprocalRelation,
+  type RelationConfig,
+} from "@/lib/relation-columns";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +31,9 @@ export async function POST(request: Request) {
     options?: unknown;
     values?: Record<string, unknown>;
     actor?: string;
+    target?: string;
+    relation?: Partial<RelationConfig>;
+    confirmClear?: boolean;
   };
   if (typeof body.dbKey !== "string" || typeof body.colId !== "string") {
     return jsonResponse({ error: "dbKey and colId required" }, 400);
@@ -41,10 +53,10 @@ export async function POST(request: Request) {
       if (denied) return jsonResponse({ error: "Column \"" + denied + "\" is read-only for your role." }, 403);
     }
   }
-  const existing = (await db.prepare("SELECT col_id, label, type, options FROM custom_cols WHERE db_key = ? AND col_id = ?").get(
+  const existing = (await db.prepare("SELECT col_id, label, type, options, target FROM custom_cols WHERE db_key = ? AND col_id = ?").get(
     parsed.key,
     body.colId
-  )) as { col_id: string; label: string; type: string; options: string | null } | undefined;
+  )) as { col_id: string; label: string; type: string; options: string | null; target: string | null } | undefined;
   const isBase = !existing && (parsed.kind === "crm" || /^c\d+$/.test(body.colId));
   // The old type matters for base columns too: changing a base Date column
   // must drop the calendar views that use it, same as a custom column.
@@ -55,7 +67,60 @@ export async function POST(request: Request) {
       : null;
   const newLabel = typeof body.label === "string" && body.label.trim() ? body.label.trim() : null;
   const newType = typeof body.type === "string" && body.type ? body.type : null;
-  const newOptions = body.options !== undefined ? JSON.stringify(body.options) : null;
+  let newOptions = body.options !== undefined ? JSON.stringify(body.options) : null;
+  // Relation columns (Batch E): the target and the Notion-style
+  // relation settings (limit, two-way, reciprocal name) are editable
+  // after creation. Pointing the column at a new target, or turning
+  // another type into a relation, previews the loss first: values
+  // that do not link to the new target would clear, and the write
+  // only proceeds when the caller confirms that count.
+  const wantsRelation = newType === "relation" || typeof body.target === "string" || body.relation !== undefined;
+  let relationTarget = "";
+  let relationCfg: RelationConfig | null = null;
+  if (wantsRelation) {
+    const oldOptions = existing?.options ? (JSON.parse(existing.options) as unknown) : undefined;
+    relationTarget =
+      (typeof body.target === "string" && body.target) || relationTargetOf(oldOptions, existing?.target);
+    if (!relationTarget || !(await parseDbKey(db, relationTarget))) {
+      return jsonResponse({ error: "Choose which database this relation links to." }, 400);
+    }
+    relationCfg = { ...parseRelationConfig(oldOptions), ...(body.relation ?? {}) };
+    const currentValues = body.values && typeof body.values === "object"
+      ? body.values
+      : await readColumnValues(db, parsed.key, body.colId);
+    const preview = relationConversionPreview(currentValues, relationTarget);
+    if (preview.cleared > 0 && body.confirmClear !== true) {
+      return jsonResponse(
+        {
+          error:
+            preview.cleared + " value" + (preview.cleared === 1 ? "" : "s") +
+            " do not link to the new target and would be cleared. Confirm to continue.",
+          preview,
+          needsConfirm: true,
+        },
+        409
+      );
+    }
+    if (preview.cleared > 0) {
+      body.values = { ...(body.values ?? {}) };
+      for (const id of preview.clearedIds) body.values[id] = "";
+    }
+    if (relationCfg.limit === "one") {
+      const vals = body.values && typeof body.values === "object" ? body.values : currentValues;
+      const multi = Object.entries(vals).filter(([, v]) => String(v ?? "").includes(","));
+      if (multi.length && body.confirmClear !== true) {
+        return jsonResponse(
+          { error: multi.length + " records link to more than one record. A one-record limit would keep only the first link. Confirm to continue.", needsConfirm: true, preview: { filled: multi.length, kept: 0, cleared: multi.length } },
+          409
+        );
+      }
+      if (multi.length) {
+        body.values = { ...(body.values ?? {}) };
+        for (const [id, v] of multi) body.values[id] = String(v).split(",")[0].trim();
+      }
+    }
+    newOptions = JSON.stringify(encodeRelationOptions(relationTarget, relationCfg));
+  }
   const typeChanged = newType !== null && oldType !== null && newType !== oldType;
   // Batch B (ID 22): an option rename carries any explicit stage
   // meaning mapping to the new name, so the constraint finder reads
@@ -100,6 +165,7 @@ export async function POST(request: Request) {
       if (newLabel !== null) { sets.push("label = ?"); vals.push(newLabel); }
       if (newType !== null) { sets.push("type = ?"); vals.push(newType); }
       if (newOptions !== null) { sets.push("options = ?"); vals.push(newOptions); }
+      if (relationTarget) { sets.push("target = ?"); vals.push(relationTarget); }
       if (sets.length) await db.prepare(`UPDATE custom_cols SET ${sets.join(", ")} WHERE db_key = ? AND col_id = ?`).run(...vals, parsed.key, body.colId);
     } else if (isBase) {
       // Base column override: label/type/options live in custom_cols under
@@ -129,9 +195,9 @@ export async function POST(request: Request) {
       if (!label) label = body.colId;
       if (!type) type = "text";
       await db.prepare(
-        "INSERT INTO custom_cols (db_key, col_id, label, type, options, position) VALUES (?, ?, ?, ?, ?, 0) " +
-          "ON CONFLICT(db_key, col_id) DO UPDATE SET label = excluded.label, type = excluded.type, options = excluded.options"
-      ).run(parsed.key, body.colId, label, type, newOptions);
+        "INSERT INTO custom_cols (db_key, col_id, label, type, options, target, position) VALUES (?, ?, ?, ?, ?, ?, 0) " +
+          "ON CONFLICT(db_key, col_id) DO UPDATE SET label = excluded.label, type = excluded.type, options = excluded.options, target = excluded.target"
+      ).run(parsed.key, body.colId, label, type, newOptions, relationTarget || null);
       if (newLabel !== null) {
         await db.prepare(
           "INSERT INTO col_labels (db_key, col_id, label) VALUES (?, ?, ?) " +
@@ -197,5 +263,20 @@ export async function POST(request: Request) {
     });
   }
   if (stageRename) await carryStageMeaningRename(db, parsed.key, stageRename.oldLabel, stageRename.newLabel);
-  return jsonResponse({ ok: true, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
+  // Two-way relation: create or refresh the reciprocal column on the
+  // target database and recompute its backlinks from this column.
+  // Turning two-way off never deletes the reciprocal column or its
+  // values; it just stops syncing, the same never-delete rule the
+  // repair follows for kept databases.
+  let reciprocal: { reciprocalColId: string; changed: number } | null = null;
+  if (relationCfg && relationCfg.twoWay && relationTarget) {
+    reciprocal = await syncReciprocalRelation(db, {
+      sourceDbKey: parsed.key,
+      sourceColId: body.colId,
+      sourceLabel: newLabel ?? existing?.label ?? body.colId,
+      targetDbKey: relationTarget,
+      reciprocalLabel: relationCfg.reciprocalLabel,
+    });
+  }
+  return jsonResponse({ ok: true, ...(reciprocal ? { reciprocal } : {}), ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
 }

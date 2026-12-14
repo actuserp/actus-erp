@@ -464,6 +464,9 @@ export function initCrmApp(data, session) {
         }
         /* Status and Select pills are colored, the same as the CRM board:
            the color comes from the stage colors, else a stable hash color. */
+        /* Audit chip and every Entity chip read the business name,
+           never the stored tag (Batch E). */
+        if (isEntityColumnLabel(col[0])) return chipFor(null, entityValueLabel(cell));
         if (type === "chip" || type === "select") return chipFor(null, String(cell == null ? "" : cell));
         if (type === "tags") return tagChips(cell);
         if (type === "file") return fileThumb(cell);
@@ -589,7 +592,10 @@ export function initCrmApp(data, session) {
       /* Column access (Dec 11, 2026): hidden columns are left out of the
          record panel; read-only columns show their value as static text. */
       function seedPanelFields(sd, dbKey, row) {
-        return schemaFor(dbKey).filter(function (col) { return colCanView(dbKey, col.id); }).map(function (col) {
+        return schemaFor(dbKey).filter(function (col) {
+          if (/^entity$/i.test(col.label) && dbKey !== "users:entities" && dbKey !== "users:entity-access") return false;
+          return colCanView(dbKey, col.id);
+        }).map(function (col) {
           if (!colCanEdit(dbKey, col.id)) return propRow(esc(col.label), '<span class="p-val-static">' + esc(seedPanelStaticValue(sd, dbKey, col, row)) + "</span>");
           return propRow(esc(col.label), seedPanelControl(sd, dbKey, col, row));
         }).join("");
@@ -3763,6 +3769,11 @@ export function initCrmApp(data, session) {
           if ("waitlist".indexOf(needle) !== -1 || needle.indexOf("waitlist") !== -1) {
             out.push({ kind: "waitlist", title: "Waitlist", dbLabel: "Waitlist signups, admin page" });
           }
+          /* Health and the doctor are findable by search (Batch E),
+             not only from the account menu. */
+          if (STANDALONE_VISIBLE.health && ("health".indexOf(needle) !== -1 || "doctor".indexOf(needle) !== -1 || needle.indexOf("doctor") !== -1)) {
+            out.push({ kind: "health", title: "System health and doctor", dbLabel: "Health checks, migrations, repair preview. Admin page" });
+          }
         }
         /* Hidden built-in tabs stay reachable by search. The result
            says the tab is hidden and opening it shows the page.
@@ -3844,6 +3855,7 @@ export function initCrmApp(data, session) {
           if (!r) return;
           input.value = "";
           hideResults();
+          if (r.kind === "health") { window.location.href = "/health"; return; }
           if (r.kind === "setup") { window.location.href = "/onboarding"; return; }
           else if (r.kind === "waitlist") { window.location.href = "/waitlist"; return; }
           else if (r.kind === "channel") openChannelsPage(r.id);
@@ -5285,6 +5297,7 @@ export function initCrmApp(data, session) {
             if (n.type === "relation") {
               var tgt = (ov && ov.target) || c.target || (ov && ov.options && ov.options[0]) || (c.options && c.options[0]);
               if (tgt) n.target = tgt;
+              n.relation = parseRelationCfg((ov && ov.options) || c.options);
             }
             return n;
           }));
@@ -5319,12 +5332,13 @@ export function initCrmApp(data, session) {
           if (type === "relation") {
             var rt = (ov && ov.target) || (n.options && n.options[0]);
             if (rt) n.target = rt;
+            n.relation = parseRelationCfg(n.options);
           }
           return n;
         });
         var sextra = extraCols.map(function (c) {
           var n = { id: c.id, label: slabels[c.id] || c.label, type: c.type, options: c.options, custom: true, dbKey: dbKey, seedType: seedTypeFor(c.type) };
-          if (c.type === "relation") { var rt2 = c.target || (c.options && c.options[0]); if (rt2) n.target = rt2; }
+          if (c.type === "relation") { var rt2 = c.target || (c.options && c.options[0]); if (rt2) n.target = rt2; n.relation = parseRelationCfg(c.options); }
           if (c.multi) n.multi = true;
           return n;
         });
@@ -5386,6 +5400,11 @@ export function initCrmApp(data, session) {
         var schema = schemaFor(dbKey);
         var hasPublishDate = schema.some(function (c) { return /^(publish date|published|published at)$/i.test(c.label); });
         return schema.filter(function (c) {
+          /* Entity is implied by the active business (Batch E): the
+             column stays in the data and stamps on create, but tables
+             hide it by default. The business-admin tables keep it,
+             because there the business is the record itself. */
+          if (/^entity$/i.test(c.label) && dbKey !== "users:entities" && dbKey !== "users:entity-access") return false;
           if (hidden.indexOf(c.id) !== -1 || !colCanView(dbKey, c.id)) return false;
           if (/^preview token$/i.test(c.label)) return false;
           if (hasPublishDate && /^publish at$/i.test(c.label)) return false;
@@ -7005,8 +7024,13 @@ export function initCrmApp(data, session) {
           kind: "page", label: "Untitled tab", icon: "table", target: "",
           config: { setup: true, blocks: [{ type: "text", text: "" }] }
         };
+        /* No stale content under a new tab (Batch E): the page being
+           left clears at once instead of sitting under the new tab
+           while the create request runs. */
+        closePanel();
+        $("pageInner").innerHTML = '<div class="placeholder-box"><h2>Adding your tab…</h2><p>One moment. The new tab opens here with its setup.</p></div>';
         api.workspaceTab(body).then(function (res) {
-          if (!res || !res.ok || !res.tab) { toast("Could not add that tab."); return; }
+          if (!res || !res.ok || !res.tab) { toast("Could not add that tab."); renderPage(); return; }
           WORKSPACE_TABS.push(res.tab);
           toast("Tab added to " + entityDisplayName(state.activeEntity) + ". Pick what it shows on its page.");
           openCustomTab(res.tab.id);
@@ -7110,8 +7134,10 @@ export function initCrmApp(data, session) {
           kind: choice.kind, label: name, icon: pickedIcon || tab.icon,
           target: choice.target || "", template: choice.template || ""
         };
+        closePanel();
+        $("pageInner").innerHTML = '<div class="placeholder-box"><h2>Setting up ' + esc(name) + '…</h2><p>One moment.</p></div>';
         api.workspaceTab(body).then(function (res) {
-          if (!res || !res.ok || !res.tab) { toast("Could not set up that tab."); return; }
+          if (!res || !res.ok || !res.tab) { toast("Could not set up that tab."); renderPage(); return; }
           var idx = WORKSPACE_TABS.findIndex(function (t) { return t.id === tab.id; });
           if (idx !== -1) WORKSPACE_TABS[idx] = res.tab;
           if (res.tab.kind === "database" && res.tab.target && !SEED[res.tab.target]) {
@@ -7602,7 +7628,7 @@ export function initCrmApp(data, session) {
           (STANDALONE_VISIBLE.constraints ? '<button type="button" class="pop-item" data-pop="acctConstraints">Constraints</button>' : "") +
           (STANDALONE_VISIBLE.backup ? '<button type="button" class="pop-item" data-pop="acctBackup">Backups</button>' : "") +
           (STANDALONE_VISIBLE.audit ? '<button type="button" class="pop-item" data-pop="acctAudit">Audit log</button>' : "") +
-          (STANDALONE_VISIBLE.health ? '<button type="button" class="pop-item" data-pop="acctHealth">System health</button>' : "") +
+          (STANDALONE_VISIBLE.health ? '<button type="button" class="pop-item" data-pop="acctHealth">System health and doctor</button>' : "") +
           '<button type="button" class="pop-item" data-pop="acctVisibility">Visibility settings</button>' +
           '<button type="button" class="pop-item" data-pop="acctSignOut">Sign out</button>');
       }
@@ -7676,6 +7702,18 @@ export function initCrmApp(data, session) {
           sections = [];
         } else if (customParent) {
           sections = [{ title: null, items: [] }];
+        } else if (group === "crm") {
+          /* Sales / orders with CRM (Batch E, choice stated): the
+             Sales rail stays, and the same Sales pages are also
+             reachable under a Sales / orders heading in the CRM
+             sidebar. One set of pages and records, two doors; the
+             entries carry their real sales module, so nothing is
+             duplicated. Only pages already visible show, so the
+             starter workspace is unchanged. */
+          sections = [
+            { title: null, items: toItems("crm") },
+            { title: "Sales / orders", items: toItems("sales") }
+          ].filter(function (sec) { return !sec.title || sec.items.length; });
         } else if (group === "library") {
           /* ONE HOME (Stream 3): Library holds Meetings only. The SOP
              library lives under Processes now; it is no longer listed
@@ -8167,6 +8205,8 @@ export function initCrmApp(data, session) {
           }).join("");
           opts = '<div class="m-field"><label>Options</label><div class="prop-opts" id="epOpts">' + rows + '</div>' +
             '<button type="button" class="btn btn-small" id="epAddOpt" style="margin-top:8px">+ Add option</button></div>';
+        } else if (col.type === "relation") {
+          opts = relationEditorHtml(dbKey, col, "ep");
         } else {
           opts = '<p class="m-sub">This property has no options to edit.</p>';
         }
@@ -8204,6 +8244,7 @@ export function initCrmApp(data, session) {
             var finalOpts = kept.map(function (o) { return { label: o.label, color: o.color }; });
             var changed = JSON.stringify(finalOpts) !== JSON.stringify(origOpts);
             if (v !== col.label) applyColumnRename(dbKey, colId, v);
+            if (col.type === "relation") saveRelationEditor(dbKey, col, "ep");
             if (changed) {
               var valueMap = optionValueRemap(dbKey, col, origOpts, kept);
               updateColumnOptions(dbKey, colId, finalOpts, valueMap);
@@ -8359,6 +8400,14 @@ export function initCrmApp(data, session) {
       function changeColumnType(dbKey, colId, newType) {
         var col = colById(dbKey, colId);
         if (!col || col.type === newType) { renderPage(); return; }
+        /* Turning a column into a relation needs a target first
+           (Batch E). The save previews how many values would clear. */
+        if (newType === "relation") {
+          openModal("Change to Relation", "Pick the database \u201C" + col.label + "\u201D links to. Values that already link there stay; anything else clears only after you confirm the count.",
+            relationEditorHtml(dbKey, { id: col.id, label: col.label, target: col.target || "", relation: { limit: "many", twoWay: false, reciprocalLabel: "" } }, "ct"),
+            "Change type", function () { saveRelationEditor(dbKey, col, "ct", function () { closeModal(); }); return false; });
+          return;
+        }
         var rows = rowsForDb(dbKey);
         var converted = {};
         var lost = 0, filled = 0;
@@ -8588,6 +8637,79 @@ export function initCrmApp(data, session) {
         renderPage();
         toast("Format updated.");
       }
+      /* Relation editor (Batch E, Notion layout): name, Related to
+         picker, Limit, Two-way toggle, and the related property
+         name on the other database. Saving previews the loss: links
+         that do not point at the new target clear only after the
+         count is confirmed. Two-way creates and syncs the
+         reciprocal column server-side. */
+      function parseRelationCfg(options) {
+        var cfg = { limit: "many", twoWay: false, reciprocalLabel: "" };
+        (options || []).forEach(function (o) {
+          if (typeof o !== "string" || o.indexOf("relcfg:") !== 0) return;
+          try {
+            var parsed = JSON.parse(o.slice(7));
+            if (parsed.limit === "one" || parsed.limit === "many") cfg.limit = parsed.limit;
+            cfg.twoWay = !!parsed.twoWay;
+            cfg.reciprocalLabel = parsed.reciprocalLabel || "";
+          } catch (e) { /* defaults stand */ }
+        });
+        return cfg;
+      }
+      function relationTargetOptions(current) {
+        var byModule = {};
+        entityScopedDatabases().forEach(function (db) { (byModule[db.module] = byModule[db.module] || []).push(db); });
+        return Object.keys(byModule).map(function (mod) {
+          return '<optgroup label="' + esc(mod) + '">' + byModule[mod].map(function (db) {
+            return '<option value="' + esc(db.dbKey) + '"' + (db.dbKey === current ? " selected" : "") + ">" + esc(db.label) + "</option>";
+          }).join("") + "</optgroup>";
+        }).join("");
+      }
+      function relationEditorHtml(dbKey, col, prefix) {
+        var cfg = col.relation || parseRelationCfg(col.options);
+        return '<div class="rel-editor" data-rel-editor="' + esc(col.id) + '">' +
+          '<div class="m-field"><label for="' + prefix + 'RelTarget">Related to</label>' +
+          '<select id="' + prefix + 'RelTarget">' + relationTargetOptions(col.target || "") + "</select></div>" +
+          '<div class="m-field"><label for="' + prefix + 'RelLimit">Limit</label>' +
+          '<select id="' + prefix + 'RelLimit">' +
+          '<option value="many"' + (cfg.limit === "many" ? " selected" : "") + '>No limit</option>' +
+          '<option value="one"' + (cfg.limit === "one" ? " selected" : "") + '>One record</option></select></div>' +
+          '<label class="rel-two-way"><input type="checkbox" id="' + prefix + 'RelTwoWay"' + (cfg.twoWay ? " checked" : "") + '> Two-way relation</label>' +
+          '<div class="m-field"><label for="' + prefix + 'RelName">Related property name</label>' +
+          '<input id="' + prefix + 'RelName" type="text" value="' + esc(cfg.reciprocalLabel || "") + '" placeholder="' + esc(col.label) + '"></div>' +
+          '<p class="prop-note">Two-way adds a matching relation on the other database and keeps both sides in sync. Changing the target keeps links that already point there; the rest clear only after you confirm the count.</p>' +
+          "</div>";
+      }
+      function saveRelationEditor(dbKey, col, prefix, done) {
+        var targetEl = $(prefix + "RelTarget");
+        if (!targetEl || !targetEl.value) { toast("Choose which database this relation links to."); return; }
+        var relation = {
+          limit: $(prefix + "RelLimit") ? $(prefix + "RelLimit").value : "many",
+          twoWay: !!($(prefix + "RelTwoWay") && $(prefix + "RelTwoWay").checked),
+          reciprocalLabel: $(prefix + "RelName") ? $(prefix + "RelName").value.trim() : ""
+        };
+        function attempt(confirmClear) {
+          api.updateColumn(dbKey, col.id, { type: "relation", target: targetEl.value, relation: relation, confirmClear: !!confirmClear }).then(function (res) {
+            if (res && res.needsConfirm) {
+              openModal("Change relation target?", res.error || "Some links would be cleared.",
+                '<p class="m-sub" style="margin:0">Links that already point at the new target stay. Cleared links do not come back.</p>',
+                "Clear and save", function () { attempt(true); });
+              return;
+            }
+            if (!res || res.ok === false || res.error) { toast((res && res.error) || "Could not save that relation."); return; }
+            /* Mirror in memory so the table agrees before a reload. */
+            var list = CUSTOM_COLS[dbKey] = CUSTOM_COLS[dbKey] || [];
+            var entry = list.filter(function (c) { return c.id === col.id; })[0];
+            var opts = [targetEl.value, "relcfg:" + JSON.stringify(relation)];
+            if (entry) { entry.type = "relation"; entry.target = targetEl.value; entry.options = opts; }
+            else list.push({ id: col.id, label: col.label, type: "relation", target: targetEl.value, options: opts, custom: !!col.custom });
+            toast(relation.twoWay ? "Relation saved. The other database now links back." : "Relation saved.");
+            if (done) done();
+            renderPage();
+          });
+        }
+        attempt(false);
+      }
       function propOptionsHtml(dbKey, col) {
         if (col.type === "select" || col.type === "status" || col.type === "tags") {
           var opts = editableOptions(dbKey, col);
@@ -8608,8 +8730,8 @@ export function initCrmApp(data, session) {
           return '<div class="prop-opts"><label class="prop-fmt">Date format <select data-prop-fmt="' + col.id + '" data-prop-fmt-kind="date"><option value="short"' + (dfmt !== "long" ? " selected" : "") + '>Short (Dec 5, 2026)</option><option value="long"' + (dfmt === "long" ? " selected" : "") + '>Long (December 5, 2026)</option></select></label></div>';
         }
         if (col.type === "relation") {
-          var target = col.target ? (allDatabases().filter(function (d) { return d.dbKey === col.target; })[0] || null) : null;
-          return '<div class="prop-opts"><p class="prop-note">Links to: <strong>' + esc(target ? target.label : (col.target || "unknown database")) + '</strong>. The target is set when the column is added.</p></div>';
+          return '<div class="prop-opts">' + relationEditorHtml(dbKey, col, "prop" + col.id.replace(/[^a-zA-Z0-9]/g, "")) +
+            '<button type="button" class="btn btn-small" data-rel-save="' + esc(col.id) + '">Save relation</button></div>';
         }
         if (isAutoType(col.type)) {
           return '<div class="prop-opts"><p class="prop-note">Automatic. Filled in when a record is created or edited; not typed in.</p></div>';
@@ -8678,7 +8800,7 @@ export function initCrmApp(data, session) {
           (!customPage && editable ? '<button type="button" class="btn" id="addColBtn">+ Column</button>' : "") +
           (customPage ? "" : countsBtnHtml(dbKey)) +
           '<span class="spacer"></span>' +
-          (editable ? '<button type="button" class="btn btn-primary" id="newBtn">+ New ' + d.kind.toLowerCase() + "</button>" : readOnlyTagHtml()) +
+          (editable ? "" : readOnlyTagHtml()) +
           "</div>";
       }
       var SEED_SORT = {};
@@ -8699,7 +8821,7 @@ export function initCrmApp(data, session) {
           (customPage ? "" : countsBtnHtml(dbKey)) +
           (editable && dbKey === "workflows:process-maps" ? '<button type="button" class="btn btn-primary" id="newMapBtn">+ New process tree</button>' : "") +
           (editable && dbKey === RECUR_DB ? '<button type="button" class="btn btn-primary" id="recurRunBtn">Run billing now · ' + recurDueRetainers().length + ' due now</button>' : "") +
-          (editable && dbKey !== "workflows:process-maps" ? '<button type="button" class="btn btn-primary" id="newSeedBtn">+ New record</button>' : (editable ? "" : readOnlyTagHtml())) +
+          (editable ? "" : readOnlyTagHtml()) +
           '<span class="spacer"></span></div>';
       }
 
@@ -9022,7 +9144,11 @@ export function initCrmApp(data, session) {
          view, delete, column access); there is no separate caret
          button. The whole header drags to reorder the column. */
       function thHtml(col) {
-        return '<th draggable="true" data-col-drag="' + esc(col.id) + '"><span class="th-inner" data-colmenu="' + col.id + '" role="button" tabindex="0" aria-label="Options for column ' + esc(col.lbl || col.label) + '" title="Click for column options: rename, filter, hide, group, or make a view. Drag to move this column."><span class="th-type-ic" title="' + esc(TYPE_LABELS[col.type] || col.type) + '">' + colTypeIcon(col.type) + '</span><span class="th-label">' + esc(col.lbl || col.label) + '</span></span>' +
+        var dbk = typeof currentDbKey === "function" ? currentDbKey() : "";
+        var frozenCols = typeof FROZEN_COLS !== "undefined" ? FROZEN_COLS : {};
+        var wrapCols = typeof WRAP_COLS !== "undefined" ? WRAP_COLS : {};
+        var cls = (frozenCols[dbk] === col.id ? " col-frozen" : "") + (wrapCols[dbk] && wrapCols[dbk][col.id] ? " col-wrap" : "");
+        return '<th class="' + cls.trim() + '" draggable="true" data-col-drag="' + esc(col.id) + '"><span class="th-inner" data-colmenu="' + col.id + '" role="button" tabindex="0" aria-label="Options for column ' + esc(col.lbl || col.label) + '" title="Click for column options: rename, filter, hide, group, or make a view. Drag to move this column."><span class="th-type-ic" title="' + esc(TYPE_LABELS[col.type] || col.type) + '">' + colTypeIcon(col.type) + '</span><span class="th-label">' + esc(col.lbl || col.label) + '</span></span>' +
           '<span class="col-resize" data-col-resize="' + esc(col.id) + '" title="Drag to resize this column. Double-click to reset."></span></th>';
       }
       /* "overdue" is only for deadline-type dates (due dates, renewals,
@@ -9044,6 +9170,121 @@ export function initCrmApp(data, session) {
         }
         return false;
       }
+      /* Notion-style table rows (Batch E, Dec 14, 2026): no giant
+         green New record button. A quiet + New row sits at the
+         bottom of the table, and each row carries hover controls in
+         its title cell: plus adds a record, the drag handle reorders
+         rows (persisted), the checkbox selects, and OPEN opens the
+         record. Every control is a real button or checkbox, so the
+         keyboard path matches the hover path. */
+      var ROW_SELECTED = {}; /* dbKey -> { rowId: true } */
+      function notionRowControls(dbKey, id, title, isSeed) {
+        var sel = ROW_SELECTED[dbKey] && ROW_SELECTED[dbKey][id];
+        return '<span class="row-hover" data-row-hover="' + esc(id) + '">' +
+          '<button type="button" class="row-hover-btn" data-row-plus="' + esc(id) + '" aria-label="Add a record" title="Add a record">+</button>' +
+          '<button type="button" class="row-hover-btn row-drag-handle" data-row-drag="' + esc(id) + '" aria-label="Drag to reorder ' + esc(title) + '" title="Drag to reorder">⠿</button>' +
+          '<input type="checkbox" class="row-select" data-row-select="' + esc(id) + '" aria-label="Select ' + esc(title) + '"' + (sel ? " checked" : "") + '>' +
+          '<button type="button" class="row-open-btn" data-row-open="' + esc(id) + '" aria-label="Open ' + esc(title) + '">OPEN</button>' +
+          "</span>";
+      }
+      function notionNewRowHtml(dbKey, colspan, btnId, label) {
+        if (!canEditDb(dbKey)) return "";
+        return '<tr class="notion-new-row"><td colspan="' + colspan + '">' +
+          '<button type="button" class="notion-new-btn" id="' + btnId + '" aria-label="Add a new ' + esc(label) + '">+ New</button></td></tr>';
+      }
+      function selectionBarHtml(dbKey) {
+        var sel = ROW_SELECTED[dbKey] || {};
+        var n = Object.keys(sel).filter(function (k) { return sel[k]; }).length;
+        if (!n) return "";
+        return '<div class="selection-bar" role="status"><strong>' + n + " selected</strong>" +
+          '<button type="button" class="btn btn-small" data-sel-clear="1">Clear selection</button>' +
+          (canEditDb(dbKey) ? '<button type="button" class="btn btn-small btn-danger" data-sel-delete="1">Delete selected</button>' : "") +
+          "</div>";
+      }
+      function bindNotionRows(dbKey, isSeed) {
+        var host = $("pageInner");
+        if (!host) return;
+        function addOne() { if (isSeed) addSeedRecord(dbKey); else addRecord(); }
+        Array.prototype.forEach.call(host.querySelectorAll("[data-row-plus]"), function (b) {
+          b.addEventListener("click", function (e) { e.stopPropagation(); addOne(); });
+        });
+        Array.prototype.forEach.call(host.querySelectorAll("[data-row-open]"), function (b) {
+          b.addEventListener("click", function (e) {
+            e.stopPropagation();
+            var id = b.getAttribute("data-row-open");
+            if (isSeed) openSeedRowOrMap(dbKey, id); else openRecord(id);
+          });
+        });
+        Array.prototype.forEach.call(host.querySelectorAll("[data-row-select]"), function (c) {
+          c.addEventListener("click", function (e) { e.stopPropagation(); });
+          c.addEventListener("change", function () {
+            var id = c.getAttribute("data-row-select");
+            ROW_SELECTED[dbKey] = ROW_SELECTED[dbKey] || {};
+            if (c.checked) ROW_SELECTED[dbKey][id] = true; else delete ROW_SELECTED[dbKey][id];
+            renderPage();
+          });
+        });
+        var clear = host.querySelector("[data-sel-clear]");
+        if (clear) clear.addEventListener("click", function () { ROW_SELECTED[dbKey] = {}; renderPage(); });
+        var del = host.querySelector("[data-sel-delete]");
+        if (del) del.addEventListener("click", function () {
+          var ids = Object.keys(ROW_SELECTED[dbKey] || {}).filter(function (k) { return ROW_SELECTED[dbKey][k]; });
+          if (!ids.length) return;
+          openModal("Delete " + ids.length + " selected record" + (ids.length === 1 ? "" : "s") + "?",
+            "This removes the selected records from this database. This cannot be undone.",
+            '<p class="m-sub" style="margin:0">Only the checked records go. Everything else stays.</p>',
+            "Delete selected", function () {
+              var jobs = ids.map(function (id) {
+                if (isSeed) return api.deleteSeedRow(dbKey, id);
+                var d = db();
+                d.records = d.records.filter(function (x) { return x.id !== id; });
+                return api.deleteCrmRecord(d.id, id);
+              });
+              if (isSeed) {
+                var parts = dbKey.split(":");
+                var sd = seedDb(parts[0], parts[1]);
+                if (sd) sd.rows = sd.rows.filter(function (x) { return ids.indexOf(x[0]) === -1; });
+              }
+              ROW_SELECTED[dbKey] = {};
+              Promise.all(jobs).then(function () { closeModal(); renderPage(); toast(ids.length + " record" + (ids.length === 1 ? "" : "s") + " deleted."); });
+              return false;
+            });
+        });
+        /* Drag reorder: the handle arms the row, dropping on another
+           row moves it there and persists the visible order. */
+        var dragRowId = null;
+        Array.prototype.forEach.call(host.querySelectorAll("[data-row-drag]"), function (h) {
+          var tr = h.closest("tr");
+          if (!tr) return;
+          h.addEventListener("mousedown", function () { tr.draggable = true; });
+          h.addEventListener("click", function (e) { e.stopPropagation(); });
+          tr.addEventListener("dragstart", function (e) {
+            dragRowId = h.getAttribute("data-row-drag");
+            tr.classList.add("row-dragging");
+            if (e.dataTransfer) e.dataTransfer.setData("text/plain", dragRowId);
+          });
+          tr.addEventListener("dragend", function () { tr.draggable = false; tr.classList.remove("row-dragging"); });
+          tr.addEventListener("dragover", function (e) { if (dragRowId) { e.preventDefault(); tr.classList.add("row-drop-target"); } });
+          tr.addEventListener("dragleave", function () { tr.classList.remove("row-drop-target"); });
+          tr.addEventListener("drop", function (e) {
+            e.preventDefault();
+            tr.classList.remove("row-drop-target");
+            var targetId = h.getAttribute("data-row-drag");
+            if (!dragRowId || dragRowId === targetId) return;
+            var list = isSeed ? (function () { var pp = dbKey.split(":"); var sd2 = seedDb(pp[0], pp[1]); return sd2 ? sd2.rows : []; })() : db().records;
+            var idOf = function (r) { return isSeed ? r[0] : r.id; };
+            var from = -1, to = -1;
+            list.forEach(function (r, i) { if (idOf(r) === dragRowId) from = i; if (idOf(r) === targetId) to = i; });
+            if (from < 0 || to < 0) return;
+            var moved = list.splice(from, 1)[0];
+            list.splice(to, 0, moved);
+            apiCall("/api/rows/reorder", { dbKey: dbKey, ids: list.map(idOf) });
+            dragRowId = null;
+            renderPage();
+            toast("Row order saved.");
+          });
+        });
+      }
       function tableView(d, rows) {
         var dbKey = currentDbKey();
         var cols = columnsFor(d);
@@ -9054,20 +9295,20 @@ export function initCrmApp(data, session) {
           var filtering = !!state.query.trim() || (FILTERS[dbKey] || []).some(function (f) { return f.value !== "" && f.value != null; });
           var msg = filtering && totalVisible
             ? '<div class="empty-state"><p><strong>No records match your search or filter.</strong></p><p>' + totalVisible + " record" + (totalVisible === 1 ? "" : "s") + " exist in " + esc(entityDisplayName(state.activeEntity)) + ". Clear the search or filter to see them.</p></div>"
-            : '<div class="empty-state"><p><strong>No records in ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>Add the first ' + d.kind.toLowerCase() + " with + New record, or switch entity in the left rail.</p></div>";
-          return '<div class="table-wrap"><table class="db"><thead><tr>' + eHead2 + '</tr></thead><tbody><tr><td colspan="' + (cols.length + 1) + '">' + msg + "</td></tr></tbody></table></div>";
+            : '<div class="empty-state"><p><strong>No records in ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>Add the first ' + d.kind.toLowerCase() + " with + New at the bottom of the table. Records you add belong to " + esc(entityDisplayName(state.activeEntity)) + ".</p></div>";
+          return '<div class="table-wrap"><table class="db"><thead><tr>' + eHead2 + '</tr></thead><tbody><tr><td colspan="' + (cols.length + 1) + '">' + msg + "</td></tr>" + notionNewRowHtml(dbKey, cols.length + 1, "newBtn", d.kind.toLowerCase()) + "</tbody></table></div>";
         }
         var av = activeView(currentDbKey());
         var cg = tableColgroup(cols.map(function (c) { return c.id; }), av);
         var rowHtml = function (r) {
           return '<tr data-open="' + r.id + '">' + cols.map(function (c) {
-            return '<td data-lbl="' + esc(c.lbl) + '"' + (c.main ? ' class="cell-main"' : "") + ">" + choiceCellButton(dbKey, c.id, c.type, c.lbl, r.id, c.get(r)) + "</td>";
+            return '<td data-lbl="' + esc(c.lbl) + '"' + (c.main ? ' class="cell-main"' : "") + ">" + (c.main ? notionRowControls(dbKey, r.id, r.name, false) : "") + choiceCellButton(dbKey, c.id, c.type, c.lbl, r.id, c.get(r)) + "</td>";
           }).join("") + '<td class="row-actions">' + rowActionsHtml(r.id, false) + "</td></tr>";
         };
         var grouped = av.groupBy ? groupedTableBody(currentDbKey(), av, rows, function (r, col) { return recordValueForCol(currentDbKey(), r, col); }, rowHtml, cols.length + 2, head, newRecordLabel(currentDbKey())) : null;
         var body = grouped !== null ? grouped : rows.map(rowHtml).join("");
         var groupNote = grouped !== null ? '<p class="result-note" style="margin:0 0 10px">Table grouped by <strong>' + esc((colById(currentDbKey(), av.groupBy) || {}).label || "") + '</strong>. Change the grouping from this view\u2019s ▾ menu.</p>' : "";
-        return groupNote + '<div class="table-wrap"><table class="db' + (cg ? " db-resized" : "") + '"' + (cg ? ' style="width:' + cg.total + 'px"' : "") + ">" + (cg ? cg.html : "") + (grouped !== null ? "" : "<thead><tr>" + head + "</tr></thead>") + "<tbody>" + body + "</tbody></table></div>" +
+        return groupNote + selectionBarHtml(dbKey) + '<div class="table-wrap"><table class="db' + (cg ? " db-resized" : "") + '"' + (cg ? ' style="width:' + cg.total + 'px"' : "") + ">" + (cg ? cg.html : "") + (grouped !== null ? "" : "<thead><tr>" + head + "</tr></thead>") + "<tbody>" + body + (grouped !== null ? "" : notionNewRowHtml(dbKey, cols.length + 1, "newBtn", d.kind.toLowerCase())) + "</tbody></table></div>" +
           /* The footer total counts only entity-visible records: the old
              d.records.length counted rows the active entity cannot see,
              so the footer read one more than the table showed. */
@@ -9244,7 +9485,7 @@ export function initCrmApp(data, session) {
       }
 
       function emptyState(d) {
-        return '<div class="empty-state"><p><strong>No records yet.</strong></p><p>Add the first ' + d.kind.toLowerCase() + " with + New record.</p></div>";
+        return '<div class="empty-state"><p><strong>No records yet.</strong></p><p>Add the first ' + d.kind.toLowerCase() + " with + New at the bottom of the table.</p></div>";
       }
 
       function newDatabaseFlow(moduleId) {
@@ -9415,8 +9656,8 @@ export function initCrmApp(data, session) {
             (dbKey === "workflows:process-maps" ? userMapCount() : 0);
           var msg = filtering && totalVisible
             ? "<strong>No records match your search or filter.</strong> " + totalVisible + " record" + (totalVisible === 1 ? "" : "s") + " exist in " + esc(entityDisplayName(state.activeEntity)) + ". Clear the search or filter to see them."
-            : "<strong>No records in " + esc(entityDisplayName(state.activeEntity)) + " yet.</strong> Add the first record with + New record. The columns above are ready to rename, hide, or delete.";
-          return '<div class="table-wrap"><table class="db"><thead><tr>' + eHead + '</tr></thead><tbody><tr><td colspan="' + (schema.length + 1) + '">' + msg + "</td></tr></tbody></table></div>" +
+            : "<strong>No records in " + esc(entityDisplayName(state.activeEntity)) + " yet.</strong> Add the first record with + New at the bottom of the table. The columns above are ready to rename, hide, or delete.";
+          return '<div class="table-wrap"><table class="db"><thead><tr>' + eHead + '</tr></thead><tbody><tr><td colspan="' + (schema.length + 1) + '">' + msg + "</td></tr>" + notionNewRowHtml(dbKey, schema.length + 1, "newSeedBtn", "record") + "</tbody></table></div>" +
             tableFooter(dbKey, rows, totalVisible, schema, function () { return null; });
         }
         var av = activeView(dbKey);
@@ -9458,14 +9699,14 @@ export function initCrmApp(data, session) {
                 val = val + ' <span class="cell-sub">(' + esc(metaBits || row[0]) + ")</span>";
               }
             }
-            var cellInner = col.seedIdx === 0 ? '<span class="cell-title">' + val + "</span>" : choiceCellButton(dbKey, col.id, col.type, col.label, row[0], val);
+            var cellInner = col.seedIdx === 0 ? notionRowControls(dbKey, row[0], cellText(row[1]), true) + '<span class="cell-title">' + val + "</span>" : choiceCellButton(dbKey, col.id, col.type, col.label, row[0], val);
             return '<td data-lbl="' + esc(col.label) + '"' + (col.seedIdx === 0 ? ' class="cell-main">' + cellInner : ">" + cellInner) + "</td>";
           }).join("") + '<td class="row-actions">' + rowActionsHtml(row[0], true, dbKey) + "</td></tr>";
         };
         var grouped = av.groupBy ? groupedTableBody(dbKey, av, rows, function (row, col) { return seedValueForCol(row, col); }, rowHtml, schema.length + 2, head, newRecordLabel(dbKey)) : null;
         var tbody = grouped !== null ? grouped : rows.map(rowHtml).join("");
         var groupNote = grouped !== null ? '<p class="result-note" style="margin:0 0 10px">Table grouped by <strong>' + esc((colById(dbKey, av.groupBy) || {}).label || "") + '</strong>. Change the grouping from this view\u2019s ▾ menu.</p>' : "";
-        return groupNote + '<div class="table-wrap"><table class="db' + (cg ? " db-resized" : "") + '"' + (cg ? ' style="width:' + cg.total + 'px"' : "") + ">" + (cg ? cg.html : "") + (grouped !== null ? "" : "<thead><tr>" + head + "</tr></thead>") + "<tbody>" + tbody + "</tbody></table></div>" +
+        return groupNote + selectionBarHtml(dbKey) + '<div class="table-wrap"><table class="db' + (cg ? " db-resized" : "") + '"' + (cg ? ' style="width:' + cg.total + 'px"' : "") + ">" + (cg ? cg.html : "") + (grouped !== null ? "" : "<thead><tr>" + head + "</tr></thead>") + "<tbody>" + tbody + (grouped !== null ? "" : notionNewRowHtml(dbKey, schema.length + 1, "newSeedBtn", "record")) + "</tbody></table></div>" +
           /* The footer total counts entity-visible rows plus saved
              process trees with no list row, the same rows the table
              shows. Counting only list rows read as 16 of 15 when a
@@ -11148,8 +11389,17 @@ export function initCrmApp(data, session) {
           var del = (!r.crm && isCustomDb && canEditDb(dbKey))
             ? '<button type="button" class="row-act row-act-del" data-db-del="' + esc(dbKey) + '" data-db-del-label="' + esc(r.label) + '" title="Delete this database">Delete</button>'
             : "";
+          /* Kept database (Batch E): its tab was deleted, its records
+             were kept on purpose. Repair never deletes it either.
+             Restore as tab is the explicit way back; Delete stays a
+             separate explicit choice. */
+          var kept = isCustomDb && !customTabForDbKey(dbKey);
+          var restore = (kept && canChangeTabs() && !isPreviewing())
+            ? '<button type="button" class="row-act" data-db-restore="' + esc(dbKey) + '" data-db-restore-label="' + esc(r.label) + '" title="Bring this database back as a tab">Restore as tab</button>'
+            : "";
           var sharedNote = r.shared ? ' <span class="shared-note">Shared with every business</span>' : "";
-          return '<tr class="reg-row"' + attrs + '><td class="cell-main"><span class="cell-title">' + esc(r.label) + "</span>" + sharedNote + '</td><td>' + esc(r.module) + "</td><td>" + r.count + '</td><td>' + (r.updated ? fmtDate(r.updated) : "—") + "</td><td>" + del + "</td></tr>";
+          var keptNote = kept ? ' <span class="kept-note">Kept database, no tab</span>' : "";
+          return '<tr class="reg-row"' + attrs + '><td class="cell-main"><span class="cell-title">' + esc(r.label) + "</span>" + sharedNote + keptNote + '</td><td>' + esc(r.module) + "</td><td>" + r.count + '</td><td>' + (r.updated ? fmtDate(r.updated) : "—") + "</td><td>" + restore + del + "</td></tr>";
         }).join("");
         var note = reg.hidden
           ? reg.hidden + " databases are hidden because their module is switched off. Their data is still in the database; switch the module back on in Settings, Modules to see them again."
@@ -11864,7 +12114,7 @@ export function initCrmApp(data, session) {
         var s = findSub("accounting", state.sub);
         return '<div class="viewbar-sticky">' + seedToolbarHtml(dbKey, 0, 0, null, true) + "</div>" +
           '<div class="placeholder-box"><span class="ph-ic">' + (ICONS[s.icon] || ICONS.table) + '</span><h2>No records yet</h2>' +
-          "<p>" + esc(note || (s.label + " is empty. Add the first record with + New record, or shape it first with + Column.")) + "</p></div>";
+          "<p>" + esc(note || (s.label + " is empty. Add the first record with + New at the bottom of the table, or shape it first with + Column.")) + "</p></div>";
       }
       function acctCustomBind(dbKey, sd, view, extra) {
         bindSeedPageEvents(dbKey, sd, view);
@@ -11873,7 +12123,7 @@ export function initCrmApp(data, session) {
       function acctCustomNoMatch() {
         return state.query.trim()
           ? '<div class="empty-state"><p><strong>No records match your search.</strong></p><p>Clear the search to see every record.</p></div>'
-          : '<div class="empty-state"><p><strong>No records yet.</strong></p><p>Add the first record with + New record.</p></div>';
+          : '<div class="empty-state"><p><strong>No records yet.</strong></p><p>Add the first record with + New at the bottom of the table.</p></div>';
       }
       /* Search and saved filters over the repaired journal rows. The
          repaired rows have the seed shape, so the filter values resolve
@@ -12166,7 +12416,7 @@ export function initCrmApp(data, session) {
           var txSd = seedDb("accounting", "bank-transactions");
           var txCount = txSd ? txSd.rows.filter(function (r) { return seedRowVisible("accounting:bank-transactions", r); }).length : 0;
           var cashBal = acctBS(TODAY.slice(0, 7)).assets.filter(function (x) { return acctCashIds().indexOf(x.id) !== -1; }).reduce(function (sum, x) { return sum + x.amount; }, 0);
-          body = '<div class="empty-state"><p><strong>No bank accounts set up for ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>The books still carry cash of ' + moneyFmt(cashBal, "2") + ' in the chart of accounts and ' + txCount + ' bank transaction' + (txCount === 1 ? "" : "s") + '. Add a bank account with + New record and link it to a cash chart account so reconciliation and bank feeds have an account to work against.</p></div>';
+          body = '<div class="empty-state"><p><strong>No bank accounts set up for ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>The books still carry cash of ' + moneyFmt(cashBal, "2") + ' in the chart of accounts and ' + txCount + ' bank transaction' + (txCount === 1 ? "" : "s") + '. Add a bank account with + New at the bottom of the table and link it to a cash chart account so reconciliation and bank feeds have an account to work against.</p></div>';
         } else {
           body = '<div class="table-wrap"><table class="db"><thead><tr><th>Account</th><th>Bank</th><th class="num">Balance</th><th>Status</th><th>Reconciled</th><th>Chart account</th><th></th></tr></thead><tbody>' +
             rows.map(function (r) {
@@ -17609,7 +17859,7 @@ export function initCrmApp(data, session) {
         if (typeof state !== "undefined" && (state.query || "").trim()) {
           return '<div class="empty-state"><p><strong>' + esc(msg) + "</strong></p><p>Clear the search to see every record.</p></div>";
         }
-        return '<div class="empty-state"><p><strong>' + esc(msg.replace(/ match\.$/, " yet.")) + "</strong></p><p>Add the first record with + New record.</p></div>";
+        return '<div class="empty-state"><p><strong>' + esc(msg.replace(/ match\.$/, " yet.")) + "</strong></p><p>Add the first record with + New at the bottom of the table.</p></div>";
       }
       /* One schema column rendered the way the generic table renders it
          (relation chips, money, dates, status pills, derived Expired),
@@ -18739,6 +18989,16 @@ export function initCrmApp(data, session) {
       }
       function refreshChannels() {
         var entity = state.activeEntity;
+        /* Cross-entity flicker (Batch E): the moment the business
+           changes, the old business's channels, #general included,
+           and its unread badges leave the screen. They used to stay
+           until the fetch for the new business landed. */
+        if (CH.entity && CH.entity !== entity) {
+          CH.channels = []; CH.team = []; CH.unreadTotal = 0;
+          CH.activeId = null; CH.messages = []; CH.messagesChannelId = null;
+          CH.threadParent = null; CH.threadMessages = []; CH.searchResults = null;
+          renderSidebar();
+        }
         /* Queue instead of dropping: a poll already in flight used
            to swallow a just-created channel and its pending pick. */
         if (CH.loading && CH.entity === entity) { CH.refreshQueued = true; return Promise.resolve(); }
@@ -19907,7 +20167,10 @@ export function initCrmApp(data, session) {
            computed page, not a database table. */
         if (state.module === "website" && state.sub === "wb-dashboard") { renderWebsiteDashboard(); return; }
         var mapTotal = dbKey === "workflows:process-maps" ? userMapCount() : 0;
-        if (dbKey === "workflows:process-maps" && !sd) { renderProcessTreesList(s); return; }
+        /* Process trees are a custom page, not a table (Batch E),
+           and Workflows opens canvas first with board secondary. */
+        if (dbKey === "workflows:process-maps") { renderProcessTreesPage(); return; }
+        if (dbKey === "workflows:workflows" && sd) { renderWorkflowsCanvasPage(s, sd); return; }
         if (!sd || (!sd.rows.length && !mapTotal)) {
           if (sd) {
             /* A real database with no rows yet (a brand-new database, or one
@@ -19918,7 +20181,7 @@ export function initCrmApp(data, session) {
             $("pageInner").innerHTML = (dbKey === SOCIAL_DB_KEY ? socialHeaderHtml() : "") + '<div class="viewbar-sticky">' + viewBar(null) + seedToolbarHtml(dbKey, 0, 0) + "</div>" +
               categoryStripHtml(dbKey, []) +
               (emptyView.type === "chart" ? chartViewHtml(dbKey, emptyView) : seedTableView(dbKey, sd, [])) +
-              '<p class="result-note" style="margin-top:10px">' + esc(s.label) + " has 0 records in " + esc(entityDisplayName(state.activeEntity)) + ". Add the first record with + New record, or shape the columns first with + Column.</p>";
+              '<p class="result-note" style="margin-top:10px">' + esc(s.label) + " has 0 records in " + esc(entityDisplayName(state.activeEntity)) + ". Add the first record with + New at the bottom of the table, or shape the columns first with + Column.</p>";
             bindSeedPageEvents(dbKey, sd, emptyView);
             if (emptyView.type === "chart") bindChartView(dbKey, emptyView);
             if (dbKey === SOCIAL_DB_KEY) bindSocialHeader();
@@ -19971,6 +20234,7 @@ export function initCrmApp(data, session) {
         openSeedRecord(state.module, state.sub, rowId);
       }
       function bindSeedPageEvents(dbKey, sd, view) {
+        bindNotionRows(dbKey, true);
         if (dbKey === "integrations:connected-apps" || dbKey === "integrations:api-and-webhooks") refreshConnectedAppsStripe();
         bindViewControls(dbKey);
         bindCellPickers();
@@ -20500,7 +20764,10 @@ export function initCrmApp(data, session) {
           '<p class="m-sub" id="mNoType" style="display:none">No types match that search.</p>' +
           '<div class="m-field" id="mOptsWrap" style="display:none"><label for="mOpts">Options, separated by commas</label><input id="mOpts" type="text" value="To do, In progress, Done" placeholder="To do, In progress, Done"></div>' +
           '<div class="m-field" id="mFormulaWrap" style="display:none"><label for="mFormula">Formula</label><input id="mFormula" type="text" placeholder="{Qty} * {Price}"><p class="m-sub">Reference other columns by name in braces. The value is computed, never typed.</p></div>' +
-          '<div class="m-field" id="mTargetWrap" style="display:none"><label for="mTarget">Link to database</label><select id="mTarget"><option value="">Choose a database</option>' + targetOpts + "</select></div>" +
+          '<div class="m-field" id="mTargetWrap" style="display:none"><label for="mTarget">Related to</label><select id="mTarget"><option value="">Choose a database</option>' + targetOpts + "</select>" +
+          '<label for="mRelLimit">Limit</label><select id="mRelLimit"><option value="many">No limit</option><option value="one">One record</option></select>' +
+          '<label class="rel-two-way"><input type="checkbox" id="mRelTwoWay"> Two-way relation</label>' +
+          '<label for="mRelName">Related property name</label><input id="mRelName" type="text" placeholder="Name on the other database"></div>' +
           '<p class="m-sub" id="mAutoNote" style="display:none">Created time, Created by, Last edited time, and Last edited by fill in automatically from the record. They are read-only.</p>',
           "Add column", function () { commitAddColumn(dbKey, selectedType); });
         $("mTypeSearch").addEventListener("input", function () {
@@ -20542,10 +20809,15 @@ export function initCrmApp(data, session) {
             if (!opts.length) opts = type === "status" ? ["To do", "In progress", "Done"] : ["Option 1", "Option 2", "Option 3"];
           }
           var target = type === "relation" && $("mTarget") ? $("mTarget").value : null;
+          var relation = type === "relation" ? {
+            limit: $("mRelLimit") ? $("mRelLimit").value : "many",
+            twoWay: !!($("mRelTwoWay") && $("mRelTwoWay").checked),
+            reciprocalLabel: $("mRelName") ? $("mRelName").value.trim() : ""
+          } : null;
           if (type === "formula") opts = [$("mFormula").value.trim()];
           committing = true;
           try {
-            addColumnToDb(dbKey2, name, type, opts, target);
+            addColumnToDb(dbKey2, name, type, opts, target, relation);
           } catch (err) {
             committing = false;
             toast("Could not add the column. " + (err && err.message ? err.message : "Try again."));
@@ -20577,19 +20849,19 @@ export function initCrmApp(data, session) {
         order.splice(i, 1);
         api.setColumnOrder(dbKey, order);
       }
-      function addColumnToDb(dbKey, name, type, opts, target) {
+      function addColumnToDb(dbKey, name, type, opts, target, relation) {
         if (isCrm(dbKey)) {
           var d = DBS[dbKey.split(":")[1]];
           if (!d) throw new Error("That database is not loaded. Reload the app and try again.");
           var id = "custom_" + Date.now().toString(36);
           var entry = { id: id, label: name, type: type, options: opts };
-          if (type === "relation" && target) entry.options = [target];
+          if (type === "relation" && target) { entry.target = target; entry.options = [target, "relcfg:" + JSON.stringify(relation || { limit: "many", twoWay: false, reciprocalLabel: "" })]; }
           if (type === "formula") entry.formula = opts[0] || "";
           (CUSTOM_COLS[dbKey] = CUSTOM_COLS[dbKey] || []).push(entry);
           /* Existing records keep an empty value. Writing a type
              default onto every row made a new Status column claim a
              status nobody chose. */
-          api.addColumn(dbKey, { id: id, label: name, type: type, options: opts, target: target, formula: type === "formula" ? opts[0] : undefined }).then(function (res) {
+          api.addColumn(dbKey, { id: id, label: name, type: type, options: opts, target: target, relation: relation || undefined, formula: type === "formula" ? opts[0] : undefined }).then(function (res) {
             /* Column order waits for the column to exist. Sending
                both at once raced: the order call was rejected for an
                unknown column and toasted could-not-save even though
@@ -20604,10 +20876,10 @@ export function initCrmApp(data, session) {
         if (!sd) throw new Error("That database is not loaded. Reload the app and try again.");
         var sid = "custom_" + Date.now().toString(36);
         var entry2 = { id: sid, label: name, type: type, options: opts };
-        if (type === "relation" && target) entry2.options = [target];
+        if (type === "relation" && target) { entry2.target = target; entry2.options = [target, "relcfg:" + JSON.stringify(relation || { limit: "many", twoWay: false, reciprocalLabel: "" })]; }
         if (type === "formula") entry2.formula = opts[0] || "";
         (CUSTOM_COLS[dbKey] = CUSTOM_COLS[dbKey] || []).push(entry2);
-        api.addColumn(dbKey, { id: sid, label: name, type: type, options: opts, target: target, formula: type === "formula" ? opts[0] : undefined }).then(function (res) {
+        api.addColumn(dbKey, { id: sid, label: name, type: type, options: opts, target: target, relation: relation || undefined, formula: type === "formula" ? opts[0] : undefined }).then(function (res) {
           if (res && res.ok !== false) appendColumnOrder(dbKey, sid);
         });
         if (type === "date" || type === "status" || type === "select" || type === "tags") ensureViews(dbKey);
@@ -20925,6 +21197,46 @@ export function initCrmApp(data, session) {
             closeModal(); renderPage(); toast("View updated.");
           });
       }
+      var FROZEN_COLS = {}; /* dbKey -> colId frozen while scrolling sideways */
+      var WRAP_COLS = {}; /* dbKey -> { colId: true } */
+      function sortByColumn(dbKey, colId, dir) {
+        if (isCrm(dbKey)) {
+          var d = DBS[dbKey.split(":")[1]];
+          var col = colById(dbKey, colId);
+          if (!d || !col) return;
+          d.records.sort(function (a, b) {
+            var av = recordValueForCol(dbKey, a, col), bv = recordValueForCol(dbKey, b, col);
+            var cmp = String(av).localeCompare(String(bv), undefined, { numeric: true });
+            return dir === "desc" ? -cmp : cmp;
+          });
+          apiCall("/api/rows/reorder", { dbKey: dbKey, ids: d.records.map(function (r) { return r.id; }) });
+        } else {
+          SEED_SORT[dbKey] = { colId: colId, dir: dir };
+        }
+        renderPage();
+        toast("Sorted " + (dir === "desc" ? "descending" : "ascending") + ".");
+      }
+      function insertColumnBeside(dbKey, colId, side) {
+        /* Insert left/right adds the column, then places it beside
+           this one in the stored order. */
+        var before = (CUSTOM_COLS[dbKey] || []).map(function (c) { return c.id; });
+        addColumnFlow(dbKey);
+        var tries = 0;
+        var timer = setInterval(function () {
+          tries += 1;
+          var added = (CUSTOM_COLS[dbKey] || []).filter(function (c) { return before.indexOf(c.id) === -1; })[0];
+          if (!added && tries < 120) return;
+          clearInterval(timer);
+          if (!added) return;
+          var order = schemaFor(dbKey).map(function (c) { return c.id; }).filter(function (id) { return id !== added.id; });
+          var at = order.indexOf(colId);
+          if (at < 0) return;
+          order.splice(side < 0 ? at : at + 1, 0, added.id);
+          COLUMN_ORDERS[dbKey] = order;
+          api.setColumnOrder(dbKey, order);
+          renderPage();
+        }, 500);
+      }
       function columnMenuFlow(dbKey, colId, anchorEl) {
         var col = colById(dbKey, colId); if (!col) return;
         popHandlers.cmRename = function () { renameColumnFlow(dbKey, colId); };
@@ -20963,22 +21275,66 @@ export function initCrmApp(data, session) {
           renderPage();
         };
         popHandlers.cmAccess = function () { columnAccessFlow(dbKey, colId); };
-        /* A computed profitability column (feature f22) has no stored
-           values to delete and no type to change: only Filter and Hide
-           make sense. The Delete path splices the seed columns by index
-           and would corrupt the table if it ever ran on one. */
-        var html = (col.computed ? "" : '<button type="button" class="pop-item" data-pop="cmRename">Rename column</button>') +
-          '<button type="button" class="pop-item" data-pop="cmFilter">Filter by this column</button>' +
+        popHandlers.cmEditProp = function () { openEditProperty(dbKey, colId); };
+        popHandlers.cmChangeType = function () {
+          var opts = PROP_TYPE_OPTIONS.map(function (t) {
+            return '<option value="' + t[0] + '"' + (col.type === t[0] ? " selected" : "") + ">" + esc(t[1]) + "</option>";
+          }).join("");
+          openModal("Change type", "Change \u201C" + col.label + "\u201D from " + esc(TYPE_LABELS[col.type] || col.type) + ". Values convert where that is safe; anything that cannot convert is counted before it clears.",
+            '<div class="m-field"><label for="mNewType">New type</label><select id="mNewType">' + opts + "</select></div>",
+            "Change type", function () { var nt = $("mNewType").value; closeModal(); changeColumnType(dbKey, colId, nt); });
+        };
+        popHandlers.cmSortAsc = function () { sortByColumn(dbKey, colId, "asc"); };
+        popHandlers.cmSortDesc = function () { sortByColumn(dbKey, colId, "desc"); };
+        popHandlers.cmCalculate = function () {
+          FOOTER_ON[dbKey] = FOOTER_ON[dbKey] === false ? true : false;
+          renderPage();
+          toast(FOOTER_ON[dbKey] === false ? "Counts and sums hidden." : "Counts and sums shown at the bottom of the table.");
+        };
+        popHandlers.cmFreeze = function () {
+          FROZEN_COLS[dbKey] = FROZEN_COLS[dbKey] === colId ? null : colId;
+          renderPage();
+          toast(FROZEN_COLS[dbKey] ? "Column \u201C" + col.label + "\u201D frozen while you scroll sideways." : "Column unfrozen.");
+        };
+        popHandlers.cmWrap = function () {
+          WRAP_COLS[dbKey] = WRAP_COLS[dbKey] || {};
+          WRAP_COLS[dbKey][colId] = !WRAP_COLS[dbKey][colId];
+          renderPage();
+          toast(WRAP_COLS[dbKey][colId] ? "Text in \u201C" + col.label + "\u201D wraps." : "Text in \u201C" + col.label + "\u201D stays on one line.");
+        };
+        popHandlers.cmInsertLeft = function () { insertColumnBeside(dbKey, colId, -1); };
+        popHandlers.cmInsertRight = function () { insertColumnBeside(dbKey, colId, 1); };
+        /* Notion layout (Batch E): Edit property, access, Change
+           type, Filter, Sort, Group, Calculate, Freeze, Hide, Wrap,
+           Insert, Duplicate, Delete. Computed columns keep only the
+           safe entries. */
+        var frozen = FROZEN_COLS[dbKey] === colId;
+        var wrapped = !!(WRAP_COLS[dbKey] && WRAP_COLS[dbKey][colId]);
+        var html = "";
+        if (!col.computed) html += '<button type="button" class="pop-item" data-pop="cmEditProp">Edit property</button>';
+        if (signedInIsAdmin() && !isPreviewing()) html += '<button type="button" class="pop-item" data-pop="cmAccess">Column access…</button>';
+        if (!col.computed) html += '<button type="button" class="pop-item" data-pop="cmChangeType">Change type</button>';
+        html += '<div class="pop-sep"></div>' +
+          '<button type="button" class="pop-item" data-pop="cmFilter">Filter</button>' +
+          '<button type="button" class="pop-item" data-pop="cmSortAsc">Sort ascending</button>' +
+          '<button type="button" class="pop-item" data-pop="cmSortDesc">Sort descending</button>';
+        if (GROUPABLE_TYPES.indexOf(col.type) !== -1) html += '<button type="button" class="pop-item" data-pop="cmGroup">Group</button>';
+        html += '<div class="pop-sep"></div>' +
+          '<button type="button" class="pop-item" data-pop="cmCalculate">Calculate' + (FOOTER_ON[dbKey] === false ? "" : " ✓") + "</button>" +
+          '<button type="button" class="pop-item" data-pop="cmFreeze">' + (frozen ? "Unfreeze column" : "Freeze column") + "</button>" +
           '<button type="button" class="pop-item" data-pop="cmHide">Hide column</button>' +
-          (col.computed ? "" : '<button type="button" class="pop-item" data-pop="cmDuplicate">Duplicate column</button>') +
-          (signedInIsAdmin() && !isPreviewing() ? '<button type="button" class="pop-item" data-pop="cmAccess">Column access…</button>' : "") +
-          (GROUPABLE_TYPES.indexOf(col.type) !== -1 ? '<button type="button" class="pop-item" data-pop="cmGroup">Group by this column</button>' : "");
+          '<button type="button" class="pop-item" data-pop="cmWrap">Wrap text' + (wrapped ? " ✓" : "") + "</button>";
+        if (!col.computed) {
+          html += '<div class="pop-sep"></div>' +
+            '<button type="button" class="pop-item" data-pop="cmInsertLeft">Insert left</button>' +
+            '<button type="button" class="pop-item" data-pop="cmInsertRight">Insert right</button>' +
+            '<button type="button" class="pop-item" data-pop="cmDuplicate">Duplicate column</button>';
+        }
         if (GROUPABLE_TYPES.indexOf(col.type) !== -1) html += '<div class="pop-sep"></div><button type="button" class="pop-item" data-pop="cmBoard">' + ICONS.board + ' Create board view from this column</button>';
         if (col.type === "date") html += '<div class="pop-sep"></div><button type="button" class="pop-item" data-pop="cmCal">' + ICONS.calendar + ' Create calendar view from this column</button>' +
           '<button type="button" class="pop-item" data-pop="cmTimeline">' + ICONS.list + ' Create timeline view from this column</button>';
         if (col.type === "file") html += '<div class="pop-sep"></div><button type="button" class="pop-item" data-pop="cmGallery">' + ICONS.image + ' Create gallery view from this column</button>';
         if (col.type === "place" || col.type === "text") html += '<div class="pop-sep"></div><button type="button" class="pop-item" data-pop="cmMap">' + ICONS.map + ' Create map view from this column</button>';
-        var isCustom = !!col.custom || (dbKey.indexOf("crm:") !== 0 && col.seedIdx >= 0 && false);
         if (col.computed) html += '<div class="pop-note">Computed live from jobs, time, expenses, and invoices. Not typed in, so it cannot be renamed or deleted.</div>';
         else html += '<div class="pop-sep"></div><button type="button" class="pop-item pop-danger" data-pop="cmDelete">Delete column</button>' +
           '<div class="pop-note">' + esc(TYPE_LABELS[col.type] || col.type) + ' column. Deleting removes the column and its values from every record.</div>';
@@ -21109,6 +21465,12 @@ export function initCrmApp(data, session) {
         Array.prototype.forEach.call(document.querySelectorAll("[data-addcol]"), function (b) {
           b.addEventListener("click", function () { addColumnFlow(dbKey); });
         });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-rel-save]"), function (b) {
+          b.addEventListener("click", function () {
+            var col = colById(dbKey, b.getAttribute("data-rel-save"));
+            if (col) saveRelationEditor(dbKey, col, "prop" + col.id.replace(/[^a-zA-Z0-9]/g, ""));
+          });
+        });
         var acb = $("addColBtn"); if (acb) acb.addEventListener("click", function () { addColumnFlow(dbKey); });
         var pacb = $("propsAddColBtn"); if (pacb) pacb.addEventListener("click", function () { addColumnFlow(dbKey); });
         var pdb = $("propsDoneBtn"); if (pdb) pdb.addEventListener("click", function () { var n = applyPropRenames(dbKey); PROPS_OPEN[dbKey] = false; renderPage(); if (n) toast(n === 1 ? "Option renamed." : n + " options renamed."); });
@@ -21216,6 +21578,7 @@ export function initCrmApp(data, session) {
 
       /* ================= Page events ================= */
       function bindPageEvents() {
+        bindNotionRows(currentDbKey(), false);
         bindViewControls(currentDbKey());
         bindCellPickers();
         bindBoardColumnDrag(currentDbKey(), activeView(currentDbKey()));
@@ -21382,6 +21745,14 @@ export function initCrmApp(data, session) {
         PROPS_OPEN = {};
         state.module = id; state.selected = id; state.sub = null; state.mapId = null; state.workflowId = null; state.websitePageId = null; state.customTabId = null;
         if (id === "crm") state.db = "deals";
+        /* Processes lands on the canvas (Batch E): the first tree
+           for the active business opens directly. With no tree yet,
+           the Process trees page offers the create route. */
+        if (id === "workflows") {
+          state.sub = "process-maps";
+          var firstTree = firstProcessTreeId();
+          if (firstTree) { openMap(firstTree); snapRailCollapsed(); return; }
+        }
         state.query = ""; state.groupFilter = "all";
         closeSidebarMobile(); renderPage();
         /* Snap the rail back to icons right away, even though the pointer is
@@ -21449,6 +21820,24 @@ export function initCrmApp(data, session) {
         }
       });
       $("pageInner").addEventListener("click", function (e) {
+        var restoreDb = e.target.closest("[data-db-restore]");
+        if (restoreDb) {
+          var restoreKey = restoreDb.getAttribute("data-db-restore");
+          var restoreLabel = restoreDb.getAttribute("data-db-restore-label") || restoreKey;
+          restoreDb.disabled = true;
+          api.workspaceTab({ action: "restore-database", entity: state.activeEntity, dbKey: restoreKey, label: restoreLabel }).then(function (res) {
+            if (!res || res.ok === false || !res.tab) {
+              restoreDb.disabled = false;
+              toast((res && res.error) || "Could not restore that database as a tab.");
+              return;
+            }
+            WORKSPACE_TABS = WORKSPACE_TABS.filter(function (t) { return t.id !== res.tab.id; });
+            WORKSPACE_TABS.push(res.tab);
+            toast("\u201C" + res.tab.label + "\u201D is back as a tab. Its records were kept.");
+            openCustomTab(res.tab.id);
+          });
+          return;
+        }
         var delDb = e.target.closest("[data-db-del]");
         if (delDb) {
           confirmDeleteDatabase(delDb.getAttribute("data-db-del"), delDb.getAttribute("data-db-del-label") || delDb.getAttribute("data-db-del"));
@@ -21877,6 +22266,141 @@ export function initCrmApp(data, session) {
         Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-map-open]"), function (el) {
           el.addEventListener("click", function () { openMap(el.getAttribute("data-map-open")); });
         });
+      }
+      /* Process trees custom page (Batch E): one tree is a page, not
+         a table row. The Process trees tab lists trees as cards with
+         their step counts and category; opening one lands on its
+         canvas. With a single tree the card is featured full width.
+         Processes in the rail lands on the first tree's canvas. */
+      function visibleProcessTrees() {
+        var sd = seedDb("workflows", "process-maps");
+        var rows = sd ? seedVisibleRows("workflows:process-maps", sd) : [];
+        return rows.concat(userMapRows(rows));
+      }
+      function firstProcessTreeId() {
+        var rows = visibleProcessTrees();
+        return rows.length ? rows[0][0] : null;
+      }
+      function renderProcessTreesPage() {
+        var rows = visibleProcessTrees();
+        var editable = canEditDb("workflows:process-maps");
+        var single = rows.length === 1;
+        var cards = rows.map(function (r) {
+          var cat = processCategoryOf("workflows:process-maps", r[0]);
+          var catDef = PROCESS_CATEGORIES.filter(function (c) { return c.name === cat; })[0];
+          var steps = MAPS[r[0]] ? mapTaskCount(MAPS[r[0]].current) : (Number(r[2]) || 0);
+          return '<article class="tree-card' + (single ? " tree-card-featured" : "") + '">' +
+            '<div class="tree-card-main"><h3>' + esc(cellText(r[1])) + "</h3>" +
+            '<p class="result-note">' + steps + " step" + (steps === 1 ? "" : "s") +
+            (r[4] ? " · Updated " + esc(String(r[4]).slice(0, 10)) : "") +
+            " · " + esc(entityDisplayName(state.activeEntity)) + "</p>" +
+            (single ? '<p class="result-note">This is the one process tree for ' + esc(entityDisplayName(state.activeEntity)) + ". Open it to work on the canvas: Current and Future A, B, and C, with steps, costs, and owners.</p>" : "") +
+            "</div>" +
+            (catDef ? '<span class="tree-cat-chip"><span class="cat-dot" style="background:' + catDef.color + '"></span>' + catDef.name + "</span>" : '<span class="rel-empty">Uncategorized</span>') +
+            '<button type="button" class="btn btn-primary" data-map-open="' + esc(r[0]) + '">Open canvas</button></article>';
+        }).join("");
+        $("pageInner").innerHTML =
+          '<div class="toolbar"><label class="search-box">' + ICONS.search +
+          '<input id="seedQ" type="search" placeholder="Search process trees…" value="' + esc(state.query) + '" aria-label="Search process trees"></label>' +
+          '<span class="spacer"></span>' +
+          (editable ? '<button type="button" class="btn btn-primary" id="newMapBtn">+ New process tree</button>' : readOnlyTagHtml()) +
+          "</div>" + categoryStripHtml("workflows:process-maps", rows) +
+          (rows.length ? '<div class="tree-cards">' + cards + "</div>"
+            : '<div class="empty-state"><p><strong>No process trees for ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>Create the first one and its steps will start on the canvas.</p></div>');
+        var nm = $("newMapBtn");
+        if (nm) nm.addEventListener("click", function () { createProcessTreeFlow({}); });
+        var q = $("seedQ");
+        if (q) q.addEventListener("input", function () {
+          state.query = q.value;
+          var pos = q.selectionStart;
+          renderPage();
+          var q2 = $("seedQ"); if (q2) { q2.focus(); q2.setSelectionRange(pos, pos); }
+        });
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-map-open]"), function (el) {
+          el.addEventListener("click", function () { openMap(el.getAttribute("data-map-open")); });
+        });
+      }
+      /* Workflows, canvas first (Batch E): the Workflows tab opens on
+         the process map canvas strip for the picked workflow, with
+         the board and table as secondary views below the toggle.
+         The full canvas is one click away and stays the place steps
+         are moved. */
+      var WF_PAGE_MODE = "canvas"; /* canvas | board | table */
+      var WF_PAGE_ID = null;
+      function workflowCanvasStripHtml(mp) {
+        if (!mp || !mp.current) return '<p class="result-note">No process tree linked yet. Open the workflow to create one, and its steps will draw here.</p>';
+        var g = mp.current;
+        var tasks = g.nodes.filter(function (n) { return n.kind === "task"; });
+        if (!tasks.length) return '<p class="result-note">This tree has no steps on its canvas yet. Open the full canvas and place the first step.</p>';
+        var colors = { person: "#7c6bd9", tool: "#dd7f2e", ai: "#c73e2c", other: "#8a8f98" };
+        return '<div class="wf-canvas-strip" aria-label="Process map canvas">' +
+          '<span class="wf-canvas-node wf-canvas-end">Start</span>' +
+          tasks.map(function (n) {
+            var step = mapStepForNode(g, n);
+            var kind = step ? mapStepKind(step) : "person";
+            return '<span class="wf-canvas-arrow" aria-hidden="true">→</span>' +
+              '<span class="wf-canvas-node" style="border-color:' + colors[kind] + '">' +
+              '<span class="wf-canvas-kind" style="color:' + colors[kind] + '">' + kind + "</span>" +
+              esc(n.title) + (step && step.role ? '<span class="wf-canvas-role">' + esc(step.role) + "</span>" : "") + "</span>";
+          }).join("") +
+          '<span class="wf-canvas-arrow" aria-hidden="true">→</span><span class="wf-canvas-node wf-canvas-end">End</span></div>';
+      }
+      function renderWorkflowsCanvasPage(s, sd) {
+        var dbKey = "workflows:workflows";
+        var rows = sd ? seedVisibleRows(dbKey, sd) : [];
+        var editable = canEditDb(dbKey);
+        var current = rows.filter(function (r) { return r[0] === WF_PAGE_ID; })[0] || rows[0] || null;
+        if (current) WF_PAGE_ID = current[0];
+        var mapId = current ? String(seedCustomValue(dbKey, "map", current[0]) || "") : "";
+        var mp = mapId ? materializeTree(mapId) : null;
+        var picker = rows.map(function (r) {
+          return '<button type="button" class="wf-pick' + (current && r[0] === current[0] ? " active" : "") + '" data-wf-pick="' + esc(r[0]) + '" aria-pressed="' + (current && r[0] === current[0] ? "true" : "false") + '">' + esc(cellText(r[1])) + "</button>";
+        }).join("");
+        var modes = [["canvas", "Canvas"], ["board", "Board"], ["table", "Table"]].map(function (m) {
+          return '<button type="button" class="view-tab' + (WF_PAGE_MODE === m[0] ? " active" : "") + '" data-wf-mode="' + m[0] + '" aria-pressed="' + (WF_PAGE_MODE === m[0] ? "true" : "false") + '">' + m[1] + "</button>";
+        }).join("");
+        var secondary = "";
+        if (WF_PAGE_MODE === "board" && sd) {
+          var bv = ensureViews(dbKey).filter(function (v) { return v.type === "board"; })[0] || { type: "board", groupBy: "c3" };
+          secondary = seedBoardView(dbKey, sd, rows, bv);
+        } else if (WF_PAGE_MODE === "table" && sd) {
+          secondary = seedTableView(dbKey, sd, rows);
+        }
+        $("pageInner").innerHTML =
+          '<div class="toolbar"><label class="search-box">' + ICONS.search +
+          '<input id="seedQ" type="search" placeholder="Search workflows…" value="' + esc(state.query) + '" aria-label="Search workflows"></label>' +
+          '<span class="spacer"></span>' + modes +
+          (editable ? '<button type="button" class="btn" id="wfNewBtn">+ New workflow</button>' : readOnlyTagHtml()) +
+          "</div>" + categoryStripHtml(dbKey, rows) +
+          (current
+            ? '<section class="wf-canvas-first"><div class="wf-pick-row" aria-label="Workflows">' + picker + "</div>" +
+              "<h3>" + esc(cellText(current[1])) + "</h3>" +
+              workflowCanvasStripHtml(mp) +
+              '<div class="meetings-actions">' +
+              (mp ? '<button type="button" class="btn btn-primary" id="wfOpenCanvas">Open full canvas</button>' : "") +
+              '<button type="button" class="btn" id="wfOpenBuilder">Open workflow</button></div></section>'
+            : '<div class="empty-state"><p><strong>No workflows for ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>Add the first workflow and link its process tree. The canvas draws here first; the board stays one toggle away.</p></div>') +
+          (secondary ? '<section class="wf-secondary"><h3>' + (WF_PAGE_MODE === "board" ? "Board" : "Table") + "</h3>" + secondary + "</section>" : "");
+        var q = $("seedQ");
+        if (q) q.addEventListener("input", function () {
+          state.query = q.value;
+          var pos = q.selectionStart;
+          renderPage();
+          var q2 = $("seedQ"); if (q2) { q2.focus(); q2.setSelectionRange(pos, pos); }
+        });
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-wf-pick]"), function (b) {
+          b.addEventListener("click", function () { WF_PAGE_ID = b.getAttribute("data-wf-pick"); WF_PAGE_MODE = "canvas"; renderPage(); });
+        });
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-wf-mode]"), function (b) {
+          b.addEventListener("click", function () { WF_PAGE_MODE = b.getAttribute("data-wf-mode"); renderPage(); });
+        });
+        var oc = $("wfOpenCanvas");
+        if (oc && mp) oc.addEventListener("click", function () { openMap(mp.id); });
+        var ob = $("wfOpenBuilder");
+        if (ob && current) ob.addEventListener("click", function () { openWorkflow(current[0]); });
+        var nw = $("wfNewBtn");
+        if (nw) nw.addEventListener("click", function () { addSeedRecord(dbKey); });
+        if (secondary && sd) bindSeedPageEvents(dbKey, sd, activeView(dbKey));
       }
       /* BPIC builder replication (Batch C): human purple, tool
          orange, AI red. Cost follows the kind: person time, tool
@@ -23572,13 +24096,14 @@ export function initCrmApp(data, session) {
           (mp ? '<button type="button" class="btn" id="wfOpenTree">Open process tree</button>' : "") +
           "</div>" +
           (readOnly ? '<p class="result-note role-readonly-note">Read-only for your role. You can view this workflow but not change it.</p>' : "") +
+          '<section class="wf-section wf-canvas-first"><h3>Process map</h3>' + workflowCanvasStripHtml(mp) + "</section>" +
           '<div class="wf-fields">' +
           '<label class="map-f-lbl">Trigger<input class="map-f" id="wfTrigger" type="text" value="' + esc(trigger) + '"' + dis + '></label>' +
           '<label class="map-f-lbl">Status<select class="map-f" id="wfStatus"' + dis + '>' + ["Active", "Paused"].map(function (s) { return '<option value="' + s + '"' + (status === s ? " selected" : "") + ">" + s + "</option>"; }).join("") + "</select></label>" +
           '<label class="map-f-lbl">Due<input class="map-f" id="wfDue" type="date" value="' + esc(due) + '"' + dis + '></label>' +
           '<label class="map-f-lbl">Role<input class="map-f" id="wfRole" type="text" value="' + esc(role) + '"' + dis + '></label>' +
           '<label class="map-f-lbl">Owner<input class="map-f" id="wfOwner" type="text" value="' + esc(owner) + '" placeholder="Who owns this workflow"' + dis + '></label>' +
-          '<label class="map-f-lbl">Entity<select class="map-f" id="wfEntity"' + dis + '>' + entityOpts + "</select></label>" +
+          '<label class="map-f-lbl">Business<span class="map-f-static">' + esc(entityDisplayName(entity)) + "</span></label>" +
           '<label class="map-f-lbl">Category' + categorySelectHtml("wfCategory", processCategoryOf("workflows:workflows", wfId)).replace("<select ", '<select class="map-f" ') + "</label>" +
           "</div>" +
           '<section class="wf-section"><h3>Process tree</h3>' +
@@ -23624,8 +24149,9 @@ export function initCrmApp(data, session) {
         if (due) due.addEventListener("change", function () { saveCell(4, due.value); toast("Saved."); });
         var role = $("wfRole");
         if (role) role.addEventListener("change", function () { saveCell(5, role.value); toast("Saved."); });
-        var ent = $("wfEntity");
-        if (ent) ent.addEventListener("change", function () { saveCell(6, ent.value); renderWorkflowBuilder(); toast("Saved."); });
+        /* Business is implied by the active business; no Entity
+           picker here (Batch E). Moving a workflow to another
+           business is an admin-only audited change. */
         var wcat = $("wfCategory");
         if (wcat) wcat.addEventListener("change", function () {
           saveProcessCategory(dbKey, wfId, wcat.value);

@@ -4,6 +4,7 @@ import { getSessionUser } from "@/lib/auth";
 import { resolveActingUser } from "@/lib/column-access";
 import { AUDIT_DB_KEY, actorName, auditDbLabel, logAuditEvent } from "@/lib/audit";
 import { isValidFormula } from "@/lib/formula";
+import { encodeRelationOptions, syncReciprocalRelation, type RelationConfig } from "@/lib/relation-columns";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +17,7 @@ export const dynamic = "force-dynamic";
 export async function POST(request: Request) {
   const body = (await request.json()) as {
     dbKey?: string;
-    column?: { id?: string; label?: string; type?: string; options?: unknown[]; target?: string; formula?: string };
+    column?: { id?: string; label?: string; type?: string; options?: unknown[]; target?: string; formula?: string; relation?: Partial<RelationConfig> };
     actor?: string;
   };
   if (typeof body.dbKey !== "string" || !body.column || typeof body.column.id !== "string") {
@@ -41,7 +42,7 @@ export async function POST(request: Request) {
   // A Relation column stores its target database key as a single option.
   let options: unknown[] | undefined;
   if (type === "formula") options = [String(body.column.formula)];
-  else if (type === "relation" && typeof body.column.target === "string") options = [body.column.target];
+  else if (type === "relation" && typeof body.column.target === "string") options = encodeRelationOptions(body.column.target, body.column.relation ?? {});
   else if (Array.isArray(body.column.options)) options = body.column.options.filter((o) => typeof o === "string" || (o && typeof o === "object"));
   const db = getDb();
   const parsed = await parseDbKey(db, body.dbKey);
@@ -66,10 +67,10 @@ export async function POST(request: Request) {
     };
     await db
       .prepare(
-        "INSERT INTO custom_cols (db_key, col_id, label, type, options, position) VALUES (?, ?, ?, ?, ?, ?) " +
+        "INSERT INTO custom_cols (db_key, col_id, label, type, options, target, position) VALUES (?, ?, ?, ?, ?, ?, ?) " +
           "ON CONFLICT (db_key, col_id) DO NOTHING"
       )
-      .run(parsed.key, body.column.id, label, type, options ? JSON.stringify(options) : null, pos.m + 1);
+      .run(parsed.key, body.column.id, label, type, options ? JSON.stringify(options) : null, type === "relation" ? String(body.column.target) : null, pos.m + 1);
     await db.exec("COMMIT");
   } catch (err) {
     await db.exec("ROLLBACK");
@@ -84,5 +85,15 @@ export async function POST(request: Request) {
     actor,
     after: type,
   });
-  return jsonResponse({ ok: true, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
+  let reciprocal: { reciprocalColId: string; changed: number } | null = null;
+  if (type === "relation" && body.column.relation?.twoWay && typeof body.column.target === "string") {
+    reciprocal = await syncReciprocalRelation(db, {
+      sourceDbKey: parsed.key,
+      sourceColId: body.column.id,
+      sourceLabel: label,
+      targetDbKey: body.column.target,
+      reciprocalLabel: body.column.relation.reciprocalLabel ?? "",
+    });
+  }
+  return jsonResponse({ ok: true, ...(reciprocal ? { reciprocal } : {}), ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
 }

@@ -11,6 +11,7 @@ import {
   listWorkspaceModes,
   listWorkspaceTabs,
   reorderWorkspaceTabs,
+  restoreKeptDatabaseTab,
   setWorkspaceMode,
   updateWorkspaceTab,
 } from "@/lib/workspace-tabs";
@@ -105,6 +106,16 @@ export async function POST(request: Request) {
             : {},
         actor: caller.name,
       });
+      return authJson({ ok: true, tab });
+    }
+    if (action === "restore-database") {
+      const tab = await restoreKeptDatabaseTab(
+        db,
+        entity,
+        typeof body.dbKey === "string" ? body.dbKey : "",
+        typeof body.label === "string" ? body.label : "",
+        caller.name
+      );
       return authJson({ ok: true, tab });
     }
     if (action === "update") {

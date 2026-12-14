@@ -569,6 +569,61 @@ export async function createWorkspaceTab(db: ActusDb, input: CreateTabInput): Pr
   }
 }
 
+/**
+ * Restore a kept database as a tab (Batch E). Deleting a tab keeps
+ * its database; repair keeps it too. This is the way back: an
+ * explicit click in All databases creates a database tab pointing
+ * at the existing records. Nothing is copied and nothing is
+ * deleted. If a tab in this entity already points at the database,
+ * that tab is returned instead of making a second door.
+ */
+export async function restoreKeptDatabaseTab(
+  db: ActusDb,
+  entity: string,
+  dbKey: string,
+  label: string,
+  actor: string
+): Promise<WorkspaceTab> {
+  const key = dbKey.trim();
+  if (!/^[a-z0-9-]+:[a-z0-9-]+$/.test(key)) throw new Error("That database is not recognized.");
+  const existing = (await db
+    .prepare("SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible FROM workspace_tabs WHERE entity = ? AND target = ? ORDER BY position LIMIT 1")
+    .get(entity, key)) as TabRecord | undefined;
+  if (existing) return rowToTab(existing);
+  const found = (await db
+    .prepare("SELECT db_key FROM seed_dbs WHERE db_key = ?")
+    .get(key)) as { db_key: string } | undefined;
+  if (!found) throw new Error("That database no longer exists.");
+  const clean = cleanLabel(label || key.split(":")[1].replace(/-/g, " "));
+  const id = newTabId();
+  const maxPos = (await db
+    .prepare("SELECT COALESCE(MAX(position), -1) AS m FROM workspace_tabs WHERE entity = ? AND parent_key = ''")
+    .get(entity)) as { m: number };
+  const position = Math.max(900000, Number(maxPos.m) + 1);
+  await db
+    .prepare(
+      "INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by) VALUES (?, ?, '', 'database', ?, 'table', ?, '{}', ?, 1, ?)"
+    )
+    .run(id, entity, clean, key, position, actor);
+  await db.prepare("DELETE FROM meta WHERE key = ?").run("deleted-db:" + key);
+  try {
+    await logAuditEvent(db, {
+      dbKey: "users:entities",
+      dbLabel: "Entities",
+      rowId: id,
+      title: "Kept database restored as tab",
+      detail: `Restored the kept database "${clean}" (${key}) as a tab in ${entity}. Its records were kept the whole time.`,
+      actor,
+      entity,
+      before: "",
+      after: clean,
+    });
+  } catch {
+    // Audit is best-effort.
+  }
+  return { id, entity, parentKey: "", kind: "database", label: clean, icon: "table", target: key, config: {}, position, visible: true };
+}
+
 export type UpdateTabInput = {
   label?: string;
   icon?: string;

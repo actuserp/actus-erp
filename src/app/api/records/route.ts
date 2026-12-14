@@ -6,6 +6,8 @@ import { AUDIT_DB_KEY, actorName, auditDbLabel, logAudit } from "@/lib/audit";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 import { guardCrmWrite } from "@/lib/write-guards";
 import { CompanyAccessError } from "@/lib/company-access";
+import { activeEntityFor } from "@/lib/active-entity";
+import { syncRelationsForDb } from "@/lib/relation-columns";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +31,11 @@ export async function POST(request: Request) {
   if (caller && caller.role !== "Admin") {
     const denied = await firstDeniedWriteColumn(db, "crm:" + body.db, null, body.record, caller);
     if (denied) return jsonResponse({ error: "Column \"" + denied + "\" is read-only for your role." }, 403);
+  }
+  // Entity implied by the active business: stamp it when the
+  // client did not name one (the field is hidden in normal forms).
+  if (typeof body.record.entity !== "string" || body.record.entity.trim() === "") {
+    body.record.entity = await activeEntityFor(db, caller, session);
   }
   try {
     guardCrmWrite(null, body.record, caller?.entities);
@@ -71,6 +78,11 @@ export async function POST(request: Request) {
     effects = await handleAutomationEvent(db, { type: "record.created", db: body.db, rowId: body.record.id, record: body.record });
   } catch (err) {
     console.error("[automation] event failed:", err instanceof Error ? err.message : String(err));
+  }
+  try {
+    await syncRelationsForDb(db, "crm:" + body.db);
+  } catch (err) {
+    console.error("[relation] reciprocal sync failed:", err instanceof Error ? err.message : String(err));
   }
   return jsonResponse({ ok: true, effects, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
 }

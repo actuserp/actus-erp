@@ -1477,3 +1477,62 @@ table.db tr.acct-subtotal td { font-weight: 700; border-top: 1px solid var(--lin
 .map-run-actions input { padding: 7px 9px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--input-bg); color: var(--text); }
 .map-run-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
 .map-draft { white-space: pre-wrap; width: 100%; margin: 4px 0; font-size: 12.5px; }
+
+/* Batch E: Notion-style table rows. Quiet + New at the bottom of the
+   table, hover plus / drag handle / checkbox / OPEN on each row.
+   Controls appear on hover and on keyboard focus inside the row. */
+.notion-new-row td { padding: 0; border-bottom: none; }
+.notion-new-btn { display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 10px; font-size: 13.5px; font-weight: 600; color: var(--text-soft); background: transparent; border: none; cursor: pointer; text-align: left; }
+.notion-new-btn:hover, .notion-new-btn:focus-visible { color: var(--accent); background: var(--accent-soft); }
+.row-hover { display: inline-flex; align-items: center; gap: 2px; margin-right: 6px; vertical-align: middle; opacity: 0; transition: opacity 0.12s ease; }
+tr:hover .row-hover, tr:focus-within .row-hover, .row-hover:focus-within { opacity: 1; }
+.row-hover-btn { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border: none; border-radius: 5px; background: transparent; color: var(--text-soft); font-size: 14px; line-height: 1; cursor: pointer; padding: 0; }
+.row-hover-btn:hover { background: var(--accent-soft); color: var(--accent); }
+.row-drag-handle { cursor: grab; letter-spacing: -2px; font-size: 11px; }
+.row-check { width: 14px; height: 14px; accent-color: var(--accent); cursor: pointer; }
+.row-open-btn { margin-left: 8px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; color: var(--text-soft); border: 1px solid var(--line-strong); border-radius: 5px; background: var(--card-bg); padding: 2px 7px; cursor: pointer; opacity: 0; vertical-align: middle; }
+tr:hover .row-open-btn, tr:focus-within .row-open-btn { opacity: 1; }
+.row-open-btn:hover { color: var(--accent); border-color: var(--accent); }
+tr.row-selected td { background: var(--accent-soft); }
+tr.row-dragging { opacity: 0.45; }
+tr.row-drop-target td { box-shadow: inset 0 2px 0 var(--accent); }
+.selection-bar { display: flex; align-items: center; gap: 10px; padding: 7px 12px; margin-bottom: 8px; border: 1px solid var(--accent); border-radius: 10px; background: var(--accent-soft); font-size: 13px; font-weight: 600; }
+th.col-frozen { position: sticky; left: 0; z-index: 3; background: var(--card-bg); box-shadow: 2px 0 0 var(--line); }
+th.col-wrap, td.col-wrap { white-space: normal; }
+.kept-note { font-size: 12px; font-weight: 700; color: #b35f14; border: 1px solid #dd7f2e; border-radius: 999px; padding: 1px 8px; margin-left: 6px; white-space: nowrap; }
+
+/* Batch E: relation editor (Notion layout) */
+.rel-editor { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.rel-editor .m-field { margin: 0; }
+.rel-editor select, .rel-editor input[type="text"] { width: 100%; padding: 7px 9px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--input-bg); color: var(--text); }
+.rel-two-way { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; cursor: pointer; }
+.rel-two-way input { width: 16px; height: 16px; accent-color: var(--accent); }
+
+/* Batch E: process tree cards. One tree is the featured card. */
+.tree-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; margin-top: 14px; }
+.tree-card { border: 1px solid var(--line); border-top: 4px solid var(--tree-cat, var(--accent)); border-radius: 14px; background: var(--card-bg); padding: 16px; display: flex; flex-direction: column; gap: 8px; }
+.tree-card h3 { margin: 0; font-size: 17px; }
+.tree-card p { margin: 0; color: var(--text-soft); font-size: 13.5px; }
+.tree-card-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; }
+.tree-card-featured { grid-column: 1 / -1; padding: 22px; }
+.tree-card-featured h3 { font-size: 22px; }
+.tree-card-featured p { font-size: 14.5px; max-width: 720px; }
+
+/* Batch E: workflows canvas first, board secondary. */
+.wf-pick-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0 14px; }
+.wf-pick { border: 1px solid var(--line-strong); border-radius: 999px; background: var(--card-bg); color: var(--text); font-size: 13px; font-weight: 600; padding: 6px 13px; cursor: pointer; }
+.wf-pick.selected { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.wf-canvas-strip { display: flex; align-items: stretch; gap: 0; overflow-x: auto; padding: 18px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--card-bg); }
+.wf-canvas-node { flex: 0 0 auto; max-width: 210px; border: 2px solid #8a8f98; border-radius: 12px; padding: 10px 12px; background: var(--card-bg); }
+.wf-canvas-node .map-eyebrow { display: block; font-size: 10.5px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: #62666d; }
+.wf-canvas-node strong { display: block; font-size: 14px; margin-top: 2px; }
+.wf-canvas-node small { display: block; color: var(--text-soft); font-size: 12px; margin-top: 3px; }
+.wf-canvas-node.kind-person { border-color: #7c6bd9; }
+.wf-canvas-node.kind-person .map-eyebrow { color: #7c6bd9; }
+.wf-canvas-node.kind-tool { border-color: #dd7f2e; }
+.wf-canvas-node.kind-tool .map-eyebrow { color: #b35f14; }
+.wf-canvas-node.kind-ai { border-color: #c73e2c; }
+.wf-canvas-node.kind-ai .map-eyebrow { color: #c73e2c; }
+.wf-canvas-arrow { flex: 0 0 auto; align-self: center; padding: 0 7px; color: var(--text-soft); font-size: 16px; }
+.wf-canvas-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.map-f-static { font-size: 14px; font-weight: 600; padding: 7px 0; }

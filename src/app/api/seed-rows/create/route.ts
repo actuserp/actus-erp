@@ -13,6 +13,7 @@ import {
   isProcessCategory,
 } from "@/lib/process-categories";
 import { guardSeedRowWrite } from "@/lib/write-guards";
+import { activeEntityFor, stampEntityCell } from "@/lib/active-entity";
 
 export const dynamic = "force-dynamic";
 
@@ -60,6 +61,9 @@ export async function POST(request: Request) {
   if (body.cells.length !== cols.length + 1) {
     return jsonResponse({ error: "cells must have one entry per column plus the id" }, 400);
   }
+  // Entity implied by the active business: a blank Entity cell is
+  // stamped server-side; a copied value (quote to order) is kept.
+  stampEntityCell(cols, body.cells, parsed.key, await activeEntityFor(db, caller, session));
   cols.forEach((col, i) => {
     if (col[1] === "money") body.cells![i + 1] = normalizeCellValue("money", body.cells![i + 1]);
   });

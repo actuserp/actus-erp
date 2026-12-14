@@ -6,6 +6,7 @@ import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTrailDb, logAudit, seedRowEntity } from "@/lib/audit";
 import { filterSeedRows } from "@/lib/company-access";
 import { guardSeedRowWrite } from "@/lib/write-guards";
+import { activeEntityFor } from "@/lib/active-entity";
 
 export const dynamic = "force-dynamic";
 
@@ -130,7 +131,12 @@ export async function POST(request: Request) {
   if (typeof body.title === "string" && body.title.trim() !== "" && cols.length > 0) {
     cells[1] = body.title.trim();
   }
-  const entity = typeof body.entity === "string" ? body.entity.trim() : "";
+  // Entity is implied by the active business (Batch E): when the
+  // caller sends none, stamp the stored active business server-side
+  // so a hidden Entity field can never strand the record.
+  const entity = typeof body.entity === "string" && body.entity.trim() !== ""
+    ? body.entity.trim()
+    : await activeEntityFor(db, caller, session);
   if (entity !== "") {
     if (!/^Entity \d+$/.test(entity)) return jsonResponse({ error: "That business is not recognized." }, 400);
     if (session && session.entities.length > 0 && !session.entities.includes(entity)) {
@@ -144,6 +150,7 @@ export async function POST(request: Request) {
   if (body.fields && typeof body.fields === "object") {
     for (const [label, value] of Object.entries(body.fields)) {
       if (typeof value !== "string") continue;
+      if (label === "Entity") continue; // implied by the active business, stamped above
       const idx = cols.findIndex((c) => c[0] === label);
       if (idx >= 0) cells[idx + 1] = value;
     }
