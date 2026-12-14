@@ -250,6 +250,18 @@ export async function listPosts(): Promise<PostRow[]> {
 
 export async function getPuck(pageId: string): Promise<unknown | null> {
   const db = getDb();
+  // The Body cell is the one source of truth the editor and public
+  // site read. The custom_values copy is a legacy mirror from
+  // template import, read only when Body is empty.
+  const page = await getSeedRow(db, DB.pages, pageId);
+  const body = page?.get("Body") ?? "";
+  if (body) {
+    try {
+      return JSON.parse(body);
+    } catch {
+      return null;
+    }
+  }
   const row = await db
     .prepare("SELECT value FROM custom_values WHERE db_key = ? AND col_id = 'puck' AND row_id = ?")
     .get(DB.pages, pageId) as { value: string } | undefined;
@@ -263,6 +275,9 @@ export async function getPuck(pageId: string): Promise<unknown | null> {
 
 export async function setPuck(pageId: string, data: unknown): Promise<void> {
   const db = getDb();
+  // Write Body first so the editor opens exactly what was imported,
+  // then mirror to the legacy custom_values slot.
+  await setSeedCell(db, DB.pages, pageId, "Body", JSON.stringify(data));
   await db.prepare(
     "INSERT INTO custom_values (db_key, col_id, row_id, value) VALUES (?, 'puck', ?, ?) " +
       "ON CONFLICT(db_key, col_id, row_id) DO UPDATE SET value = excluded.value"

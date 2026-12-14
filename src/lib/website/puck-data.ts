@@ -16,8 +16,10 @@ export type PuckData = {
   zones?: Record<string, PuckComponentData[]>;
 };
 
-// The block types the V1 library defines. The AI generator composes only
-// from these, so anything it returns is editable in the visual editor.
+// Every block type the shared library defines. Starter templates, the AI
+// generator, the editor, staging preview, and the public site all use
+// this one list, so a block can never be authored in one place and
+// silently dropped by the parser in another.
 export const WEBSITE_BLOCK_TYPES = [
   "Hero",
   "Features",
@@ -28,6 +30,25 @@ export const WEBSITE_BLOCK_TYPES = [
   "ContactForm",
   "Footer",
   "JobsList",
+  "Text",
+  "Heading",
+  "Image",
+  "Button",
+  "BeforeAfter",
+  "Countdown",
+  "Tabs",
+  "Accordion",
+  "SortableTable",
+  "QuoteRequest",
+  "Booking",
+  "ClickToCall",
+  "ChatSlot",
+  "Spacer",
+  "Header",
+  "Columns",
+  "DatabaseSection",
+  "ReusableBlock",
+  "CustomCss",
 ] as const;
 
 export type WebsiteBlockType = (typeof WEBSITE_BLOCK_TYPES)[number];

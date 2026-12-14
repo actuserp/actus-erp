@@ -213,6 +213,7 @@ export interface LeadInput {
   formName: string;
   phone?: string;
   uploadUrls?: string[];
+  entity?: string;
 }
 
 export async function createCrmLead(db: ActusDb, input: LeadInput): Promise<{ contactId: string; dealId: string }> {
@@ -222,12 +223,12 @@ export async function createCrmLead(db: ActusDb, input: LeadInput): Promise<{ co
   const contact = {
     id: contactId, name: input.name, company: "", companyId: "", role: "",
     status: "Lead", email: input.email, follow: today, owner: 0,
-    entity: "Entity 1", location: "Fort Mill", department: "Sales",
+    entity: input.entity || "Entity 1", location: "", department: "Sales",
   };
   const deal = {
     id: dealId, name: `${input.formName}: ${input.name}`, company: "", companyId: "",
     contact: input.name, contactId, stage: "New lead", value: 0, next: today,
-    owner: 0, entity: "Entity 1", location: "Fort Mill", department: "Sales",
+    owner: 0, entity: input.entity || "Entity 1", location: "", department: "Sales",
     project: input.message.slice(0, 200),
   };
   await db.exec("BEGIN");

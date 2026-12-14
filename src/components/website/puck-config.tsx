@@ -1,465 +1,413 @@
-// Puck config for the Actus website builder (V1): the block library.
-// Small and opinionated on purpose: Hero, Features, Pricing, Testimonials,
-// FAQ, Gallery, Contact form, Footer, plus a dynamic Jobs block that
-// renders live open roles from hr:job-postings (the hiring module's job
-// postings database; hr:hiring-and-applicants holds candidates, not jobs).
-// The AI composes only from these blocks, and the editor edits their props.
-//
-// Renders use inline styles so a block looks the same in the editor, in a
-// preview, and on a published page, with no dependency on crm.css.
-// Jobs data reaches the JobsList render through WebsiteJobsContext: the
-// editor shell (and later the public page render) wraps Puck in
-// <WebsiteJobsProvider jobs={...}>. With no provider the block renders
-// its empty state, never a crash.
+// Puck config for the Actus website builder.
+// Every block type in WEBSITE_BLOCK_TYPES has fields, defaults, and a
+// render here, and the render is the shared WebsiteBlockView, so the
+// editor canvas, staging preview, and public site show the same block.
+// Root fields carry the global design: fonts, brand colors, section
+// spacing, global header and footer, and scoped custom CSS.
 
 "use client";
 
-import { createContext, useContext, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Render, type Config, type Data, type Viewports } from "@measured/puck";
-import type { PuckData } from "@/lib/website/puck-data";
+import { WEBSITE_BLOCK_TYPES, type PuckData, type WebsiteBlockType } from "@/lib/website/puck-data";
+import { DEFAULT_DESIGN, designFromRoot } from "@/lib/website/builder";
+import {
+  WebsiteBlockView,
+  WebsiteDataProvider,
+  type WebsiteBlockData,
+  type WebsiteJob,
+} from "./block-components";
 
-export type WebsiteJob = {
-  id: string;
-  title: string;
-  department: string;
-  location: string;
-  status: string;
-  posted: string;
-  description: string;
-};
-
-export const WebsiteJobsContext = createContext<WebsiteJob[]>([]);
+export type { WebsiteJob };
+export { WebsiteDataProvider };
 
 export function WebsiteJobsProvider({ jobs, children }: { jobs: WebsiteJob[]; children: ReactNode }) {
-  return <WebsiteJobsContext.Provider value={jobs}>{children}</WebsiteJobsContext.Provider>;
+  return <WebsiteDataProvider data={{ jobs, records: {} }}>{children}</WebsiteDataProvider>;
 }
 
-export function useWebsiteJobs(): WebsiteJob[] {
-  return useContext(WebsiteJobsContext);
-}
-
-// Device previews for the editor shell. Puck switches the canvas width
-// to the selected viewport; the values are the standard breakpoints.
 export const WEBSITE_VIEWPORTS: Viewports = [
   { width: 1280, label: "Desktop", icon: "Monitor" },
   { width: 768, label: "Tablet", icon: "Tablet" },
   { width: 375, label: "Mobile", icon: "Smartphone" },
 ];
 
-const section: React.CSSProperties = {
-  padding: "56px 24px",
-  maxWidth: 960,
-  margin: "0 auto",
-  fontFamily: "system-ui, -apple-system, sans-serif",
-  color: "#1a1d21",
+const text = (label: string) => ({ type: "text" as const, label });
+const area = (label: string) => ({ type: "textarea" as const, label });
+const num = (label: string) => ({ type: "number" as const, label });
+const select = (label: string, options: [string, string][]) => ({
+  type: "select" as const,
+  label,
+  options: options.map(([l, v]) => ({ label: l, value: v })),
+});
+const radio = (label: string, yes: string, no: string) => ({
+  type: "radio" as const,
+  label,
+  options: [
+    { label: yes, value: true },
+    { label: no, value: false },
+  ],
+});
+const array = (
+  label: string,
+  arrayFields: Record<string, unknown>,
+  defaultItemProps: Record<string, unknown>,
+  summaryKey: string
+) => ({
+  type: "array" as const,
+  label,
+  arrayFields,
+  defaultItemProps,
+  getItemSummary: (item: Record<string, unknown>) => String(item[summaryKey] || label),
+});
+
+// Section controls shared by every block: spacing, background, motion,
+// and the mobile override.
+const sectionFields = {
+  paddingY: num("Section padding (px)"),
+  mobilePaddingY: num("Mobile padding (px)"),
+  backgroundColor: text("Background color (#hex)"),
+  backgroundImage: text("Background image URL"),
+  backgroundVideo: text("Background video URL"),
+  animation: select("Animation", [
+    ["None", "none"],
+    ["Fade up", "fade-up"],
+    ["Fade in", "fade-in"],
+  ]),
+  hideOnMobile: radio("Hide on mobile", "Hidden", "Shown"),
 };
 
-function SectionHeading({ heading, subheading }: { heading?: string; subheading?: string }) {
-  return (
-    <>
-      {heading ? <h2 style={{ fontSize: 28, margin: "0 0 8px", lineHeight: 1.2 }}>{heading}</h2> : null}
-      {subheading ? <p style={{ fontSize: 16, color: "#5a6068", margin: "0 0 28px", lineHeight: 1.5 }}>{subheading}</p> : null}
-    </>
-  );
+type BlockDef = {
+  label: string;
+  fields: Record<string, unknown>;
+  defaultProps: Record<string, unknown>;
+};
+
+export const BLOCK_DEFS: Record<WebsiteBlockType, BlockDef> = {
+  Hero: {
+    label: "Hero",
+    fields: {
+      heading: text("Heading"),
+      subheading: area("Subheading"),
+      ctaLabel: text("Button label"),
+      ctaHref: text("Button link"),
+      image: text("Image URL"),
+      align: select("Alignment", [["Left", "left"], ["Center", "center"]]),
+      background: select("Background", [["Dark", "dark"], ["Light", "light"]]),
+    },
+    defaultProps: {"heading": "A headline worth reading", "subheading": "One clear sentence about what you do and who it is for.", "ctaLabel": "Get in touch", "ctaHref": "#contact", "image": "", "align": "left", "background": "dark"},
+  },
+  Header: {
+    label: "Header",
+    fields: {
+      logoText: text("Logo text"),
+      links: array("Links", { label: text("Label"), href: text("Link") }, { label: "Page", href: "/" }, "label"),
+      sticky: radio("Sticky header", "Sticky", "Static"),
+    },
+    defaultProps: {"logoText": "Business", "links": [{"label": "Home", "href": "/"}], "sticky": true},
+  },
+  Features: {
+    label: "Features",
+    fields: {
+      heading: text("Heading"),
+      subheading: area("Subheading"),
+      items: array("Features", { title: text("Title"), text: area("Text") }, { title: "New item", text: "Item text." }, "title"),
+    },
+    defaultProps: {"heading": "What we do", "subheading": "", "items": [{"title": "First service", "text": "What it does for the customer."}, {"title": "Second service", "text": "What it does for the customer."}, {"title": "Third service", "text": "What it does for the customer."}]},
+  },
+  Columns: {
+    label: "Columns",
+    fields: {
+      heading: text("Heading"),
+      subheading: area("Subheading"),
+      columns: num("Columns"),
+      items: array("Columns", { title: text("Title"), text: area("Text") }, { title: "New item", text: "Item text." }, "title"),
+    },
+    defaultProps: {"heading": "", "subheading": "", "columns": 2, "items": [{"title": "Left column", "text": "Text for the left column."}, {"title": "Right column", "text": "Text for the right column."}]},
+  },
+  Pricing: {
+    label: "Pricing",
+    fields: {
+      heading: text("Heading"),
+      subheading: area("Subheading"),
+      plans: array("Plans", { name: text("Name"), price: text("Price"), period: text("Per"), features: area("Features (one per line)"), highlighted: radio("Highlighted", "Yes", "No") }, { name: "Plan", price: "$0", period: "", features: "First feature", highlighted: false }, "name"),
+    },
+    defaultProps: {"heading": "Pricing", "subheading": "", "plans": [{"name": "Starter", "price": "$0", "period": "", "features": "First feature", "highlighted": false}, {"name": "Standard", "price": "$0", "period": "", "features": "First feature", "highlighted": true}]},
+  },
+  Testimonials: {
+    label: "Testimonials",
+    fields: {
+      heading: text("Heading"),
+      items: array("Testimonials", { quote: area("Quote"), author: text("Author"), role: text("Role") }, { quote: "What they said.", author: "Customer", role: "" }, "author"),
+    },
+    defaultProps: {"heading": "What customers say", "items": [{"quote": "Add your first testimonial here.", "author": "Customer", "role": ""}]},
+  },
+  Faq: {
+    label: "FAQ",
+    fields: {
+      heading: text("Heading"),
+      items: array("Questions", { question: text("Question"), answer: area("Answer") }, { question: "A question?", answer: "The answer." }, "question"),
+    },
+    defaultProps: {"heading": "Common questions", "items": [{"question": "How quickly can you come out?", "answer": "Same day for emergencies."}]},
+  },
+  Gallery: {
+    label: "Gallery",
+    fields: {
+      heading: text("Heading"),
+      images: array("Images", { src: text("Image URL"), alt: text("Alt text") }, { src: "", alt: "Photo" }, "alt"),
+    },
+    defaultProps: {"heading": "Gallery", "images": [{"src": "", "alt": "Photo 1"}]},
+  },
+  ContactForm: {
+    label: "Contact form",
+    fields: {
+      heading: text("Heading"),
+      subheading: area("Subheading"),
+      buttonLabel: text("Button label"),
+      formId: text("Form (Actus form id)"),
+    },
+    defaultProps: {"heading": "Get in touch", "subheading": "Tell us what you need and we will call you back within one working day.", "buttonLabel": "Send message", "formId": "wf-f1"},
+  },
+  QuoteRequest: {
+    label: "Quote request",
+    fields: {
+      heading: text("Heading"),
+      subheading: area("Subheading"),
+      service: text("Service"),
+      buttonLabel: text("Button label"),
+      formId: text("Form (Actus form id)"),
+    },
+    defaultProps: {"heading": "Request a quote", "subheading": "", "service": "", "buttonLabel": "Request a quote", "formId": "wf-f2"},
+  },
+  Booking: {
+    label: "Booking",
+    fields: {
+      heading: text("Heading"),
+      subheading: area("Subheading"),
+      service: text("Service"),
+      buttonLabel: text("Button label"),
+      formId: text("Form (Actus form id)"),
+    },
+    defaultProps: {"heading": "Book a visit", "subheading": "", "service": "", "buttonLabel": "Request a booking", "formId": "wf-f1"},
+  },
+  ClickToCall: {
+    label: "Click to call",
+    fields: {
+      phone: text("Phone"),
+      whatsapp: text("WhatsApp number"),
+    },
+    defaultProps: {"phone": "(555) 010-0000", "whatsapp": ""},
+  },
+  Text: {
+    label: "Text",
+    fields: {
+      text: area("Text"),
+    },
+    defaultProps: {"text": "Write something worth reading."},
+  },
+  Heading: {
+    label: "Heading",
+    fields: {
+      text: text("Heading"),
+      level: num("Level (1 to 3)"),
+    },
+    defaultProps: {"text": "Section heading", "level": 2},
+  },
+  Image: {
+    label: "Image",
+    fields: {
+      src: text("Image URL"),
+      alt: text("Alt text"),
+      caption: text("Caption"),
+    },
+    defaultProps: {"src": "", "alt": "Photo", "caption": ""},
+  },
+  Button: {
+    label: "Button",
+    fields: {
+      label: text("Label"),
+      href: text("Link"),
+      align: select("Alignment", [["Left", "left"], ["Center", "center"]]),
+    },
+    defaultProps: {"label": "Get in touch", "href": "#contact", "align": "left"},
+  },
+  BeforeAfter: {
+    label: "Before and after",
+    fields: {
+      heading: text("Heading"),
+      beforeLabel: text("Before label"),
+      afterLabel: text("After label"),
+      beforeImage: text("Before image URL"),
+      afterImage: text("After image URL"),
+    },
+    defaultProps: {"heading": "", "beforeLabel": "Before", "afterLabel": "After", "beforeImage": "", "afterImage": ""},
+  },
+  Countdown: {
+    label: "Countdown",
+    fields: {
+      label: text("Label"),
+      targetDate: text("Target date and time"),
+    },
+    defaultProps: {"label": "Offer ends in", "targetDate": "2027-01-01T00:00:00"},
+  },
+  Tabs: {
+    label: "Tabs",
+    fields: {
+      heading: text("Heading"),
+      tabs: array("Tabs", { label: text("Label"), content: area("Content") }, { label: "Tab", content: "Tab content." }, "label"),
+    },
+    defaultProps: {"heading": "", "tabs": [{"label": "First", "content": "First tab content."}]},
+  },
+  Accordion: {
+    label: "Accordion",
+    fields: {
+      heading: text("Heading"),
+      items: array("Items", { title: text("Title"), content: area("Content") }, { title: "Item", content: "Item content." }, "title"),
+    },
+    defaultProps: {"heading": "", "items": [{"title": "First item", "content": "Item content."}]},
+  },
+  SortableTable: {
+    label: "Sortable table",
+    fields: {
+      heading: text("Heading"),
+      rowsJson: area("Rows (JSON array of arrays)"),
+    },
+    defaultProps: {"heading": "", "columns": ["Item", "Detail"], "rows": [["Example", "Detail"]]},
+  },
+  ChatSlot: {
+    label: "Chat slot",
+    fields: {
+      text: area("Placeholder text"),
+    },
+    defaultProps: {"text": "Live chat appears here when a chat provider is connected."},
+  },
+  Spacer: {
+    label: "Spacer",
+    fields: {
+      height: num("Height (px)"),
+    },
+    defaultProps: {"height": 32},
+  },
+  Footer: {
+    label: "Footer",
+    fields: {
+      businessName: text("Business name"),
+      tagline: text("Tagline"),
+      phone: text("Phone"),
+      email: text("Email"),
+      links: array("Links", { label: text("Label"), href: text("Link") }, { label: "Page", href: "/" }, "label"),
+    },
+    defaultProps: {"businessName": "Business", "tagline": "", "phone": "", "email": "", "links": []},
+  },
+  JobsList: {
+    label: "Jobs list",
+    fields: {
+      heading: text("Heading"),
+      subheading: area("Subheading"),
+      showClosed: radio("Show closed roles", "Include closed", "Open roles only"),
+    },
+    defaultProps: {"heading": "Open roles", "subheading": "Join the team. Every role below is live from the hiring database.", "showClosed": false},
+  },
+  DatabaseSection: {
+    label: "Database section",
+    fields: {
+      heading: text("Heading"),
+      subheading: area("Subheading"),
+      preset: select("Preset", [["Products", "products"], ["Services", "services"], ["Team", "team"], ["Jobs", "jobs"], ["Projects", "projects"], ["Reviews", "reviews"], ["Locations", "locations"], ["Promotions", "promotions"], ["Availability", "availability"], ["FAQ", "faq"], ["Custom database", "custom"]]),
+      dbKey: text("Database key"),
+      titleField: text("Title field"),
+      subtitleField: text("Subtitle field"),
+      bodyField: text("Body field"),
+      imageField: text("Image field"),
+      linkField: text("Link field"),
+      publishField: text("Publish checkbox field"),
+      layout: select("Layout", [["Grid", "grid"], ["List", "list"]]),
+      limit: num("Max records"),
+    },
+    defaultProps: {"heading": "From our records", "subheading": "", "preset": "services", "dbKey": "website:offers", "titleField": "Plan", "subtitleField": "Period", "bodyField": "Features", "imageField": "", "linkField": "", "publishField": "Featured", "layout": "grid", "limit": 12},
+  },
+  ReusableBlock: {
+    label: "Reusable component",
+    fields: {
+      name: text("Component name"),
+      blocksJson: area("Blocks (structured JSON)"),
+    },
+    defaultProps: {"name": "Reusable section", "blocksJson": "[]"},
+  },
+  CustomCss: {
+    label: "Custom CSS",
+    fields: {
+      css: area("CSS (scoped to this site)"),
+    },
+    defaultProps: {"css": "h2 { letter-spacing: 0.01em; }"},
+  },
+};
+
+function componentFor(type: WebsiteBlockType) {
+  const def = BLOCK_DEFS[type];
+  return {
+    label: def.label,
+    fields: { ...def.fields, ...sectionFields },
+    defaultProps: { ...def.defaultProps },
+    render: (props: Record<string, unknown>) => {
+      const normalized = { ...props };
+      if (type === "SortableTable" && typeof props.rowsJson === "string" && props.rowsJson.trim()) {
+        try {
+          normalized.rows = JSON.parse(props.rowsJson) as unknown;
+        } catch {
+          normalized.rows = props.rows;
+        }
+      }
+      return (
+        <WebsiteBlockView
+          block={{ type, props: { ...normalized, id: String(props.id ?? type) } }}
+          design={DEFAULT_DESIGN}
+        />
+      );
+    },
+  };
 }
 
 export const puckConfig: Config = {
   root: {
     fields: {
-      title: { type: "text", label: "Page title" },
-    },
-    render: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  },
-  components: {
-    Hero: {
-      fields: {
-        heading: { type: "text", label: "Heading" },
-        subheading: { type: "textarea", label: "Subheading" },
-        ctaLabel: { type: "text", label: "Button label" },
-        ctaHref: { type: "text", label: "Button link" },
-        align: {
-          type: "select",
-          label: "Alignment",
-          options: [
-            { label: "Left", value: "left" },
-            { label: "Center", value: "center" },
-          ],
+      title: text("Page title"),
+      design: {
+        type: "object",
+        label: "Global design",
+        objectFields: {
+          fontHeading: text("Heading font"),
+          fontBody: text("Body font"),
+          colorPrimary: text("Brand color (#hex)"),
+          colorSecondary: text("Secondary color (#hex)"),
+          colorBackground: text("Background color (#hex)"),
+          colorText: text("Text color (#hex)"),
+          sectionPadding: num("Section spacing (px)"),
+          headerText: text("Global header text"),
+          footerText: text("Global footer text"),
+          customCss: area("Custom CSS (scoped to this site)"),
         },
-        background: {
-          type: "select",
-          label: "Background",
-          options: [
-            { label: "Light", value: "light" },
-            { label: "Dark", value: "dark" },
-          ],
-        },
-      },
-      defaultProps: {
-        heading: "A headline worth reading",
-        subheading: "One clear sentence about what you do and who it is for.",
-        ctaLabel: "Get in touch",
-        ctaHref: "#contact",
-        align: "left",
-        background: "dark",
-      },
-      render: ({ heading, subheading, ctaLabel, ctaHref, align, background }) => {
-        const dark = background === "dark";
-        return (
-          <div
-            style={{
-              background: dark ? "#1a2b3c" : "#f4f6f8",
-              color: dark ? "#ffffff" : "#1a1d21",
-              padding: "72px 24px",
-              textAlign: align === "center" ? "center" : "left",
-            }}
-          >
-            <div style={{ maxWidth: 960, margin: "0 auto" }}>
-              <h1 style={{ fontSize: 40, lineHeight: 1.15, margin: "0 0 16px" }}>{heading}</h1>
-              {subheading ? (
-                <p style={{ fontSize: 18, lineHeight: 1.5, margin: "0 0 28px", color: dark ? "#c8d3dd" : "#5a6068", maxWidth: 640 }}>
-                  {subheading}
-                </p>
-              ) : null}
-              {ctaLabel ? (
-                <a
-                  href={ctaHref || "#"}
-                  style={{
-                    display: "inline-block",
-                    background: "#2563eb",
-                    color: "#fff",
-                    padding: "12px 24px",
-                    borderRadius: 8,
-                    textDecoration: "none",
-                    fontWeight: 600,
-                  }}
-                >
-                  {ctaLabel}
-                </a>
-              ) : null}
-            </div>
-          </div>
-        );
       },
     },
-    Features: {
-      fields: {
-        heading: { type: "text", label: "Heading" },
-        subheading: { type: "textarea", label: "Subheading" },
-        items: {
-          type: "array",
-          label: "Features",
-          arrayFields: {
-            title: { type: "text", label: "Title" },
-            text: { type: "textarea", label: "Text" },
-          },
-          defaultItemProps: { title: "New feature", text: "What it does for the customer." },
-          getItemSummary: (item) => item.title || "Feature",
-        },
-      },
-      defaultProps: {
-        heading: "What we do",
-        subheading: "",
-        items: [
-          { title: "First service", text: "What it does for the customer." },
-          { title: "Second service", text: "What it does for the customer." },
-          { title: "Third service", text: "What it does for the customer." },
-        ],
-      },
-      render: ({ heading, subheading, items }) => (
-        <div style={section}>
-          <SectionHeading heading={heading} subheading={subheading} />
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 20 }}>
-            {(items || []).map((item: { title: string; text: string }, i: number) => (
-              <div key={i} style={{ border: "1px solid #e3e6e9", borderRadius: 10, padding: 20 }}>
-                <h3 style={{ fontSize: 17, margin: "0 0 8px" }}>{item.title}</h3>
-                <p style={{ fontSize: 15, color: "#5a6068", margin: 0, lineHeight: 1.5 }}>{item.text}</p>
-              </div>
-            ))}
-          </div>
+    defaultProps: { title: "Untitled page", design: { ...DEFAULT_DESIGN } },
+    render: ({ children, design }: { children?: ReactNode; design?: Record<string, unknown> }) => {
+      const d = designFromRoot({ design });
+      return (
+        <div
+          className="actus-site"
+          style={{ background: d.colorBackground, color: d.colorText, fontFamily: d.fontBody }}
+        >
+          {children}
         </div>
-      ),
-    },
-    Pricing: {
-      fields: {
-        heading: { type: "text", label: "Heading" },
-        subheading: { type: "textarea", label: "Subheading" },
-        plans: {
-          type: "array",
-          label: "Plans",
-          arrayFields: {
-            name: { type: "text", label: "Name" },
-            price: { type: "text", label: "Price" },
-            period: { type: "text", label: "Per" },
-            features: { type: "textarea", label: "Features (one per line)" },
-            highlighted: { type: "radio", label: "Highlighted", options: [
-              { label: "Yes", value: true },
-              { label: "No", value: false },
-            ] },
-          },
-          defaultItemProps: { name: "Plan", price: "$0", period: "", features: "First feature", highlighted: false },
-          getItemSummary: (item) => `${item.name || "Plan"} ${item.price || ""}`,
-        },
-      },
-      defaultProps: {
-        heading: "Pricing",
-        subheading: "",
-        plans: [
-          { name: "Starter", price: "$0", period: "", features: "First feature", highlighted: false },
-          { name: "Standard", price: "$0", period: "", features: "First feature", highlighted: true },
-        ],
-      },
-      render: ({ heading, subheading, plans }) => (
-        <div style={section}>
-          <SectionHeading heading={heading} subheading={subheading} />
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 20 }}>
-            {(plans || []).map((plan: { name: string; price: string; period: string; features: string | string[]; highlighted: boolean }, i: number) => {
-              const features = Array.isArray(plan.features)
-                ? plan.features
-                : String(plan.features || "").split("\n").map((s) => s.trim()).filter(Boolean);
-              return (
-                <div
-                  key={i}
-                  style={{
-                    border: plan.highlighted ? "2px solid #2563eb" : "1px solid #e3e6e9",
-                    borderRadius: 10,
-                    padding: 20,
-                  }}
-                >
-                  <h3 style={{ fontSize: 17, margin: "0 0 4px" }}>{plan.name}</h3>
-                  <p style={{ fontSize: 28, fontWeight: 700, margin: "0 0 4px" }}>
-                    {plan.price}
-                    {plan.period ? <span style={{ fontSize: 14, fontWeight: 400, color: "#5a6068" }}> {plan.period}</span> : null}
-                  </p>
-                  <ul style={{ margin: "12px 0 0", paddingLeft: 18, fontSize: 14, color: "#5a6068", lineHeight: 1.7 }}>
-                    {features.map((f, j) => (
-                      <li key={j}>{f}</li>
-                    ))}
-                  </ul>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      ),
-    },
-    Testimonials: {
-      fields: {
-        heading: { type: "text", label: "Heading" },
-        items: {
-          type: "array",
-          label: "Testimonials",
-          arrayFields: {
-            quote: { type: "textarea", label: "Quote" },
-            author: { type: "text", label: "Author" },
-            role: { type: "text", label: "Role" },
-          },
-          defaultItemProps: { quote: "What they said.", author: "Customer", role: "" },
-          getItemSummary: (item) => item.author || "Testimonial",
-        },
-      },
-      defaultProps: {
-        heading: "What customers say",
-        items: [{ quote: "Add your first testimonial here.", author: "Customer", role: "" }],
-      },
-      render: ({ heading, items }) => (
-        <div style={{ ...section, background: "#f4f6f8" }}>
-          <SectionHeading heading={heading} />
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 20 }}>
-            {(items || []).map((item: { quote: string; author: string; role: string }, i: number) => (
-              <figure key={i} style={{ margin: 0, background: "#fff", border: "1px solid #e3e6e9", borderRadius: 10, padding: 20 }}>
-                <blockquote style={{ margin: "0 0 12px", fontSize: 16, lineHeight: 1.55 }}>&ldquo;{item.quote}&rdquo;</blockquote>
-                <figcaption style={{ fontSize: 14, color: "#5a6068" }}>
-                  <strong style={{ color: "#1a1d21" }}>{item.author}</strong>
-                  {item.role ? `, ${item.role}` : ""}
-                </figcaption>
-              </figure>
-            ))}
-          </div>
-        </div>
-      ),
-    },
-    Faq: {
-      fields: {
-        heading: { type: "text", label: "Heading" },
-        items: {
-          type: "array",
-          label: "Questions",
-          arrayFields: {
-            question: { type: "text", label: "Question" },
-            answer: { type: "textarea", label: "Answer" },
-          },
-          defaultItemProps: { question: "A question customers ask?", answer: "The answer." },
-          getItemSummary: (item) => item.question || "Question",
-        },
-      },
-      defaultProps: {
-        heading: "Common questions",
-        items: [{ question: "How quickly can you come out?", answer: "Same day for emergencies." }],
-      },
-      render: ({ heading, items }) => (
-        <div style={section}>
-          <SectionHeading heading={heading} />
-          {(items || []).map((item: { question: string; answer: string }, i: number) => (
-            <details key={i} style={{ borderBottom: "1px solid #e3e6e9", padding: "14px 0" }}>
-              <summary style={{ fontSize: 16, fontWeight: 600, cursor: "pointer" }}>{item.question}</summary>
-              <p style={{ fontSize: 15, color: "#5a6068", lineHeight: 1.6, margin: "8px 0 0" }}>{item.answer}</p>
-            </details>
-          ))}
-        </div>
-      ),
-    },
-    Gallery: {
-      fields: {
-        heading: { type: "text", label: "Heading" },
-        images: {
-          type: "array",
-          label: "Images",
-          arrayFields: {
-            src: { type: "text", label: "Image URL" },
-            alt: { type: "text", label: "Alt text" },
-          },
-          defaultItemProps: { src: "https://picsum.photos/seed/actus/800/600", alt: "Photo" },
-          getItemSummary: (item) => item.alt || item.src || "Image",
-        },
-      },
-      defaultProps: {
-        heading: "Gallery",
-        images: [
-          { src: "https://picsum.photos/seed/actus-1/800/600", alt: "Photo 1" },
-          { src: "https://picsum.photos/seed/actus-2/800/600", alt: "Photo 2" },
-          { src: "https://picsum.photos/seed/actus-3/800/600", alt: "Photo 3" },
-        ],
-      },
-      render: ({ heading, images }) => (
-        <div style={section}>
-          <SectionHeading heading={heading} />
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
-            {(images || []).map((img: { src: string; alt: string }, i: number) => (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img key={i} src={img.src} alt={img.alt || ""} style={{ width: "100%", height: 180, objectFit: "cover", borderRadius: 8 }} />
-            ))}
-          </div>
-        </div>
-      ),
-    },
-    ContactForm: {
-      fields: {
-        heading: { type: "text", label: "Heading" },
-        subheading: { type: "textarea", label: "Subheading" },
-        buttonLabel: { type: "text", label: "Button label" },
-      },
-      defaultProps: {
-        heading: "Get in touch",
-        subheading: "Tell us what you need and we will call you back within one working day.",
-        buttonLabel: "Send message",
-      },
-      render: ({ heading, subheading, buttonLabel }) => (
-        <div style={section} id="contact">
-          <SectionHeading heading={heading} subheading={subheading} />
-          <form
-            onSubmit={(e) => e.preventDefault()}
-            style={{ display: "grid", gap: 12, maxWidth: 520 }}
-          >
-            <input required placeholder="Your name" aria-label="Your name" style={{ padding: "10px 12px", border: "1px solid #c9ced4", borderRadius: 8, fontSize: 15 }} />
-            <input required type="email" placeholder="Email" aria-label="Email" style={{ padding: "10px 12px", border: "1px solid #c9ced4", borderRadius: 8, fontSize: 15 }} />
-            <textarea required placeholder="How can we help?" aria-label="Message" rows={4} style={{ padding: "10px 12px", border: "1px solid #c9ced4", borderRadius: 8, fontSize: 15 }} />
-            <button type="submit" style={{ background: "#2563eb", color: "#fff", border: "none", padding: "12px 24px", borderRadius: 8, fontWeight: 600, cursor: "pointer", justifySelf: "start" }}>
-              {buttonLabel || "Send message"}
-            </button>
-            <p style={{ fontSize: 13, color: "#5a6068", margin: 0 }}>
-              Form submissions are stored in Actus in a later release; for now this form is a preview.
-            </p>
-          </form>
-        </div>
-      ),
-    },
-    Footer: {
-      fields: {
-        businessName: { type: "text", label: "Business name" },
-        tagline: { type: "text", label: "Tagline" },
-        phone: { type: "text", label: "Phone" },
-        email: { type: "text", label: "Email" },
-      },
-      defaultProps: {
-        businessName: "Business",
-        tagline: "",
-        phone: "",
-        email: "",
-      },
-      render: ({ businessName, tagline, phone, email }) => (
-        <footer style={{ background: "#1a2b3c", color: "#c8d3dd", padding: "40px 24px" }}>
-          <div style={{ maxWidth: 960, margin: "0 auto" }}>
-            <p style={{ color: "#fff", fontWeight: 700, fontSize: 18, margin: "0 0 4px" }}>{businessName}</p>
-            {tagline ? <p style={{ margin: "0 0 12px" }}>{tagline}</p> : null}
-            <p style={{ margin: 0, fontSize: 14 }}>
-              {[phone, email].filter(Boolean).join("  ·  ")}
-            </p>
-          </div>
-        </footer>
-      ),
-    },
-    JobsList: {
-      fields: {
-        heading: { type: "text", label: "Heading" },
-        subheading: { type: "textarea", label: "Subheading" },
-        showClosed: {
-          type: "radio",
-          label: "Show closed roles",
-          options: [
-            { label: "Open roles only", value: false },
-            { label: "Include closed", value: true },
-          ],
-        },
-      },
-      defaultProps: {
-        heading: "Open roles",
-        subheading: "Join the team. Every role below is live from the hiring database.",
-        showClosed: false,
-      },
-      render: ({ heading, subheading, showClosed }) => {
-        const jobs = useWebsiteJobs();
-        const visible = jobs.filter((j) => showClosed || j.status === "Open");
-        return (
-          <div style={section}>
-            <SectionHeading heading={heading} subheading={subheading} />
-            {visible.length === 0 ? (
-              <p style={{ color: "#5a6068" }}>No open roles right now. Check back soon.</p>
-            ) : (
-              <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 12 }}>
-                {visible.map((job) => (
-                  <li key={job.id} style={{ border: "1px solid #e3e6e9", borderRadius: 10, padding: 18 }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-                      <strong style={{ fontSize: 17 }}>{job.title}</strong>
-                      <span style={{ fontSize: 13, color: "#5a6068" }}>
-                        {job.department} · {job.location}
-                        {job.status !== "Open" ? ` · ${job.status}` : ""}
-                      </span>
-                    </div>
-                    {job.description ? (
-                      <p style={{ fontSize: 15, color: "#5a6068", lineHeight: 1.55, margin: "8px 0 0" }}>{job.description}</p>
-                    ) : null}
-                    {job.posted ? (
-                      <p style={{ fontSize: 13, color: "#8a9199", margin: "8px 0 0" }}>Posted {job.posted}</p>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        );
-      },
+      );
     },
   },
+  components: Object.fromEntries(WEBSITE_BLOCK_TYPES.map((t) => [t, componentFor(t)])),
 };
 
-/**
- * Static render of a page (preview / published page). Wrap the caller in
- * <WebsiteJobsProvider jobs={...}> for a live JobsList; without it the
- * block renders its empty state. Other builders import this, not Puck
- * internals, to render a stored page body.
- */
-export function WebsitePageView({ data, jobs }: { data: PuckData; jobs?: WebsiteJob[] }) {
+/** Static render of a page through the shared library. */
+export function WebsitePageView({ data, jobs, blockData }: { data: PuckData; jobs?: WebsiteJob[]; blockData?: WebsiteBlockData }) {
   const inner = <Render config={puckConfig} data={data as unknown as Data} />;
-  if (!jobs) return inner;
-  return <WebsiteJobsProvider jobs={jobs}>{inner}</WebsiteJobsProvider>;
+  const resolved = blockData ?? (jobs ? { jobs, records: {} } : null);
+  if (!resolved) return inner;
+  return <WebsiteDataProvider data={resolved}>{inner}</WebsiteDataProvider>;
 }

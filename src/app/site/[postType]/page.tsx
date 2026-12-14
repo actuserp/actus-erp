@@ -20,6 +20,8 @@ import {
   postTagLabels,
 } from "@/lib/website/data";
 import { BreadcrumbNav, DraftBanner, PuckBlocks } from "@/lib/website/render-components";
+import { loadWebsiteBlockData } from "@/lib/website/builder-server";
+import { getSite } from "@/lib/website/data";
 import { breadcrumbJsonLd, getMetaFor, getSchemaForTarget } from "@/lib/website/seo";
 import { absolutizeSchemaUrl, seoMetadataFor, siteOrigin } from "../seo-helpers";
 
@@ -103,6 +105,7 @@ export default async function SiteSegmentPage({ params, searchParams }: Props) {
   if (found.kind === "post") {
     const post = found.post;
     const data = parsePuckBody(post.body);
+    const blockData = data ? await loadWebsiteBlockData(db, data, (await getSite())?.entity || null) : undefined;
     const category = await postCategory(post);
     const tags = postTagLabels(post);
     return (
@@ -138,20 +141,21 @@ export default async function SiteSegmentPage({ params, searchParams }: Props) {
           // eslint-disable-next-line @next/next/no-img-element
           <img className="wb-featured" src={post.featuredImage} alt="" />
         ) : null}
-        {data ? <PuckBlocks data={data} /> : <p className="wb-empty">This post has no content yet.</p>}
+        {data ? <PuckBlocks data={data} blockData={blockData} /> : <p className="wb-empty">This post has no content yet.</p>}
       </article>
     );
   }
 
   const page = found.page;
   const data = parsePuckBody(page.body);
+  const blockData = data ? await loadWebsiteBlockData(db, data, (await getSite())?.entity || null) : undefined;
   const hasHero = data?.content.some((b) => b.type === "Hero");
   return (
     <article>
       {seoHead}
       {isDraft ? <DraftBanner /> : null}
       {!hasHero ? <h1>{page.title}</h1> : null}
-      {data ? <PuckBlocks data={data} /> : <p className="wb-empty">This page has no content yet.</p>}
+      {data ? <PuckBlocks data={data} blockData={blockData} /> : <p className="wb-empty">This page has no content yet.</p>}
     </article>
   );
 }

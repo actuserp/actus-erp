@@ -620,6 +620,16 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
   },
   // Batch D portable templates (migration 0023): which templates a
   // business carries restores with the rest of the install.
+  // Website builder approval queue (migration 0024).
+  website_proposals: {
+    cols: [
+      { name: "id" }, { name: "entity" }, { name: "kind" }, { name: "title" },
+      { name: "detail" }, { name: "status" }, { name: "page_id" },
+      { name: "experiment_id" }, { name: "payload_json" }, { name: "created_by" },
+      { name: "created_at" }, { name: "decided_by" }, { name: "decided_at" },
+    ],
+    orderBy: "entity, created_at",
+  },
   template_installs: {
     cols: [
       { name: "entity" }, { name: "template_id" }, { name: "template_name" },
@@ -693,7 +703,7 @@ async function selectTableRows(
   try {
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
-    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs") && isMissingTableError(err)) return [];
+    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs" || table === "website_proposals") && isMissingTableError(err)) return [];
     // A column added by a later migration (quote_id, migration 0008)
     // does not exist yet on an older database: retry without it and
     // read it as null, so export and counts keep working there. Only

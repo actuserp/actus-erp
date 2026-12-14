@@ -119,9 +119,17 @@ test("seed: operational tables are entity scoped to the Demo entity", () => {
   }
   // Real research notes do not ship in the public Demo seed.
   assert.equal(rows("projects:research-notes").length, 0);
-  // Website content is the demo site, not a consulting or plans site.
+  // Website content is the demo site, plus the unpublished Actus ERP
+  // starter draft (Dec 14, 2026) on its own draft site.
   for (const k of ["website:pages", "website:posts", "website:store-products"]) {
-    for (const r of rows(k)) assert.equal(r[col(k, "Site")], "Main site", `${k} ${r[0]} on the demo site`);
+    for (const r of rows(k)) {
+      if (r[0] === "wb-actus-home") {
+        assert.equal(r[col(k, "Site")], "Actus ERP");
+        assert.equal(r[col(k, "Status")], "Draft");
+        continue;
+      }
+      assert.equal(r[col(k, "Site")], "Main site", `${k} ${r[0]} on the demo site`);
+    }
   }
 });
 
