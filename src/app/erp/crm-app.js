@@ -14738,6 +14738,12 @@ export function initCrmApp(data, session) {
         $("pageInner").innerHTML =
           '<div class="myday-head"><div><h2>My Day</h2><p class="result-note">' + esc(fmtDate(TODAY, "long")) + " · " + headNote + "</p></div>" +
           '<label class="myday-person">Showing <select id="myDayPerson">' + personOpts + "</select></label></div>" +
+          /* Batch B: the constraint sits at the top of My Day, above
+             the task lists, so the day starts with what is limiting
+             growth, who owns it, and the profit at stake. Filled
+             from /api/constraints for the active business; hidden
+             when Constraints is hidden for this user. */
+          (CONSTRAINTS_VISIBLE ? '<section class="myday-sec" id="myDayConstraint"><h2>Constraint</h2><p class="result-note">Checking what is limiting growth…</p></section>' : "") +
           myDaySection("Overdue", items.overdue, "Nothing overdue. Nice.") +
           myDaySection("Due today", items.today, "Nothing due today.") +
           myDaySection("Coming up this week", items.upcoming, "Nothing coming up this week.") +
@@ -14755,6 +14761,25 @@ export function initCrmApp(data, session) {
               '<p class="result-note">Murphy Bed Plans content and orders carry no assignee, so these sections are not filtered by the person picked above.</p>'
             : "") +
           '<p class="result-note">You are signed in as ' + esc(person) + '. Pick a different person above to see their day; switching asks for that person\u2019s password.</p>';
+        if (CONSTRAINTS_VISIBLE) {
+          fetch("/api/constraints?entity=" + encodeURIComponent(state.activeEntity || ""))
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (a) {
+              var box = $("myDayConstraint");
+              if (!box) return;
+              if (!a) { box.innerHTML = '<h2>Constraint</h2><p class="result-note">Constraint check unavailable right now.</p>'; return; }
+              var label = a.verdict === "supply" ? "Supply constrained" : a.verdict === "demand" ? "Demand constrained" : a.verdict === "mixed" ? "Mixed evidence" : "Insufficient evidence";
+              box.innerHTML = '<h2>Constraint <span class="count">' + esc(label) + '</span></h2>' +
+                '<p class="result-note">' + esc(a.dashboard ? a.dashboard.limitingGrowth : a.verdictReason) + '</p>' +
+                '<p class="result-note"><strong>Owner:</strong> ' + esc(a.dashboard ? a.dashboard.owner : "No owner assigned yet.") +
+                ' <strong>Profit unlocked:</strong> ' + esc(a.dashboard ? a.dashboard.profitUnlocked : "") + '</p>' +
+                '<p><a href="/constraints">Open Constraints</a></p>';
+            })
+            .catch(function () {
+              var box = $("myDayConstraint");
+              if (box) box.innerHTML = '<h2>Constraint</h2><p class="result-note">Constraint check unavailable right now.</p>';
+            });
+        }
         var sel = $("myDayPerson");
         if (sel) sel.addEventListener("change", function () {
           var target = sel.value;

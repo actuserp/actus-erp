@@ -3,6 +3,7 @@ import { getSessionUser } from "@/lib/auth";
 import { baseSchema, dropDependentViews, jsonResponse, parseDbKey } from "@/lib/crm-server";
 import { firstNonEditableColumn, resolveActingUser } from "@/lib/column-access";
 import { AUDIT_DB_KEY, actorName, auditDbLabel, logAuditEvent } from "@/lib/audit";
+import { carryStageMeaningRename } from "@/lib/constraints";
 
 export const dynamic = "force-dynamic";
 
@@ -56,6 +57,41 @@ export async function POST(request: Request) {
   const newType = typeof body.type === "string" && body.type ? body.type : null;
   const newOptions = body.options !== undefined ? JSON.stringify(body.options) : null;
   const typeChanged = newType !== null && oldType !== null && newType !== oldType;
+  // Batch B (ID 22): an option rename carries any explicit stage
+  // meaning mapping to the new name, so the constraint finder reads
+  // the renamed stage the same way. The pair is derived from the
+  // converted values against the stored values before the write.
+  let stageRename: { oldLabel: string; newLabel: string } | null = null;
+  if (body.values && typeof body.values === "object" && body.options !== undefined) {
+    try {
+      const newLabels = [...new Set(Object.values(body.values).map((v) => String(v ?? "")).filter(Boolean))];
+      const oldLabels = new Set<string>();
+      if (parsed.kind === "crm") {
+        const rows = (await db.prepare("SELECT id, data FROM crm_records WHERE db = ?").all(parsed.db)) as { id: string; data: string }[];
+        for (const row of rows) {
+          if (!(row.id in body.values)) continue;
+          const rec = JSON.parse(row.data) as Record<string, unknown>;
+          const old = String(rec[body.colId] ?? "");
+          if (old) oldLabels.add(old);
+        }
+      } else if (parsed.kind === "seed" && /^c\d+$/.test(body.colId)) {
+        const idx = Number(body.colId.slice(1));
+        const rows = (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = ?").all(parsed.key)) as { id: string; cells: string }[];
+        for (const row of rows) {
+          if (!(row.id in body.values)) continue;
+          const cells = JSON.parse(row.cells) as unknown[];
+          const old = String(cells[idx + 1] ?? "");
+          if (old) oldLabels.add(old);
+        }
+      }
+      if (oldLabels.size === 1 && newLabels.length === 1) {
+        const oldLabel = [...oldLabels][0];
+        if (oldLabel !== newLabels[0]) stageRename = { oldLabel, newLabel: newLabels[0] };
+      }
+    } catch {
+      stageRename = null;
+    }
+  }
   await db.exec("BEGIN");
   try {
     if (existing) {
@@ -160,5 +196,6 @@ export async function POST(request: Request) {
       after: newType ?? newLabel ?? "",
     });
   }
+  if (stageRename) await carryStageMeaningRename(db, parsed.key, stageRename.oldLabel, stageRename.newLabel);
   return jsonResponse({ ok: true, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
 }

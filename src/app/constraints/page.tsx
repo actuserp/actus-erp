@@ -1,45 +1,40 @@
-// Constraints page (Dec 10, 2026, constraint feature). The Hormozi
-// supply/demand finder: one page that names the one constraint
-// holding the business back and helps prescribe the fix.
-//
-// The verdict comes from GET /api/constraints, which runs the rules
-// engine over the ERP's own data (leads, quotes, orders, invoices,
-// support tickets, and time per step). When the data cannot support
-// a call the verdict is "unknown" and the page says what is missing
-// instead of inventing a constraint.
-//
-// The chat panel is a thin client over the AI section's chatbot,
-// POST /api/ai/chat (merged to main Dec 10, 2026 as f751a17): it
-// sends the current analysis as context with the user's question,
-// and the chatbot answers only from ERP data, saying it does not
-// know when the data does not cover it. The panel does not duplicate
-// the chatbot; the 404 branch is a defensive fallback if the route
-// is ever missing.
+// Constraints page (Dec 10, 2026; Batch B Dec 14, 2026, IDs 21 to
+// 30). The dashboard answers six questions at the top: what is
+// limiting growth, what is the evidence, which process, how much
+// profit is unlocked, who owns it, and what did the intervention
+// do. Below that sit the competing scores, capacity in hours, stage
+// meanings with unmapped stages flagged for mapping, the funnel,
+// experiments with owner, target, review date and baseline, the
+// owner-confirmed cause form, and the AI chat seam.
 // No em dashes anywhere in the copy on this page.
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
 import StandaloneShell from "@/components/StandaloneShell";
 
-type Signal = { id: string; label: string; side: "supply" | "demand"; detail: string; weight: number; count: number };
-type FunnelStage = { stage: string; label: string; measured: string; detail: string; health: "good" | "weak" | "unknown" };
-type Prescription = { title: string; detail: string; side: "supply" | "demand" };
+type Signal = { id: string; label: string; side: string; detail: string; weight: number; score: number; count: number; amount: number };
+type FunnelStage = { stage: string; label: string; measured: string; detail: string; health: string };
+type Prescription = { title: string; detail: string; side: string };
 type CategorizedProcess = {
-  id: string;
-  title: string;
-  kind: "workflow" | "process tree";
-  category: "Demand" | "Supply" | "Operations" | "";
-  pain: number;
-  painLabel: string;
-  href: string;
+  id: string; title: string; kind: string; category: string; pain: number; painLabel: string; href: string;
+  queuedHours?: number; overdueCount?: number;
 };
 const CATEGORY_DOT: Record<string, string> = { Demand: "#0072b2", Supply: "#d55e00", Operations: "#009e73" };
 
+type Experiment = {
+  id: string; title: string; side: string; bottleneckStage: string; owner: string;
+  targetMetric: string; targetValue: number; baselineValue: number; status: string;
+  reviewDate: string; intervention: string; resultValue: number | null; resultNote: string;
+};
+
 type Analysis = {
-  verdict: "supply" | "demand" | "unknown";
+  verdict: "supply" | "demand" | "mixed" | "insufficient";
+  confirmedVerdict: string;
   verdictReason: string;
-  confidence: "high" | "medium" | "low";
+  confidence: string;
+  confidenceReasons: string[];
   measuredAt: string;
+  scores: { supply: number; demand: number };
   signals: Signal[];
   funnel: FunnelStage[];
   bottleneck: { stage: string; label: string; detail: string } | null;
@@ -48,6 +43,26 @@ type Analysis = {
   operationsProcesses: CategorizedProcess[];
   categoryCounts: { Demand: number; Supply: number; Operations: number; uncategorized: number; total: number };
   coverage: { deals: number; quotes: number; orders: number; invoices: number; tickets: number; tasks: number };
+  evidence: { sampleSize: number; materialAmount: number; freshnessDays: number | null; unmappedCount: number; notes: string[] };
+  stageMeanings: { source: string; stage: string; meaning: string | null; origin: string; count: number }[];
+  unmappedStages: { source: string; stage: string; count: number }[];
+  capacity: {
+    bookedHours: number; availableHours: number; spareHours: number; utilization: number | null;
+    committedOrders: number; committedValue: number; committedHours: number | null;
+    people: { person: string; team: string; bookedHours: number; availableHours: number; utilization: number | null }[];
+    status: string; detail: string;
+  };
+  conversion: { detail: string; byService: { service: string; decided: number; accepted: number; rate: number | null }[] };
+  profitUnlocked: { amount: number | null; detail: string; assumptions: string[] };
+  limitingStep: { title: string; href: string; queuedHours: number; overdueCount: number; detail: string } | null;
+  owner: string;
+  experiments: Experiment[];
+  override: { verdict: string; cause: string; evidence: string; reviewDate: string; owner: string } | null;
+  sourceStatus: { source: string; status: string; count: number; lastUpdated: string; detail: string }[];
+  dashboard: {
+    limitingGrowth: string; evidence: string; process: string;
+    profitUnlocked: string; owner: string; interventionResult: string;
+  };
   entity?: string;
   entityName?: string;
 };
@@ -57,48 +72,46 @@ type ChatMessage = { role: "user" | "assistant"; content: string };
 function verdictTitle(verdict: Analysis["verdict"]): string {
   if (verdict === "supply") return "Supply constrained";
   if (verdict === "demand") return "Demand constrained";
-  return "Not enough data to call it yet";
+  if (verdict === "mixed") return "Mixed evidence";
+  return "Insufficient evidence";
 }
 
-function analysisSummary(a: Analysis): string {
-  const lines = [
-    `Current constraint analysis for this business (measured ${a.measuredAt}):`,
-    `- Verdict: ${verdictTitle(a.verdict)}. ${a.verdictReason}`,
-  ];
-  if (a.bottleneck) lines.push(`- Bottleneck stage: ${a.bottleneck.label}. ${a.bottleneck.detail}`);
-  for (const s of a.signals) lines.push(`- ${s.label}: ${s.detail}`);
-  if (a.prescriptions.length > 0) {
-    lines.push(`- Prescriptions so far: ${a.prescriptions.map((p) => p.title).join("; ")}.`);
+function pickedEntity(): string {
+  try {
+    return window.localStorage.getItem("actus-entity-choice") || "";
+  } catch {
+    return "";
   }
-  return lines.join("\n");
 }
+
+const inputStyle = { padding: "0.5rem", border: "1px solid #d1d5db", borderRadius: "0.375rem" } as const;
+const cardStyle = { border: "1px solid #e5e7eb", borderRadius: "0.5rem", padding: "1rem" } as const;
 
 export default function ConstraintsPage() {
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [error, setError] = useState("");
-  // Loading starts true: the first check runs on mount, and the page
-  // must say so instead of showing a blank area under the header until
-  // the verdict arrives.
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [chatNote, setChatNote] = useState("");
+  const [windowDays, setWindowDays] = useState("90");
+  const [targetWins, setTargetWins] = useState("3");
+  const [expForm, setExpForm] = useState({ title: "", owner: "", targetMetric: "supply score", targetValue: "", reviewDate: "", intervention: "" });
+  const [ovrForm, setOvrForm] = useState({ verdict: "supply", cause: "", evidence: "", reviewDate: "", owner: "" });
+  const [resultForms, setResultForms] = useState<Record<string, { value: string; note: string }>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      // Read the entity the ERP switcher last picked, so the verdict
-      // matches the books on screen. The server validates the pick
-      // against the entities this user may access.
-      let picked = "";
-      try {
-        picked = window.localStorage.getItem("actus-entity-choice") || "";
-      } catch {
-        picked = "";
-      }
-      const res = await fetch("/api/constraints" + (picked ? "?entity=" + encodeURIComponent(picked) : ""));
+      const picked = pickedEntity();
+      const params = new URLSearchParams();
+      if (picked) params.set("entity", picked);
+      if (windowDays) params.set("windowDays", windowDays);
+      if (targetWins) params.set("targetWins", targetWins);
+      const res = await fetch("/api/constraints?" + params.toString());
       const body = (await res.json()) as Analysis & { error?: string };
       if (!res.ok) {
         setAnalysis(null);
@@ -112,11 +125,37 @@ export default function ConstraintsPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [windowDays, targetWins]);
 
   useEffect(() => {
     load();
-  }, [load]);
+    // First load only; Recheck applies window and target changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const post = useCallback(async (payload: Record<string, unknown>, label: string) => {
+    setSaving(label);
+    setError("");
+    try {
+      const res = await fetch("/api/constraints", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...payload, entity: pickedEntity() }),
+      });
+      const body = (await res.json()) as Analysis & { error?: string };
+      if (!res.ok) {
+        setError(body.error ?? `Could not save (HTTP ${res.status}).`);
+        return false;
+      }
+      setAnalysis(body);
+      return true;
+    } catch {
+      setError("Could not reach the constraint analysis. Is the app running?");
+      return false;
+    } finally {
+      setSaving("");
+    }
+  }, []);
 
   const sendChat = useCallback(async () => {
     const question = draft.trim();
@@ -127,15 +166,20 @@ export default function ConstraintsPage() {
     setMessages(next);
     setSending(true);
     try {
+      const summary = [
+        `Current constraint analysis (measured ${analysis.measuredAt}):`,
+        `- Verdict: ${verdictTitle(analysis.verdict)}. ${analysis.verdictReason}`,
+        `- Scores: supply ${analysis.scores.supply}, demand ${analysis.scores.demand}. Confidence ${analysis.confidence}.`,
+        `- Capacity: ${analysis.capacity.detail}`,
+        `- Profit unlocked: ${analysis.profitUnlocked.detail}`,
+        ...analysis.signals.map((s) => `- ${s.label}: ${s.detail}`),
+      ].join("\n");
       const res = await fetch("/api/ai/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: `${analysisSummary(analysis)}\n\nThe user asks: ${question}`,
-          history: next.slice(-10),
-        }),
+        body: JSON.stringify({ message: `${summary}\n\nThe user asks: ${question}`, history: next.slice(-10) }),
       });
-      const body = (await res.json()) as { reply?: string; provider?: string; error?: string };
+      const body = (await res.json()) as { reply?: string; error?: string };
       if (res.status === 404) {
         setChatNote("The AI chat route is missing. The AI section needs to be merged first.");
         return;
@@ -152,127 +196,261 @@ export default function ConstraintsPage() {
     }
   }, [draft, sending, analysis, messages]);
 
+  const sixQuestions = analysis
+    ? [
+        ["What is limiting growth?", analysis.dashboard.limitingGrowth],
+        ["What is the evidence?", analysis.dashboard.evidence],
+        ["Which process?", analysis.dashboard.process],
+        ["How much profit is unlocked?", analysis.dashboard.profitUnlocked],
+        ["Who owns it?", analysis.dashboard.owner],
+        ["What did the intervention do?", analysis.dashboard.interventionResult],
+      ]
+    : [];
+
   return (
     <StandaloneShell active="constraints">
-    <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
-      <h1>Constraints</h1>
-      <p>
-        The one constraint holding the business back, named from live data. At its core the business
-        is either supply constrained or demand constrained, never both at the same time.
-      </p>
-      <p>
-        <button onClick={load} disabled={loading}>
-          {loading ? "Checking…" : "Recheck"}
-        </button>
-      </p>
-      {loading && !analysis && <p>Checking the business data…</p>}
-      {error !== "" && (
+      <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
+        <h1>Constraints</h1>
         <p>
-          <strong>{error}</strong>
+          The one constraint holding the business back, named from live data. Supply and demand
+          evidence compete openly: tied evidence reads mixed, thin evidence reads insufficient,
+          and neither is dressed up as a verdict.
         </p>
-      )}
-      {analysis && (
-        <>
-          <h2>{verdictTitle(analysis.verdict)}</h2>
+        <p style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+          <button onClick={load} disabled={loading}>
+            {loading ? "Checking…" : "Recheck"}
+          </button>
+          <label>
+            Window days{" "}
+            <input style={{ ...inputStyle, width: 70 }} value={windowDays} onChange={(e) => setWindowDays(e.target.value)} inputMode="numeric" />
+          </label>
+          <label>
+            Target wins{" "}
+            <input style={{ ...inputStyle, width: 60 }} value={targetWins} onChange={(e) => setTargetWins(e.target.value)} inputMode="numeric" />
+          </label>
+        </p>
+        {loading && !analysis && <p>Checking the business data…</p>}
+        {error !== "" && (
           <p>
-            {analysis.verdictReason} Confidence: {analysis.confidence}. Measured {analysis.measuredAt}
-            {analysis.entityName ? ` in ${analysis.entityName}` : ""} from{" "}
-            {analysis.coverage.deals} deals, {analysis.coverage.quotes} quotes, {analysis.coverage.orders} orders,{" "}
-            {analysis.coverage.invoices} invoices, {analysis.coverage.tickets} support tickets, and{" "}
-            {analysis.coverage.tasks} tasks.
+            <strong>{error}</strong>
           </p>
-          {analysis.bottleneck && (
+        )}
+        {analysis && (
+          <>
+            <h2>
+              {verdictTitle(analysis.verdict)}
+              {analysis.confirmedVerdict ? ` (owner confirmed: ${analysis.confirmedVerdict})` : ""}
+            </h2>
             <p>
-              <strong>Bottleneck: {analysis.bottleneck.label}.</strong> {analysis.bottleneck.detail}
+              {analysis.verdictReason} Confidence: {analysis.confidence}. Measured {analysis.measuredAt}
+              {analysis.entityName ? ` in ${analysis.entityName}` : ""} from {analysis.coverage.deals} deals,{" "}
+              {analysis.coverage.quotes} quotes, {analysis.coverage.orders} orders, {analysis.coverage.invoices}{" "}
+              invoices, {analysis.coverage.tickets} support tickets, and {analysis.coverage.tasks} tasks.
             </p>
-          )}
-          <h2>What the data shows</h2>
-          {analysis.signals.length === 0 ? (
-            <p>No strong signals either way yet.</p>
-          ) : (
+            <p>
+              <strong>
+                Supply score {analysis.scores.supply} against demand score {analysis.scores.demand}.
+              </strong>{" "}
+              {analysis.confidenceReasons.join(" ")}
+            </p>
+            {analysis.bottleneck && (
+              <p>
+                <strong>Bottleneck: {analysis.bottleneck.label}.</strong> {analysis.bottleneck.detail}
+              </p>
+            )}
+
+            <h2>The six questions</h2>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "1rem" }}>
+              {sixQuestions.map(([q, a]) => (
+                <section key={q} style={cardStyle}>
+                  <h3 style={{ marginTop: 0 }}>{q}</h3>
+                  <p style={{ marginBottom: 0 }}>{a}</p>
+                </section>
+              ))}
+            </div>
+
+            <h2>Capacity in hours</h2>
+            <p>{analysis.capacity.detail}</p>
+            {analysis.capacity.people.length > 0 && (
+              <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                <thead>
+                  <tr>
+                    {["Person", "Booked hours", "Available hours", "Booked"].map((h) => (
+                      <th key={h} style={{ textAlign: "left", borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {analysis.capacity.people.map((p) => (
+                    <tr key={p.person + p.team}>
+                      <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>{p.person}{p.team ? ` (${p.team})` : ""}</td>
+                      <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>{p.bookedHours}</td>
+                      <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>{p.availableHours}</td>
+                      <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>
+                        {p.utilization === null ? "unknown" : `${Math.round(p.utilization * 100)}%`}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+
+            <h2>What the data shows</h2>
+            {analysis.signals.length === 0 ? (
+              <p>No strong signals either way yet.</p>
+            ) : (
+              <ul>
+                {analysis.signals.map((s) => (
+                  <li key={s.id}>
+                    <strong>
+                      {s.label} ({s.side}, score {s.score}).
+                    </strong>{" "}
+                    {s.detail}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {analysis.evidence.notes.length > 0 && (
+              <ul>
+                {analysis.evidence.notes.map((n) => (
+                  <li key={n}>{n}</li>
+                ))}
+              </ul>
+            )}
+            <p>
+              <strong>Conversion:</strong> {analysis.conversion.detail}
+              {analysis.conversion.byService.length > 1
+                ? " By service: " +
+                  analysis.conversion.byService
+                    .map((g) => `${g.service} ${g.accepted} of ${g.decided}${g.rate === null ? "" : ` (${Math.round(g.rate * 100)}%)`}`)
+                    .join(", ") +
+                  "."
+                : ""}
+            </p>
+            <p>
+              <strong>Profit unlocked:</strong> {analysis.profitUnlocked.detail}
+              {analysis.profitUnlocked.assumptions.length > 0 ? " " + analysis.profitUnlocked.assumptions.join(" ") : ""}
+            </p>
+            {analysis.limitingStep && (
+              <p>
+                <strong>Limiting step:</strong> <a href={analysis.limitingStep.href}>{analysis.limitingStep.title}</a>.{" "}
+                {analysis.limitingStep.detail}
+              </p>
+            )}
+
+            <h2>Stage meanings</h2>
+            <p>
+              Every stage means open, committed, completed, or cancelled. Built-in names map on
+              their own, so Qualified and Discovery read the same. Map anything unmapped once and
+              the mapping follows the stage if it is renamed later. Cancelled work never counts
+              as load.
+            </p>
+            {analysis.unmappedStages.length > 0 && (
+              <div style={{ ...cardStyle, borderColor: "#f59e0b", marginBottom: "1rem" }}>
+                <strong>Unmapped stages do not count yet:</strong>
+                <ul>
+                  {analysis.unmappedStages.map((u) => (
+                    <li key={u.source + u.stage} style={{ marginBottom: "0.5rem" }}>
+                      {u.source}: {u.stage} ({u.count} record{u.count === 1 ? "" : "s"}){" "}
+                      <select
+                        aria-label={`Meaning for ${u.stage}`}
+                        defaultValue=""
+                        disabled={saving !== ""}
+                        onChange={(e) => {
+                          if (e.target.value) post({ action: "map-stage", source: u.source, stage: u.stage, meaning: e.target.value }, "map");
+                        }}
+                      >
+                        <option value="">Map to…</option>
+                        <option value="open">Open</option>
+                        <option value="committed">Committed</option>
+                        <option value="completed">Completed</option>
+                        <option value="cancelled">Cancelled</option>
+                      </select>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            <details>
+              <summary>All stage meanings in use ({analysis.stageMeanings.length})</summary>
+              <ul>
+                {analysis.stageMeanings.map((s) => (
+                  <li key={s.source + s.stage}>
+                    {s.source}: {s.stage} means {s.meaning ?? "unmapped"} ({s.origin}, {s.count} record{s.count === 1 ? "" : "s"})
+                  </li>
+                ))}
+              </ul>
+            </details>
+
+            <h2>Source status</h2>
             <ul>
-              {analysis.signals.map((s) => (
-                <li key={s.id}>
-                  <strong>
-                    {s.label} ({s.side}).
-                  </strong>{" "}
-                  {s.detail}
+              {analysis.sourceStatus.map((s) => (
+                <li key={s.source}>
+                  <strong>{s.source}: {s.status}</strong>, {s.count} rows
+                  {s.lastUpdated ? `, last updated ${s.lastUpdated}` : ""}. {s.detail}
                 </li>
               ))}
             </ul>
-          )}
-          <h2>The funnel, stage by stage</h2>
-          <table style={{ width: "100%", borderCollapse: "collapse" }}>
-            <thead>
-              <tr>
-                <th style={{ textAlign: "left", borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>Stage</th>
-                <th style={{ textAlign: "left", borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>Measured</th>
-                <th style={{ textAlign: "left", borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>Health</th>
-              </tr>
-            </thead>
-            <tbody>
-              {analysis.funnel.map((f) => (
-                <tr key={f.stage}>
-                  <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem", fontWeight: 600 }}>{f.label}</td>
-                  <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>
-                    {f.measured}. {f.detail}
-                  </td>
-                  <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>{f.health}</td>
+
+            <h2>The funnel, stage by stage</h2>
+            <table style={{ width: "100%", borderCollapse: "collapse" }}>
+              <thead>
+                <tr>
+                  {["Stage", "Measured", "Health"].map((h) => (
+                    <th key={h} style={{ textAlign: "left", borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>{h}</th>
+                  ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-          <h2>Processes on the constrained side</h2>
-          {analysis.categoryCounts.Demand + analysis.categoryCounts.Supply + analysis.categoryCounts.Operations === 0 ? (
-            <p>
-              No processes are categorized yet. Open a workflow or a process tree and set its Category to Demand,
-              Supply, or Operations, and this section will name the processes sitting on the constrained side.
-            </p>
-          ) : analysis.verdict === "unknown" ? (
-            <p>
-              The verdict is not clear yet, so no side is named. Categorized so far: {analysis.categoryCounts.Demand}{" "}
-              demand, {analysis.categoryCounts.Supply} supply, {analysis.categoryCounts.Operations} operations
-              {analysis.categoryCounts.uncategorized > 0
-                ? `, and ${analysis.categoryCounts.uncategorized} still uncategorized`
-                : ""}
-              .
-            </p>
-          ) : analysis.constrainedProcesses.length === 0 ? (
-            <p>
-              No {analysis.verdict} processes are categorized yet. Tag the {analysis.verdict} side of the process
-              tree and the processes to fix first will list here, most painful first.
-            </p>
-          ) : (
-            <>
+              </thead>
+              <tbody>
+                {analysis.funnel.map((f) => (
+                  <tr key={f.stage}>
+                    <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem", fontWeight: 600 }}>{f.label}</td>
+                    <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>{f.measured}. {f.detail}</td>
+                    <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>{f.health}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <h2>Processes on the constrained side</h2>
+            {analysis.categoryCounts.Demand + analysis.categoryCounts.Supply + analysis.categoryCounts.Operations === 0 ? (
               <p>
-                These {analysis.verdict} processes sit on the constrained side, most painful first. Fixing them is
-                where the constraint loosens.
+                No processes are categorized yet. Open a workflow or a process tree and set its Category to Demand,
+                Supply, or Operations, and this section will name the processes sitting on the constrained side.
               </p>
+            ) : analysis.verdict === "mixed" || analysis.verdict === "insufficient" ? (
+              <p>
+                No side is named yet, so no processes are blamed. Categorized so far: {analysis.categoryCounts.Demand}{" "}
+                demand, {analysis.categoryCounts.Supply} supply, {analysis.categoryCounts.Operations} operations
+                {analysis.categoryCounts.uncategorized > 0 ? `, and ${analysis.categoryCounts.uncategorized} still uncategorized` : ""}.
+              </p>
+            ) : analysis.constrainedProcesses.length === 0 ? (
+              <p>
+                No {analysis.verdict} processes are categorized yet. Tag the {analysis.verdict} side of the process
+                tree and the processes to fix first will list here, ranked by queued hours and missed dates.
+              </p>
+            ) : (
               <ol>
                 {analysis.constrainedProcesses.map((proc) => (
                   <li key={proc.kind + proc.id}>
                     <span
                       aria-hidden="true"
                       style={{
-                        display: "inline-block",
-                        width: 10,
-                        height: 10,
-                        borderRadius: "50%",
-                        background: CATEGORY_DOT[proc.category] ?? "#999",
-                        marginRight: 8,
+                        display: "inline-block", width: 10, height: 10, borderRadius: "50%",
+                        background: CATEGORY_DOT[proc.category] ?? "#999", marginRight: 8,
                       }}
                     />
-                    <a href={proc.href}>{proc.title}</a> ({proc.kind}, {proc.painLabel})
+                    <a href={proc.href}>{proc.title}</a> ({proc.kind}, {proc.painLabel}
+                    {(proc.queuedHours ?? 0) > 0 ? `, ${proc.queuedHours} queued hours` : ""}
+                    {(proc.overdueCount ?? 0) > 0 ? `, ${proc.overdueCount} missed due dates` : ""})
                   </li>
                 ))}
               </ol>
-            </>
-          )}
-          {analysis.operationsProcesses.length > 0 && (
-            <>
-              <h3>Operations processes</h3>
+            )}
+            {analysis.operationsProcesses.length > 0 && (
               <p>
-                These support both sides, so they are signals to watch rather than the constraint itself:{" "}
+                Operations processes support both sides, so they are signals to watch rather than the constraint
+                itself:{" "}
                 {analysis.operationsProcesses.map((proc, i) => (
                   <span key={proc.kind + proc.id}>
                     {i > 0 ? ", " : ""}
@@ -281,48 +459,144 @@ export default function ConstraintsPage() {
                 ))}
                 .
               </p>
-            </>
-          )}
-          <h2>What to fix first</h2>
-          <ol>
-            {analysis.prescriptions.map((p) => (
-              <li key={p.title}>
-                <strong>{p.title}.</strong> {p.detail}
-              </li>
-            ))}
-          </ol>
-          <h2>Ask about the fix</h2>
-          <p>
-            The chatbot answers only from the business information in the ERP. If the data does not
-            cover your question, it says it does not know.
-          </p>
-          <div style={{ border: "1px solid #e5e7eb", borderRadius: "0.5rem", padding: "1rem", marginBottom: "1rem" }}>
-            {messages.length === 0 && <p>No messages yet. Ask how to fix the constraint above.</p>}
-            {messages.map((m, i) => (
-              <p key={i}>
-                <strong>{m.role === "user" ? "You" : "AI"}:</strong> {m.content}
+            )}
+
+            <h2>What to fix first</h2>
+            <ol>
+              {analysis.prescriptions.map((p) => (
+                <li key={p.title}>
+                  <strong>{p.title}.</strong> {p.detail}
+                </li>
+              ))}
+            </ol>
+
+            <h2>Experiments</h2>
+            {analysis.experiments.length === 0 ? (
+              <p>No experiments yet. Start one from the top prescription and its baseline is kept from today.</p>
+            ) : (
+              <ul>
+                {analysis.experiments.map((e) => (
+                  <li key={e.id} style={{ marginBottom: "1rem" }}>
+                    <strong>{e.title}</strong> ({e.status}). Owner {e.owner || "not named"}, review {e.reviewDate || "not set"}.
+                    Target: {e.targetMetric} to {e.targetValue} from a baseline of {e.baselineValue}.
+                    {e.intervention ? ` Intervention: ${e.intervention}` : ""}
+                    {e.status === "completed"
+                      ? ` Result: ${e.resultValue ?? "not recorded"}. ${e.resultNote}`
+                      : (
+                        <span style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.5rem" }}>
+                          <input
+                            style={inputStyle} placeholder="Result value" inputMode="decimal"
+                            value={resultForms[e.id]?.value ?? ""}
+                            onChange={(ev) => setResultForms({ ...resultForms, [e.id]: { value: ev.target.value, note: resultForms[e.id]?.note ?? "" } })}
+                          />
+                          <input
+                            style={{ ...inputStyle, flex: 1 }} placeholder="What happened?"
+                            value={resultForms[e.id]?.note ?? ""}
+                            onChange={(ev) => setResultForms({ ...resultForms, [e.id]: { value: resultForms[e.id]?.value ?? "", note: ev.target.value } })}
+                          />
+                          <button
+                            disabled={saving !== ""}
+                            onClick={() => post({ action: "complete-experiment", id: e.id, resultValue: resultForms[e.id]?.value ?? "", resultNote: resultForms[e.id]?.note ?? "" }, "complete")}
+                          >
+                            Complete and recheck
+                          </button>
+                        </span>
+                      )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div style={cardStyle}>
+              <h3 style={{ marginTop: 0 }}>Start an experiment</h3>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "0.5rem" }}>
+                <input style={inputStyle} placeholder="Title" value={expForm.title} onChange={(e) => setExpForm({ ...expForm, title: e.target.value })} />
+                <input style={inputStyle} placeholder="Owner (named person)" value={expForm.owner} onChange={(e) => setExpForm({ ...expForm, owner: e.target.value })} />
+                <select style={inputStyle} value={expForm.targetMetric} onChange={(e) => setExpForm({ ...expForm, targetMetric: e.target.value })}>
+                  <option value="supply score">Supply score</option>
+                  <option value="demand score">Demand score</option>
+                  <option value="booked hours percent">Booked hours percent</option>
+                  <option value="open deals">Open deals</option>
+                </select>
+                <input style={inputStyle} placeholder="Target value" inputMode="decimal" value={expForm.targetValue} onChange={(e) => setExpForm({ ...expForm, targetValue: e.target.value })} />
+                <input style={inputStyle} type="date" aria-label="Review date" value={expForm.reviewDate} onChange={(e) => setExpForm({ ...expForm, reviewDate: e.target.value })} />
+                <input style={inputStyle} placeholder="Intervention" value={expForm.intervention} onChange={(e) => setExpForm({ ...expForm, intervention: e.target.value })} />
+              </div>
+              <p>
+                <button
+                  disabled={saving !== ""}
+                  onClick={async () => {
+                    const ok = await post({ action: "create-experiment", ...expForm }, "experiment");
+                    if (ok) setExpForm({ title: "", owner: "", targetMetric: "supply score", targetValue: "", reviewDate: "", intervention: "" });
+                  }}
+                >
+                  Start experiment with today as baseline
+                </button>
               </p>
-            ))}
-            {chatNote !== "" && <p>{chatNote}</p>}
-          </div>
-          <div style={{ display: "flex", gap: "0.5rem" }}>
-            <input
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") sendChat();
-              }}
-              placeholder="Ask how to de-constrain the business…"
-              disabled={sending}
-              style={{ flex: 1, padding: "0.5rem" }}
-            />
-            <button onClick={sendChat} disabled={sending || draft.trim() === ""}>
-              {sending ? "Asking…" : "Ask"}
-            </button>
-          </div>
-        </>
-      )}
-    </main>
+            </div>
+
+            <h2>Owner-confirmed cause</h2>
+            {analysis.override ? (
+              <p>
+                Confirmed {analysis.override.verdict} by {analysis.override.owner}: {analysis.override.cause} Evidence:{" "}
+                {analysis.override.evidence} Review by {analysis.override.reviewDate}.{" "}
+                <button disabled={saving !== ""} onClick={() => post({ action: "clear-override" }, "clear")}>
+                  Clear confirmation
+                </button>
+              </p>
+            ) : (
+              <p>No confirmed cause recorded. The computed verdict above stands on its own until the owner records one.</p>
+            )}
+            <div style={cardStyle}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "0.5rem" }}>
+                <select style={inputStyle} value={ovrForm.verdict} onChange={(e) => setOvrForm({ ...ovrForm, verdict: e.target.value })}>
+                  <option value="supply">Supply</option>
+                  <option value="demand">Demand</option>
+                  <option value="mixed">Mixed</option>
+                </select>
+                <input style={inputStyle} placeholder="Confirmed cause" value={ovrForm.cause} onChange={(e) => setOvrForm({ ...ovrForm, cause: e.target.value })} />
+                <input style={inputStyle} placeholder="Evidence" value={ovrForm.evidence} onChange={(e) => setOvrForm({ ...ovrForm, evidence: e.target.value })} />
+                <input style={inputStyle} placeholder="Owner" value={ovrForm.owner} onChange={(e) => setOvrForm({ ...ovrForm, owner: e.target.value })} />
+                <input style={inputStyle} type="date" aria-label="Review date" value={ovrForm.reviewDate} onChange={(e) => setOvrForm({ ...ovrForm, reviewDate: e.target.value })} />
+              </div>
+              <p>
+                <button disabled={saving !== ""} onClick={() => post({ action: "override", ...ovrForm }, "override")}>
+                  Record confirmed cause
+                </button>
+              </p>
+            </div>
+
+            <h2>Ask about the fix</h2>
+            <p>
+              The chatbot answers only from the business information in the ERP. If the data does not
+              cover your question, it says it does not know.
+            </p>
+            <div style={{ ...cardStyle, marginBottom: "1rem" }}>
+              {messages.length === 0 && <p>No messages yet. Ask how to fix the constraint above.</p>}
+              {messages.map((m, i) => (
+                <p key={i}>
+                  <strong>{m.role === "user" ? "You" : "AI"}:</strong> {m.content}
+                </p>
+              ))}
+              {chatNote !== "" && <p>{chatNote}</p>}
+            </div>
+            <div style={{ display: "flex", gap: "0.5rem" }}>
+              <input
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") sendChat();
+                }}
+                placeholder="Ask how to de-constrain the business…"
+                disabled={sending}
+                style={{ flex: 1, padding: "0.5rem" }}
+              />
+              <button onClick={sendChat} disabled={sending || draft.trim() === ""}>
+                {sending ? "Asking…" : "Ask"}
+              </button>
+            </div>
+          </>
+        )}
+      </main>
     </StandaloneShell>
   );
 }
