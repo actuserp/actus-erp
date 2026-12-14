@@ -591,8 +591,8 @@ export async function restoreKeptDatabaseTab(
     .get(entity, key)) as TabRecord | undefined;
   if (existing) return rowToTab(existing);
   const found = (await db
-    .prepare("SELECT db_key FROM seed_dbs WHERE db_key = ?")
-    .get(key)) as { db_key: string } | undefined;
+    .prepare("SELECT key FROM seed_dbs WHERE key = ?")
+    .get(key)) as { key: string } | undefined;
   if (!found) throw new Error("That database no longer exists.");
   const clean = cleanLabel(label || key.split(":")[1].replace(/-/g, " "));
   const id = newTabId();
