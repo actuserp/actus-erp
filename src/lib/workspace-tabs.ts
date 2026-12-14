@@ -2,8 +2,13 @@
 //
 // Brendan's decision: a new user starts with a small workspace and
 // adds tabs as they go. The standard starter tabs are CRM, Processes
-// (process trees and Workflows), Projects, Tasks, Meetings, and
-// Library, plus My Day and Settings so the app stays usable. The
+// (process trees and Workflows), Projects, Tasks, Meetings,
+// Library, and Constraints, plus My Day and Settings so the app
+// stays usable. Constraints joined the starter set Dec 13, 2026:
+// the bottleneck verdict is core, so Demo and every new account
+// see it without toggling. The defaults live in code, so existing
+// installs pick it up on upgrade with no migration, and an
+// explicit Off switch for the tab still wins over the default. The
 // full tab set still exists. In the starter workspace it starts
 // hidden, and each tab comes back on its own from Add or hide tabs
 // or all at once by switching the entity to the full workspace.
@@ -60,7 +65,7 @@ export type WorkspaceTab = {
 };
 
 /** Rail modules in the starter workspace, in rail order. */
-export const STARTER_MODULES = ["crm", "workflows", "projects"] as const;
+export const STARTER_MODULES = ["crm", "workflows", "projects", "reporting"] as const;
 
 /**
  * Sub-tabs shown in the starter workspace, keyed by module. Tasks
@@ -73,7 +78,7 @@ export const STARTER_SUBS: Record<string, string[]> = {
   workflows: ["process-maps", "workflows"],
   projects: ["projects", "tasks"],
   meetings: ["meetings"],
-  reporting: ["my-day"],
+  reporting: ["my-day", "constraint-finder"],
 };
 
 /** Bottom-of-sidebar items shown in the starter workspace. */

@@ -28,14 +28,29 @@ const seed = JSON.parse(fs.readFileSync(path.join(root, "seed-data/seed.json"), 
 
 // --- Starter set -------------------------------------------------------------
 
-test("starter set: CRM, Processes, Projects, Tasks, Meetings, Library, My Day", () => {
-  assert.deepEqual([...wt.STARTER_MODULES], ["crm", "workflows", "projects"]);
+test("starter set: CRM, Processes, Projects, Tasks, Meetings, Library, Constraints, My Day", () => {
+  assert.deepEqual([...wt.STARTER_MODULES], ["crm", "workflows", "projects", "reporting"]);
   assert.deepEqual(wt.STARTER_SUBS.crm, ["deals", "contacts", "companies"]);
   assert.deepEqual(wt.STARTER_SUBS.workflows, ["process-maps", "workflows"]);
   assert.deepEqual(wt.STARTER_SUBS.projects, ["projects", "tasks"]);
   assert.deepEqual(wt.STARTER_SUBS.meetings, ["meetings"]);
-  assert.deepEqual(wt.STARTER_SUBS.reporting, ["my-day"]);
+  assert.deepEqual(wt.STARTER_SUBS.reporting, ["my-day", "constraint-finder"]);
   assert.deepEqual([...wt.STARTER_SIDE], ["side:library", "side:meetings", "side:mytasks"]);
+});
+
+test("Constraints is in the starter set, explicit hide still wins", () => {
+  // Demo and fresh installs resolve to starter, which now carries
+  // Constraints under Reporting with no toggling and no migration.
+  assert.equal(wt.resolveWorkspaceMode(undefined, "Demo"), "starter");
+  assert.ok(wt.STARTER_SUBS.reporting.includes("constraint-finder"));
+  assert.ok(wt.STARTER_MODULES.includes("reporting"));
+  const entry = subpages.reporting.find((s) => s.label === "Constraints");
+  assert.ok(entry, "Constraints tab exists under Reporting");
+  // Hide and restore: an explicit switch is checked before the
+  // starter default, so Off hides it and On brings it back.
+  const fn = crmAppSrc.slice(crmAppSrc.indexOf("function starterSubVisible"));
+  assert.ok(fn.indexOf("sidebarTabExplicit") < fn.indexOf("STARTER_SUBS[moduleId]"));
+  assert.match(crmAppSrc, /reporting: \{ "my-day": true, "constraint-finder": true \}/);
 });
 
 test("Demo opens in the starter workspace, an existing business keeps the full workspace", () => {
@@ -53,7 +68,8 @@ test("Demo opens in the starter workspace, an existing business keeps the full w
 });
 
 test("client starter rules mirror the library", () => {
-  assert.match(crmAppSrc, /var STARTER_MODULES = \{ crm: true, workflows: true, projects: true \}/);
+  assert.match(crmAppSrc, /var STARTER_MODULES = \{ crm: true, workflows: true, projects: true, reporting: true \}/);
+  assert.match(crmAppSrc, /reporting: \{ "my-day": true, "constraint-finder": true \}/);
   assert.match(crmAppSrc, /workflows: \{ "process-maps": true, workflows: true \}/);
   assert.match(crmAppSrc, /projects: \{ projects: true, tasks: true \}/);
   assert.match(crmAppSrc, /function workspaceModeFor\(entityTag\)/);
