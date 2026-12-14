@@ -5,6 +5,7 @@
 // and never again; only its SHA-256 hash is stored.
 
 import { getDb } from "@/lib/db";
+import { getSessionUser } from "@/lib/auth";
 import {
   createMcpToken,
   listMcpTokens,
@@ -31,10 +32,12 @@ export async function POST(request: Request) {
     } catch {
       throw new WebsiteHttpError(400, "request body must be JSON.");
     }
+    const session = await getSessionUser(request).catch(() => null);
     const token = await createMcpToken(getDb(), {
       name: body.name as string,
       scopes: Array.isArray(body.scopes) ? (body.scopes as string[]) : [],
       canPublish: body.canPublish === true,
+      entity: typeof body.entity === "string" && body.entity ? body.entity : session?.defaultEntity ?? "",
     });
     // The raw token rides in this one response. Show it once and store it
     // somewhere safe: it cannot be recovered from Actus afterwards.

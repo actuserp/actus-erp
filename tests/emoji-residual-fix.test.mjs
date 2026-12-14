@@ -1,0 +1,117 @@
+// Emoji picker + residual fix batch (Dec 14, 2026).
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { register } from "node:module";
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+register("./ts-resolve-hooks.mjs", import.meta.url);
+register("./ts-alias-hooks.mjs", import.meta.url);
+
+const app = fs.readFileSync(path.join(root, "src/app/erp/crm-app.js"), "utf8");
+const wt = await import("../src/lib/workspace-tabs.ts");
+const admin = await import("../src/lib/website/admin.ts");
+
+test("fire emoji and friends persist as emoji:<glyph>", () => {
+  assert.equal(wt.cleanTabIcon("emoji:\u{1F525}"), "emoji:\u{1F525}");
+  assert.equal(wt.cleanTabIcon("emoji:\u{1F680}"), "emoji:\u{1F680}");
+  assert.equal(wt.cleanTabIcon("emoji:\u{2764}\uFE0F"), "emoji:\u{2764}\uFE0F");
+  assert.equal(wt.cleanTabIcon("grid"), "grid");
+  assert.equal(wt.cleanTabIcon("star"), "star");
+});
+
+test("picker is scoped: no fixed ids, modal and inline cannot collide", () => {
+  assert.doesNotMatch(app, /id=\\?"mTabIcon/);
+  assert.match(app, /data-icon-picker/);
+  assert.match(app, /function bindIconPicker\(root, onSelect\)/);
+  assert.match(app, /bindIconPicker\(\$\("modalBody"\)/);
+  assert.match(app, /bindIconPicker\(\$\("pageInner"\)/);
+  assert.match(app, /iconPickerValue\(\$\("modalBody"\)\)/);
+  // Save on select plus explicit save, keyboard selection, ring.
+  assert.match(app, /function saveTabIcon\(tab, value\)/);
+  assert.match(app, /e\.key === "Enter" \|\| e\.key === " "/);
+  assert.match(app, /classList\.toggle\("selected", sel\)/);
+  assert.match(app, /aria-pressed/);
+});
+
+test("entity numbers never render: slug form and linked-record fallback", () => {
+  assert.ok(app.includes("entity[-_ ]"));
+  assert.match(app, /function relFallbackName[\s\S]{0,400}entityDisplayName\("Entity " \+ n\)/);
+  const constraintsPage = fs.readFileSync(path.join(root, "src/app/constraints/page.tsx"), "utf8");
+  assert.match(constraintsPage, /entityName/);
+  assert.doesNotMatch(constraintsPage, /in \$\{analysis\.entity\}/);
+});
+
+test("shared catalogs are labeled shared with every business", () => {
+  assert.match(app, /SHARED_CATALOG_DBKEYS/);
+  assert.match(app, /"databases:verticals": true/);
+  assert.match(app, /"website:templates": true/);
+  assert.match(app, /"users:audit-trail": true/);
+  assert.match(app, /Shared with every business/);
+});
+
+test("Entity cell preserved when a writer rebuilds a row short", async () => {
+  const cols = [["Group"], ["Post type"], ["Fields"], ["Entity", "chip"]];
+  const db = {
+    prepare(sql) {
+      return {
+        async get() {
+          if (sql.includes("seed_dbs")) return { cols: JSON.stringify(cols) };
+          return undefined;
+        },
+        async all() { return []; },
+        async run() {},
+      };
+    },
+  };
+  const existing = ["wc-fg-1", "Hero", "page", "[]", "Entity 8"];
+  const rebuilt = ["wc-fg-1", "Hero 2", "page", "[]"];
+  const out = await admin.withPreservedEntityCell(db, "website:field-groups", rebuilt, existing);
+  assert.equal(out[4], "Entity 8");
+  assert.equal(out[1], "Hero 2");
+  const explicit = await admin.withPreservedEntityCell(db, "website:field-groups", [...rebuilt, "Entity 5"], existing);
+  assert.equal(explicit[4], "Entity 5");
+  const fresh = await admin.withPreservedEntityCell(db, "website:mcp-tokens", ["t1", "Claude"], null);
+  assert.equal(fresh.length, 5);
+});
+
+test("token and AI log writers carry the entity", () => {
+  const website = fs.readFileSync(path.join(root, "src/lib/website.ts"), "utf8");
+  assert.match(website, /withPreservedEntityCell/);
+  assert.match(website, /auth\.entity \?\? ""/);
+  assert.match(website, /entity: String\(row\.cells\[6\]/);
+});
+
+test("rename Fire Tab and back persists (fixture, not live data)", async () => {
+  const row = {
+    id: "tab-fire", entity: "Entity 8", parent_key: "", kind: "page",
+    label: "Fire Tab", icon: "emoji:\u{1F525}", target: "",
+    config: JSON.stringify({ blocks: [] }), position: 900000, visible: 1,
+  };
+  const db = {
+    prepare(sql) {
+      return {
+        async get() { return sql.includes("workspace_tabs") ? { ...row } : undefined; },
+        async all() { return []; },
+        async run(...args) {
+          if (sql.startsWith("UPDATE workspace_tabs")) { row.label = args[0]; row.icon = args[1]; }
+        },
+      };
+    },
+    async exec() {},
+  };
+  let tab = await wt.updateWorkspaceTab(db, "Entity 8", "tab-fire", { label: "Flame Tab" }, "Brendan Steele");
+  assert.equal(tab.label, "Flame Tab");
+  assert.equal(row.label, "Flame Tab");
+  assert.equal(row.icon, "emoji:\u{1F525}");
+  tab = await wt.updateWorkspaceTab(db, "Entity 8", "tab-fire", { label: "Fire Tab" }, "Brendan Steele");
+  assert.equal(tab.label, "Fire Tab");
+  assert.equal(row.label, "Fire Tab");
+  // Inline rename, setup rename, modal rename, container copy.
+  assert.match(app, /function saveTabRename\(tab, name\)/);
+  assert.match(app, /customTabRenameBtn/);
+  assert.match(app, /setupName\.addEventListener\("change"/);
+  assert.match(app, /Main tab, a container for its sub-tabs/);
+});

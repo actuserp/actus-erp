@@ -105,6 +105,8 @@ async function entityNames(db: ActusDb): Promise<Map<string, string>> {
       const tag = String(cells[1] ?? "").trim();
       const name = String(cells[2] ?? "").trim();
       if (tag && name) names.set(tag, name);
+      const id = String(cells[0] ?? "").trim();
+      if (id && name) names.set(id, name);
     }
   } catch {
     // Names are display only; tags still filter.
@@ -113,7 +115,9 @@ async function entityNames(db: ActusDb): Promise<Map<string, string>> {
 }
 
 function displayEntityText(text: string, names: Map<string, string>): string {
-  return text.replace(/Entity \d+/g, (tag) => names.get(tag) ?? "another business");
+  return text
+    .replace(/Entity \d+/g, (tag) => names.get(tag) ?? "another business")
+    .replace(/\bentity[-_](\d+)\b/gi, (_m, n) => names.get("Entity " + n) ?? "another business");
 }
 
 function matches(entry: AuditViewerEntry, f: AuditFilters): boolean {

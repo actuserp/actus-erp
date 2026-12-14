@@ -39,7 +39,7 @@ test("visual icon picker: filter, grid, tooltips, selected state, emoji", () => 
   assert.match(crm, /data-icon-value/);
   assert.match(crm, /aria-pressed/);
   assert.match(crm, /TAB_EMOJI_CHOICES/);
-  assert.match(crm, /function bindIconPicker\(\)/);
+  assert.match(crm, /function bindIconPicker\(root, onSelect\)/);
   assert.match(crm, /ArrowRight/);
   // Used in add and edit flows; the word-only select is gone.
   assert.equal((crm.match(/iconPickerHtml\(/g) || []).length >= 3, true);
