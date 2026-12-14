@@ -3669,15 +3669,24 @@ export function initCrmApp(data, session) {
             /* Custom tabs belong to one entity. Switching entity
                closes any custom tab from the entity being left. */
             if (state.customTabId) {
+              var leavingTab = WORKSPACE_TABS.filter(function (t) { return t.id === state.customTabId; })[0];
+              var sameTab = leavingTab ? WORKSPACE_TABS.filter(function (t) { return t.entity === picked && t.label === leavingTab.label && t.target === leavingTab.target; })[0] : null;
               state.customTabId = null;
-              state.page = null; state.module = "crm"; state.selected = "crm"; state.sub = null; state.db = "deals";
-              state.mapId = null; state.workflowId = null; state.websitePageId = null;
+              if (sameTab) { openCustomTab(sameTab.id); }
+              else {
+                state.page = null; state.module = "reporting"; state.selected = "reporting"; state.sub = "my-day"; state.db = null;
+                state.mapId = null; state.workflowId = null; state.websitePageId = null;
+              }
             }
             var home = workspaceEntityFor(state.module);
             if (home && picked !== home) {
-              state.page = null; state.module = "crm"; state.selected = "crm"; state.sub = null; state.db = "deals";
+              state.page = null; state.module = "reporting"; state.selected = "reporting"; state.sub = "my-day"; state.db = null;
               state.mapId = null; state.workflowId = null; state.websitePageId = null;
             }
+            /* A module hidden by the picked business starter workspace
+               stays on its overview (Website in Demo), instead of the
+               render guard dumping the user on CRM Deals. */
+            if (state.module && !state.customTabId) state.hiddenModuleKey = state.module;
             renderPage();
             var cur = entityList().filter(function (e) { return e.tag === state.activeEntity; })[0];
             toast("Now working in " + (cur ? cur.legalName : entityDisplayName(state.activeEntity)) + ". New records default to it.");
@@ -3780,6 +3789,7 @@ export function initCrmApp(data, session) {
             { kind: "period-close", title: "Period close", terms: ["period close", "close period", "lock period"], dbLabel: "Lock a date range in Accounting" },
             { kind: "payroll-gate", title: "Payroll bank gate", terms: ["payroll gate", "payroll originator", "direct deposit setup", "nacha setup"], dbLabel: "Originator settings and bank test in Payroll" },
             { kind: "recovery", title: "Recovery rehearsal", terms: ["recovery rehearsal", "restore rehearsal", "backup rehearsal"], dbLabel: "Rehearse a restore from Backup" },
+            { kind: "experiments", title: "Constraint experiments", terms: ["experiment", "experiments", "test experiment"], dbLabel: "Search, complete, or delete experiments in Constraints" },
             { kind: "backup", title: "Backup and restore", terms: ["backup", "restore backup"], dbLabel: "Download or restore a full backup" }
           ];
           standaloneEntries.forEach(function (entry) {
@@ -3869,6 +3879,7 @@ export function initCrmApp(data, session) {
           input.value = "";
           hideResults();
           if (r.kind === "health") { window.location.href = "/health"; return; }
+          if (r.kind === "experiments") { window.location.href = "/constraints#experiments"; return; }
           if (r.kind === "templates") { window.location.href = "/templates"; return; }
           if (r.kind === "website-templates") { window.location.href = "/website-admin#starter-templates"; return; }
           if (r.kind === "backup" || r.kind === "recovery") { window.location.href = "/backup" + (r.kind === "recovery" ? "#recovery-rehearsal" : ""); return; }
@@ -7017,6 +7028,8 @@ export function initCrmApp(data, session) {
         }
         state.customTabId = tab.id;
         state.selected = tab.parentKey || tab.id;
+        state.module = tab.parentKey && moduleById(tab.parentKey) ? tab.parentKey : "custom";
+        state.sub = null; state.db = null;
         closeSidebarMobile();
         renderPage();
         snapRailCollapsed();
@@ -7862,21 +7875,21 @@ export function initCrmApp(data, session) {
           var parentMod = ctb.parentKey ? moduleById(ctb.parentKey) : null;
           var parentTab = ctb.parentKey ? customTabById(ctb.parentKey) : null;
           $("crumb").innerHTML = home + sep +
-            (parentMod ? '<button type="button" class="crumb-link" data-crumb="module" title="Go to the ' + esc(parentMod.label) + ' module overview">' + esc(parentMod.label) + '</button>' + sep : "") +
+            (parentMod ? '<button type="button" class="crumb-link" data-crumb="module" data-crumb-module="' + esc(parentMod.id) + '" title="Go to the ' + esc(parentMod.label) + ' module overview">' + esc(parentMod.label) + '</button>' + sep : "") +
             (parentTab ? '<span class="crumb-link current">' + esc(parentTab.label) + '</span>' + sep : "") +
             '<button type="button" class="crumb-link current" data-crumb="current" aria-current="page" title="Back to the ' + esc(ctb.label) + ' tab">' + esc(ctb.label) + '</button>';
         } else if (state.websitePageId) {
           $("crumb").innerHTML = home + sep +
-            '<button type="button" class="crumb-link" data-crumb="module" title="Go to the ' + esc(m.label) + ' module overview">' + esc(m.label) + '</button>' + sep +
+            '<button type="button" class="crumb-link" data-crumb="module" data-crumb-module="' + esc(m.id) + '" title="Go to the ' + esc(m.label) + ' module overview">' + esc(m.label) + '</button>' + sep +
             '<button type="button" class="crumb-link current" data-crumb="current" aria-current="page" title="Back to the ' + esc(websitePageTitle(state.websitePageId)) + ' page">' + esc(websitePageTitle(state.websitePageId)) + '</button>';
         } else if (state.mapId) {
           $("crumb").innerHTML = home + sep +
-            '<button type="button" class="crumb-link" data-crumb="module" title="Go to the ' + esc(m.label) + ' module overview">' + esc(m.label) + "</button>" + sep +
+            '<button type="button" class="crumb-link" data-crumb="module" data-crumb-module="' + esc(m.id) + '" title="Go to the ' + esc(m.label) + ' module overview">' + esc(m.label) + "</button>" + sep +
             '<button type="button" class="crumb-link current" data-crumb="current" aria-current="page" title="Back to the ' + esc(mapTitle(state.mapId)) + ' process tree">' + esc(mapTitle(state.mapId)) + "</button>";
         } else if (state.workflowId) {
           var wfRow = seedRow("workflows", "workflows", state.workflowId);
           $("crumb").innerHTML = home + sep +
-            '<button type="button" class="crumb-link" data-crumb="module" title="Go to the ' + esc(m.label) + ' module overview">' + esc(m.label) + "</button>" + sep +
+            '<button type="button" class="crumb-link" data-crumb="module" data-crumb-module="' + esc(m.id) + '" title="Go to the ' + esc(m.label) + ' module overview">' + esc(m.label) + "</button>" + sep +
             '<button type="button" class="crumb-link current" data-crumb="current" aria-current="page" title="Back to the ' + esc(wfRow ? cellText(wfRow[1]) : "workflow") + ' workflow">' + esc(wfRow ? cellText(wfRow[1]) : "Workflow") + "</button>";
         } else if (state.module === "crm" && !state.sub) {
           $("crumb").innerHTML = home + sep +
@@ -7885,7 +7898,7 @@ export function initCrmApp(data, session) {
         } else if (state.sub) {
           var s = findSub(state.module, state.sub);
           $("crumb").innerHTML = home + sep +
-            '<button type="button" class="crumb-link" data-crumb="module" title="Go to the ' + esc(m.label) + ' module overview">' + esc(m.label) + "</button>" + sep +
+            '<button type="button" class="crumb-link" data-crumb="module" data-crumb-module="' + esc(m.id) + '" title="Go to the ' + esc(m.label) + ' module overview">' + esc(m.label) + "</button>" + sep +
             '<button type="button" class="crumb-link current" data-crumb="current" aria-current="page" title="Back to the ' + esc(s ? s.label : dbLabelFor(state.module + ":" + state.sub)) + ' list">' + esc(s ? s.label : dbLabelFor(state.module + ":" + state.sub)) + "</button>";
         } else {
           $("crumb").innerHTML = home + sep +
@@ -7996,7 +8009,7 @@ export function initCrmApp(data, session) {
            reachability: a seeded database is never redirected to the
            first visible module (Accounting, Chart of accounts). A page
            with no seeded database still falls back as before. */
-        if (!state.page && !state.notFound && state.module && !state.customTabId && !(state.module === "reporting" && state.sub === "my-day") && state.hiddenPageKey !== state.module + ":" + (state.sub || state.db) && !(state.module === "channels" && state.sub === "team-channels")) {
+        if (!state.page && !state.notFound && state.module && !state.customTabId && !(state.module === "reporting" && state.sub === "my-day") && state.hiddenPageKey !== state.module + ":" + (state.sub || state.db) && state.hiddenModuleKey !== state.module && !(state.module === "channels" && state.sub === "team-channels")) {
           var isSeedDbPage = !!(state.sub && seedDb(state.module, state.sub));
           var curMod = moduleById(state.module);
           if (!isSeedDbPage && curMod && !moduleVisible(curMod)) {
@@ -22152,15 +22165,17 @@ export function initCrmApp(data, session) {
         closePanel();
         if (kind === "home") {
           state.notFound = null;
-          state.page = null;
-          state.module = "reporting"; state.selected = "reporting"; state.sub = "my-day";
+          state.page = null; state.customTabId = null; state.hiddenModuleKey = null; state.hiddenPageKey = null;
+          state.module = "reporting"; state.selected = "reporting"; state.sub = "my-day"; state.db = null;
           state.mapId = null; state.workflowId = null; state.websitePageId = null;
           state.groupFilter = "all"; state.query = "";
         } else if (kind === "module") {
           state.notFound = null;
-          state.page = null;
+          state.page = null; state.customTabId = null; state.hiddenPageKey = null;
+          state.module = b.getAttribute("data-crumb-module") || state.module;
+          state.hiddenModuleKey = state.module;
           state.selected = state.module;
-          state.sub = null;
+          state.sub = null; state.db = null;
           state.mapId = null; state.workflowId = null; state.websitePageId = null;
           if (state.module === "crm") state.db = "deals";
           state.groupFilter = "all"; state.query = "";

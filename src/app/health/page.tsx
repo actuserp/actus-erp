@@ -1,4 +1,4 @@
-// System health page (v1, Dec 9, 2026). Admin only, read-only.
+// System health and doctor page. Admin only. Health checks are read-only; doctor repair preview is read-only and repair runs only after named confirmation.
 // Fetches the report from GET /api/health and renders one row per
 // check: pass/fail plus one line of detail. The Recheck button fetches
 // it again. The page itself holds no data: without an admin session
@@ -12,11 +12,16 @@ import StandaloneShell from "@/components/StandaloneShell";
 
 type HealthCheck = { id: string; label: string; status: "pass" | "fail"; detail: string };
 type HealthReport = { ok: boolean; checkedAt: string; checks: HealthCheck[]; versionLabel?: string };
+type RepairReport = { ok: boolean; preview: boolean; changed: boolean; items: string[]; counts: { items: number; websitePagesRescoped: number; keptDatabases: number }; summary: string; error?: string };
 
 function HealthInner() {
   const [report, setReport] = useState<HealthReport | null>(null);
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
+  const [repair, setRepair] = useState<RepairReport | null>(null);
+  const [repairBusy, setRepairBusy] = useState(false);
+  const [repairError, setRepairError] = useState("");
+  const [repairResult, setRepairResult] = useState<RepairReport | null>(null);
 
   const recheck = useCallback(async () => {
     setChecking(true);
@@ -38,19 +43,44 @@ function HealthInner() {
     }
   }, []);
 
+  const previewRepair = useCallback(async () => {
+    setRepairBusy(true); setRepairError("");
+    try {
+      const res = await fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preview: true }) });
+      const body = (await res.json()) as RepairReport;
+      if (!res.ok) { setRepair(null); setRepairError(body.error ?? `Repair preview failed (HTTP ${res.status}).`); return; }
+      setRepair(body);
+    } catch { setRepairError("Could not reach the doctor repair preview."); }
+    finally { setRepairBusy(false); }
+  }, []);
+
+  const runRepair = useCallback(async () => {
+    if (!repair || repair.items.length === 0) return;
+    const named = repair.items.join("\n");
+    if (!window.confirm(`Run doctor repair for these ${repair.items.length} item(s)?\n\n${named}`)) return;
+    setRepairBusy(true); setRepairError("");
+    try {
+      const res = await fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preview: false }) });
+      const body = (await res.json()) as RepairReport;
+      if (!res.ok) { setRepairError(body.error ?? `Repair failed (HTTP ${res.status}).`); return; }
+      setRepairResult(body);
+      await previewRepair();
+      await recheck();
+    } catch { setRepairError("Could not run the doctor repair."); }
+    finally { setRepairBusy(false); }
+  }, [repair, previewRepair, recheck]);
+
   useEffect(() => {
     recheck();
-  }, [recheck]);
+    previewRepair();
+  }, [recheck, previewRepair]);
 
   const failed = report ? report.checks.filter((c) => c.status === "fail").length : 0;
 
   return (
     <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
       <h1>System health</h1>
-      <p>
-        One row per check: pass or fail, plus one line of detail. This page only reports; it never
-        migrates, seeds, or repairs anything.
-      </p>
+      <p>Health checks report only. The Doctor section below previews exact repair items first. Nothing repairs until an admin confirms the named items.</p>
       <p>
         <button onClick={recheck} disabled={checking}>
           {checking ? "Checking…" : "Recheck"}
@@ -105,6 +135,23 @@ function HealthInner() {
           </tbody>
         </table>
       ) : null}
+      <section aria-labelledby="doctor-heading" style={{ marginTop: "2rem", borderTop: "1px solid #e5e7eb", paddingTop: "1rem" }}>
+        <h2 id="doctor-heading">Doctor</h2>
+        <p>Repair preview is read-only. Review every exact item, then run repair only if the list is right.</p>
+        <p>
+          <button onClick={previewRepair} disabled={repairBusy}>{repairBusy ? "Working…" : "Refresh repair preview"}</button>{" "}
+          <button onClick={runRepair} disabled={repairBusy || !repair || repair.items.length === 0}>Run repair</button>
+        </p>
+        {repairError ? <p style={{ background: "#fef2f2", border: "1px solid #fecaca", padding: "0.75rem", borderRadius: 8 }}>{repairError}</p> : null}
+        {repairResult ? <p><strong>Last repair result:</strong> {repairResult.counts.items} item(s) repaired. {repairResult.summary}</p> : null}
+        {repair ? (
+          <div>
+            <p><strong>{repair.preview ? "Repair preview" : "Repair result"}:</strong> {repair.counts.items} item(s), {repair.counts.websitePagesRescoped} website page/site move(s), {repair.counts.keptDatabases} kept database(s) left in place.</p>
+            {repair.items.length ? <ul>{repair.items.map((item) => <li key={item}>{item}</li>)}</ul> : <p>Nothing to repair. A second preview is empty, so the repair is idempotent.</p>}
+            <p>{repair.summary}</p>
+          </div>
+        ) : <p>{repairBusy ? "Loading repair preview..." : "No repair preview yet."}</p>}
+      </section>
     </main>
   );
 }

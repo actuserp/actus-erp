@@ -565,6 +565,7 @@ export type SweepRepairPlan = {
   /** Website pages, posts, and sites re-scoped to their owning
    *  business, plus a missing Actus starter draft inserted once. */
   websitePagesRescoped: number;
+  websiteRepairItems: string[];
   demoTag: string;
 };
 
@@ -729,6 +730,7 @@ export function planSweepRepair(
     strandedTestNotesRemoved: 0,
     websiteMurphyRetagged: 0,
     websitePagesRescoped: 0,
+    websiteRepairItems: [],
     demoTag: "",
   };
   const dirty = new Map<string, { dbKey: string; id: string; cells: unknown[] }>();
@@ -1600,7 +1602,7 @@ export function planSweepRepair(
     // insert must be fixed in its insert cells: an UPDATE against a
     // row that does not exist yet would silently do nothing and the
     // insert would land with the old tag.
-    const rescope = (dbKey: string, id: string, entityIdx: number, owner: string) => {
+    const rescope = (dbKey: string, id: string, entityIdx: number, owner: string, label?: string) => {
       const planned = plan.inserts.find((i) => i.dbKey === dbKey && i.id === id);
       const cells = planned ? planned.cells : touch(dbKey, id);
       if (!cells) return;
@@ -1608,6 +1610,8 @@ export function planSweepRepair(
       cells[entityIdx + 1] = owner;
       tables.get(dbKey)?.rows.set(id, cells);
       plan.websitePagesRescoped += 1;
+      const ownerName = legalByTag.get(owner) || owner;
+      plan.websiteRepairItems.push(`${label || id} moves to ${ownerName}`);
     };
     // Site owners first: the site row's own tag when it names a real
     // business, the Actus ERP business for the Actus site, the
@@ -1627,7 +1631,7 @@ export function planSweepRepair(
         if (name && owner) siteOwner.set(name, owner);
         const stranded = !validTag(current);
         if (entityIdx >= 0 && owner && current !== owner && (stranded || (name === "Actus ERP" && actusTag))) {
-          rescope("website:sites", id, entityIdx, owner);
+          rescope("website:sites", id, entityIdx, owner, `Website site "${name || id}"`);
         }
       }
     }
@@ -1655,7 +1659,7 @@ export function planSweepRepair(
           demoOwner !== "" && current === demoOwner && owner !== demoOwner &&
           (siteName === "Consulting site" || siteName === "Actus ERP" || isActusDraft);
         if (!stranded && !misHomedDemo && !(isActusDraft && actusTag)) continue;
-        rescope(dbKey, id, entityIdx, owner);
+        rescope(dbKey, id, entityIdx, owner, `${dbKey === "website:posts" ? "Website post" : "Website page"} "${String(cells[1] || id)}"`);
       }
     }
     // Missing Actus starter draft or site (an install seeded before
@@ -1680,6 +1684,7 @@ export function planSweepRepair(
           plan.inserts.push({ dbKey: "website:pages", id: "wb-actus-home", cells });
           pagesTable.rows.set("wb-actus-home", cells);
           plan.websitePagesRescoped += 1;
+          plan.websiteRepairItems.push(`Actus ERP home draft is inserted for ${legalByTag.get(owner) || owner}`);
         }
       }
       const seedSite = (bundle.seed["website:sites"]?.rows ?? []).find((r) => String(r[0]) === "wb-site-actus");
@@ -1693,6 +1698,7 @@ export function planSweepRepair(
           plan.inserts.push({ dbKey: "website:sites", id: "wb-site-actus", cells });
           sitesTable.rows.set("wb-site-actus", cells);
           plan.websitePagesRescoped += 1;
+          plan.websiteRepairItems.push(`Actus ERP website site is inserted for ${legalByTag.get(owner) || owner}`);
         }
       }
     }
@@ -1796,12 +1802,15 @@ export type DataRepairReport = {
     strandedTestNotesRemoved: number;
     websiteMurphyRetagged: number;
     websitePagesRescoped: number;
+    websiteRepairItems: string[];
     dashboardsBackfilled: number;
     savedSearchesBackfilled: number;
     emptyTestOrphansRemoved: string[];
     keptDatabases: { key: string; records: number }[];
   };
   bankFeed: { tagged: number; entity: string };
+  items: string[];
+  counts: { items: number; websitePagesRescoped: number; keptDatabases: number };
   summary: string;
 };
 
@@ -2230,12 +2239,15 @@ export async function applyDataRepair(
       strandedTestNotesRemoved: sweep.strandedTestNotesRemoved,
       websiteMurphyRetagged: sweep.websiteMurphyRetagged,
       websitePagesRescoped: sweep.websitePagesRescoped,
+      websiteRepairItems: sweep.websiteRepairItems,
       dashboardsBackfilled,
       savedSearchesBackfilled,
       emptyTestOrphansRemoved: emptyTestOrphans,
       keptDatabases,
     },
     bankFeed: { tagged: bankFeedTagged, entity: bankFeedEntity },
+    items: changed ? [...sweep.websiteRepairItems, ...parts.filter((part) => !part.includes("website pages scoped"))] : [],
+    counts: { items: changed ? [...sweep.websiteRepairItems, ...parts.filter((part) => !part.includes("website pages scoped"))].length : 0, websitePagesRescoped: sweep.websitePagesRescoped, keptDatabases: keptDatabases.length },
     summary,
   };
 }
