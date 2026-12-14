@@ -432,6 +432,14 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
     ],
     orderBy: "entity, created_at",
   },
+  // Batch C executable workflows (migration 0022).
+  process_versions: { cols: [{name:"id"},{name:"entity"},{name:"map_id"},{name:"phase"},{name:"version_no",num:true},{name:"graph_json"},{name:"graph_hash"},{name:"published_by"},{name:"published_at"}], orderBy: "entity, map_id, phase, version_no" },
+  process_design_choices: { cols: [{name:"entity"},{name:"map_id"},{name:"chosen_phase"},{name:"chosen_by"},{name:"chosen_at"},{name:"note"}], orderBy: "entity, map_id" },
+  process_runs: { cols: [{name:"id"},{name:"entity"},{name:"version_id"},{name:"map_id"},{name:"linked_db_key"},{name:"linked_record_id"},{name:"linked_title"},{name:"status"},{name:"current_node_id"},{name:"idempotency_key"},{name:"started_by"},{name:"started_at"},{name:"completed_at"}], orderBy: "entity, started_at" },
+  process_step_events: { cols: [{name:"id"},{name:"run_id"},{name:"entity"},{name:"node_id"},{name:"step_id"},{name:"event_type"},{name:"actor"},{name:"queue"},{name:"assigned_role"},{name:"note"},{name:"idempotency_key"},{name:"created_at"}], orderBy: "run_id, created_at" },
+  process_sop_acks: { cols: [{name:"entity"},{name:"sop_id"},{name:"sop_version"},{name:"person"},{name:"acked_at"}], orderBy: "entity, sop_id, person" },
+  ai_skill_versions: { cols: [{name:"id"},{name:"entity"},{name:"skill_id"},{name:"version_no",num:true},{name:"snapshot_json"},{name:"examples_json"},{name:"approved",num:true},{name:"created_by"},{name:"created_at"}], orderBy: "entity, skill_id, version_no" },
+  ai_step_proposals: { cols: [{name:"id"},{name:"entity"},{name:"run_id"},{name:"node_id"},{name:"step_id"},{name:"skill_id"},{name:"skill_version",num:true},{name:"model"},{name:"before_text"},{name:"after_text"},{name:"status"},{name:"reviewer"},{name:"expires_at"},{name:"cost_usd",num:true},{name:"minutes_saved",num:true},{name:"error"},{name:"idempotency_key"},{name:"created_by"},{name:"created_at"},{name:"decided_at"}], orderBy: "entity, created_at" },
   stripe_webhook_events: {
     cols: [
       { name: "event_id" },
@@ -674,7 +682,7 @@ async function selectTableRows(
   try {
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
-    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_")) && isMissingTableError(err)) return [];
+    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals") && isMissingTableError(err)) return [];
     // A column added by a later migration (quote_id, migration 0008)
     // does not exist yet on an older database: retry without it and
     // read it as null, so export and counts keep working there. Only

@@ -1460,3 +1460,20 @@ table.db tr.acct-subtotal td { font-weight: 700; border-top: 1px solid var(--lin
 .tab-color-pick.selected { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); }
 .tab-lock-btn { display:inline-flex; align-items:center; justify-content:center; padding:4px 8px; margin-left:auto; flex:0 0 auto; }
 .tab-lock-row .tab-lock-btn { margin-left:0; }
+
+/* Batch C BPIC builder replication: human purple, tool orange, AI red. */
+.map-node.kind-person { border-color: #7c6bd9; }
+.map-node.kind-person .map-eyebrow { color: #7c6bd9; }
+.map-node.kind-tool { border-color: #dd7f2e; }
+.map-node.kind-tool .map-eyebrow { color: #b35f14; }
+.map-node.kind-ai { border-color: #c73e2c; }
+.map-node.kind-ai .map-eyebrow { color: #c73e2c; }
+.map-node.kind-other { border-color: #62666d; }
+.map-run-panel { margin-top: 14px; border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: var(--card-bg); }
+.map-run-panel h3 { margin: 10px 0 6px; font-size: 15px; }
+.map-compare { width: 100%; border-collapse: collapse; font-size: 13px; }
+.map-compare th, .map-compare td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.map-run-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+.map-run-actions input { padding: 7px 9px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--input-bg); color: var(--text); }
+.map-run-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.map-draft { white-space: pre-wrap; width: 100%; margin: 4px 0; font-size: 12.5px; }

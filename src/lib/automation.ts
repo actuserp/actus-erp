@@ -145,8 +145,73 @@ async function bumpRuleRun(db: ActusDb, rule: Rule): Promise<void> {
   await updateSeedCell(db, AUTOMATIONS_KEY, rule.id, "Runs", String(current + 1));
 }
 
+// Typed conditions (Batch C, ID 38): a rule condition may carry
+// { conditions: [{ field, op, value }] } with typed comparisons
+// against the test or live record, beside the legacy stage/weekday
+// keys. previewRule evaluates without writing and names the exact
+// writes the action would make, so a rule is checked on a test
+// record before it is enabled.
+export type TypedCondition = { field: string; op: string; value: unknown };
+export function typedConditions(condition: Record<string, unknown>): TypedCondition[] {
+  const raw = condition.conditions;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((c): c is TypedCondition =>
+    !!c && typeof c === "object" && typeof (c as TypedCondition).field === "string" &&
+    typeof (c as TypedCondition).op === "string");
+}
+export function evalTypedCondition(c: TypedCondition, record: Record<string, unknown>): boolean {
+  const actual = record[c.field];
+  const want = c.value;
+  switch (c.op) {
+    case "eq": return String(actual ?? "") === String(want ?? "");
+    case "neq": return String(actual ?? "") !== String(want ?? "");
+    case "gt": return Number(actual) > Number(want);
+    case "gte": return Number(actual) >= Number(want);
+    case "lt": return Number(actual) < Number(want);
+    case "lte": return Number(actual) <= Number(want);
+    case "contains": return String(actual ?? "").toLowerCase().includes(String(want ?? "").toLowerCase());
+    case "in": return Array.isArray(want) && want.map(String).includes(String(actual ?? ""));
+    case "empty": return actual === undefined || actual === null || actual === "";
+    case "not-empty": return !(actual === undefined || actual === null || actual === "");
+    default: return false;
+  }
+}
+const ACTION_WRITES: Record<string, string[]> = {
+  "assign.owner.round_robin": ["Update the record owner to the next person in rotation", "Add a notification for the new owner"],
+  "create.invoice.draft": ["Create one draft invoice from the completed job", "Add a notification that the draft is ready"],
+  "notify.manager": ["Add one notification for the manager"],
+  "approval.route": ["Create an approval task for the approver", "Add a notification for the approver"],
+  "approval.notify_requester": ["Add one notification with the approval decision"],
+};
+export function previewRule(
+  rule: { name: string; trigger: string; condition: Record<string, unknown>; actionType: string },
+  testRecord: Record<string, unknown>
+) {
+  const typed = typedConditions(rule.condition);
+  const checks = typed.map((c) => ({
+    field: c.field, op: c.op, value: c.value,
+    actual: testRecord[c.field] ?? null, matches: evalTypedCondition(c, testRecord),
+  }));
+  const legacyOk = Object.keys(rule.condition).every((k) => k === "conditions" || k === "stage" || k === "weekday" || k === "hour");
+  const matches = legacyOk && checks.every((c) => c.matches) &&
+    (rule.condition.stage === undefined || String(testRecord.stage ?? "") === String(rule.condition.stage));
+  return {
+    rule: rule.name, trigger: rule.trigger, matches, checks,
+    writes: matches ? (ACTION_WRITES[rule.actionType] ?? [`Run native action ${rule.actionType}`]) : [],
+    note: matches
+      ? "Preview only: nothing was written. Enabling the rule makes exactly these writes when the trigger fires."
+      : "Preview only: the test record does not match, so enabling the rule writes nothing for it.",
+  };
+}
+
 function conditionMatches(condition: Record<string, unknown>, event: AutomationEvent): boolean {
+  const typed = typedConditions(condition);
+  if (typed.length) {
+    const record = ((event.after ?? event.record) ?? {}) as Record<string, unknown>;
+    if (!typed.every((c) => evalTypedCondition(c, record))) return false;
+  }
   for (const [key, want] of Object.entries(condition)) {
+    if (key === "conditions") continue;
     if (key === "stage") {
       const after = (event.after ?? event.record) as Record<string, unknown> | null;
       if (!after || after.stage !== want) return false;
