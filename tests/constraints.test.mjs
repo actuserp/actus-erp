@@ -114,19 +114,19 @@ test("demand verdict with a healthy close rate may prescribe raising prices", ()
   assert.ok(a.prescriptions.some((p) => p.title === "Raise price to afford the cost of acquiring customers"));
 });
 
-test("unknown verdict: empty data says so instead of inventing a constraint", () => {
+test("insufficient verdict: empty data says so instead of inventing a constraint", () => {
   const a = analyzeConstraintInput(EMPTY_INPUT, AS_OF);
-  assert.equal(a.verdict, "unknown");
+  assert.equal(a.verdict, "insufficient");
+  assert.equal(a.confidence, "low");
   assert.equal(a.signals.length, 0);
   assert.equal(a.bottleneck, null);
   assert.ok(a.prescriptions.some((p) => p.title === "Get the numbers in first"));
   assert.match(a.verdictReason, /does not show a clear constraint/);
 });
 
-test("unknown verdict: signals pointing both ways stay unknown", () => {
-  // Supply 4 (awaiting parts 2, overdue invoice 2, no hard block) and
-  // demand 4 (thin pipeline 3, one stale deal 1): neither side earns
-  // the call, because there is no hard supply block to break the tie.
+test("mixed verdict: signals pointing both ways read mixed", () => {
+  // Supply and demand scores land within two points of each other:
+  // tied evidence reads mixed and names no bottleneck (Batch B).
   const input = {
     ...EMPTY_INPUT,
     deals: [{ stage: "New lead", value: 3000, next: "2026-12-05" }],
@@ -143,8 +143,9 @@ test("unknown verdict: signals pointing both ways stay unknown", () => {
     tasks: [{ status: "Done", due: "2026-12-05" }],
   };
   const a = analyzeConstraintInput(input, AS_OF);
-  assert.equal(a.verdict, "unknown");
-  assert.match(a.verdictReason, /point both ways/);
+  assert.equal(a.verdict, "mixed");
+  assert.equal(a.bottleneck, null);
+  assert.match(a.verdictReason, /evidence is mixed/);
 });
 
 test("idle capacity names demand when nothing is in production", () => {

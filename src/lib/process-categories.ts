@@ -264,6 +264,12 @@ export type CategorizedProcess = {
   pain: number;
   painLabel: string;
   href: string;
+  // Batch B (ID 28): queue behind the process, when the record
+  // carries hours or a due date, so the limiting step ranks by
+  // queued hours and missed dates instead of pain alone.
+  queuedHours?: number;
+  overdueCount?: number;
+  due?: string;
 };
 
 export type CategoryCounts = Record<ProcessCategory, number> & { uncategorized: number; total: number };
@@ -325,6 +331,8 @@ export async function loadCategorizedProcesses(
     const titleId = data.cols[0]?.id;
     const entityId = byLabel.get("Entity");
     const painId = byLabel.get(source.kind === "workflow" ? "Runs" : "Steps");
+    const hoursId = byLabel.get("Queued hours") ?? byLabel.get("Booked hours") ?? byLabel.get("Hours");
+    const dueId = byLabel.get("Due");
     for (const row of data.rows) {
       if (entityLabel && entityId) {
         const ent = str(row.values[entityId]);
@@ -341,6 +349,8 @@ export async function loadCategorizedProcesses(
           ? row.values[categoryId]
           : "";
       const pain = painId ? num(row.values[painId]) : 0;
+      const due = dueId ? str(row.values[dueId]) : "";
+      const today = new Date().toISOString().slice(0, 10);
       out.push({
         id: row.id,
         title: titleId ? str(row.values[titleId]) || row.id : row.id,
@@ -348,6 +358,9 @@ export async function loadCategorizedProcesses(
         category: isProcessCategory(category) ? category : "",
         pain,
         painLabel: `${pain} ${source.painLabel}`,
+        queuedHours: hoursId ? num(row.values[hoursId]) : 0,
+        overdueCount: due !== "" && due < today ? 1 : 0,
+        due,
         href: source.hrefBase + row.id,
       });
     }

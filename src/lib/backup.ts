@@ -403,6 +403,35 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
     ],
     orderBy: "started_at",
   },
+  // Batch B constraints (migration 0021): stage meanings, experiments
+  // with baselines, and owner overrides restore with the books.
+  constraint_stage_meanings: {
+    cols: [
+      { name: "entity" }, { name: "source" }, { name: "stage_key" }, { name: "stage_label" },
+      { name: "meaning" }, { name: "updated_by" }, { name: "updated_at" },
+    ],
+    orderBy: "entity, source, stage_key",
+  },
+  constraint_experiments: {
+    cols: [
+      { name: "id" }, { name: "entity" }, { name: "title" }, { name: "side" },
+      { name: "bottleneck_stage" }, { name: "owner" }, { name: "target_metric" },
+      { name: "target_value", num: true }, { name: "baseline_value", num: true },
+      { name: "baseline_detail" }, { name: "status" }, { name: "review_date" },
+      { name: "intervention" }, { name: "result_value", num: true, nullable: true },
+      { name: "result_note" }, { name: "created_by" }, { name: "created_at" },
+      { name: "completed_at" },
+    ],
+    orderBy: "entity, created_at",
+  },
+  constraint_verdict_overrides: {
+    cols: [
+      { name: "id" }, { name: "entity" }, { name: "verdict" }, { name: "cause" },
+      { name: "evidence" }, { name: "review_date" }, { name: "owner" },
+      { name: "created_by" }, { name: "created_at" }, { name: "active", num: true },
+    ],
+    orderBy: "entity, created_at",
+  },
   stripe_webhook_events: {
     cols: [
       { name: "event_id" },
@@ -645,7 +674,7 @@ async function selectTableRows(
   try {
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
-    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals") && isMissingTableError(err)) return [];
+    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_")) && isMissingTableError(err)) return [];
     // A column added by a later migration (quote_id, migration 0008)
     // does not exist yet on an older database: retry without it and
     // read it as null, so export and counts keep working there. Only
