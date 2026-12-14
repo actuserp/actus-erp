@@ -6252,6 +6252,27 @@ export function initCrmApp(data, session) {
         toast("Tab renamed: " + clean + ".");
         return true;
       }
+      var TAB_COLOR_DOTS = { red: "#d64545", orange: "#e07b2a", yellow: "#d9a514", green: "#2e9e62", blue: "#2f6fd0", purple: "#7a4fd0", pink: "#d04f8a", gray: "#8a8a8a" };
+      function tabColorDot(tab) {
+        var color = tab && tab.config ? tab.config.color : "";
+        if (!color || !TAB_COLOR_DOTS[color]) return "";
+        return '<span class="tab-color-dot" style="background:' + TAB_COLOR_DOTS[color] + '" aria-hidden="true"></span>';
+      }
+      function saveTabColor(tab, color) {
+        tab.config = tab.config || {};
+        if (color) tab.config.color = color; else delete tab.config.color;
+        api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, config: { color: color || "" } }).then(function () { renderPage(); });
+        renderPage();
+      }
+      function duplicateCustomTab(tab) {
+        api.workspaceTab({ action: "duplicate", entity: state.activeEntity, id: tab.id }).then(function (res) {
+          if (!res || !res.ok || !res.tab) { toast("Could not duplicate that tab."); return; }
+          (res.tabs || [res.tab]).forEach(function (t) { WORKSPACE_TABS.push(t); });
+          closeModal();
+          toast("Tab duplicated: " + res.tab.label + ". Setup copied, records were not.");
+          openCustomTab(res.tab.id);
+        });
+      }
       function customTabsFor(parentKey) {
         return WORKSPACE_TABS.filter(function (t) {
           return t.entity === state.activeEntity && (t.parentKey || "") === (parentKey || "");
@@ -7001,6 +7022,7 @@ export function initCrmApp(data, session) {
           '<div class="m-field"><label for="setupTabName">Tab name</label>' +
           '<input id="setupTabName" type="text" value="' + esc(tab.label) + '" placeholder="Untitled tab"></div>' +
           iconPickerHtml(tab.icon) +
+          '<div class="m-field"><label>Color dot</label><div class="tab-color-row">' + colorBtns + "</div></div>" +
           '<div class="m-field"><label for="setupSearch">Search choices and existing data sources</label>' +
           '<input id="setupSearch" type="search" placeholder="Search databases, pages, dashboards, charts"></div>' +
           '<h3>Start blank</h3><div class="setup-grid">' + blank + "</div>" +
@@ -7125,10 +7147,17 @@ export function initCrmApp(data, session) {
       function customTabMenuFlow(id) {
         var tab = customTabById(id);
         if (!tab) return;
-        openModal("Tab options", "\"" + tab.label + "\" in " + entityDisplayName(state.activeEntity) + ". Rename it, change its icon, hide it, or delete it. Hiding keeps every record.",
+        var colorBtns = ["", "red", "orange", "yellow", "green", "blue", "purple", "pink", "gray"].map(function (c) {
+          var sel = ((tab.config && tab.config.color) || "") === c;
+          return '<button type="button" class="tab-color-pick' + (sel ? " selected" : "") + '" data-tab-color="' + c + '" title="' + (c || "No color") + '" aria-label="' + (c ? c + " dot" : "No color dot") + '" aria-pressed="' + (sel ? "true" : "false") + '">' +
+            (c ? '<span class="tab-color-dot" style="background:' + TAB_COLOR_DOTS[c] + '"></span>' : "None") + "</button>";
+        }).join("");
+        openModal("Tab options", "\"" + tab.label + "\" in " + entityDisplayName(state.activeEntity) + ". Rename it, change its icon or color dot, duplicate it, hide it, or delete it. Hiding keeps every record.",
           '<div class="m-field"><label for="mTabName">Tab name</label><input id="mTabName" type="text" value="' + esc(tab.label) + '"></div>' +
           iconPickerHtml(tab.icon) +
-          '<p><button type="button" class="btn" id="mTabHideBtn">' + (tab.visible ? "Hide this tab" : "Show this tab") + "</button> " +
+          '<div class="m-field"><label>Color dot</label><div class="tab-color-row">' + colorBtns + "</div></div>" +
+          '<p><button type="button" class="btn" id="mTabDuplicateBtn">Duplicate this tab</button> ' +
+          '<button type="button" class="btn" id="mTabHideBtn">' + (tab.visible ? "Hide this tab" : "Show this tab") + "</button> " +
           '<button type="button" class="btn" id="mTabDeleteBtn">Delete this tab</button></p>',
           "Save tab", function () {
             var name = $("mTabName").value.trim();
@@ -7149,6 +7178,17 @@ export function initCrmApp(data, session) {
           toast(tab.visible ? "Tab shown: " + tab.label + "." : "Tab hidden: " + tab.label + ". Restore it in Add or hide tabs.");
         });
         $("mTabDeleteBtn").addEventListener("click", function () { deleteCustomTabFlow(tab); });
+        $("mTabDuplicateBtn").addEventListener("click", function () { duplicateCustomTab(tab); });
+        Array.prototype.forEach.call($("modalBody").querySelectorAll("[data-tab-color]"), function (b) {
+          b.addEventListener("click", function () {
+            Array.prototype.forEach.call($("modalBody").querySelectorAll("[data-tab-color]"), function (x) {
+              var sel = x === b;
+              x.classList.toggle("selected", sel);
+              x.setAttribute("aria-pressed", sel ? "true" : "false");
+            });
+            saveTabColor(tab, b.getAttribute("data-tab-color"));
+          });
+        });
       }
       function customTabDescendants(tab) {
         var out = [];
@@ -7172,7 +7212,7 @@ export function initCrmApp(data, session) {
       function deleteCustomTabFlow(tab) {
         var descendants = customTabDescendants(tab);
         var childCount = descendants.length;
-        var childNote = childCount ? " Its " + childCount + " sub-tab" + (childCount === 1 ? "" : "s") + " go with it." : "";
+        var childNote = childCount ? " Deleting this main tab also deletes its " + childCount + " sub-tab" + (childCount === 1 ? "" : "s") + ". The data choice below covers their databases too." : "";
         var targets = tabDatabaseTargets(tab);
         if (targets.length) {
           var count = 0;
@@ -7259,7 +7299,7 @@ export function initCrmApp(data, session) {
           return;
         }
         var isMainTab = !tab.parentKey;
-        var head = '<div class="page-head"><span class="page-icon">' + smallIcon(tab.icon) + '</span><div><h1>' + esc(tab.label) + '</h1>' +
+        var head = '<div class="page-head"><span class="page-icon">' + smallIcon(tab.icon) + '</span><div><h1>' + tabColorDot(tab) + esc(tab.label) + '</h1>' +
           '<p class="page-sub">' + esc(entityDisplayName(state.activeEntity)) + " · " +
           (isMainTab ? "Main tab, a container for its sub-tabs" : esc(tab.kind) + " sub-tab") + "</p>" +
           (canChangeTabs()
@@ -7273,7 +7313,7 @@ export function initCrmApp(data, session) {
         if (!tab.parentKey || subs.length) {
           subHtml = '<div class="sub-list">' + subs.map(function (t) {
             return '<button type="button" class="sub-row" data-open-custom="' + esc(t.id) + '"><span class="sr-ic">' + smallIcon(t.icon) + '</span>' +
-              '<span class="sr-main"><span class="sr-name">' + esc(t.label) + '</span><div class="sr-desc">' + esc(t.kind) + " tab in " + esc(entityDisplayName(state.activeEntity)) + "</div></span>" +
+              '<span class="sr-main"><span class="sr-name">' + tabColorDot(t) + esc(t.label) + '</span><div class="sr-desc">' + esc(t.kind) + " tab in " + esc(entityDisplayName(state.activeEntity)) + "</div></span>" +
               '<span class="sr-chev" aria-hidden="true">›</span></button>';
           }).join("") + "</div>" +
           (canChangeTabs() ? '<button type="button" class="btn" id="customAddSubBtn" style="margin-top:12px">+ Add sub-tab</button>' : "");
@@ -7415,7 +7455,7 @@ export function initCrmApp(data, session) {
           var t = it.tab;
           var isActiveTab = state.selected === t.id || state.customTabId === t.id;
           return '<button type="button" class="side-item custom-tab-item' + (isActiveTab ? " active" : "") + '" draggable="true" data-custom-tab="' + esc(t.id) + '" title="' + esc(t.label) + '" aria-label="' + esc(t.label) + '" aria-pressed="' + (isActiveTab ? "true" : "false") + '">' +
-            '<span class="ic">' + smallIcon(t.icon) + '</span><span class="lbl">' + esc(t.label) + "</span></button>";
+            '<span class="ic">' + smallIcon(t.icon) + '</span><span class="lbl">' + tabColorDot(t) + esc(t.label) + "</span></button>";
         }).join("");
         if (canChangeTabs()) {
           railHtml += '<button type="button" class="side-item side-add-tab" id="railAddTabBtn" title="Add a tab" aria-label="Add a tab"><span class="ic">' + smallIcon("plus") + '</span><span class="lbl">Add tab</span></button>';
@@ -7614,7 +7654,7 @@ export function initCrmApp(data, session) {
           items += '<div class="sub-section">Your tabs</div>' + customSubs.map(function (t) {
             var isActive = state.customTabId === t.id;
             return '<span class="custom-sub-wrap"><button type="button" class="side-item custom-tab-item' + (isActive ? " active" : "") + '" draggable="true" data-custom-tab="' + esc(t.id) + '" title="' + esc(t.label) + '" aria-label="' + esc(t.label) + '">' +
-              '<span class="ic">' + smallIcon(t.icon) + '</span><span class="lbl">' + esc(t.label) + "</span></button>" +
+              '<span class="ic">' + smallIcon(t.icon) + '</span><span class="lbl">' + tabColorDot(t) + esc(t.label) + "</span></button>" +
               (canChangeTabs() ? '<button type="button" class="custom-tab-menu" data-custom-menu="' + esc(t.id) + '" aria-label="Options for tab ' + esc(t.label) + '" title="Rename, hide, or delete this tab">...</button>' : "") +
               "</span>";
           }).join("");

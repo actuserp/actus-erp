@@ -122,3 +122,50 @@ test("add-a-tab rail button is a plain plus with Add a tab tooltip", () => {
   const icons = JSON.parse(fs.readFileSync(path.join(root, "seed-data/icons.json"), "utf8"));
   assert.match(icons.plus, /M12 5v14M5 12h14/);
 });
+
+test("duplicate tab setup without records, color dot persists", async () => {
+  assert.equal(wt.cleanTabColor("red"), "red");
+  assert.equal(wt.cleanTabColor("chartreuse"), "");
+  const tabs = new Map([
+    ["tab-fire", { id: "tab-fire", entity: "Entity 8", parent_key: "", kind: "page", label: "Fire Tab", icon: "emoji:\u{1F525}", target: "", config: JSON.stringify({ blocks: [{ type: "heading", text: "Hi" }], color: "red" }), position: 900000, visible: 1 }],
+    ["tab-sub", { id: "tab-sub", entity: "Entity 8", parent_key: "tab-fire", kind: "link", label: "Deals link", icon: "star", target: "crm:deals", config: "{}", position: 0, visible: 1 }],
+  ]);
+  const db = {
+    prepare(sql) {
+      return {
+        async get(...args) {
+          if (sql.includes("MAX(position)")) return { m: 900000 };
+          if (sql.includes("workspace_tabs")) return tabs.get(args[0]) ? { ...tabs.get(args[0]) } : undefined;
+          return undefined;
+        },
+        async all(...args) {
+          if (sql.includes("parent_key = ?")) return [...tabs.values()].filter((t) => t.parent_key === args[0]).map((t) => ({ id: t.id }));
+          return [];
+        },
+        async run(...args) {
+          if (sql.startsWith("INSERT INTO workspace_tabs")) {
+            tabs.set(args[0], { id: args[0], entity: args[1], parent_key: args[2], kind: args[3], label: args[4], icon: args[5], target: args[6], config: args[7], position: args[8], visible: 1 });
+          }
+        },
+      };
+    },
+    async exec() {},
+  };
+  const out = await wt.duplicateWorkspaceTab(db, "Entity 8", "tab-fire", "Brendan Steele");
+  assert.equal(out.tab.label, "Fire Tab copy");
+  assert.equal(out.tab.icon, "emoji:\u{1F525}");
+  assert.equal(out.tab.config.color, "red");
+  assert.equal(out.tabs.length, 2);
+  assert.equal(out.tabs[1].label, "Deals link");
+  assert.equal(out.tabs[1].parentKey, out.tab.id);
+  // Color update merges, keeps blocks.
+  const upd = await wt.updateWorkspaceTab(db, "Entity 8", out.tab.id, { config: { color: "blue" } }, "Brendan Steele");
+  assert.equal(upd.config.color, "blue");
+  assert.equal(upd.config.blocks[0].text, "Hi");
+  assert.match(app, /mTabDuplicateBtn/);
+  assert.match(app, /data-tab-color/);
+  assert.match(app, /tabColorDot/);
+  assert.match(app, /Deleting this main tab also deletes its/);
+  assert.match(app, /Keep the data\. The tab goes away/);
+  assert.match(app, /Delete the data too/);
+});

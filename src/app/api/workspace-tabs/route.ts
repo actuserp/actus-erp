@@ -5,6 +5,7 @@ import {
   configureWorkspaceTab,
   createWorkspaceTab,
   deleteWorkspaceTab,
+  duplicateWorkspaceTab,
   isWorkspaceMode,
   isWorkspaceTabKind,
   listWorkspaceModes,
@@ -154,6 +155,12 @@ export async function POST(request: Request) {
         caller.name
       );
       return authJson({ ok: true, tabs });
+    }
+    if (action === "duplicate") {
+      const id = typeof body.id === "string" ? body.id : "";
+      if (!id) return authJson({ error: "Pick a tab first." }, 400);
+      const out = await duplicateWorkspaceTab(db, entity, id, caller.name);
+      return authJson({ ok: true, tab: out.tab, tabs: out.tabs });
     }
     if (action === "delete") {
       const id = typeof body.id === "string" ? body.id : "";
