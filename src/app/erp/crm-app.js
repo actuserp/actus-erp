@@ -7418,7 +7418,7 @@ export function initCrmApp(data, session) {
             '<span class="ic">' + smallIcon(t.icon) + '</span><span class="lbl">' + esc(t.label) + "</span></button>";
         }).join("");
         if (canChangeTabs()) {
-          railHtml += '<button type="button" class="side-item side-add-tab" id="railAddTabBtn" title="Add a tab to ' + esc(entityDisplayName(state.activeEntity)) + '" aria-label="Add a tab"><span class="ic">' + smallIcon("grid") + '</span><span class="lbl">+ Add tab</span></button>';
+          railHtml += '<button type="button" class="side-item side-add-tab" id="railAddTabBtn" title="Add a tab" aria-label="Add a tab"><span class="ic">' + smallIcon("plus") + '</span><span class="lbl">Add tab</span></button>';
         }
         $("moduleNav").innerHTML = railHtml;
         var addTabBtn = $("railAddTabBtn");

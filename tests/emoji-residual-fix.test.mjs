@@ -115,3 +115,10 @@ test("rename Fire Tab and back persists (fixture, not live data)", async () => {
   assert.match(app, /setupName\.addEventListener\("change"/);
   assert.match(app, /Main tab, a container for its sub-tabs/);
 });
+
+test("add-a-tab rail button is a plain plus with Add a tab tooltip", () => {
+  assert.match(app, /railAddTabBtn" title="Add a tab" aria-label="Add a tab"/);
+  assert.match(app, /smallIcon\("plus"\)/);
+  const icons = JSON.parse(fs.readFileSync(path.join(root, "seed-data/icons.json"), "utf8"));
+  assert.match(icons.plus, /M12 5v14M5 12h14/);
+});
