@@ -618,6 +618,17 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
     cols: [{ name: "id" }, { name: "email" }, { name: "source" }, { name: "created_at" }],
     orderBy: "created_at, email",
   },
+  // Batch D portable templates (migration 0023): which templates a
+  // business carries restores with the rest of the install.
+  template_installs: {
+    cols: [
+      { name: "entity" }, { name: "template_id" }, { name: "template_name" },
+      { name: "template_version", num: true }, { name: "content_hash" },
+      { name: "installed_by" }, { name: "installed_at" },
+      { name: "last_installed_at" }, { name: "counts_json" },
+    ],
+    orderBy: "entity, template_id",
+  },
 };
 
 function parseJsonColumn(value: unknown): unknown {
@@ -682,7 +693,7 @@ async function selectTableRows(
   try {
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
-    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals") && isMissingTableError(err)) return [];
+    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs") && isMissingTableError(err)) return [];
     // A column added by a later migration (quote_id, migration 0008)
     // does not exist yet on an older database: retry without it and
     // read it as null, so export and counts keep working there. Only
