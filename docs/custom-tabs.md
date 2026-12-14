@@ -8,8 +8,11 @@ user adds tabs.
 
 The starter workspace shows CRM (Deals, Contacts, Companies),
 Processes (process trees and Workflows), Projects (Projects and
-Tasks), Meetings, and Library, plus My Day and Settings so the app
-stays usable. Everything else exists and starts hidden. Hiding a
+Tasks), Meetings, Library, and Constraints, plus My Day and
+Settings so the app stays usable. Constraints joined the starter
+set Dec 13, 2026. The defaults live in code, so existing
+installs pick it up on upgrade with no migration, and an
+explicit Off switch for the tab still wins. Everything else exists and starts hidden. Hiding a
 tab never deletes its data.
 
 Which entities start where:

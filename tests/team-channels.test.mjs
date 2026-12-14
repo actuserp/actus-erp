@@ -266,7 +266,7 @@ test("placement: Channels module exists and stays out of the starter set", () =>
   assert.equal(subpages.channels[0].label, "Team channels");
   // The starter set is unchanged, so Channels starts hidden there
   // and comes back from Add or hide tabs or as a link tab.
-  assert.match(crmAppSrc, /var STARTER_MODULES = \{ crm: true, workflows: true, projects: true \}/);
+  assert.match(crmAppSrc, /var STARTER_MODULES = \{ crm: true, workflows: true, projects: true, reporting: true \}/);
   assert.ok(!crmAppSrc.includes('channels: { "team-channels": true }'), "channels must not join the starter set");
   assert.match(crmAppSrc, /dbKey === "channels:team-channels"/);
   assert.match(crmAppSrc, /Add or hide tabs/);

@@ -6008,19 +6008,22 @@ export function initCrmApp(data, session) {
          A new user starts small: CRM, Processes with process trees
          and Workflows, Projects with Tasks, Meetings, and Library,
          plus My Day and Settings. Everything else exists and starts
-         hidden. An explicit choice in entity_workspace wins. With
+         hidden. Constraints is part of the starter set (Dec 13,
+         2026), so Demo and new accounts see the bottleneck verdict
+         without toggling. An explicit Off switch still wins.
+         An explicit choice in entity_workspace wins. With
          no choice, a Demo entity uses the starter workspace and
          every other entity keeps the full workspace, so Demo
          Company opens small and an existing business keeps its
          current view until someone switches it in Add or hide tabs
          Mirrors src/lib/workspace-tabs.ts. */
-      var STARTER_MODULES = { crm: true, workflows: true, projects: true };
+      var STARTER_MODULES = { crm: true, workflows: true, projects: true, reporting: true };
       var STARTER_SUBS = {
         crm: { deals: true, contacts: true, companies: true },
         workflows: { "process-maps": true, workflows: true },
         projects: { projects: true, tasks: true },
         meetings: { meetings: true },
-        reporting: { "my-day": true }
+        reporting: { "my-day": true, "constraint-finder": true }
       };
       function workspaceModeFor(entityTag) {
         var stored = WORKSPACE_MODES[entityTag];
@@ -14865,7 +14868,7 @@ export function initCrmApp(data, session) {
           '<div class="settings-list">' +
           viewAsControlHtml() +
           '<p><strong>For ' + esc(name) + ' in ' + esc(entLabel) + '.</strong> ' + shown + " of " + total + ' tabs shown.</p>' +
-          '<p class="result-note">The starter workspace shows CRM, Processes, Projects, Tasks, Meetings, and Library, plus My Day and Settings. Everything else exists and starts hidden. Turn any tab on below to add it back, or switch the whole entity to the full workspace. Hiding a tab never deletes its data. A module switched off in Settings, Modules stays hidden no matter what you pick here.' + (isPreviewing() ? " You are previewing as " + esc(name) + ": these toggles show that user's settings and are disabled until you exit the preview." : "") + "</p>" +
+          '<p class="result-note">The starter workspace shows CRM, Processes, Projects, Tasks, Meetings, Library, and Constraints, plus My Day and Settings. Everything else exists and starts hidden. Turn any tab on below to add it back, or switch the whole entity to the full workspace. Hiding a tab never deletes its data. A module switched off in Settings, Modules stays hidden no matter what you pick here.' + (isPreviewing() ? " You are previewing as " + esc(name) + ": these toggles show that user's settings and are disabled until you exit the preview." : "") + "</p>" +
           '<section><h2 class="section-title">Workspace for ' + esc(entityDisplayName(state.activeEntity)) + '</h2>' +
           '<p><strong>' + (mode === "starter" ? "Starter workspace" : "Full workspace") + '.</strong> ' +
           (mode === "starter" ? "Only the standard tabs show, plus any tab you added or switched on." : "Every tab shows, subject to the toggles below.") + "</p>" +
