@@ -4154,6 +4154,10 @@
       [
         "Updated",
         "date"
+      ],
+      [
+        "Entity",
+        "chip"
       ]
     ],
     "rows": [
@@ -4162,35 +4166,40 @@
         "Owner morning view",
         "Ron Burgundy",
         128,
-        "2026-12-05"
+        "2026-12-05",
+        "Entity 1"
       ],
       [
         "db2",
         "Sales pipeline",
         "Veronica Corningstone",
         86,
-        "2026-12-04"
+        "2026-12-04",
+        "Entity 1"
       ],
       [
         "db3",
         "Cash position",
         "Ron Burgundy",
         64,
-        "2026-12-05"
+        "2026-12-05",
+        "Entity 1"
       ],
       [
         "db4",
         "Jobs this week",
         "Brian Fantana",
         92,
-        "2026-12-03"
+        "2026-12-03",
+        "Entity 1"
       ],
       [
         "db5",
         "Leadership dashboard",
         "Ron Burgundy",
         41,
-        "2026-12-05"
+        "2026-12-05",
+        "Entity 1"
       ]
     ]
   },
@@ -4213,6 +4222,10 @@
       [
         "Last run",
         "date"
+      ],
+      [
+        "Entity",
+        "chip"
       ]
     ],
     "rows": [
@@ -4222,7 +4235,8 @@
         "Accounting",
         "PDF",
         "Monthly",
-        "2026-12-01"
+        "2026-12-01",
+        "Entity 1"
       ],
       [
         "rp2",
@@ -4230,7 +4244,8 @@
         "CRM",
         "Spreadsheet",
         "Weekly",
-        "2026-12-04"
+        "2026-12-04",
+        "Entity 1"
       ],
       [
         "rp3",
@@ -4238,7 +4253,8 @@
         "Inventory",
         "PDF",
         "Weekly",
-        "2026-12-02"
+        "2026-12-02",
+        "Entity 1"
       ],
       [
         "rp4",
@@ -4246,7 +4262,8 @@
         "Accounting",
         "Spreadsheet",
         "Weekly",
-        "2026-12-05"
+        "2026-12-05",
+        "Entity 1"
       ]
     ]
   },
@@ -4596,6 +4613,10 @@
       [
         "Status",
         "chip"
+      ],
+      [
+        "Entity",
+        "chip"
       ]
     ],
     "rows": [
@@ -4604,56 +4625,64 @@
         "Fleet deal idle for 12 days",
         "Sales",
         "2026-12-04",
-        "New"
+        "New",
+        "Entity 1"
       ],
       [
         "ai2",
         "Materials cost up 8% this month",
         "Accounting",
         "2026-12-03",
-        "New"
+        "New",
+        "Entity 1"
       ],
       [
         "ai3",
         "Two clients due a review this week",
         "CRM",
         "2026-12-02",
-        "Acknowledged"
+        "Acknowledged",
+        "Entity 1"
       ],
       [
         "ai4",
         "Van 2 service due within two weeks",
         "Operations",
         "2026-12-01",
-        "New"
+        "New",
+        "Entity 1"
       ],
       [
         "ai5",
         "Quote follow up lag growing",
         "Accounting",
         "2026-12-05",
-        "Acknowledged"
+        "Acknowledged",
+        "Entity 1"
       ],
       [
         "ai6",
         "Showroom visits up this week",
         "CRM",
         "2026-12-06",
-        "New"
+        "New",
+        "Entity 1"
       ],
       [
         "ai7",
         "One supplier invoice unpaid",
         "Operations",
         "2026-12-07",
-        "Acknowledged"
+        "Acknowledged",
+        "Entity 1"
       ],
       [
         "ai8",
         "Install crew overtime rising",
         "Sales",
         "2026-12-08",
-        "New"
+        "New",
+        "Entity 1"
       ]
     ]
   },
@@ -8202,6 +8231,10 @@
       ],
       [
         "Required"
+      ],
+      [
+        "Entity",
+        "chip"
       ]
     ],
     "rows": [
@@ -8210,56 +8243,64 @@
         "Preferred contact method",
         "Contacts",
         "Select",
-        "Yes"
+        "Yes",
+        "Entity 1"
       ],
       [
         "cff2",
         "Gate code",
         "Companies",
         "Text",
-        "No"
+        "No",
+        "Entity 1"
       ],
       [
         "cff3",
         "Install access notes",
         "Jobs",
         "Text",
-        "No"
+        "No",
+        "Entity 1"
       ],
       [
         "cff4",
         "Tax exempt",
         "Companies",
         "Checkbox",
-        "No"
+        "No",
+        "Entity 1"
       ],
       [
         "cff5",
         "Preferred install day",
         "Companies",
         "Date",
-        "Yes"
+        "Yes",
+        "Entity 1"
       ],
       [
         "cff6",
         "Parking notes",
         "Jobs",
         "Text",
-        "No"
+        "No",
+        "Entity 1"
       ],
       [
         "cff7",
         "Referral source",
         "Contacts",
         "Select",
-        "No"
+        "No",
+        "Entity 1"
       ],
       [
         "cff8",
         "Warranty start date",
         "Companies",
         "Date",
-        "No"
+        "No",
+        "Entity 1"
       ]
     ]
   },
@@ -9957,6 +9998,10 @@
       ],
       [
         "Applies to"
+      ],
+      [
+        "Entity",
+        "chip"
       ]
     ],
     "rows": [
@@ -9964,25 +10009,29 @@
         "st1",
         "Mode",
         "test",
-        "This computer"
+        "This computer",
+        "Entity 1"
       ],
       [
         "st2",
         "Publishable key",
         "",
-        "This computer"
+        "This computer",
+        "Entity 1"
       ],
       [
         "st3",
         "Secret key",
         "",
-        "This computer"
+        "This computer",
+        "Entity 1"
       ],
       [
         "st4",
         "Webhook secret",
         "",
-        "This computer"
+        "This computer",
+        "Entity 1"
       ]
     ]
   },
@@ -19421,6 +19470,10 @@
       ],
       [
         "Fields"
+      ],
+      [
+        "Entity",
+        "chip"
       ]
     ],
     "rows": [
@@ -19428,13 +19481,15 @@
         "wc-fg-job-details",
         "Job details",
         "wc-pt-jobs",
-        "[{\"colId\": \"salary\", \"type\": \"number\", \"label\": \"Salary\", \"help\": \"Annual salary in US dollars.\", \"required\": true}, {\"colId\": \"employment_type\", \"type\": \"select\", \"label\": \"Employment type\", \"help\": \"Full-time, part-time, or contract.\", \"required\": true, \"options\": [\"Full-time\", \"Part-time\", \"Contract\"]}, {\"colId\": \"closing_date\", \"type\": \"date\", \"label\": \"Closing date\", \"help\": \"Last day applications are accepted.\", \"required\": false}, {\"colId\": \"benefits\", \"type\": \"repeater\", \"label\": \"Benefits\", \"help\": \"One benefit per line.\", \"required\": false, \"itemType\": \"text\"}, {\"colId\": \"hiring_manager\", \"type\": \"relation\", \"label\": \"Hiring manager\", \"help\": \"The employee running this hire.\", \"required\": false, \"target\": \"hr:employees\"}]"
+        "[{\"colId\": \"salary\", \"type\": \"number\", \"label\": \"Salary\", \"help\": \"Annual salary in US dollars.\", \"required\": true}, {\"colId\": \"employment_type\", \"type\": \"select\", \"label\": \"Employment type\", \"help\": \"Full-time, part-time, or contract.\", \"required\": true, \"options\": [\"Full-time\", \"Part-time\", \"Contract\"]}, {\"colId\": \"closing_date\", \"type\": \"date\", \"label\": \"Closing date\", \"help\": \"Last day applications are accepted.\", \"required\": false}, {\"colId\": \"benefits\", \"type\": \"repeater\", \"label\": \"Benefits\", \"help\": \"One benefit per line.\", \"required\": false, \"itemType\": \"text\"}, {\"colId\": \"hiring_manager\", \"type\": \"relation\", \"label\": \"Hiring manager\", \"help\": \"The employee running this hire.\", \"required\": false, \"target\": \"hr:employees\"}]",
+        "Entity 1"
       ],
       [
         "wc-fg-testimonial-details",
         "Testimonial details",
         "wc-pt-testimonials",
-        "[{\"colId\": \"rating\", \"type\": \"number\", \"label\": \"Rating\", \"help\": \"Stars out of 5.\", \"required\": true}, {\"colId\": \"quote\", \"type\": \"text\", \"label\": \"Quote\", \"help\": \"The customer's words, shown on the site.\", \"required\": true}, {\"colId\": \"photo\", \"type\": \"image\", \"label\": \"Photo\", \"help\": \"Customer photo (image URL).\", \"required\": false}, {\"colId\": \"featured\", \"type\": \"checkbox\", \"label\": \"Featured\", \"help\": \"Show on the homepage.\", \"required\": false}]"
+        "[{\"colId\": \"rating\", \"type\": \"number\", \"label\": \"Rating\", \"help\": \"Stars out of 5.\", \"required\": true}, {\"colId\": \"quote\", \"type\": \"text\", \"label\": \"Quote\", \"help\": \"The customer's words, shown on the site.\", \"required\": true}, {\"colId\": \"photo\", \"type\": \"image\", \"label\": \"Photo\", \"help\": \"Customer photo (image URL).\", \"required\": false}, {\"colId\": \"featured\", \"type\": \"checkbox\", \"label\": \"Featured\", \"help\": \"Show on the homepage.\", \"required\": false}]",
+        "Entity 1"
       ]
     ]
   },
@@ -19508,6 +19563,10 @@
       ],
       [
         "Notes"
+      ],
+      [
+        "Entity",
+        "chip"
       ]
     ],
     "rows": [
@@ -19515,193 +19574,225 @@
         "wd-seo-site-name",
         "Site name",
         "My Business",
-        "Shown in the Google snippet preview and the sitemap."
+        "Shown in the Google snippet preview and the sitemap.",
+        "Entity 1"
       ],
       [
         "wd-seo-site-url",
         "Site URL",
         "",
-        "Leave blank to use the address the site is served from."
+        "Leave blank to use the address the site is served from.",
+        "Entity 1"
       ],
       [
         "wd-seo-sitemap-pages",
         "Sitemap: pages",
         "On",
-        "Include live pages in /sitemap.xml."
+        "Include live pages in /sitemap.xml.",
+        "Entity 1"
       ],
       [
         "wd-seo-sitemap-posts",
         "Sitemap: posts",
         "On",
-        "Include published posts in /sitemap.xml."
+        "Include published posts in /sitemap.xml.",
+        "Entity 1"
       ],
       [
         "wd-seo-sitemap-jobs",
         "Sitemap: jobs",
         "On",
-        "Include open job postings in /sitemap.xml."
+        "Include open job postings in /sitemap.xml.",
+        "Entity 1"
       ],
       [
         "wd-seo-sitemap-projects",
         "Sitemap: projects",
         "On",
-        "Include projects in /sitemap.xml."
+        "Include projects in /sitemap.xml.",
+        "Entity 1"
       ],
       [
         "wd-seo-sitemap-team",
         "Sitemap: team members",
         "On",
-        "Include team members in /sitemap.xml."
+        "Include team members in /sitemap.xml.",
+        "Entity 1"
       ],
       [
         "wd-seo-sitemap-products",
         "Sitemap: products",
         "On",
-        "Include products in /sitemap.xml."
+        "Include products in /sitemap.xml.",
+        "Entity 1"
       ],
       [
         "wd-seo-sitemap-testimonials",
         "Sitemap: testimonials",
         "On",
-        "Include testimonials in /sitemap.xml."
+        "Include testimonials in /sitemap.xml.",
+        "Entity 1"
       ],
       [
         "wd-seo-sitemap-faqs",
         "Sitemap: FAQs",
         "Off",
-        "Include FAQ pages in /sitemap.xml."
+        "Include FAQ pages in /sitemap.xml.",
+        "Entity 1"
       ],
       [
         "wd-seo-sitemap-categories",
         "Sitemap: categories",
         "On",
-        "Include category archive pages in /sitemap.xml."
+        "Include category archive pages in /sitemap.xml.",
+        "Entity 1"
       ],
       [
         "wd-seo-sitemap-tags",
         "Sitemap: tags",
         "On",
-        "Include tag archive pages in /sitemap.xml."
+        "Include tag archive pages in /sitemap.xml.",
+        "Entity 1"
       ],
       [
         "wd-seo-schema-posts",
         "Schema: posts",
         "Article",
-        "JSON-LD type applied to every post."
+        "JSON-LD type applied to every post.",
+        "Entity 1"
       ],
       [
         "wd-seo-schema-jobs",
         "Schema: jobs",
         "JobPosting",
-        "JSON-LD type applied to every job posting."
+        "JSON-LD type applied to every job posting.",
+        "Entity 1"
       ],
       [
         "wd-seo-schema-pages",
         "Schema: pages",
         "WebPage",
-        "JSON-LD type applied to every page."
+        "JSON-LD type applied to every page.",
+        "Entity 1"
       ],
       [
         "wd-seo-schema-homepage",
         "Schema: homepage",
         "LocalBusiness",
-        "JSON-LD type applied to the homepage."
+        "JSON-LD type applied to the homepage.",
+        "Entity 1"
       ],
       [
         "wd-seo-schema-products",
         "Schema: products",
         "Product",
-        "JSON-LD type applied to every product."
+        "JSON-LD type applied to every product.",
+        "Entity 1"
       ],
       [
         "wd-seo-schema-faqs",
         "Schema: FAQs",
         "FAQPage",
-        "JSON-LD type applied to every FAQ page."
+        "JSON-LD type applied to every FAQ page.",
+        "Entity 1"
       ],
       [
         "wd-seo-schema-projects",
         "Schema: projects",
         "Article",
-        "JSON-LD type applied to every project."
+        "JSON-LD type applied to every project.",
+        "Entity 1"
       ],
       [
         "wd-seo-schema-team",
         "Schema: team members",
         "Person",
-        "JSON-LD type applied to every team member."
+        "JSON-LD type applied to every team member.",
+        "Entity 1"
       ],
       [
         "wg1",
         "robots.txt",
         "User-agent: *\nAllow: /\nDisallow: /website-preview/\nSitemap: https://mybusiness.example.com/sitemap.xml",
-        ""
+        "",
+        "Entity 1"
       ],
       [
         "wg2",
         "Chatwoot URL",
         "",
-        ""
+        "",
+        "Entity 1"
       ],
       [
         "wg3",
         "Groq API key",
         "",
-        ""
+        "",
+        "Entity 1"
       ],
       [
         "wg4",
         "Announcement bar",
         "Winter special: 10% off wall bed installs through December.",
-        ""
+        "",
+        "Entity 1"
       ],
       [
         "wg5",
         "Cookie banner text",
         "We use cookies to remember your preferences and measure visits. No third-party trackers.",
-        ""
+        "",
+        "Entity 1"
       ],
       [
         "wg6",
         "Global CSS",
         "",
-        ""
+        "",
+        "Entity 1"
       ],
       [
         "wg7",
         "Design tokens",
         "{\"colors\":{\"primary\":\"#0e7490\",\"secondary\":\"#f59e0b\",\"background\":\"#ffffff\",\"text\":\"#1f2937\"},\"fonts\":{\"heading\":\"system-ui\",\"body\":\"system-ui\"},\"spacing\":{\"section\":\"4rem\"},\"buttons\":{\"radius\":\"0.5rem\"}}",
-        ""
+        "",
+        "Entity 1"
       ],
       [
         "wg8",
         "Header template",
         "{\"logoText\":\"My Business\",\"menuId\":\"main\",\"sticky\":true,\"announcement\":true}",
-        ""
+        "",
+        "Entity 1"
       ],
       [
         "wg9",
         "Footer template",
         "{\"columns\":[{\"title\":\"Services\",\"links\":[\"Murphy beds\",\"Cabinetry\",\"Showroom visits\"]},{\"title\":\"Company\",\"links\":[\"About\",\"Contact\",\"Careers\"]}],\"copyright\":\"\u00a9 2026 My Business\"}",
-        ""
+        "",
+        "Entity 1"
       ],
       [
         "wg10",
         "Mega menu",
         "{\"id\":\"main\",\"items\":[{\"label\":\"Services\",\"children\":[{\"label\":\"Murphy beds\",\"href\":\"/services/murphy-beds\"},{\"label\":\"Cabinetry\",\"href\":\"/services/cabinetry\"},{\"label\":\"Showroom visits\",\"href\":\"/services/showroom\"}]},{\"label\":\"About\",\"href\":\"/about\"},{\"label\":\"Contact\",\"href\":\"/contact\"}]}",
-        ""
+        "",
+        "Entity 1"
       ],
       [
         "wg11",
         "AI image provider",
         "",
-        ""
+        "",
+        "Entity 1"
       ],
       [
         "wg12",
         "AI image API key",
         "",
-        ""
+        "",
+        "Entity 1"
       ]
     ]
   },
@@ -19730,6 +19821,10 @@
       ],
       [
         "Breadcrumbs"
+      ],
+      [
+        "Entity",
+        "chip"
       ]
     ],
     "rows": [
@@ -19742,7 +19837,8 @@
         "",
         "index, follow",
         "Yes",
-        "Yes"
+        "Yes",
+        "Entity 1"
       ],
       [
         "wd-seo-plans",
@@ -19753,7 +19849,8 @@
         "",
         "index, follow",
         "No",
-        "Yes"
+        "Yes",
+        "Entity 1"
       ],
       [
         "wd-seo-pricing",
@@ -19764,7 +19861,8 @@
         "",
         "index, follow",
         "No",
-        "Yes"
+        "Yes",
+        "Entity 1"
       ],
       [
         "wd-seo-jp1",
@@ -19775,7 +19873,8 @@
         "",
         "index, follow",
         "No",
-        "Yes"
+        "Yes",
+        "Entity 1"
       ]
     ]
   },
@@ -19789,6 +19888,10 @@
       ],
       [
         "Items JSON"
+      ],
+      [
+        "Entity",
+        "chip"
       ]
     ],
     "rows": [
@@ -19796,13 +19899,15 @@
         "wd-menu-main",
         "Main menu",
         "header",
-        "[{\"label\":\"Home\",\"url\":\"/\"},{\"label\":\"Cabinet plans\",\"url\":\"/plans\"},{\"label\":\"Pricing\",\"url\":\"/pricing\"},{\"label\":\"Jobs\",\"url\":\"/jobs\"},{\"label\":\"Contact\",\"url\":\"/contact\"}]"
+        "[{\"label\":\"Home\",\"url\":\"/\"},{\"label\":\"Cabinet plans\",\"url\":\"/plans\"},{\"label\":\"Pricing\",\"url\":\"/pricing\"},{\"label\":\"Jobs\",\"url\":\"/jobs\"},{\"label\":\"Contact\",\"url\":\"/contact\"}]",
+        "Entity 1"
       ],
       [
         "wd-menu-footer",
         "Footer menu",
         "footer",
-        "[{\"label\":\"About the workshop\",\"url\":\"/about\"},{\"label\":\"Contact\",\"url\":\"/contact\"},{\"label\":\"Pricing\",\"url\":\"/pricing\"}]"
+        "[{\"label\":\"About the workshop\",\"url\":\"/about\"},{\"label\":\"Contact\",\"url\":\"/contact\"},{\"label\":\"Pricing\",\"url\":\"/pricing\"}]",
+        "Entity 1"
       ]
     ]
   },
@@ -19857,6 +19962,10 @@
       ],
       [
         "Token hash"
+      ],
+      [
+        "Entity",
+        "chip"
       ]
     ],
     "rows": []
@@ -19877,6 +19986,10 @@
       ],
       [
         "When"
+      ],
+      [
+        "Entity",
+        "chip"
       ]
     ],
     "rows": []
@@ -20936,6 +21049,10 @@
       ],
       [
         "Applies to"
+      ],
+      [
+        "Entity",
+        "chip"
       ]
     ],
     "rows": [
@@ -20943,25 +21060,29 @@
         "w1",
         "Bank name",
         "",
-        "This computer"
+        "This computer",
+        "Entity 1"
       ],
       [
         "w2",
         "Account name",
         "",
-        "This computer"
+        "This computer",
+        "Entity 1"
       ],
       [
         "w3",
         "Routing number",
         "",
-        "This computer"
+        "This computer",
+        "Entity 1"
       ],
       [
         "w4",
         "Account number",
         "",
-        "This computer"
+        "This computer",
+        "Entity 1"
       ]
     ]
   }

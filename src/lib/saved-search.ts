@@ -50,6 +50,9 @@ export type SavedSearch = {
   def: SavedSearchDef;
   schedule: string;
   lastRun: string | null;
+  /** Business tag the chart or report belongs to. Null on rows from
+   * before migration 0019; the doctor repair backfills Demo. */
+  entity?: string | null;
 };
 
 export type DashboardLayout = {
@@ -350,21 +353,31 @@ export async function runSavedSearch(
 }
 
 export async function loadSavedSearches(db: ActusDb): Promise<SavedSearch[]> {
+  type Row = { id: string; kind: string; name: string; definition: string; schedule: string | null; last_run: string | null; entity?: string | null };
+  let rows: Row[];
   try {
-    const rows = (await db
-      .prepare("SELECT id, kind, name, definition, schedule, last_run FROM saved_searches ORDER BY position ASC")
-      .all()) as { id: string; kind: string; name: string; definition: string; schedule: string | null; last_run: string | null }[];
-    return rows.map((r) => ({
-      id: r.id,
-      kind: r.kind === "report" ? "report" : "chart",
-      name: r.name,
-      def: JSON.parse(r.definition) as SavedSearchDef,
-      schedule: r.schedule ?? "None",
-      lastRun: r.last_run,
-    }));
+    rows = (await db
+      .prepare("SELECT id, kind, name, definition, schedule, last_run, entity FROM saved_searches ORDER BY position ASC")
+      .all()) as Row[];
   } catch {
-    return [];
+    // A database that predates migration 0019 has no entity column.
+    try {
+      rows = (await db
+        .prepare("SELECT id, kind, name, definition, schedule, last_run FROM saved_searches ORDER BY position ASC")
+        .all()) as Row[];
+    } catch {
+      return [];
+    }
   }
+  return rows.map((r) => ({
+    id: r.id,
+    kind: r.kind === "report" ? "report" : "chart",
+    name: r.name,
+    def: JSON.parse(r.definition) as SavedSearchDef,
+    schedule: r.schedule ?? "None",
+    lastRun: r.last_run,
+    entity: r.entity ?? null,
+  }));
 }
 
 export async function loadDashboards(db: ActusDb): Promise<DashboardLayout[]> {

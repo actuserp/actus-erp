@@ -1,0 +1,14 @@
+-- Saved searches belong to a business (Dec 13, 2026 evening sweep).
+--
+-- Dashboard charts and runnable reports were shared across every
+-- business because saved_searches had no entity column: the same
+-- 5 dashboards and 4 reports showed in Demo, BPIC, Murphy, Actus,
+-- and Paddle. Charts and reports now carry the business tag, like
+-- dashboard_layouts already does (migration 0013).
+--
+-- Existing rows keep a null tag here. The doctor repair backfills
+-- them to the Demo business, because the seeded charts and reports
+-- describe Demo data, and its preview shows the count first.
+--
+-- Idempotent (IF NOT EXISTS) and the runner records it once.
+ALTER TABLE saved_searches ADD COLUMN IF NOT EXISTS entity TEXT;

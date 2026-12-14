@@ -1,6 +1,7 @@
 // Website editor shell (V1): Puck wrapped in an Actus toolbar.
-// Figma-like shell: Puck supplies the layers panel (outline), the
-// properties panel (fields), drag to reorder, device previews
+// Figma-like shell: Puck supplies the layers panel (outline, which
+// only selects blocks in 0.20.2; the Actus Blocks panel below does
+// the reordering), the properties panel (fields), device previews
 // (desktop/tablet/mobile), zoom, and undo/redo in its header. This shell
 // adds the Actus layer on top: back to Pages, Save, Publish, the AI
 // generate/refine box, and the version list with one-click restore.
@@ -118,6 +119,8 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
   const [aiNote, setAiNote] = useState("");
   const [saveNote, setSaveNote] = useState("");
   const [showVersions, setShowVersions] = useState(false);
+  const [showBlocks, setShowBlocks] = useState(false);
+  const [blockTypes, setBlockTypes] = useState<string[]>(() => initialData.content.map((c) => c.type));
   const [showSeo, setShowSeo] = useState(false);
   const [seoText, setSeoText] = useState<PuckSeoText>({ bodyText: "", headings: [], images: [] });
   const dataRef = useRef<PuckData>(initialData);
@@ -129,9 +132,27 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
 
   const applyData = useCallback((next: PuckData) => {
     dataRef.current = next;
+    setBlockTypes(next.content.map((c) => c.type));
     const dispatch = dispatchRef.current;
     if (dispatch) dispatch({ type: "setData", data: next as unknown as Data, recordHistory: true });
   }, []);
+
+  // Puck 0.20.2's outline panel only selects blocks; it cannot
+  // reorder them (Dec 13, 2026 evening sweep). This Actus block list
+  // moves a block up or down through the same undoable setData path
+  // AI edits and version restores use.
+  const moveBlock = useCallback(
+    (index: number, delta: number) => {
+      const data = dataRef.current;
+      const target = index + delta;
+      if (target < 0 || target >= data.content.length) return;
+      const content = data.content.slice();
+      const [moved] = content.splice(index, 1);
+      content.splice(target, 0, moved);
+      applyData({ ...data, content });
+    },
+    [applyData]
+  );
 
   const handleSave = useCallback(
     async (nextStatus?: string) => {
@@ -242,6 +263,9 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
         >
           SEO
         </button>
+        <button type="button" className="btn" onClick={() => setShowBlocks((s) => !s)}>
+          Blocks ({blockTypes.length})
+        </button>
         <button type="button" className="btn" onClick={() => setShowVersions((s) => !s)}>
           Versions ({versions.length})
         </button>
@@ -285,6 +309,36 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
         </div>
       ) : null}
 
+      {showBlocks ? (
+        <div className="website-editor-versions" data-testid="website-editor-blocks">
+          <h3>Blocks in order</h3>
+          {blockTypes.length === 0 ? (
+            <p>No blocks yet. Add one from the editor panel.</p>
+          ) : (
+            <ul>
+              {blockTypes.map((type, i) => (
+                <li key={i}>
+                  <strong>{type}</strong>
+                  <button type="button" className="btn" disabled={i === 0} onClick={() => moveBlock(i, -1)} aria-label={`Move ${type} up`}>
+                    Move up
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={i === blockTypes.length - 1}
+                    onClick={() => moveBlock(i, 1)}
+                    aria-label={`Move ${type} down`}
+                  >
+                    Move down
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="website-editor-note">Moving a block is undoable. Save to keep the new order.</p>
+        </div>
+      ) : null}
+
       {showVersions ? (
         <div className="website-editor-versions">
           <h3>Versions</h3>
@@ -315,6 +369,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
             data={initialData as unknown as Data}
             onChange={(data) => {
               dataRef.current = data as unknown as PuckData;
+              setBlockTypes(dataRef.current.content.map((c) => c.type));
               const nextTitle = puckTitle(dataRef.current);
               if (nextTitle && nextTitle !== title) setTitle(nextTitle);
             }}

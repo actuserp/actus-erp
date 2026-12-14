@@ -16,6 +16,9 @@ import { jsonResponse, touchMeta } from "@/lib/crm-server";
 import { parsePuckBody } from "@/lib/website/puck-data";
 import { WEBSITE_DBS } from "@/lib/website/data";
 import { requireWebsiteAdminAuth, websiteErrorResponse } from "@/lib/website";
+import { getSessionUser } from "@/lib/auth";
+import { resolveActingUser } from "@/lib/column-access";
+import { actorName } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -35,7 +38,7 @@ export async function POST(request: Request) {
   } catch (err) {
     return websiteErrorResponse(err);
   }
-  const body = (await request.json()) as { dbKey?: string; id?: string; action?: string };
+  const body = (await request.json()) as { dbKey?: string; id?: string; action?: string; actor?: string };
   if (typeof body.dbKey !== "string" || typeof body.id !== "string" || typeof body.action !== "string") {
     return jsonResponse({ error: "dbKey, id and action required" }, 400);
   }
@@ -82,6 +85,7 @@ export async function POST(request: Request) {
     body.dbKey,
     body.id
   );
-  await touchMeta(db, body.dbKey, body.id, "Ron Burgundy");
+  const actor = actorName(await resolveActingUser(db, await getSessionUser(request), body.actor), body.actor);
+  await touchMeta(db, body.dbKey, body.id, actor);
   return jsonResponse({ ok: true, slug, url: "/site/" + slug });
 }

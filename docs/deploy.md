@@ -104,7 +104,7 @@ npm run doctor -- --expectations scripts/doctor-expectations-fresh.json
 What each command does:
 
 1. `npm run db:migrate` applies the migration files in
-   `supabase/migrations/`, numbered 0001 through 0018, to your
+   `supabase/migrations/`, numbered 0001 through 0019, to your
    Supabase project. Running it again is safe. It prints which
    files it applied, or it prints that all migrations were already
    applied. Migration 0003 also creates the private `actus-uploads`

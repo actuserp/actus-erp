@@ -53,7 +53,7 @@ export async function POST(request: Request) {
       return false;
     }
   });
-  if (rows.length > 0 && !known) return jsonResponse({ error: "Unknown entity: " + entity }, 400);
+  if (rows.length > 0 && !known) return jsonResponse({ error: "That business is not recognized." }, 400);
   await db
     .prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")
     .run(key, entity);

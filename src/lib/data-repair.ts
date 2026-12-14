@@ -561,6 +561,7 @@ export type SweepRepairPlan = {
   chartDuplicatesRemoved: number;
   bankAccountsRemoved: number;
   strandedTestNotesRemoved: number;
+  websiteMurphyRetagged: number;
   demoTag: string;
 };
 
@@ -723,6 +724,7 @@ export function planSweepRepair(
     chartDuplicatesRemoved: 0,
     bankAccountsRemoved: 0,
     strandedTestNotesRemoved: 0,
+    websiteMurphyRetagged: 0,
     demoTag: "",
   };
   const dirty = new Map<string, { dbKey: string; id: string; cells: unknown[] }>();
@@ -801,7 +803,13 @@ export function planSweepRepair(
   //    (Demo is Entity 1) skips the whole pass.
   const correctiveUpdates = new Map<string, { dbKey: string; id: string; cells: unknown[] }>();
   if (orphanDemo && bundle) {
-    const RESTORE_PREFIXES = ["accounting:", "sales:", "purchasing:", "projects:", "hr:", "marketing:", "crm:", "meetings:", "workflows:"];
+    // Databases, integrations, website, and reporting joined Dec 13,
+    // 2026 (evening sweep): their tables were excluded, so live
+    // tables seeded before the Entity column existed never upgraded
+    // and the same rows showed in every business. Users tables stay
+    // shared by design (one login, entity access governs), as do
+    // the reference tables in RESTORE_EXCLUDE below.
+    const RESTORE_PREFIXES = ["accounting:", "sales:", "purchasing:", "projects:", "hr:", "marketing:", "crm:", "meetings:", "workflows:", "databases:", "integrations:", "website:", "reporting:"];
     const RESTORE_EXCLUDE = new Set([
       "accounting:chart-of-accounts",
       "accounting:journal-entries",
@@ -817,6 +825,11 @@ export function planSweepRepair(
       "hr:expense-settings",
       "hr:leave-types",
       "hr:review-criteria",
+      "databases:verticals",
+      "website:templates",
+      "website:post-types",
+      "website:site-roles",
+      "reporting:constraint-finder",
     ]);
     const restorable = (dbKey: string) =>
       !RESTORE_EXCLUDE.has(dbKey) &&
@@ -826,6 +839,16 @@ export function planSweepRepair(
       tables.get(dbKey)?.rows.set(id, cells);
     };
     const seedEntityIdx = (dbKey: string) => (bundle.seed[dbKey]?.cols ?? []).findIndex((c) => c[0] === "Entity");
+    // Website rows whose content names Murphy Bed Plans belong to
+    // that business, not Demo, when it exists on this install. The
+    // seeded Murphy-bed pages showed under every business.
+    const retagTarget = (dbKey: string, cells: unknown[]): string => {
+      if (dbKey.startsWith("website:") && entityTags.includes("Entity 5") && /murphy/i.test(JSON.stringify(cells))) {
+        plan.websiteMurphyRetagged += 1;
+        return "Entity 5";
+      }
+      return demoTag;
+    };
 
     // 0a. Column upgrade: live tables seeded before the sweep lack the
     //     Entity column (or carry an older column order), so their
@@ -858,7 +881,7 @@ export function planSweepRepair(
           if (entityIdx >= 0) {
             const tag = String(next[entityIdx + 1] || "");
             if (tag === "" || tag === "Entity 1") {
-              next[entityIdx + 1] = demoTag;
+              next[entityIdx + 1] = retagTarget(dbKey, next);
               plan.orphanRetagged += 1;
             }
           }
@@ -873,7 +896,7 @@ export function planSweepRepair(
           if (tag === "" || tag === "Entity 1") {
             const next = cells.slice();
             while (next.length < seedLabels.length + 1) next.push("");
-            next[entityIdx + 1] = demoTag;
+            next[entityIdx + 1] = retagTarget(dbKey, next);
             plan.orphanRetagged += 1;
             recordUpdate(dbKey, id, next);
           }
@@ -1028,7 +1051,7 @@ export function planSweepRepair(
       const entityIdx = seedEntityIdx(dbKey);
       for (const row of seedTable.rows) {
         const cells = row.slice();
-        if (entityIdx >= 0) cells[entityIdx + 1] = demoTag;
+        if (entityIdx >= 0) cells[entityIdx + 1] = retagTarget(dbKey, cells);
         insertRestored(dbKey, cells);
       }
     }
@@ -1636,6 +1659,9 @@ export type DataRepairReport = {
     chartDuplicatesRemoved: number;
     bankAccountsRemoved: number;
     strandedTestNotesRemoved: number;
+    websiteMurphyRetagged: number;
+    dashboardsBackfilled: number;
+    savedSearchesBackfilled: number;
   };
   bankFeed: { tagged: number; entity: string };
   summary: string;
@@ -1810,6 +1836,24 @@ export async function applyDataRepair(
     bankFeedEntity = "";
   }
 
+  // Dashboards and saved searches from before entity scoping carry
+  // no tag, or the old Entity 1 tag. They describe Demo data, so
+  // they backfill to the Demo business. Counts ride the preview.
+  let dashboardsBackfilled = 0;
+  let savedSearchesBackfilled = 0;
+  try {
+    const dash = (await db
+      .prepare("SELECT COUNT(*) AS c FROM dashboard_layouts WHERE entity IS NULL OR entity = '' OR entity = 'Entity 1'")
+      .get()) as { c: number } | undefined;
+    dashboardsBackfilled = demoTag === "Entity 1" ? 0 : Number(dash?.c ?? 0);
+  } catch { dashboardsBackfilled = 0; }
+  try {
+    const searches = (await db
+      .prepare("SELECT COUNT(*) AS c FROM saved_searches WHERE entity IS NULL OR entity = '' OR entity = 'Entity 1'")
+      .get()) as { c: number } | undefined;
+    savedSearchesBackfilled = demoTag === "Entity 1" ? 0 : Number(searches?.c ?? 0);
+  } catch { savedSearchesBackfilled = 0; }
+
   // Changed/summary computation (Dec 13, 2026 doctor fix, separable
   // from the sweep planning above): drop planned writes that match
   // the current rows exactly, so the preview flag only rises on a
@@ -1843,6 +1887,8 @@ export async function applyDataRepair(
 
   const changed =
     sweepChanged ||
+    dashboardsBackfilled > 0 ||
+    savedSearchesBackfilled > 0 ||
     bankFeedTagged > 0 ||
     payroll.updates.length > 0 ||
     payroll.stubInserts.length > 0 ||
@@ -1897,6 +1943,16 @@ export async function applyDataRepair(
           )
           .run(v.dbKey, v.colId, v.rowId, JSON.stringify(v.value));
       }
+      if (dashboardsBackfilled > 0) {
+        await db.prepare(
+          "UPDATE dashboard_layouts SET entity = ? WHERE entity IS NULL OR entity = '' OR entity = 'Entity 1'"
+        ).run(demoTag);
+      }
+      if (savedSearchesBackfilled > 0) {
+        await db.prepare(
+          "UPDATE saved_searches SET entity = ? WHERE entity IS NULL OR entity = '' OR entity = 'Entity 1'"
+        ).run(demoTag);
+      }
       if (bankFeedTagged > 0 && bankFeedEntity) {
         await db
           .prepare("UPDATE bank_feed_txns SET entity = ? WHERE entity IS NULL OR entity = ''")
@@ -1948,6 +2004,9 @@ export async function applyDataRepair(
       `${sweep.strandedTestNotesRemoved} stranded test research note${sweep.strandedTestNotesRemoved === 1 ? "" : "s"} removed`
     );
   if (bankFeedTagged) parts.push(`${bankFeedTagged} pooled bank feed rows tagged ${bankFeedEntity}`);
+  if (sweep.websiteMurphyRetagged) parts.push(`${sweep.websiteMurphyRetagged} website rows scoped to Murphy Bed Plans`);
+  if (dashboardsBackfilled) parts.push(`${dashboardsBackfilled} dashboards scoped to Demo Company`);
+  if (savedSearchesBackfilled) parts.push(`${savedSearchesBackfilled} charts and reports scoped to Demo Company`);
   // Summary coverage (Dec 13, 2026 doctor fix): every planned write
   // kind names itself here, so a changed preview always lists what
   // would change. Pay-run status fixes, column upgrades, and custom
@@ -1990,6 +2049,9 @@ export async function applyDataRepair(
       chartDuplicatesRemoved: sweep.chartDuplicatesRemoved,
       bankAccountsRemoved: sweep.bankAccountsRemoved,
       strandedTestNotesRemoved: sweep.strandedTestNotesRemoved,
+      websiteMurphyRetagged: sweep.websiteMurphyRetagged,
+      dashboardsBackfilled,
+      savedSearchesBackfilled,
     },
     bankFeed: { tagged: bankFeedTagged, entity: bankFeedEntity },
     summary,

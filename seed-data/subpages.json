@@ -411,6 +411,7 @@
   },
   {
    "label": "Constraints",
+   "key": "constraint-finder",
    "icon": "target",
    "desc": "The one bottleneck holding the business back, named from live data. The capstone of the 100-day build.",
    "module": "m10"
