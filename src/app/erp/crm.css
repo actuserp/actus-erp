@@ -1536,3 +1536,18 @@ th.col-wrap, td.col-wrap { white-space: normal; }
 .wf-canvas-arrow { flex: 0 0 auto; align-self: center; padding: 0 7px; color: var(--text-soft); font-size: 16px; }
 .wf-canvas-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 .map-f-static { font-size: 14px; font-weight: 600; padding: 7px 0; }
+
+/* Audit Dec 14, 2026: clipping and alignment fixes. */
+.top-search-results { width: min(520px, calc(100vw - 24px)); right: auto; max-height: min(420px, calc(100vh - 90px)); }
+.top-search-result .tsr-db { white-space: normal; text-align: right; }
+.pop-menu, .col-menu, .column-menu { max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow-y: auto; }
+.cal-grid { max-width: 100%; }
+.cal-dow, .cal-week { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.cal-no-weekends .cal-dow, .cal-no-weekends .cal-week, .cal-dow-5, .cal-week-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.page-title, .acct-head h2 { text-align: left; margin-left: 0; }
+.map-canvas, .map-stage-wrap { max-width: 100%; overflow: hidden; }
+@media (max-width: 720px) {
+  .map-canvas { min-height: 320px; }
+  .tree-card, .website-list-row, .map-run-row { flex-wrap: wrap; gap: 8px; }
+  .top-search-results { left: auto; right: 0; }
+}

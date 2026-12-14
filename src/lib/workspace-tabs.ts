@@ -773,7 +773,7 @@ export async function duplicateWorkspaceTab(
       const rawPosition = Number(maxPos.m) + 1;
       const position = parentKey === "" ? Math.max(900000, rawPosition) : rawPosition;
       const config = cleanConfig(copyKind, src.config);
-      delete config.locked;
+      // Audit Dec 14: duplicating a locked tab keeps the lock on the copy.
       await db
         .prepare("INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)")
         .run(newId, entity, parentKey, copyKind, label, src.icon, copyKind === "page" ? "" : target, JSON.stringify(config), position, actor);

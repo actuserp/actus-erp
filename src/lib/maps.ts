@@ -46,6 +46,28 @@ async function hasRevisionColumn(db: ActusDb): Promise<boolean> {
   }
 }
 
+export async function deleteMap(
+  db: ActusDb,
+  id: string,
+  callerEntities: string[] | null
+): Promise<boolean> {
+  const existing = (await db
+    .prepare("SELECT entity FROM process_maps WHERE id = ?")
+    .get(id)) as { entity: string | null } | undefined;
+  if (!existing) return false;
+  assertEntityAccess(callerEntities, normalizeEntityTag(existing.entity));
+  await db.prepare("DELETE FROM process_maps WHERE id = ?").run(id);
+  // The seed-row mirror, when present, goes with the tree so lists
+  // and search stop offering a deleted tree.
+  try {
+    await db.prepare("DELETE FROM seed_rows WHERE db_key = 'workflows:process-maps' AND id = ?").run(id);
+    await db.prepare("DELETE FROM record_meta WHERE db_key = 'workflows:process-maps' AND row_id = ?").run(id);
+  } catch {
+    /* mirror cleanup is best effort */
+  }
+  return true;
+}
+
 export async function saveMap(
   db: ActusDb,
   input: SaveMapInput,

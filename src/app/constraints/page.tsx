@@ -480,6 +480,17 @@ export default function ConstraintsPage() {
                     <strong>{e.title}</strong> ({e.status}). Owner {e.owner || "not named"}, review {e.reviewDate || "not set"}.
                     Target: {e.targetMetric} to {e.targetValue} from a baseline of {e.baselineValue}.
                     {e.intervention ? ` Intervention: ${e.intervention}` : ""}
+                    <button
+                      disabled={saving !== ""}
+                      style={{ marginLeft: "0.5rem" }}
+                      onClick={() => {
+                        if (window.confirm(`Delete experiment "${e.title}"? This removes it from this business.`)) {
+                          void post({ action: "delete-experiment", id: e.id }, "delete");
+                        }
+                      }}
+                    >
+                      Delete experiment
+                    </button>
                     {e.status === "completed"
                       ? ` Result: ${e.resultValue ?? "not recorded"}. ${e.resultNote}`
                       : (

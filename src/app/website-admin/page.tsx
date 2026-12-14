@@ -16,9 +16,9 @@ async function api(path: string, init?: RequestInit): Promise<Json> {
   return res.json() as Promise<Json>;
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({ title, children, id }: { title: string; children: React.ReactNode; id?: string }) {
   return (
-    <section style={{ border: "1px solid #e5e7eb", borderRadius: 8, padding: "1rem", marginBottom: "1rem" }}>
+    <section id={id} style={{ border: "1px solid #e5e7eb", borderRadius: 8, padding: "1rem", marginBottom: "1rem" }}>
       <h2 style={{ marginTop: 0 }}>{title}</h2>
       {children}
     </section>
@@ -81,11 +81,11 @@ function AdminInner() {
 
   return (
     <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
-      <h1>Website — builder G dashboard</h1>
-      <p>Design, SEO, commerce, AI, and workflow features (33–72). Sites, pages, and posts are shared with the editor builders.</p>
+      <h1>Website admin</h1>
+      <p>Starter templates, design, SEO, commerce, AI, and workflow tools. Sites, pages, and posts are shared with the website editor.</p>
       {msg ? <p style={{ background: "#ecfdf5", padding: "0.5rem" }}>{msg}</p> : null}
 
-      <Section title="Sites (68) — one website per entity">
+      <Section title="Sites, one website per business">
         <label>
           Active site:{" "}
           <select value={site} onChange={(e) => setSite(e.target.value)}>
@@ -103,7 +103,7 @@ function AdminInner() {
         </ul>
       </Section>
 
-      <Section title="Starter templates (33)">
+      <Section id="starter-templates" title="Website starter templates">
         <ul>
           {templates.map((t) => (
             <li key={String(t.id)}>

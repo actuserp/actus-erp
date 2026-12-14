@@ -3774,6 +3774,19 @@ export function initCrmApp(data, session) {
           if (STANDALONE_VISIBLE.health && ("health".indexOf(needle) !== -1 || "doctor".indexOf(needle) !== -1 || needle.indexOf("doctor") !== -1)) {
             out.push({ kind: "health", title: "System health and doctor", dbLabel: "Health checks, migrations, repair preview. Admin page" });
           }
+          var standaloneEntries = [
+            { kind: "templates", title: "Templates", terms: ["template", "templates", "starter template", "service template", "export template", "import template"], dbLabel: "Install, export, and import business templates" },
+            { kind: "website-templates", title: "Website starter templates", terms: ["website template", "starter site", "plumber template", "consultant template", "landscaper template"], dbLabel: "Plumber, consultant, and landscaper starter sites in Website admin" },
+            { kind: "period-close", title: "Period close", terms: ["period close", "close period", "lock period"], dbLabel: "Lock a date range in Accounting" },
+            { kind: "payroll-gate", title: "Payroll bank gate", terms: ["payroll gate", "payroll originator", "direct deposit setup", "nacha setup"], dbLabel: "Originator settings and bank test in Payroll" },
+            { kind: "recovery", title: "Recovery rehearsal", terms: ["recovery rehearsal", "restore rehearsal", "backup rehearsal"], dbLabel: "Rehearse a restore from Backup" },
+            { kind: "backup", title: "Backup and restore", terms: ["backup", "restore backup"], dbLabel: "Download or restore a full backup" }
+          ];
+          standaloneEntries.forEach(function (entry) {
+            if (entry.terms.some(function (term) { return term.indexOf(needle) !== -1 || needle.indexOf(term) !== -1; })) {
+              out.push({ kind: entry.kind, title: entry.title, dbLabel: entry.dbLabel });
+            }
+          });
         }
         /* Hidden built-in tabs stay reachable by search. The result
            says the tab is hidden and opening it shows the page.
@@ -3856,6 +3869,11 @@ export function initCrmApp(data, session) {
           input.value = "";
           hideResults();
           if (r.kind === "health") { window.location.href = "/health"; return; }
+          if (r.kind === "templates") { window.location.href = "/templates"; return; }
+          if (r.kind === "website-templates") { window.location.href = "/website-admin#starter-templates"; return; }
+          if (r.kind === "backup" || r.kind === "recovery") { window.location.href = "/backup" + (r.kind === "recovery" ? "#recovery-rehearsal" : ""); return; }
+          if (r.kind === "period-close") { location.hash = "#/accounting/journal-entries"; toast("Period close lives at the top of Journal entries."); return; }
+          if (r.kind === "payroll-gate") { location.hash = "#/hr/payroll"; toast("The payroll bank gate lives at the top of Payroll."); return; }
           if (r.kind === "setup") { window.location.href = "/onboarding"; return; }
           else if (r.kind === "waitlist") { window.location.href = "/waitlist"; return; }
           else if (r.kind === "channel") openChannelsPage(r.id);
@@ -3913,7 +3931,7 @@ export function initCrmApp(data, session) {
         var rep = ENTITY_REPORTS;
         var ents = rep ? rep.entities : entityList();
         var head = '<div class="page-head"><span class="page-icon">' + (ICONS.pie || ICONS.table) + '</span><div><h1>Combined P&amp;L and balance sheet</h1>' +
-          '<p class="page-sub">Year to date through ' + esc(fmtDate(TODAY, "long")) + ', one column per entity, plus a total. The Profit and loss and Balance sheet pages show one selected period for the active entity, so their period figures differ from these year to date totals by design.  Intercompany balances are <strong>not eliminated</strong>: a sale from one entity to another counts in both entities, so the total double-counts internal trade. Consolidation assumes the same fiscal calendar in all entities (v1).</p></div></div>';
+          '<p class="page-sub">Year to date through ' + esc(fmtDate(TODAY, "long")) + ', one column per business, plus a total across every business. The Profit and loss and Balance sheet pages show one selected period for the active business, so their period figures differ from these year to date totals by design.  Intercompany balances are <strong>not eliminated</strong>: a sale from one entity to another counts in both entities, so the total double-counts internal trade. Consolidation assumes the same fiscal calendar in all entities (v1).</p></div></div>';
         if (!rep) {
           $("pageInner").innerHTML = head + '<div class="placeholder-box"><h2>No accounting data yet</h2><p>The combined report needs a chart of accounts and journal lines. Reseed the database to restore them.</p></div>';
           return;
@@ -3951,7 +3969,12 @@ export function initCrmApp(data, session) {
           var b = rep.balanceSheet[e.tag];
           return esc(e.legalName) + ": " + (b.balanced ? "balances." : "out of balance by " + money(b.difference) + ". The sample opening balances are incomplete (no opening equity to match the assets), so the difference is shown instead of forced to zero.");
         }).join(" ");
-        var notes = '<div class="result-note"><p><strong>Balance check.</strong> ' + balanceNote + "</p>" +
+        var activePl = rep.profitAndLoss[state.activeEntity];
+        var activeBs = rep.balanceSheet[state.activeEntity];
+        var reconcileNote = (activePl && activeBs)
+          ? '<p><strong>Year to date reconciliation.</strong> ' + esc(entityDisplayName(state.activeEntity)) + ' year to date net is ' + money(activePl.net) + ' on both statements here: the P&L column and the balance sheet Net income (year to date) row use the same figure. The Total column (' + money(rep.profitAndLoss.total.net) + ') adds every business, so it differs from the active business balance sheet whenever other businesses have year to date activity. The single-business Balance sheet page folds that same active-business year to date net into Retained earnings.</p>'
+          : "";
+        var notes = '<div class="result-note">' + reconcileNote + '<p><strong>Balance check.</strong> ' + balanceNote + "</p>" +
           rep.notes.map(function (n) { return "<p>" + esc(n) + "</p>"; }).join("") +
           (rep.unmappedLines ? "<p><strong>" + rep.unmappedLines + " journal line(s)</strong> point at an unknown account and were left out of the figures.</p>" : "") + "</div>";
         $("pageInner").innerHTML = head + entSummary + pl + bs + notes;
@@ -4768,10 +4791,13 @@ export function initCrmApp(data, session) {
       /* Display name of the database behind a dbKey, for the New view
          panel source line. */
       function dbLabelFor(dbKey) {
+        if (dbKey === "website:blog" || dbKey === "website:posts") return "Blog posts";
         if (isCrm(dbKey)) { var d = DBS[dbKey.split(":")[1]]; return d ? d.label : dbKey; }
         var p = dbKey.split(":");
-        var s = findSub(p[0], p[1]);
-        return s ? s.label : dbKey;
+        var s = findSub(p[0], p[1]) || rawSub(p[0], p[1]);
+        if (s && s.label) return s.label;
+        var tail = p.slice(1).join(":").replace(/^custom-/, "");
+        return tail.replace(/-/g, " ").replace(/\b\w/g, function (ch) { return ch.toUpperCase(); }) || "Database";
       }
       /* Singular label for a grouped table's per-group "+ New …" row:
          the CRM kind ("deal"), else the table's first (title) column
@@ -7078,6 +7104,27 @@ export function initCrmApp(data, session) {
               (m ? m.label : moduleId) + ": " + label, "Existing database or page in " + entityDisplayName(state.activeEntity) + ".", preview);
           });
         });
+        /* Kept databases (audit Dec 14): a database whose tab was
+           deleted still exists, so Existing sources offers it by
+           name. This is the Fire Tab restore path from Add tab. */
+        var offeredTargets = {};
+        Object.keys(SUBPAGES).forEach(function (moduleId) {
+          (SUBPAGES[moduleId] || []).forEach(function (sub) {
+            var key = sub.db || sub.key || slugify(sub.label || "");
+            offeredTargets[sub.db ? "crm:" + sub.db : moduleId + ":" + key] = true;
+          });
+        });
+        Object.keys(SEED).forEach(function (dbKey) {
+          if (offeredTargets[dbKey]) return;
+          var sd = SEED[dbKey];
+          if (!sd || !sd.cols) return;
+          var kept = !customTabForDbKey(dbKey);
+          var preview = sd.cols.map(function (c) { return c[0]; }).slice(0, 6).join(" · ");
+          sources += setupCardHtml('data-setup-link="' + esc(dbKey) + '"', "table",
+            dbLabelFor(dbKey) + (kept ? " (kept database, no tab)" : ""),
+            "Existing database in " + entityDisplayName(state.activeEntity) + ". Picking it restores it as this tab with its records.",
+            preview);
+        });
         visibleDashboards().forEach(function (l) {
           sources += setupCardHtml('data-setup-report="dashboard:' + esc(l.id) + '"', "pie",
             "Dashboard: " + l.name, "Existing dashboard with " + (l.blocks ? l.blocks.length : 0) + " chart blocks.", "");
@@ -7222,14 +7269,17 @@ export function initCrmApp(data, session) {
       function customTabMenuFlow(id) {
         var tab = customTabById(id);
         if (!tab) return;
+        var tabLocked = !!(tab.config && tab.config.locked);
         openModal("Tab options", "\"" + tab.label + "\" in " + entityDisplayName(state.activeEntity) + ". Rename it, change its icon or color dot, duplicate it, hide it, or delete it. Hiding keeps every record.",
-          '<div class="m-field"><label for="mTabName">Tab name</label><input id="mTabName" type="text" value="' + esc(tab.label) + '"></div>' +
+          "<div class=\"m-field\"><label for=\"mTabName\">Tab name</label><input id=\"mTabName\" type=\"text\" value=\"" + esc(tab.label) + "\"" + (tabLocked ? " disabled" : "") + "></div>" +
+          (tabLocked ? '<p class="m-sub">This tab is locked. Unlock it at the top of the tab before renaming, restyling, hiding, duplicating, or deleting it.</p>' : "") +
           iconPickerHtml(tab.icon) +
           '<div class="m-field"><label>Color dot</label><div class="tab-color-row">' + tabColorBtnsHtml(tab) + "</div></div>" +
           '<p><button type="button" class="btn" id="mTabDuplicateBtn">Duplicate this tab</button> ' +
           '<button type="button" class="btn" id="mTabHideBtn">' + (tab.visible ? "Hide this tab" : "Show this tab") + "</button> " +
           '<button type="button" class="btn" id="mTabDeleteBtn">Delete this tab</button></p>',
           "Save tab", function () {
+            if (tabLocked) { toast("This tab is locked. Unlock it at the top of the tab first."); return false; }
             var name = $("mTabName").value.trim();
             if (!name) { toast("Give the tab a name first."); return false; }
             tab.label = name;
@@ -7240,7 +7290,9 @@ export function initCrmApp(data, session) {
             toast("Tab saved: " + tab.label + ".");
           });
         bindIconPicker($("modalBody"), function (value) { saveTabIcon(tab, value); });
+        if (tabLocked) { ["mTabHideBtn", "mTabDeleteBtn", "mTabDuplicateBtn"].forEach(function (bid) { var b = $(bid); if (b) b.disabled = true; }); }
         $("mTabHideBtn").addEventListener("click", function () {
+          if (tabLocked) { toast("This tab is locked. Unlock it at the top of the tab first."); return; }
           tab.visible = !tab.visible;
           api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, visible: tab.visible });
           closeModal();
@@ -7828,7 +7880,7 @@ export function initCrmApp(data, session) {
           var s = findSub(state.module, state.sub);
           $("crumb").innerHTML = home + sep +
             '<button type="button" class="crumb-link" data-crumb="module" title="Go to the ' + esc(m.label) + ' module overview">' + esc(m.label) + "</button>" + sep +
-            '<button type="button" class="crumb-link current" data-crumb="current" aria-current="page" title="Back to the ' + esc(s ? s.label : "") + ' list">' + esc(s ? s.label : "") + "</button>";
+            '<button type="button" class="crumb-link current" data-crumb="current" aria-current="page" title="Back to the ' + esc(s ? s.label : dbLabelFor(state.module + ":" + state.sub)) + ' list">' + esc(s ? s.label : dbLabelFor(state.module + ":" + state.sub)) + "</button>";
         } else {
           $("crumb").innerHTML = home + sep +
             '<button type="button" class="crumb-link current" data-crumb="current" aria-current="page" title="Back to the ' + esc(m.label) + ' overview">' + esc(m.label) + "</button>";
@@ -7899,6 +7951,7 @@ export function initCrmApp(data, session) {
       }
       function renderPage() {
         refreshToday();
+        if (typeof clearStaleChannelPane === "function") clearStaleChannelPane();
         /* A workspace page (BPIC, Research, MBP) opens in its home
            entity: see ensureWorkspaceEntity above. A utility page
            (Account, Settings, Help, What's new) leaves state.module
@@ -8199,7 +8252,7 @@ export function initCrmApp(data, session) {
         var opts = "";
         if (col.type === "status" || col.type === "select" || col.type === "tags") {
           var rows = draftOpts.map(function (o) {
-            return '<div class="prop-opt-row"><input type="color" class="prop-opt-color" data-ep-opt-color="' + col.id + '" data-opt-key="' + esc(o.key) + '" value="' + esc(o.color) + '" aria-label="Color for ' + esc(o.label) + '">' +
+            return '<div class="prop-opt-row"><input type="color" class="prop-opt-color" data-ep-opt-color="' + col.id + '" data-opt-key="' + esc(o.key) + '" value="' + esc(o.color) + '" aria-label="Color for ' + esc(entityValueLabel(o.label)) + '">' +
               '<input type="text" class="prop-opt-label" data-ep-opt-label="' + col.id + '" data-opt-key="' + esc(o.key) + '" value="' + esc(entityValueLabel(o.label)) + '" aria-label="Option name">' +
               '<button type="button" class="btn btn-small" data-ep-opt-del="' + col.id + '" data-opt-key="' + esc(o.key) + '">Remove</button></div>';
           }).join("");
@@ -8660,8 +8713,10 @@ export function initCrmApp(data, session) {
         var byModule = {};
         entityScopedDatabases().forEach(function (db) { (byModule[db.module] = byModule[db.module] || []).push(db); });
         return Object.keys(byModule).map(function (mod) {
-          return '<optgroup label="' + esc(mod) + '">' + byModule[mod].map(function (db) {
-            return '<option value="' + esc(db.dbKey) + '"' + (db.dbKey === current ? " selected" : "") + ">" + esc(db.label) + "</option>";
+          var modDef = moduleById(mod);
+          var modLabel = (modDef && modDef.label) || mod.replace(/-/g, " ").replace(/\b\w/g, function (c) { return c.toUpperCase(); });
+          return '<optgroup label="' + esc(modLabel + " in " + entityDisplayName(state.activeEntity)) + '">' + byModule[mod].map(function (db) {
+            return '<option value="' + esc(db.dbKey) + '"' + (db.dbKey === current ? " selected" : "") + ">" + esc(dbLabelFor(db.dbKey) || db.label) + "</option>";
           }).join("") + "</optgroup>";
         }).join("");
       }
@@ -8703,7 +8758,16 @@ export function initCrmApp(data, session) {
             var opts = [targetEl.value, "relcfg:" + JSON.stringify(relation)];
             if (entry) { entry.type = "relation"; entry.target = targetEl.value; entry.options = opts; }
             else list.push({ id: col.id, label: col.label, type: "relation", target: targetEl.value, options: opts, custom: !!col.custom });
-            toast(relation.twoWay ? "Relation saved. The other database now links back." : "Relation saved.");
+            if (relation.twoWay && res.reciprocal) {
+              var recipLabel = relation.reciprocalLabel || col.label;
+              var targetCols = CUSTOM_COLS[targetEl.value] = CUSTOM_COLS[targetEl.value] || [];
+              var recipOpts = [dbKey, "relcfg:" + JSON.stringify({ limit: "many", twoWay: true, reciprocalLabel: col.label, reciprocalColId: col.id, reciprocalOf: dbKey + ":" + col.id })];
+              var existingRecip = targetCols.filter(function (c) { return c.id === res.reciprocal.reciprocalColId; })[0];
+              if (existingRecip) { existingRecip.label = recipLabel; existingRecip.type = "relation"; existingRecip.target = dbKey; existingRecip.options = recipOpts; }
+              else targetCols.push({ id: res.reciprocal.reciprocalColId, label: recipLabel, type: "relation", target: dbKey, options: recipOpts, custom: true });
+              refreshSeedDb(targetEl.value).catch(function () {});
+            }
+            toast(relation.twoWay ? "Relation saved. The other database now links back with " + (relation.reciprocalLabel || col.label) + "." : "Relation saved.");
             if (done) done();
             renderPage();
           });
@@ -8715,7 +8779,7 @@ export function initCrmApp(data, session) {
           var opts = editableOptions(dbKey, col);
           var rows = opts.map(function (o, i) {
             var color = o.color || statusColorFor(o.label).bg;
-            return '<div class="prop-opt-row"><input type="color" class="prop-opt-color" data-opt-color="' + col.id + '" data-opt-index="' + i + '" value="' + esc(color) + '" aria-label="Color for ' + esc(o.label) + '">' +
+            return '<div class="prop-opt-row"><input type="color" class="prop-opt-color" data-opt-color="' + col.id + '" data-opt-index="' + i + '" value="' + esc(color) + '" aria-label="Color for ' + esc(entityValueLabel(o.label)) + '">' +
               '<input type="text" class="prop-opt-label" data-opt-label="' + col.id + '" data-opt-index="' + i + '" value="' + esc(entityValueLabel(o.label)) + '" aria-label="Option name">' +
               '<button type="button" class="btn btn-small" data-opt-del="' + col.id + '" data-opt-index="' + i + '">Remove</button></div>';
           }).join("");
@@ -10070,7 +10134,27 @@ export function initCrmApp(data, session) {
           });
           if (!job.coord && job.addr) chain = chain.then(function () { return new Promise(function (res) { setTimeout(res, i === jobs.length - 1 ? 0 : 350); }); });
         });
-        chain.then(function () { renderMapPins(el, placed, unplaced); });
+        var mapDone = false;
+        var mapTimer = setTimeout(function () {
+          if (mapDone || !el.isConnected) return;
+          mapDone = true;
+          el.innerHTML = '<div class="empty-state"><p><strong>The map is taking too long.</strong></p><p>Address lookup timed out. Records placed so far: ' + placed.length + ' of ' + jobs.length + '.</p><p><button type="button" class="btn" id="mapRetryBtn">Retry map</button></p></div>';
+          var retry = $("mapRetryBtn");
+          if (retry) retry.addEventListener("click", function () { renderPage(); });
+        }, 15000);
+        chain.then(function () {
+          if (mapDone) return;
+          mapDone = true;
+          clearTimeout(mapTimer);
+          renderMapPins(el, placed, unplaced);
+        }).catch(function () {
+          if (mapDone) return;
+          mapDone = true;
+          clearTimeout(mapTimer);
+          el.innerHTML = '<div class="empty-state"><p><strong>The map could not load.</strong></p><p>Check the connection, then retry.</p><p><button type="button" class="btn" id="mapRetryBtn">Retry map</button></p></div>';
+          var retry = $("mapRetryBtn");
+          if (retry) retry.addEventListener("click", function () { renderPage(); });
+        });
       }
       function renderMapPins(el, placed, unplaced) {
         var noLoc = $("mapNoLoc");
@@ -10745,6 +10829,16 @@ export function initCrmApp(data, session) {
         var refreshPreview = function () {
           $("wdEdPreview").innerHTML = wdSnippetHtml($("wdEdTitle").value.trim(), displayUrl, $("wdEdDesc").value.trim(), siteName);
         };
+        var seoDirty = function () {
+          var saveBtn = $("wdEdSave");
+          if (saveBtn) saveBtn.textContent = "Save SEO (unsaved changes)";
+          var note = $("wdEdDirty");
+          if (!note) { note = document.createElement("p"); note.id = "wdEdDirty"; note.className = "result-note"; ed.appendChild(note); }
+          note.textContent = "Unsaved SEO changes. Save SEO before leaving this page or they are lost.";
+        };
+        ["wdEdKp", "wdEdTitle", "wdEdDesc", "wdEdCanon", "wdEdRobots", "wdEdCorner", "wdEdCrumbs"].forEach(function (fid) {
+          var f = $(fid); if (f) { f.addEventListener("input", seoDirty); f.addEventListener("change", seoDirty); }
+        });
         $("wdEdTitle").addEventListener("input", refreshPreview);
         $("wdEdDesc").addEventListener("input", refreshPreview);
         $("wdEdSave").addEventListener("click", function () {
@@ -12319,10 +12413,70 @@ export function initCrmApp(data, session) {
                 '<td class="row-actions">' + rowActionsHtml(e[0], true, dbKey) + "</td></tr>";
             }).join("") + "</tbody></table></div>";
         }
-        $("pageInner").innerHTML = acctCustomShell(dbKey, sd, rows, body,
+        $("pageInner").innerHTML = acctCustomShell(dbKey, sd, rows, periodClosePanelHtml() + body,
           acctCustomFooter(dbKey, rows.length + " journal " + (rows.length === 1 ? "entry" : "entries"),
             "Debits: " + moneyFmt(totD, "2") + " · Credits: " + moneyFmt(totC, "2")));
-        acctCustomBind(dbKey, sd, view);
+        acctCustomBind(dbKey, sd, view, bindPeriodClosePanel);
+      }
+      /* Period close (audit Dec 14): the API existed with no screen.
+         Closing locks journal writes dated in the range for the
+         active business. Admin only, enforced server-side too. */
+      function periodCloseBusinessName() {
+        var ent = (typeof entityList === "function" ? entityList() : []).filter(function (e) { return e.tag === state.activeEntity; })[0];
+        return ent && ent.legalName ? ent.legalName : "this business";
+      }
+      function periodClosePanelHtml() {
+        return '<section class="exp-panel" id="periodClosePanel"><h2>Period close</h2>' +
+          '<p class="result-note">Lock journal entries dated in a range for ' + esc(periodCloseBusinessName()) + '. Closed periods refuse new journal writes dated inside them. Reopening needs a reason and writes an audit entry.</p>' +
+          '<div class="builder-row"><label>Period start <input type="date" id="pcStart"></label>' +
+          '<label>Period end <input type="date" id="pcEnd"></label>' +
+          '<button type="button" class="btn btn-primary" id="pcCloseBtn">Close period</button>' +
+          '<button type="button" class="btn" id="pcReopenBtn">Reopen period</button></div>' +
+          '<div id="pcList"><p class="result-note">Loading closed periods...</p></div></section>';
+      }
+      function bindPeriodClosePanel() {
+        var list = $("pcList");
+        if (!list || typeof fetch !== "function" || !list.addEventListener && !list.innerHTML) return;
+        function load() {
+          if (!list || typeof fetch !== "function") return;
+          fetch("/api/accounting/period-close?entity=" + encodeURIComponent(state.activeEntity))
+            .then(function (r) { return r.json(); })
+            .then(function (j) {
+              var closes = (j && j.closes) || [];
+              list.innerHTML = closes.length
+                ? "<ul>" + closes.map(function (c) {
+                    return "<li>" + esc(c.periodStart || c.period_start || "") + " to " + esc(c.periodEnd || c.period_end || "") +
+                      " · " + esc(c.status || "closed") + (c.closedBy || c.closed_by ? " by " + esc(c.closedBy || c.closed_by) : "") + "</li>";
+                  }).join("") + "</ul>"
+                : '<p class="result-note">No closed periods for ' + esc(periodCloseBusinessName()) + ' yet.</p>';
+            })
+            .catch(function () { list.innerHTML = '<p class="result-note">Closed periods could not load.</p>'; });
+        }
+        load();
+        function act(action) {
+          var start = $("pcStart") ? $("pcStart").value : "";
+          var end = $("pcEnd") ? $("pcEnd").value : "";
+          if (!start || !end) { toast("Pick the period start and end dates first."); return; }
+          openModal(action === "reopen" ? "Reopen this period?" : "Close this period?",
+            (action === "reopen" ? "Reopen " : "Close ") + start + " to " + end + " for " + periodCloseBusinessName() + ".",
+            action === "reopen"
+              ? '<div class="m-field"><label for="pcReason">Reason for reopening</label><input id="pcReason" type="text" placeholder="Why reopen this period?"></div><p class="m-sub">The reason goes in the audit trail.</p>'
+              : '<p class="m-sub" style="margin:0">Journal writes dated in this range will be locked.</p>',
+            action === "reopen" ? "Reopen period" : "Close period",
+            function () {
+              var reason = action === "reopen" && $("pcReason") ? $("pcReason").value.trim() : "";
+              if (action === "reopen" && !reason) { toast("Reopening needs a reason."); return false; }
+              closeModal();
+              apiCall("/api/accounting/period-close", { action: action, entity: state.activeEntity, periodStart: start, periodEnd: end, reason: reason })
+            .then(function (res) {
+              if (res && res.ok) { toast(action === "reopen" ? "Period reopened." : "Period closed. Journal writes in that range are locked."); load(); }
+              else toast((res && res.error) || "Period close failed.");
+            })
+            .catch(function () { toast("Period close failed."); });
+            });
+        }
+        var cb = $("pcCloseBtn"); if (cb && cb.addEventListener) cb.addEventListener("click", function () { act("close"); });
+        var rb = $("pcReopenBtn"); if (rb && rb.addEventListener) rb.addEventListener("click", function () { act("reopen"); });
       }
       /* 3. JOURNAL LINES - the audit trail: every line in chronological
          order with its date, entry, account and amounts, and the totals
@@ -14400,7 +14554,11 @@ export function initCrmApp(data, session) {
         var cfg = normalizeChartCfg(viewSettings(view).chart || {});
         if (!cfg.xCol) {
           var schema = schemaFor(dbKey).filter(function (c) { return colCanView(dbKey, c.id); });
-          var firstX = schema.filter(function (c) { return CHART_X_TYPES.indexOf(c.type) !== -1; })[0];
+          var chartCandidates = schema.filter(function (c) { return CHART_X_TYPES.indexOf(c.type) !== -1; });
+          var firstX = chartCandidates.filter(function (c) { return c.type === "status" || /stage|status|category|type/i.test(c.label); })[0]
+            || chartCandidates.filter(function (c) { return c.type === "select" || c.type === "tags"; })[0]
+            || chartCandidates.filter(function (c) { return c.type !== "title" && c.type !== "text"; })[0]
+            || chartCandidates[0];
           if (firstX) cfg.xCol = firstX.id;
         }
         var pageFilters = (FILTERS[dbKey] || []).filter(function (f) { return f.value !== "" && f.value != null || f.op === "is_empty" || f.op === "is_not_empty"; });
@@ -16591,6 +16749,52 @@ export function initCrmApp(data, session) {
         issues.total = issues.nets + issues.dates + issues.dupPeriods + issues.noStubs;
         return issues;
       }
+      function payrollGatePanelHtml() {
+        return '<section class="exp-panel" id="payrollGatePanel"><h2>Payroll bank gate</h2>' +
+          '<p class="result-note">Live direct-deposit export stays off for ' + esc(entityDisplayName(state.activeEntity)) + ' until the originator settings below are saved and a bank test file is verified. Test files can download any time.</p>' +
+          '<div id="pgStatus"><p class="result-note">Loading bank gate status...</p></div>' +
+          '<div class="builder-row">' +
+          '<label>Bank name <input type="text" id="pgBank" autocomplete="off"></label>' +
+          '<label>Routing number <input type="text" id="pgRouting" inputmode="numeric" autocomplete="off"></label>' +
+          '<label>Company ID <input type="text" id="pgCompany" autocomplete="off"></label>' +
+          '<label>Provider <input type="text" id="pgProvider" autocomplete="off"></label></div>' +
+          '<p><label><input type="checkbox" id="pgBankTest"> Bank test file verified with our bank</label> ' +
+          '<label><input type="checkbox" id="pgProviderReviewed"> Payroll provider reviewed</label></p>' +
+          '<p><button type="button" class="btn btn-primary" id="pgSaveBtn">Save bank gate settings</button></p></section>';
+      }
+      function bindPayrollGatePanel() {
+        var status = $("pgStatus");
+        if (!status) return;
+        fetch("/api/payroll/originator?entity=" + encodeURIComponent(state.activeEntity))
+          .then(function (r) { return r.json(); })
+          .then(function (j) {
+            if (!j || j.error) { status.innerHTML = '<p class="result-note">' + esc((j && j.error) || "Bank gate status could not load. Admin only.") + "</p>"; return; }
+            var o = j.originator || {};
+            if ($("pgBank")) $("pgBank").value = o.bankName || "";
+            if ($("pgRouting")) $("pgRouting").value = o.routingNumber || "";
+            if ($("pgCompany")) $("pgCompany").value = o.companyId || "";
+            if ($("pgProvider")) $("pgProvider").value = o.providerName || "";
+            if ($("pgBankTest")) $("pgBankTest").checked = !!o.bankTestVerifiedAt;
+            if ($("pgProviderReviewed")) $("pgProviderReviewed").checked = !!o.providerReviewedAt;
+            status.innerHTML = '<p class="result-note"><strong>' + (j.liveExportBlocked ? "Live export is blocked: " + esc(j.liveExportBlocked) : "Live export is ready.") + "</strong></p>";
+          })
+          .catch(function () { status.innerHTML = '<p class="result-note">Bank gate status could not load.</p>'; });
+        var save = $("pgSaveBtn");
+        if (save) save.addEventListener("click", function () {
+          apiCall("/api/payroll/originator", {
+            entity: state.activeEntity,
+            bankName: $("pgBank") ? $("pgBank").value.trim() : "",
+            routingNumber: $("pgRouting") ? $("pgRouting").value.trim() : "",
+            companyId: $("pgCompany") ? $("pgCompany").value.trim() : "",
+            providerName: $("pgProvider") ? $("pgProvider").value.trim() : "",
+            bankTestVerified: !!($("pgBankTest") && $("pgBankTest").checked),
+            providerReviewed: !!($("pgProviderReviewed") && $("pgProviderReviewed").checked)
+          }).then(function (res) {
+            if (res && res.ok) { toast(res.liveExportBlocked ? "Saved. Live export still blocked: " + res.liveExportBlocked : "Saved. Live export is ready."); bindPayrollGatePanel(); }
+            else toast((res && res.error) || "Could not save bank gate settings.");
+          }).catch(function () { toast("Could not save bank gate settings."); });
+        });
+      }
       function payrollPageHtml(sd, rows, view) {
         var today = TODAY;
         if (!PAYROLL.start) {
@@ -16634,7 +16838,8 @@ export function initCrmApp(data, session) {
           dupNote + doneHtml +
           '<div id="prReviewWrap">' + payrollReviewHtml() + "</div></section>" +
           repairBanner +
-          '<section><h2 style="margin-top:18px">Pay runs</h2><p class="result-note">The seeded example is PR-2027-02 (Dec 21 to Jan 3), already paid and posted as JE-1059. Open it to see its stubs, or download its direct-deposit file: Marty McFly has no bank details, so he is flagged and left out of that file.</p></section>' +
+          payrollGatePanelHtml() +
+          '<section><h2 style="margin-top:18px">Pay runs</h2><p class="result-note">Sample data note: PR-2027-02 (Dec 21 to Jan 3) is a seeded example run, shown paid and posted as JE-1059 so stubs and the direct-deposit file can be previewed. It is sample data with future example dates, not a current pay run for ' + esc(entityDisplayName(state.activeEntity)) + '.</p></section>' +
           '<div class="viewbar-sticky">' + seedToolbarHtml(PAYROLL_DB, rows.length, sd.rows.length, null, true) + "</div>" + body;
       }
       function renderPayrollPage() {
@@ -16645,6 +16850,7 @@ export function initCrmApp(data, session) {
         rows = applyViewLimit(rows, view);
         $("pageInner").innerHTML = payrollPageHtml(sd, rows, view);
         bindPayrollPage();
+        bindPayrollGatePanel();
         bindSeedPageEvents(PAYROLL_DB, sd, view);
       }
       function bindPayrollPage() {
@@ -18901,9 +19107,15 @@ export function initCrmApp(data, session) {
         drafts: { main: "", thread: "" },
         mentionIds: { main: [], thread: [] }
       };
+      function clearStaleChannelPane() {
+        if (CH.entity && CH.entity !== state.activeEntity) {
+          CH.channels = []; CH.team = []; CH.unreadTotal = 0; CH.activeId = null; CH.messages = []; CH.messagesChannelId = null;
+        }
+      }
       function businessName(tag) {
         var ent = entityList().filter(function (e) { return e.tag === tag; })[0];
-        return ent && ent.legalName ? ent.legalName : "this business";
+        var name = ent && ent.legalName ? String(ent.legalName) : "this business";
+        return name.replace(/(Business)\1+/g, "$1");
       }
       function channelsPageOpen() {
         return state.module === "channels" && state.sub === "team-channels" && !state.page;
@@ -22297,7 +22509,8 @@ export function initCrmApp(data, session) {
             (single ? '<p class="result-note">This is the one process tree for ' + esc(entityDisplayName(state.activeEntity)) + ". Open it to work on the canvas: Current and Future A, B, and C, with steps, costs, and owners.</p>" : "") +
             "</div>" +
             (catDef ? '<span class="tree-cat-chip"><span class="cat-dot" style="background:' + catDef.color + '"></span>' + catDef.name + "</span>" : '<span class="rel-empty">Uncategorized</span>') +
-            '<button type="button" class="btn btn-primary" data-map-open="' + esc(r[0]) + '">Open canvas</button></article>';
+            '<button type="button" class="btn btn-primary" data-map-open="' + esc(r[0]) + '">Open canvas</button>' +
+            (editable ? '<button type="button" class="btn" data-map-delete="' + esc(r[0]) + '" data-map-delete-label="' + esc(cellText(r[1])) + '">Delete tree</button>' : "") + '</article>';
         }).join("");
         $("pageInner").innerHTML =
           '<div class="toolbar"><label class="search-box">' + ICONS.search +
@@ -22318,6 +22531,27 @@ export function initCrmApp(data, session) {
         });
         Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-map-open]"), function (el) {
           el.addEventListener("click", function () { openMap(el.getAttribute("data-map-open")); });
+        });
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-map-delete]"), function (el) {
+          el.addEventListener("click", function () {
+            var id = el.getAttribute("data-map-delete");
+            var label = el.getAttribute("data-map-delete-label") || id;
+            openModal("Delete this process tree?", 'Delete process tree "' + label + '"? Its canvas and steps are removed from ' + entityDisplayName(state.activeEntity) + ".",
+              '<p class="m-sub" style="margin:0">This cannot be undone.</p>', "Delete tree", function () {
+              closeModal();
+              fetch("/api/maps?id=" + encodeURIComponent(id), { method: "DELETE" })
+              .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, j: j }; }); })
+              .then(function (res) {
+                if (!res.ok) { toast(res.j.error || "Could not delete that process tree."); return; }
+                delete MAPS[id];
+                var sd = seedDb("workflows", "process-maps");
+                if (sd) sd.rows = sd.rows.filter(function (r) { return r[0] !== id; });
+                toast("Process tree deleted: " + label + ".");
+                renderPage();
+              })
+              .catch(function () { toast("Could not delete that process tree."); });
+              });
+          });
         });
       }
       /* Workflows, canvas first (Batch E): the Workflows tab opens on
@@ -22378,7 +22612,8 @@ export function initCrmApp(data, session) {
               workflowCanvasStripHtml(mp) +
               '<div class="meetings-actions">' +
               (mp ? '<button type="button" class="btn btn-primary" id="wfOpenCanvas">Open full canvas</button>' : "") +
-              '<button type="button" class="btn" id="wfOpenBuilder">Open workflow</button></div></section>'
+              '<button type="button" class="btn" id="wfOpenBuilder">Open workflow</button>' +
+              (editable ? '<button type="button" class="btn" id="wfDeleteBtn">Delete workflow</button>' : "") + '</div></section>'
             : '<div class="empty-state"><p><strong>No workflows for ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>Add the first workflow and link its process tree. The canvas draws here first; the board stays one toggle away.</p></div>') +
           (secondary ? '<section class="wf-secondary"><h3>' + (WF_PAGE_MODE === "board" ? "Board" : "Table") + "</h3>" + secondary + "</section>" : "");
         var q = $("seedQ");
@@ -22398,6 +22633,22 @@ export function initCrmApp(data, session) {
         if (oc && mp) oc.addEventListener("click", function () { openMap(mp.id); });
         var ob = $("wfOpenBuilder");
         if (ob && current) ob.addEventListener("click", function () { openWorkflow(current[0]); });
+        var delWf = $("wfDeleteBtn");
+        if (delWf && current) delWf.addEventListener("click", function () {
+          var label = cellText(current[1]);
+          openModal("Delete this workflow?", 'Delete workflow "' + label + '"? The workflow record is removed from ' + entityDisplayName(state.activeEntity) + ". Its process tree stays.",
+            '<p class="m-sub" style="margin:0">This cannot be undone.</p>', "Delete workflow", function () {
+            closeModal();
+            apiCall("/api/seed-rows/delete", { dbKey: dbKey, rowId: current[0] }).then(function (res) {
+            if (res && (res.ok || res.deleted)) {
+              if (sd) sd.rows = sd.rows.filter(function (r) { return r[0] !== current[0]; });
+              WF_PAGE_ID = null;
+              toast("Workflow deleted: " + label + ".");
+              renderPage();
+            } else toast((res && res.error) || "Could not delete that workflow.");
+          }).catch(function () { toast("Could not delete that workflow."); });
+            });
+        });
         var nw = $("wfNewBtn");
         if (nw) nw.addEventListener("click", function () { addSeedRecord(dbKey); });
         if (secondary && sd) bindSeedPageEvents(dbKey, sd, activeView(dbKey));
@@ -22630,19 +22881,40 @@ export function initCrmApp(data, session) {
       }
       function renderWebsiteEditorList() {
         var sd = seedDb("website", "pages");
-        var rows = sd ? sd.rows : [];
+        /* Entity scoped (audit Dec 14): the editor list matches the
+           Pages table for the active business, never every page. */
+        var rows = sd ? seedVisibleRows("website:pages", sd) : [];
         var cards = rows.map(function (r) {
           var title = String(wbCell(sd, r, "Page") || "Untitled page");
           var slug = String(wbCell(sd, r, "Slug") || "");
           var status = String(wbCell(sd, r, "Status") || "Draft");
           return '<div class="website-list-row"><div><strong>' + esc(title) + '</strong> <span class="website-editor-status">' + esc(status) + '</span><br><span class="website-editor-slug">' + (slug ? "/" + esc(slug) : "No slug yet") + '</span></div>' +
-            '<span style="flex:1"></span><a class="btn btn-primary" href="#/website/editor/' + esc(String(r[0])) + '">Open in editor</a></div>';
+            '<span style="flex:1"></span><a class="btn btn-primary" href="#/website/editor/' + esc(String(r[0])) + '">Open in editor</a>' +
+            '<button type="button" class="btn" data-page-delete="' + esc(String(r[0])) + '" data-page-delete-label="' + esc(title) + '">Delete page</button></div>';
         }).join("");
         $("pageInner").innerHTML =
           '<h2 class="page-title">Website editor</h2>' +
           '<p class="result-note">Pick a page to open it in the visual editor. Pages are built from blocks, and the AI writes the same blocks, never raw code.</p>' +
           '<div class="website-list">' + (cards || '<p>No pages yet. Add one from the Pages table.</p>') + '</div>' +
           '<div class="meetings-actions" style="margin-top:14px"><button type="button" class="btn btn-primary" id="websiteNewPage">+ New page</button></div>';
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-page-delete]"), function (el) {
+          el.addEventListener("click", function () {
+            var id = el.getAttribute("data-page-delete");
+            var label = el.getAttribute("data-page-delete-label") || id;
+            openModal("Delete this website page?", 'Delete website page "' + label + '"? It is removed from ' + entityDisplayName(state.activeEntity) + ".",
+              '<p class="m-sub" style="margin:0">This cannot be undone.</p>', "Delete page", function () {
+              closeModal();
+              apiCall("/api/seed-rows/delete", { dbKey: "website:pages", rowId: id }).then(function (res) {
+              if (res && (res.ok || res.deleted)) {
+                var pages = seedDb("website", "pages");
+                if (pages) pages.rows = pages.rows.filter(function (r) { return r[0] !== id; });
+                toast("Website page deleted: " + label + ".");
+                renderPage();
+              } else toast((res && res.error) || "Could not delete that page.");
+            }).catch(function () { toast("Could not delete that page."); });
+              });
+          });
+        });
         var nb = $("websiteNewPage");
         if (nb) nb.addEventListener("click", function () {
           /* Name first, then one create call carries title, slug,
@@ -22709,7 +22981,12 @@ export function initCrmApp(data, session) {
             $("pageInner").innerHTML = '<div class="placeholder-box"><h2>That page does not exist</h2><p>No website page with id <strong>' + esc(id) + '</strong>. Pick one from the Pages table.</p><p><a class="btn btn-primary" href="#/website/wb-pages">Back to Pages</a></p></div>';
             return;
           }
-          var versions = (vers.rows || []).filter(function (r) { return r[2] === id; }).map(function (r) {
+          var seenVersionIds = {};
+          var versions = (vers.rows || []).filter(function (r) {
+            if (r[2] !== id || seenVersionIds[r[0]]) return false;
+            seenVersionIds[r[0]] = true;
+            return true;
+          }).map(function (r) {
             return { id: String(r[0]), label: String(r[1] || r[0]), created: String(r[3] || ""), source: String(r[4] || ""), body: String(r[5] || "") };
           }).reverse();
           var host = document.createElement("div");
@@ -22722,14 +22999,22 @@ export function initCrmApp(data, session) {
             for (var i = 0; i < pageCols.length; i++) if (pageCols[i][0] === label) return String(row[i + 1] || "");
             return "";
           };
+          var pageEntity = cellByLabel("Entity");
+          if (pageEntity && pageEntity !== state.activeEntity && canAccessEntity(pageEntity)) {
+            toast("That page belongs to " + entityDisplayName(pageEntity) + ". Switch businesses to edit it.");
+          }
           mount(host, {
             pageId: String(row[0]),
             pageTitle: cellByLabel("Page") || "Untitled page",
             pageSlug: cellByLabel("Slug"),
             pageStatus: cellByLabel("Status") || "Draft",
             initialBody: cellByLabel("Body"),
-            jobs: websiteJobsFromRows(jobs.rows),
-            versions: versions
+            jobs: websiteJobsFromRows((jobs.rows || []).filter(function (jr) {
+              var jobEntity = String(jr[jr.length - 1] || "");
+              return !/^Entity \d+$/.test(jobEntity) || jobEntity === state.activeEntity;
+            })),
+            versions: versions,
+            siteSlug: slugify(cellByLabel("Site") || "main-site") || "main-site"
           });
         }).catch(function () {
           websiteEditorLoadingId = null;
@@ -22850,7 +23135,7 @@ export function initCrmApp(data, session) {
           '<input id="mapRunLinked" type="text" placeholder="Job or order title" aria-label="Job or order title">' +
           '<button type="button" class="btn btn-primary" id="mapStartRunBtn">Start run</button>' +
           "</div>" +
-          '<div id="mapRunsList"><p class="result-note">Loading versions and runs...</p></div></section>';
+          "<div id=\"mapRunsList\"><p class=\"result-note\">Loading versions and runs...</p></div></section>";
       }
       function mapRunApi(body) {
         return fetch("/api/process-runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ entity: state.activeEntity }, body)) })
@@ -22869,8 +23154,10 @@ export function initCrmApp(data, session) {
             var h = "";
             if (versions.length) h += '<p class="result-note">Published: ' + versions.map(function (v) { return esc(v.phase) + " v" + v.version_no; }).join(", ") + "</p>";
             if (!runs.length) h += '<p class="result-note">No runs yet. Publish a version, name the job or order, and start the first run.</p>';
-            runs.forEach(function (run) {
-              h += '<div class="map-run-row"><strong>' + esc(run.linked_title || "Run") + "</strong> <span>" + esc(run.status) + "</span> " +
+            if (runs.length) h += '<h4>Runs (' + runs.length + ')</h4>';
+            runs.forEach(function (run, runIdx) {
+              var runLabel = run.linked_title || ("Run " + (runIdx + 1) + " of " + esc(MB.map.title));
+              h += '<div class="map-run-row"><strong>' + esc(runLabel) + "</strong> <span>" + esc(run.status) + "</span> " +
                 '<span class="result-note">started ' + esc(String(run.started_at || "").slice(0, 16).replace("T", " ")) + " by " + esc(run.started_by || "") + "</span> " +
                 (run.status !== "completed" ?
                   '<button type="button" class="btn btn-small" data-run-act="start-step" data-run-id="' + run.id + '">Start step</button>' +
@@ -22920,7 +23207,11 @@ export function initCrmApp(data, session) {
         if (start) start.addEventListener("click", function () {
           if (!MB.latestVersionId) { toast("Publish a version first, then start a run."); return; }
           var title = ($("mapRunLinked") && $("mapRunLinked").value.trim()) || "";
-          mapRunApi({ action: "start-run", versionId: MB.latestVersionId, linkedTitle: title, idempotencyKey: "ui-" + MB.map.id + "-" + Date.now() }).then(function (res) {
+          if (!title) { toast("Name the job or order for this run first, so runs stay labeled."); return; }
+          if (start.disabled) return;
+          start.disabled = true;
+          mapRunApi({ action: "start-run", versionId: MB.latestVersionId, linkedTitle: title, idempotencyKey: "ui-" + MB.map.id + "-" + title.toLowerCase().replace(/[^a-z0-9]+/g, "-") }).then(function (res) {
+            start.disabled = false;
             if (res.error) { toast(res.error); return; }
             toast("Run started" + (title ? " for " + title : "") + "."); loadMapRuns();
           });
@@ -23537,7 +23828,8 @@ export function initCrmApp(data, session) {
           var rect = canvas.getBoundingClientRect();
           var mx = e.clientX - rect.left, my = e.clientY - rect.top;
           var before = { x: (mx - MB.pan.x) / MB.zoom, y: (my - MB.pan.y) / MB.zoom };
-          MB.zoom = Math.max(0.15, Math.min(2, MB.zoom * Math.exp(-e.deltaY * 0.001)));
+          var zoomDelta = Math.max(-60, Math.min(60, e.deltaY));
+          MB.zoom = Math.max(0.15, Math.min(2, MB.zoom * Math.exp(-zoomDelta * 0.0015)));
           MB.pan.x = mx - before.x * MB.zoom;
           MB.pan.y = my - before.y * MB.zoom;
           mapClampPan();
