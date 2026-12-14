@@ -3,7 +3,7 @@ import { getSessionUser } from "@/lib/auth";
 import { insertMeta, jsonResponse, localToday, parseDbKey, seedDefaultFor } from "@/lib/crm-server";
 import { canViewColumn, listColumnAccess, resolveActingUser } from "@/lib/column-access";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
-import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTrailDb, logAudit } from "@/lib/audit";
+import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTrailDb, logAudit, seedRowEntity } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -105,9 +105,9 @@ export async function POST(request: Request) {
   }
   const entity = typeof body.entity === "string" ? body.entity.trim() : "";
   if (entity !== "") {
-    if (!/^Entity \d+$/.test(entity)) return jsonResponse({ error: "entity must look like Entity 8" }, 400);
+    if (!/^Entity \d+$/.test(entity)) return jsonResponse({ error: "That business is not recognized." }, 400);
     if (session && session.entities.length > 0 && !session.entities.includes(entity)) {
-      return jsonResponse({ error: "You do not have access to " + entity + "." }, 403);
+      return jsonResponse({ error: "You do not have access to that business." }, 403);
     }
     const entityIdx = cols.findIndex((c) => c[0] === "Entity");
     if (entityIdx >= 0 && parsed.key !== "users:entities" && parsed.key !== "users:entity-access") {
@@ -188,6 +188,7 @@ export async function POST(request: Request) {
     dbLabel: auditDbLabel(body.dbKey),
     rowId: id,
     title: String(cells[1] ?? "") || "Untitled",
+    entity: (await seedRowEntity(db, parsed.key, cells)) ?? (entity || undefined),
   });
   return jsonResponse({ ok: true, id, cells, cols, effects, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
 }

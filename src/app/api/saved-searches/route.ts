@@ -53,7 +53,7 @@ export async function POST(request: Request) {
   const body = (await request.json()) as {
     action?: string;
     id?: string;
-    search?: { id?: string; kind?: string; name?: string; def?: SavedSearchDef; schedule?: string };
+    search?: { id?: string; kind?: string; name?: string; def?: SavedSearchDef; schedule?: string; entity?: string | null };
     layout?: { id?: string; name?: string; owner?: string; chartIds?: string[]; entity?: string | null; blocks?: unknown };
     actor?: string;
   };
@@ -93,10 +93,19 @@ export async function POST(request: Request) {
       s.def.filters = s.def.chart.filters as SavedSearchDef["filters"];
     }
     const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM saved_searches").get()) as { m: number };
-    await db.prepare(
-      "INSERT INTO saved_searches (id, kind, name, definition, schedule, last_run, position) VALUES (?, ?, ?, ?, ?, ?, ?) " +
-        "ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, name = excluded.name, definition = excluded.definition, schedule = excluded.schedule"
-    ).run(id, kind, s.name, JSON.stringify(s.def), typeof s.schedule === "string" ? s.schedule : "None", null, pos.m + 1);
+    const searchEntity = typeof s.entity === "string" && s.entity ? s.entity : null;
+    try {
+      await db.prepare(
+        "INSERT INTO saved_searches (id, kind, name, definition, schedule, last_run, position, entity) VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
+          "ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, name = excluded.name, definition = excluded.definition, schedule = excluded.schedule, entity = COALESCE(excluded.entity, saved_searches.entity)"
+      ).run(id, kind, s.name, JSON.stringify(s.def), typeof s.schedule === "string" ? s.schedule : "None", null, pos.m + 1, searchEntity);
+    } catch {
+      // A database that predates migration 0019: save without entity.
+      await db.prepare(
+        "INSERT INTO saved_searches (id, kind, name, definition, schedule, last_run, position) VALUES (?, ?, ?, ?, ?, ?, ?) " +
+          "ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, name = excluded.name, definition = excluded.definition, schedule = excluded.schedule"
+      ).run(id, kind, s.name, JSON.stringify(s.def), typeof s.schedule === "string" ? s.schedule : "None", null, pos.m + 1);
+    }
     return jsonResponse({ ok: true, id });
   }
 

@@ -276,13 +276,46 @@ test.after(async () => {
 
 const liveTest = live ? test : test.skip;
 
-liveTest("live: seed ships the post-seo rows with the Breadcrumbs column and f96 Shipped", async () => {
+liveTest("live: seed ships the post-seo rows with the Breadcrumbs and Entity columns and f96 Shipped", async () => {
   const cols = await liveDb.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get("website:post-seo");
   const labels = JSON.parse(cols.cols).map((c) => c[0]);
   assert.ok(labels.includes("Breadcrumbs"), `post-seo cols: ${labels.join(", ")}`);
+  // Evening sweep (Dec 13, 2026): post-seo is entity-scoped, so the
+  // seed carries an Entity column and every row is tagged. Cells are
+  // [id, ...cols], so 9 columns means 10 cells.
+  assert.equal(labels[labels.length - 1], "Entity", `post-seo cols: ${labels.join(", ")}`);
   const rows = await liveDb.prepare("SELECT cells FROM seed_rows WHERE db_key = ?").all("website:post-seo");
   assert.equal(rows.length, 4);
-  for (const r of rows) assert.equal(JSON.parse(r.cells).length, 9);
+  for (const r of rows) {
+    const cells = JSON.parse(r.cells);
+    assert.equal(cells.length, labels.length + 1);
+    assert.equal(cells[cells.length - 1], "Entity 1");
+  }
+  // An SEO edit through the API keeps the row's Entity tag instead of
+  // rewriting the row back to the pre-sweep 9-cell shape.
+  const edit = await seoRoute.POST(
+    new Request("http://localhost/api/website/seo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        targetId: "wp1",
+        keyphrase: "wall bed plans",
+        seoTitle: "Wall Bed Plans",
+        metaDescription: "Plans, pricing and a gallery for the workshop that builds them.",
+        canonicalUrl: "",
+        robots: "index, follow",
+        cornerstone: true,
+        breadcrumbs: true,
+      }),
+    })
+  );
+  assert.equal((await edit.json()).ok, true);
+  const wp1 = await liveDb
+    .prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?")
+    .get("website:post-seo", "wd-seo-home");
+  const wp1Cells = JSON.parse(wp1.cells);
+  assert.equal(wp1Cells.length, labels.length + 1);
+  assert.equal(wp1Cells[wp1Cells.length - 1], "Entity 1");
   const f96 = await liveDb
     .prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?")
     .get("research:features", "f96");
@@ -374,6 +407,14 @@ liveTest("live: SEO API upsert saves breadcrumbs and the meta follows", async ()
   const saved = await post.json();
   assert.equal(saved.ok, true);
   assert.equal(saved.row.breadcrumbs, false);
+  // A new post-seo row is written in the current shape, Entity cell
+  // included (untagged here, which the ERP treats as Demo-home).
+  const created = await liveDb
+    .prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?")
+    .get("website:post-seo", "wd-seo-wb-post-1");
+  const createdCells = JSON.parse(created.cells);
+  assert.equal(createdCells.length, 10);
+  assert.equal(createdCells[9], "");
   const meta = await seo.getMetaFor("wb-post-1", liveDb);
   assert.deepEqual(meta?.breadcrumbs, []);
   assert.equal(meta?.keyphrase, "kitchen remodel budget");

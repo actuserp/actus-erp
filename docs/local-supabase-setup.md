@@ -139,7 +139,7 @@ npm run doctor -- --expectations scripts/doctor-expectations-fresh.json
 ```
 
 `npm run db:migrate` makes sure the migrations in `supabase/migrations/`,
-numbered 0001 through 0018, are applied to the local Postgres.
+numbered 0001 through 0019, are applied to the local Postgres.
 `supabase start` in step 5 already applies them and records them in
 its own history. `db:migrate` reads that history first, so on a
 CLI-started database it reports them as already applied instead of

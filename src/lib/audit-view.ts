@@ -28,7 +28,9 @@ export type AuditViewerEntry = {
   record: string;
   by: string;
   when: string;
+  /** Business name for display. The stored tag stays in entityTag. */
   entity: string;
+  entityTag: string;
   before?: string;
   after?: string;
 };
@@ -87,12 +89,36 @@ export function parseAuditEntry(id: string, cells: unknown[]): AuditViewerEntry 
   // `change` keeps the full stored text (old rows still show their
   // suffix in the Change column, as they always have); `body` is only
   // the parsing scratch copy.
-  return { id, action, change, record, by, when, entity, before, after };
+  return { id, action, change, record, by, when, entity, entityTag: entity, before, after };
+}
+
+/** Tag to business name from users:entities, for display. Stored
+ * audit text keeps the tag; only what the viewer shows changes. */
+async function entityNames(db: ActusDb): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  try {
+    const rows = (await db
+      .prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:entities'")
+      .all()) as { cells: string }[];
+    for (const r of rows) {
+      const cells = JSON.parse(r.cells) as unknown[];
+      const tag = String(cells[1] ?? "").trim();
+      const name = String(cells[2] ?? "").trim();
+      if (tag && name) names.set(tag, name);
+    }
+  } catch {
+    // Names are display only; tags still filter.
+  }
+  return names;
+}
+
+function displayEntityText(text: string, names: Map<string, string>): string {
+  return text.replace(/Entity \d+/g, (tag) => names.get(tag) ?? "another business");
 }
 
 function matches(entry: AuditViewerEntry, f: AuditFilters): boolean {
   if (f.actor && !entry.by.toLowerCase().includes(f.actor.toLowerCase())) return false;
-  if (f.entity && (entry.entity || "(No entity)") !== f.entity) return false;
+  if (f.entity && entry.entity !== f.entity && entry.entityTag !== f.entity && (entry.entityTag || "(No entity)") !== f.entity) return false;
   if (f.action && entry.action !== f.action) return false;
   if (f.from && entry.when < f.from) return false;
   if (f.to && entry.when > f.to) return false;
@@ -165,17 +191,24 @@ export async function listAuditEntries(
     })
     .filter((e): e is { entry: AuditViewerEntry; position: number } => e !== null)
     .sort((a, b) => (a.entry.when === b.entry.when ? b.position - a.position : a.entry.when < b.entry.when ? 1 : -1))
-    .map((x) => x.entry)
-    .filter((e) => matches(e, filters));
-  const page = parsed.slice(offset, offset + limit);
-  for (const e of page) {
-    if (e.record) e.record = await resolveRecordLabel(db, e.record);
+    .map((x) => x.entry);
+  const names = await entityNames(db);
+  for (const e of parsed) {
+    e.entity = e.entityTag ? (names.get(e.entityTag) ?? "Another business") : "";
+    e.change = displayEntityText(e.change, names);
+    e.record = displayEntityText(e.record, names);
   }
-  return { entries: page, total: parsed.length };
+  const filtered = parsed.filter((e) => matches(e, filters));
+  const page = filtered.slice(offset, offset + limit);
+  for (const e of page) {
+    if (e.record) e.record = displayEntityText(await resolveRecordLabel(db, e.record), names);
+  }
+  return { entries: page, total: filtered.length };
 }
 
 /** Distinct actors and entities in the trail, for the filter dropdowns. */
 export async function auditFilterOptions(db: ActusDb): Promise<{ actors: string[]; entities: string[] }> {
+  const names = await entityNames(db);
   const rows = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ?").all(AUDIT_DB_KEY)) as {
     cells: string;
   }[];
@@ -185,7 +218,7 @@ export async function auditFilterOptions(db: ActusDb): Promise<{ actors: string[
     try {
       const e = parseAuditEntry("", JSON.parse(r.cells) as unknown[]);
       if (e.by) actors.add(e.by);
-      entities.add(e.entity || "(No entity)");
+      entities.add(e.entity ? (names.get(e.entity) ?? "Another business") : "(No entity)");
     } catch {
       // One malformed row must not empty the whole viewer.
     }
@@ -200,8 +233,8 @@ export async function auditFilterOptions(db: ActusDb): Promise<{ actors: string[
       .all()) as { cells: string }[];
     for (const r of entityRows) {
       const cells = JSON.parse(r.cells) as unknown[];
-      const name = String(cells[1] ?? "").trim();
-      if (name) entities.add(name);
+      const legal = String(cells[2] ?? "").trim();
+      if (legal) entities.add(legal);
     }
     const userRows = (await db
       .prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:users'")

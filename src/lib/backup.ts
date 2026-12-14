@@ -244,6 +244,7 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
       { name: "schedule" },
       { name: "last_run", nullable: true },
       { name: "position", num: true },
+      { name: "entity", nullable: true },
     ],
     orderBy: "position",
   },

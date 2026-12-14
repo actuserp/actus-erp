@@ -23,7 +23,7 @@ test("sweep UI: column creation confirms and relation target is chosen", () => {
 });
 
 test("sweep UI: marketing label is exact and audit trail is read only", () => {
-  assert.match(app, /m\.label = "marketing\/advertising"/);
+  assert.match(app, /m\.label = "Marketing\/advertising"/);
   assert.match(app, /dbKey === "users:audit-trail"\) return false/);
 });
 

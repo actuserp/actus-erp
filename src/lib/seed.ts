@@ -801,17 +801,29 @@ export async function seedDatabase(db: ActusDb): Promise<void> {
       dashboards: { id: string; name: string; owner: string; chartIds: string[]; entity?: string | null; blocks?: unknown[] }[];
     };
     const saved = readJson<SavedSearchesJson>("saved-searches.json");
+    let searchHasEntity = true;
+    try {
+      await db.prepare("SELECT entity FROM saved_searches LIMIT 1").all();
+    } catch {
+      searchHasEntity = false;
+    }
     const insertSearch = db.prepare(
-      "INSERT INTO saved_searches (id, kind, name, definition, schedule, last_run, position) VALUES (?, ?, ?, ?, ?, ?, ?)"
+      searchHasEntity
+        ? "INSERT INTO saved_searches (id, kind, name, definition, schedule, last_run, position, entity) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        : "INSERT INTO saved_searches (id, kind, name, definition, schedule, last_run, position) VALUES (?, ?, ?, ?, ?, ?, ?)"
     );
     const reportLastRun: Record<string, string> = { rp1: "2026-12-01", rp2: "2026-12-04", rp3: "2026-12-02", rp4: "2026-12-05" };
     for (let i = 0; i < saved.charts.length; i++) {
       const c = saved.charts[i];
-      await insertSearch.run(c.id, "chart", c.name, JSON.stringify({ dbKey: c.dbKey, filters: c.filters, groupBy: c.groupBy ?? null, metric: c.metric ?? null, chartType: c.chartType ?? "bar", ...(c.chart ? { chart: c.chart } : {}) }), "None", null, i);
+      const chartArgs: (string | number | null)[] = [c.id, "chart", c.name, JSON.stringify({ dbKey: c.dbKey, filters: c.filters, groupBy: c.groupBy ?? null, metric: c.metric ?? null, chartType: c.chartType ?? "bar", ...(c.chart ? { chart: c.chart } : {}) }), "None", null, i];
+      if (searchHasEntity) chartArgs.push("Entity 1");
+      await insertSearch.run(...chartArgs);
     }
     for (let i = 0; i < saved.reports.length; i++) {
       const r = saved.reports[i];
-      await insertSearch.run(r.id, "report", r.name, JSON.stringify({ dbKey: r.dbKey, filters: r.filters, groupBy: r.groupBy ?? null, metric: r.metric ?? null, sortBy: r.sortBy ?? null, sortDir: r.sortDir ?? "asc" }), r.schedule ?? "None", reportLastRun[r.id] ?? null, saved.charts.length + i);
+      const reportArgs: (string | number | null)[] = [r.id, "report", r.name, JSON.stringify({ dbKey: r.dbKey, filters: r.filters, groupBy: r.groupBy ?? null, metric: r.metric ?? null, sortBy: r.sortBy ?? null, sortDir: r.sortDir ?? "asc" }), r.schedule ?? "None", reportLastRun[r.id] ?? null, saved.charts.length + i];
+      if (searchHasEntity) reportArgs.push("Entity 1");
+      await insertSearch.run(...reportArgs);
     }
     // Reporting dashboards (Dec 12, 2026): seeded dashboards carry the
     // demo entity and their block sizes (migration 0013). A database

@@ -66,7 +66,7 @@ export function initCrmApp(data, session) {
       var STAGE_COLORS = data.stageColors;
       var DBS = data.dbs;
       var MODULES = data.modules;
-      MODULES.forEach(function (m) { if (m.id === "marketing") m.label = "marketing/advertising"; });
+      MODULES.forEach(function (m) { if (m.id === "marketing") m.label = "Marketing/advertising"; });
       var SUBPAGES = data.subpages;
       /* Stale overview copy (Dec 12, 2026): a private install overlay
          can carry older module and sub-page descriptions that name
@@ -712,6 +712,15 @@ export function initCrmApp(data, session) {
         return '<input data-seed-custom="' + col.id + '" value="' + esc(cv) + '" aria-label="' + esc(col.label) + '">';
       }
       var FIELD_EDITS = {};
+      /* A record created in this session is credited to the signed-in
+         user right away, matching the server stamp. The optimistic
+         panel used to hardcode the sample-data name until the first
+         edit or a reload. */
+      function stampMeta(dbKey, rowId) {
+        var who = "";
+        try { who = currentUserName(); } catch (e) { who = ""; }
+        (META[dbKey] = META[dbKey] || {})[rowId] = { createdAt: TODAY, createdBy: who, updatedAt: TODAY, updatedBy: who };
+      }
       function touchMeta(dbKey, rowId, label, oldVal, newVal) {
         var m = (META[dbKey] = META[dbKey] || {});
         var cur = m[rowId] || {};
@@ -1331,7 +1340,7 @@ export function initCrmApp(data, session) {
           var sd = SEED[dbKey]; if (!sd) return null;
           sd.rows.push(cells);
           for (var colId in (customValues || {})) setSeedCustomValue(dbKey, colId, id, customValues[colId]);
-          (META[dbKey] = META[dbKey] || {})[id] = { createdAt: TODAY, createdBy: "Ron Burgundy", updatedAt: TODAY, updatedBy: "Ron Burgundy" };
+          stampMeta(dbKey, id);
           return id;
         });
       }
@@ -3232,7 +3241,7 @@ export function initCrmApp(data, session) {
         var props = seedPanelFields(s, dbKey, row);
         $("panelBody").innerHTML = "<h2>" + esc(cellText(row[1])) + '</h2><p class="panel-sub">' + esc(sub ? sub.label : "") + " · " + esc(m ? m.label : "") + " module</p>" + (dbKey === HIRING_DB ? hiringDupWarningHtml(s, row) : "") + q2cPanelActionsHtml(dbKey, row) + props +
           seedBacklinksHtml(moduleId, key, id) + fieldEditsHtml(dbKey, id) + expReceiptsHtml(dbKey, row) + q2cChainHtml(dbKey, row) + auditReportHtml(dbKey, row) +
-          '<p class="result-note" style="margin-top:14px">Sample record from the seeded data. Relation chips open the linked record. Edits update every view at once.</p>';
+          '<p class="result-note" style="margin-top:14px">Relation chips open the linked record. Edits update every view at once.</p>';
         /* Website builder (module 15, builder B): publish controls, public
            and preview links, and the Body validity check for pages/posts. */
         if (dbKey === "website:pages" || dbKey === "website:posts") {
@@ -3445,7 +3454,36 @@ export function initCrmApp(data, session) {
           return canAccessEntity(tag) && tag === state.activeEntity;
         }
         if (home && state.activeEntity !== home) return false;
-        if (!tag) return true;
+        /* Journal lines carry no Entity column. A line belongs to
+           its journal entry's business, so entries 0 and lines 63
+           in another business cannot happen again. Orphan lines
+           read as Demo books. */
+        if (dbKey === "accounting:journal-lines") {
+          var entries = SEED["accounting:journal-entries"];
+          var entry = entries ? entries.rows.filter(function (r) { return r[0] === row[2]; })[0] : null;
+          if (!entry) return state.activeEntity === demoHomeTag();
+          return seedRowVisible("accounting:journal-entries", entry);
+        }
+        if (!tag) {
+          /* Tables that must be scoped fail closed. Databases,
+             integrations, website, and reporting rows seeded before
+             their Entity column existed showed identically in every
+             business. Until the doctor repair upgrades the table,
+             those rows read as Demo data. Truly shared reference
+             tables stay visible everywhere. */
+          var SHARED_DBKEYS = {
+            "databases:verticals": true,
+            "website:templates": true,
+            "website:post-types": true,
+            "website:site-roles": true,
+            "reporting:constraint-finder": true
+          };
+          var prefix = dbKey.split(":")[0];
+          if (!SHARED_DBKEYS[dbKey] && (prefix === "databases" || prefix === "integrations" || prefix === "website" || prefix === "reporting")) {
+            return state.activeEntity === demoHomeTag();
+          }
+          return true;
+        }
         return canAccessEntity(tag) && tag === state.activeEntity;
       }
       function crmCompanyById(id) {
@@ -3611,6 +3649,7 @@ export function initCrmApp(data, session) {
             state.activeEntity = picked;
             try { window.localStorage.setItem("actus-entity-choice", picked); } catch (e3) { /* private mode */ }
             apiCall("/api/entity/active", withActor({ entity: picked })).catch(function () { /* local choice still saved */ });
+            refreshChannels();
             /* Leaving a workspace (Batch 3): a BPIC or MBP page only
                exists under its home entity, so picking another entity
                while one is open would snap straight back on the next
@@ -3773,7 +3812,7 @@ export function initCrmApp(data, session) {
             if (!seedRowVisible(dbKey, row)) return;
             var title = cellText(row[1]);
             if (!title || title.toLowerCase().indexOf(needle) === -1) return;
-            out.push({ kind: "seed", module: moduleId, key: key, id: row[0], title: title, dbLabel: (sub ? sub.label : key) + (m ? " · " + m.label : "") });
+            out.push({ kind: "seed", module: moduleId, key: key, id: row[0], title: entityDisplayText(title), dbLabel: (sub ? sub.label : key) + (m ? " · " + m.label : "") });
           });
         });
         return { rows: out.slice(0, TOP_SEARCH_LIMIT), more: Math.max(0, out.length - TOP_SEARCH_LIMIT) };
@@ -5060,7 +5099,10 @@ export function initCrmApp(data, session) {
         if (state.mapId) return "#/workflows/process-maps/" + state.mapId;
         if (state.workflowId) return "#/workflows/workflows/" + state.workflowId;
         if (state.module === "crm") return "#/crm/" + (state.sub || state.db);
-        if (state.module === "channels" && state.sub === "team-channels" && CH.activeId) return "#/channels/team-channels/" + CH.activeId;
+        if (state.module === "channels" && state.sub === "team-channels" && CH.activeId) {
+          var ch = CH.channels.filter(function (c) { return c.id === CH.activeId; })[0];
+          return "#/channels/team-channels/" + (ch ? ch.name : CH.activeId);
+        }
         return state.sub ? "#/" + state.module + "/" + state.sub : "#/" + state.module;
       }
       function applyHash() {
@@ -5166,7 +5208,7 @@ export function initCrmApp(data, session) {
           { id: "owner", label: "Owner", type: "person" },
           /* MULTI-ENTITY (Part 3): Entity is the hard boundary; Location,
              Department and Project are tags inside the entity. */
-          { id: "entity", label: "Entity", type: "status", options: ["Entity 1", "Entity 2", "Entity 5"] },
+          { id: "entity", label: "Entity", type: "status", options: entityList().map(function (e) { return e.tag; }) },
           { id: "location", label: "Location", type: "status", options: ["Fort Mill", "Remote"] },
           { id: "department", label: "Department", type: "status", options: ["Sales", "Delivery/Operations", "Admin"] },
           { id: "project", label: "Project", type: "text" }
@@ -5180,7 +5222,7 @@ export function initCrmApp(data, session) {
           { id: "follow", label: "Follow up", type: "date" },
           { id: "owner", label: "Owner", type: "person" },
           /* MULTI-ENTITY (Part 3) */
-          { id: "entity", label: "Entity", type: "status", options: ["Entity 1", "Entity 2", "Entity 5"] },
+          { id: "entity", label: "Entity", type: "status", options: entityList().map(function (e) { return e.tag; }) },
           { id: "location", label: "Location", type: "status", options: ["Fort Mill", "Remote"] },
           { id: "department", label: "Department", type: "status", options: ["Sales", "Delivery/Operations", "Admin"] }
         ];
@@ -5194,7 +5236,7 @@ export function initCrmApp(data, session) {
           { id: "address", label: "Address", type: "place" },
           { id: "owner", label: "Owner", type: "person" },
           /* MULTI-ENTITY (Part 3) */
-          { id: "entity", label: "Entity", type: "status", options: ["Entity 1", "Entity 2", "Entity 5"] },
+          { id: "entity", label: "Entity", type: "status", options: entityList().map(function (e) { return e.tag; }) },
           { id: "location", label: "Location", type: "status", options: ["Fort Mill", "Remote"] },
           { id: "department", label: "Department", type: "status", options: ["Sales", "Delivery/Operations", "Admin"] }
         ];
@@ -5998,6 +6040,13 @@ export function initCrmApp(data, session) {
          an explicit Off hides a starter tab. */
       function sidebarTabExplicit(tabKey) {
         var row = customizationRow(effectiveUserName(), state.activeEntity, tabKey);
+        /* The Constraints tab key was briefly derived from its label
+           (reporting:constraints) before the stable constraint-finder
+           key was restored Dec 13, 2026. A pick stored under the old
+           key still counts until the user picks again. */
+        if (!row && tabKey === "reporting:constraint-finder") {
+          row = customizationRow(effectiveUserName(), state.activeEntity, "reporting:constraints");
+        }
         if (!row) return null;
         var idx = customizationCols().visible;
         if (idx < 0) return null;
@@ -6632,8 +6681,14 @@ export function initCrmApp(data, session) {
              at 5 after a dashboard was created. */
           if (dbKey === "reporting:dashboards") count = visibleDashboards().length;
           if (dbKey === "channels:team-channels") count = CH.entity === state.activeEntity && CH.unreadTotal ? CH.unreadTotal : null;
-          if (dbKey === "reporting:reports") count = SAVED_SEARCHES.filter(function (x) { return x.kind === "report"; }).length;
-          return { key: key, label: s.label, icon: s.icon, desc: s.desc, db: null, count: count, module: s.module || null };
+          /* The overview needs the channel count, not the unread
+             badge: with 3 channels and 0 unread the overview read
+             0 records (Dec 13, 2026 evening sweep). */
+          var overviewCount = dbKey === "channels:team-channels"
+            ? (CH.entity === state.activeEntity ? CH.channels.filter(function (c) { return !c.archived; }).length : null)
+            : count;
+          if (dbKey === "reporting:reports") count = visibleSavedSearches("report").length;
+          return { key: key, label: s.label, icon: s.icon, desc: s.desc, db: null, count: count, overviewCount: overviewCount, module: s.module || null };
         }).filter(function (s) {
           if (!subpageVisible(s, moduleId) || !sidebarTabVisible(moduleId + ":" + s.key)) return false;
           if (!starterSubVisible(moduleId, s.key)) return false;
@@ -6797,7 +6852,7 @@ export function initCrmApp(data, session) {
           var dashOpts = visibleDashboards().map(function (l) {
             return '<option value="dashboard:' + esc(l.id) + '">Dashboard: ' + esc(l.name) + "</option>";
           }).join("");
-          var chartOpts = SAVED_SEARCHES.filter(function (x) { return x.kind === "chart"; }).map(function (x) {
+          var chartOpts = visibleSavedSearches("chart").map(function (x) {
             return '<option value="chart:' + esc(x.id) + '">Chart: ' + esc(x.name) + "</option>";
           }).join("");
           return dashOpts + chartOpts;
@@ -6880,7 +6935,7 @@ export function initCrmApp(data, session) {
           sources += setupCardHtml('data-setup-report="dashboard:' + esc(l.id) + '"', "pie",
             "Dashboard: " + l.name, "Existing dashboard with " + (l.blocks ? l.blocks.length : 0) + " chart blocks.", "");
         });
-        SAVED_SEARCHES.filter(function (x) { return x.kind === "chart"; }).forEach(function (x) {
+        visibleSavedSearches("chart").forEach(function (x) {
           var cfg = chartCfgForDef(x.def);
           sources += setupCardHtml('data-setup-report="chart:' + esc(x.id) + '"', "pie",
             "Chart: " + x.name, "Existing chart on " + dbLabelFor(x.def.dbKey) + ".",
@@ -7320,7 +7375,7 @@ export function initCrmApp(data, session) {
             '<span class="ic">' + smallIcon(icon) + '</span><span class="lbl">' + esc(label) + "</span></button>";
         }
         host.innerHTML =
-          (sidebarTabVisible("side:library") ? item("library", "folder", "Library", "Meetings, recordings, and transcripts", !state.page && sidebarGroupFor() === "library" && state.module !== "meetings") : "") +
+          (sidebarTabVisible("side:library") ? item("library", "folder", "Library", "SOP library and knowledge base", !state.page && state.module === "workflows" && state.sub === "sop-library-and-knowledge-base") : "") +
           /* MEETINGS (Batch 3, Dec 11, 2026): Meetings had no sidebar
              button of its own, only the Library group that contains
              it. The button opens the meetings group directly; it shows
@@ -8418,7 +8473,7 @@ export function initCrmApp(data, session) {
         var gl = d.groupLabel.toLowerCase();
         var groupPlural = gl.slice(-1) === "s" ? gl + "es" : gl + "s";
         var groupOpts = '<option value="all">All ' + groupPlural + "</option>" + d.groups.map(function (g) {
-          return '<option value="' + esc(g) + '"' + (state.groupFilter === g ? " selected" : "") + ">" + esc(g) + "</option>";
+          return '<option value="' + esc(g) + '"' + (state.groupFilter === g ? " selected" : "") + ">" + esc(entityValueLabel(g)) + "</option>";
         }).join("");
         var sortOpts = '<option value="date"' + (state.sort === "date" ? " selected" : "") + ">Sort: " + d.dateLabel + "</option>" +
           '<option value="name"' + (state.sort === "name" ? " selected" : "") + ">Sort: Name</option>" +
@@ -8659,7 +8714,7 @@ export function initCrmApp(data, session) {
             var gCol = colById(dbKey, preset.colId);
             if (gCol) persistCellValue(dbKey, gCol, res.id, preset.value);
           }
-          (META[dbKey] = META[dbKey] || {})[res.id] = { createdAt: TODAY, createdBy: "Ron Burgundy", updatedAt: TODAY, updatedBy: "Ron Burgundy" };
+          stampMeta(dbKey, res.id);
           renderPage();
           /* A new workflow opens in the full-page builder, not the
              record side panel (Stream 3). */
@@ -8998,7 +9053,7 @@ export function initCrmApp(data, session) {
       }
 
       function emptyState(d) {
-        return '<div class="empty-state"><p><strong>No records match.</strong></p><p>Try a different search or filter, or add a new ' + d.kind.toLowerCase() + ".</p></div>";
+        return '<div class="empty-state"><p><strong>No records yet.</strong></p><p>Add the first ' + d.kind.toLowerCase() + " with + New record.</p></div>";
       }
 
       function newDatabaseFlow(moduleId) {
@@ -9021,13 +9076,14 @@ export function initCrmApp(data, session) {
       }
       function renderModuleOverview() {
         var m = moduleById(state.module);
+        if (m.id === "channels" && CH.entity !== state.activeEntity) refreshChannels();
         var subs = subList(m.id).concat(seedOnlySubs(m.id));
         var rows = subs.map(function (s) {
           var attrs = s.db ? ' data-goto-db="' + s.db + '"' : ' data-goto-sub="' + m.id + ":" + s.key + '"';
           return '<button type="button" class="sub-row"' + attrs + '>' +
             '<span class="sr-ic">' + smallIcon(s.icon) + '</span>' +
             '<span class="sr-main"><span class="sr-name">' + esc(s.label) + '</span><div class="sr-desc">' + esc(s.desc) + '</div></span>' +
-            (s.count == null ? "" : '<span class="count">' + s.count + '</span>') +
+            ((s.overviewCount == null ? s.count : s.overviewCount) == null ? "" : '<span class="count">' + (s.overviewCount == null ? s.count : s.overviewCount) + '</span>') +
             '<span class="sr-chev" aria-hidden="true">›</span></button>';
         }).join("") + customTabsFor(m.id).map(function (t) {
           return '<button type="button" class="sub-row" data-open-custom="' + esc(t.id) + '">' +
@@ -9043,11 +9099,14 @@ export function initCrmApp(data, session) {
           '<div class="page-head"><span class="page-icon">' + smallIcon(m.icon) + '</span><div><h1>' + esc(m.label) + '</h1>' +
           (m.desc ? '<p class="page-sub">' + esc(m.desc) + '</p>' : '') + '</div></div>' +
           '<div class="summary-strip"><div class="stat"><div class="stat-num">' + subs.length + '</div><div class="stat-lbl">sub-pages and databases</div></div>' +
-          '<div class="stat"><div class="stat-num">' + subs.reduce(function (t, x) { return t + (x.count || 0); }, 0) + '</div><div class="stat-lbl">records in ' + esc(entityDisplayName(state.activeEntity)) + ' across these pages</div></div></div>' +
+          '<div class="stat"><div class="stat-num">' + subs.reduce(function (t, x) { return t + ((x.overviewCount == null ? x.count : x.overviewCount) || 0); }, 0) + '</div><div class="stat-lbl">records in ' + esc(entityDisplayName(state.activeEntity)) + ' across these pages</div></div></div>' +
           '<div class="sub-list">' + rows + "</div>" +
           (canEditDb(m.id) ? '<button type="button" class="btn" id="newDbBtn" style="margin-top:12px">+ New database</button>' : (isPreviewing() ? '<p class="result-note role-readonly-note">Previewing: editing is disabled</p>' : '<p class="result-note role-readonly-note">Read-only for your role</p>')) +
           (canChangeTabs() && !isPreviewing() ? ' <button type="button" class="btn" id="overviewAddSubBtn" style="margin-top:12px">+ Add sub-tab</button>' : "") +
-          '<p class="result-note" style="margin-top:12px">Counts show records in ' + esc(entityDisplayName(state.activeEntity)) + '. Open a page below to work with its records.</p>';
+          '<p class="result-note" style="margin-top:12px">Counts show records in ' + esc(entityDisplayName(state.activeEntity)) + '. Open a page below to work with its records.' +
+          (m.id === "users" ? " Users, roles, and the audit trail are shared across every business by design: one login, with entity access deciding who sees which business." : "") +
+          (m.id === "hr" ? " Leave types, review criteria, and expense settings are shared reference lists across every business by design." : "") +
+          "</p>";
         var ndb = $("newDbBtn");
         if (ndb) ndb.addEventListener("click", function () { newDatabaseFlow(m.id); });
         var oas = $("overviewAddSubBtn");
@@ -9156,7 +9215,7 @@ export function initCrmApp(data, session) {
           var filtering = !!state.query.trim() || (FILTERS[dbKey] || []).some(function (f) { return f.value !== "" && f.value != null; });
           var totalVisible = sd.rows.filter(function (row) { return seedRowVisible(dbKey, row); }).length +
             (dbKey === "workflows:process-maps" ? userMapCount() : 0);
-          var msg = filtering
+          var msg = filtering && totalVisible
             ? "<strong>No records match your search or filter.</strong> " + totalVisible + " record" + (totalVisible === 1 ? "" : "s") + " exist in " + esc(entityDisplayName(state.activeEntity)) + ". Clear the search or filter to see them."
             : "<strong>No records in " + esc(entityDisplayName(state.activeEntity)) + " yet.</strong> Add the first record with + New record. The columns above are ready to rename, hide, or delete.";
           return '<div class="table-wrap"><table class="db"><thead><tr>' + eHead + '</tr></thead><tbody><tr><td colspan="' + (schema.length + 1) + '">' + msg + "</td></tr></tbody></table></div>" +
@@ -9356,7 +9415,7 @@ export function initCrmApp(data, session) {
           return galleryCardHtml(cover, r.name, meta, 'data-open="' + r.id + '"');
         }).join("");
         return '<p class="result-note" style="margin:0 0 10px">Gallery' + (coverCol ? " · covers from <strong>" + esc(coverCol.label) + "</strong>" : "") + '. Change the cover column from this view\u2019s ▾ menu.</p>' +
-          '<div class="gallery-grid">' + (cards || '<div class="empty-state"><p><strong>No records match.</strong></p></div>') + "</div>";
+          '<div class="gallery-grid">' + (cards || '<div class="empty-state"><p><strong>' + (state.query.trim() ? "No records match your search." : "No records yet.") + '</strong></p></div>') + "</div>";
       }
       function seedGalleryView(dbKey, sd, rows, view) {
         var coverCol = colById(dbKey, view.coverBy);
@@ -9367,7 +9426,7 @@ export function initCrmApp(data, session) {
           return galleryCardHtml(cover, cellText(row[1]), meta, 'data-seed-open="' + row[0] + '"');
         }).join("");
         return '<p class="result-note" style="margin:0 0 10px">Gallery' + (coverCol ? " · covers from <strong>" + esc(coverCol.label) + "</strong>" : "") + '. Change the cover column from this view\u2019s ▾ menu.</p>' +
-          '<div class="gallery-grid">' + (cards || '<div class="empty-state"><p><strong>No records match.</strong></p></div>') + "</div>";
+          '<div class="gallery-grid">' + (cards || '<div class="empty-state"><p><strong>' + (state.query.trim() ? "No records match your search." : "No records yet.") + '</strong></p></div>') + "</div>";
       }
       function timelineBars(items, startFn, endFn, titleFn, openAttrsFn) {
         var defaulted = 0;
@@ -9570,7 +9629,7 @@ export function initCrmApp(data, session) {
               else unplaced.push({ title: titleFn(job.item), reason: "Could not place \u201C" + job.addr + "\u201D" });
             });
           });
-          chain = chain.then(function () { return new Promise(function (res) { setTimeout(res, i === jobs.length - 1 ? 0 : 350); }); });
+          if (!job.coord && job.addr) chain = chain.then(function () { return new Promise(function (res) { setTimeout(res, i === jobs.length - 1 ? 0 : 350); }); });
         });
         chain.then(function () { renderMapPins(el, placed, unplaced); });
       }
@@ -9584,7 +9643,9 @@ export function initCrmApp(data, session) {
           return;
         }
         loadLeaflet().then(function () {
+          if (!el.isConnected) return;
           if (el._leafletMap) el._leafletMap.remove();
+          el.innerHTML = ""; /* clear the Loading placeholder Leaflet leaves behind */
           var map = window.L.map(el).setView([placed[0].lat, placed[0].lng], 5);
           el._leafletMap = map;
           window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "© OpenStreetMap contributors", maxZoom: 18 }).addTo(map);
@@ -11598,7 +11659,9 @@ export function initCrmApp(data, session) {
         if (extra) extra();
       }
       function acctCustomNoMatch() {
-        return '<div class="empty-state"><p><strong>No records match.</strong></p><p>Try a different search or filter.</p></div>';
+        return state.query.trim()
+          ? '<div class="empty-state"><p><strong>No records match your search.</strong></p><p>Clear the search to see every record.</p></div>'
+          : '<div class="empty-state"><p><strong>No records yet.</strong></p><p>Add the first record with + New record.</p></div>';
       }
       /* Search and saved filters over the repaired journal rows. The
          repaired rows have the seed shape, so the filter values resolve
@@ -13919,12 +13982,24 @@ export function initCrmApp(data, session) {
           '<p class="result-note">' + esc(dbLabelFor(search.def.dbKey)) + " · " + esc(CHART_TYPE_LABELS[cfg.chartType] || cfg.chartType) + " chart</p></div>" + controls + "</header>" +
           chartHtml(search) + "</article>";
       }
-      /* Dashboards for the active entity. A dashboard created in an
-         entity belongs to that entity; dashboards from before entity
-         scoping (no entity tag) show in every entity, and their charts
-         still read only the active entity's records. */
+      /* Dashboards, charts, and reports belong to one business.
+         Rows from before entity scoping carry no tag, or the old
+         Entity 1 tag: they describe Demo data, so they read as the
+         Demo business until the doctor repair backfills them. They
+         no longer show in every business. */
+      function demoHomeTag() {
+        var demo = entityList().filter(function (e) { return e.status === "Demo"; })[0];
+        return demo ? demo.tag : "Entity 1";
+      }
+      function belongsToActiveEntity(tag) {
+        if (!tag || tag === "Entity 1") return state.activeEntity === demoHomeTag();
+        return tag === state.activeEntity;
+      }
       function visibleDashboards() {
-        return DASH_LAYOUTS.filter(function (l) { return !l.entity || l.entity === state.activeEntity; });
+        return DASH_LAYOUTS.filter(function (l) { return belongsToActiveEntity(l.entity); });
+      }
+      function visibleSavedSearches(kind) {
+        return SAVED_SEARCHES.filter(function (x) { return x.kind === kind && belongsToActiveEntity(x.entity); });
       }
       function saveDashboard(layout) {
         layout.chartIds = layout.blocks.map(function (b) { return b.chartId; });
@@ -13952,9 +14027,9 @@ export function initCrmApp(data, session) {
           if (!widgets) widgets = '<div class="empty-state"><p><strong>This dashboard has no charts yet.</strong></p><p>Add a chart block below. Pick any database, choose what to show, and the chart stays live as records change.</p></div>';
         }
         var inLayout = layout ? layout.chartIds : [];
-        var addOpts = SAVED_SEARCHES.filter(function (s) { return s.kind === "chart" && inLayout.indexOf(s.id) === -1; })
+        var addOpts = visibleSavedSearches("chart").filter(function (s) { return inLayout.indexOf(s.id) === -1; })
           .map(function (s) { return '<option value="' + s.id + '">' + esc(s.name) + " (" + esc(dbLabelFor(s.def.dbKey)) + ")</option>"; }).join("");
-        var allCharts = SAVED_SEARCHES.filter(function (s) { return s.kind === "chart"; }).map(function (s) {
+        var allCharts = visibleSavedSearches("chart").map(function (s) {
           var cfg = chartCfgForDef(s.def);
           return '<tr><td class="cell-main">' + esc(s.name) + "</td><td>" + esc(dbLabelFor(s.def.dbKey)) + "</td><td>" + esc(CHART_TYPE_LABELS[cfg.chartType] || cfg.chartType) +
             '</td><td><button type="button" class="btn btn-small" data-chart-del="' + s.id + '">Delete</button></td></tr>';
@@ -14082,9 +14157,9 @@ export function initCrmApp(data, session) {
                 });
                 WORKSPACE_TABS.forEach(function (t) { if (t.target === "chart:" + search.id) refs++; });
                 if (refs > 1) {
-                  api.saveSearch({ kind: "chart", name: name, def: def, schedule: "None" }).then(function (json) {
+                  api.saveSearch({ kind: "chart", name: name, def: def, schedule: "None", entity: state.activeEntity }).then(function (json) {
                     if (!json || !json.id) { toast("Could not save that chart copy."); return; }
-                    SAVED_SEARCHES.push({ id: json.id, kind: "chart", name: name, def: def, schedule: "None", lastRun: null });
+                    SAVED_SEARCHES.push({ id: json.id, kind: "chart", name: name, def: def, schedule: "None", lastRun: null, entity: state.activeEntity });
                     block.chartId = json.id;
                     saveDashboard(layout);
                     closeModal(); renderPage();
@@ -14122,9 +14197,9 @@ export function initCrmApp(data, session) {
             saveLabel: "Save chart and add block",
             onSave: function (name, dbKey, cfg) {
               var def = { dbKey: dbKey, filters: cfg.filters, chart: cfg };
-              api.saveSearch({ kind: "chart", name: name, def: def, schedule: "None" }).then(function (json) {
+              api.saveSearch({ kind: "chart", name: name, def: def, schedule: "None", entity: state.activeEntity }).then(function (json) {
                 if (!json || !json.id) return;
-                SAVED_SEARCHES.push({ id: json.id, kind: "chart", name: name, def: def, schedule: "None", lastRun: null });
+                SAVED_SEARCHES.push({ id: json.id, kind: "chart", name: name, def: def, schedule: "None", lastRun: null, entity: state.activeEntity });
                 layout.blocks.push({ id: "blk" + Date.now().toString(36), chartId: json.id, size: "medium" });
                 saveDashboard(layout);
                 closeModal(); renderPage();
@@ -14148,7 +14223,7 @@ export function initCrmApp(data, session) {
         });
       }
       function renderReportsPage() {
-        var reports = SAVED_SEARCHES.filter(function (s) { return s.kind === "report"; });
+        var reports = visibleSavedSearches("report");
         var cards = reports.map(function (rep) {
           var run = REPORT_RUNS[rep.id];
           var tableHtml = "";
@@ -14216,7 +14291,7 @@ export function initCrmApp(data, session) {
             var rep = savedSearchById(sel.getAttribute("data-report-schedule"));
             if (!rep) return;
             rep.schedule = sel.value;
-            api.saveSearch({ id: rep.id, kind: "report", name: rep.name, def: rep.def, schedule: rep.schedule });
+            api.saveSearch({ id: rep.id, kind: "report", name: rep.name, def: rep.def, schedule: rep.schedule, entity: rep.entity || state.activeEntity });
             toast("Schedule for \u201C" + rep.name + "\u201D set to " + rep.schedule + ".");
           });
         });
@@ -14884,7 +14959,7 @@ export function initCrmApp(data, session) {
           html += '<section><h2 class="section-title">' + esc(g.label) + " · " + onSubs + " of " + g.subs.length + ' on</h2>';
           html += '<div class="module-row"><div class="module-main">' +
             '<div class="module-name">' + esc(g.label) + ' (whole module)</div>' +
-            '<div class="result-note">Hiding the module hides all of its tabs at once.</div>' +
+            '<div class="result-note">Turning the module on shows all of its tabs. Hiding the module hides all of its tabs at once.</div>' +
             (allGlobalOff ? '<div class="result-note">Every page here is off in Settings, Modules, so this module is hidden regardless.</div>' : "") +
             '</div>' + toggleHtml(starterModuleVisible(g.moduleId) && sidebarTabVisible(g.key), g.label + " module", 'data-custom-tab="' + g.key + '"', isPreviewing()) + '</div>';
           g.subs.forEach(function (s) {
@@ -14920,18 +14995,47 @@ export function initCrmApp(data, session) {
               currentlyOn = starterSubVisible(parts[0], parts.slice(1).join(":")) && sidebarTabVisible(key);
             }
             var on = !currentlyOn;
-            /* Turning one sub-tab on affects only that tab. The rail
-               home appears because starterModuleVisible sees the
-               explicit tab. Writing a whole-module On here used to
-               switch every tab in the module on at once. If the
-               module itself was explicitly switched off, clear that
-               pick back to no pick so this one tab can show. */
-            if (on && key.indexOf("module:") !== 0 && key.indexOf("side:") !== 0) {
+            var label = key;
+            list.groups.forEach(function (g) {
+              if (g.key === key) label = g.label;
+              g.subs.forEach(function (sub) { if (sub.key === key) label = sub.label; });
+            });
+            list.bottom.forEach(function (b) { if (b.key === key) label = b.label; });
+            if (key.indexOf("module:") === 0) {
+              /* The whole-module switch is a bulk action. Turning it
+                 on shows every tab in the module, clearing any
+                 single-tab Off picks that would keep a tab hidden
+                 (Channels stayed invisible this way). Turning it
+                 off hides the module; single-tab picks stay stored
+                 underneath. */
+              if (on) {
+                var group = list.groups.filter(function (g) { return g.key === key; })[0];
+                if (group) group.subs.forEach(function (sub) {
+                  if (sidebarTabExplicit(sub.key) === false) setSidebarTabVisible(sub.key, null);
+                });
+              }
+              setSidebarTabVisible(key, on);
+            } else if (on && key.indexOf("side:") !== 0) {
+              /* Turning one sub-tab on affects only that tab. If the
+                 module itself was explicitly switched off, first
+                 write explicit Off for every other tab in the module
+                 that is currently off, so clearing the module pick
+                 does not unmask latent On picks for other tabs
+                 (Bank feeds once brought Chart of accounts and
+                 Trial balance with it). */
               var modKey = "module:" + key.split(":")[0];
-              if (sidebarTabExplicit(modKey) === false) setSidebarTabVisible(modKey, null);
+              if (sidebarTabExplicit(modKey) === false) {
+                var owner = list.groups.filter(function (g) { return g.key === modKey; })[0];
+                if (owner) owner.subs.forEach(function (sub) {
+                  if (sub.key !== key && !effOn(owner, sub)) setSidebarTabVisible(sub.key, false);
+                });
+                setSidebarTabVisible(modKey, null);
+              }
+              setSidebarTabVisible(key, on);
+            } else {
+              setSidebarTabVisible(key, on);
             }
-            setSidebarTabVisible(key, on);
-            toast((on ? "Tab shown: " : "Tab hidden: ") + key + ".");
+            toast((on ? "Tab shown: " : "Tab hidden: ") + label + ".");
           });
         });
         bindWorkspaceCustomizeControls();
@@ -15703,7 +15807,7 @@ export function initCrmApp(data, session) {
           '<section><h2 class="section-title">What Actus is</h2>' +
           '<p>Actus is an open-source ERP for small businesses, built in the open over 100 days starting January 2027. This build is the local app with sample data: everything runs on this computer, and nothing leaves it.</p></section>' +
           '<section><h2 class="section-title">Finding your way around</h2>' +
-          '<p>Hover the left rail to see the modules. Pick one to see its pages in the second sidebar. <strong>Library</strong> opens Meetings, and <strong>My Tasks</strong> opens My Day: the tasks, follow-ups, and meetings for the person signed in locally.</p>' +
+          '<p>Hover the left rail to see the modules. Pick one to see its pages in the second sidebar. <strong>Library</strong> opens the SOP library under Processes, <strong>Meetings</strong> opens Meetings, and <strong>My Tasks</strong> opens My Day: the tasks, follow-ups, and meetings for the person signed in locally.</p>' +
           '<p>BPIC lives in ' + esc(entityDisplayName("Entity 2", "Business Process Improvement Consultant")) + ': switch businesses in the left rail to see its databases, with Research nested under them.</p>' +
           '<p>Settings, Help and What\u2019s new live in the account menu: click the initials circle at the bottom left of the sidebar.</p>' +
           '<p>An admin can switch modules on and off from Settings, Modules. A module that is off leaves the sidebar, but its data stays in the database.</p>' +
@@ -16525,7 +16629,7 @@ export function initCrmApp(data, session) {
             supportMonthly: BPIC_SUPPORT_MONTHLY_MIN, supportTerm: 6
           };
           d.records.unshift(base);
-          (META["crm:deals"] = META["crm:deals"] || {})[id] = { createdAt: TODAY, createdBy: OWNERS[base.owner].name, updatedAt: TODAY, updatedBy: OWNERS[base.owner].name };
+          stampMeta("crm:deals", id);
           api.createCrmRecord("deals", base);
           renderPage();
           openRecordIn("deals", id);
@@ -17265,7 +17369,10 @@ export function initCrmApp(data, session) {
         return '<th class="sales-sortable" data-sales-sort="' + esc(label) + '" title="Sort by ' + esc(label) + '">' + esc(label) + ind + "</th>";
       }
       function salesEmptyHtml(msg) {
-        return '<div class="empty-state"><p><strong>' + esc(msg) + "</strong></p><p>Try a different search or filter.</p></div>";
+        if (typeof state !== "undefined" && (state.query || "").trim()) {
+          return '<div class="empty-state"><p><strong>' + esc(msg) + "</strong></p><p>Clear the search to see every record.</p></div>";
+        }
+        return '<div class="empty-state"><p><strong>' + esc(msg.replace(/ match\.$/, " yet.")) + "</strong></p><p>Add the first record with + New record.</p></div>";
       }
       /* One schema column rendered the way the generic table renders it
          (relation chips, money, dates, status pills, derived Expired),
@@ -18290,6 +18397,8 @@ export function initCrmApp(data, session) {
         activeId: null,
         pendingId: null,
         messages: [],
+        messagesChannelId: null,
+        refreshQueued: false,
         threadParent: null,
         threadMessages: [],
         searchResults: null,
@@ -18381,7 +18490,9 @@ export function initCrmApp(data, session) {
       }
       function refreshChannels() {
         var entity = state.activeEntity;
-        if (CH.loading && CH.entity === entity) return Promise.resolve();
+        /* Queue instead of dropping: a poll already in flight used
+           to swallow a just-created channel and its pending pick. */
+        if (CH.loading && CH.entity === entity) { CH.refreshQueued = true; return Promise.resolve(); }
         CH.loading = true;
         return chGet({ entity: entity, asUser: effectiveUserName() }).then(function (json) {
           CH.loading = false;
@@ -18395,26 +18506,30 @@ export function initCrmApp(data, session) {
           if (entityChanged) {
             CH.activeId = null;
             CH.messages = [];
+            CH.messagesChannelId = null;
             CH.threadParent = null;
             CH.threadMessages = [];
             CH.searchResults = null;
           }
           if (CH.pendingId) {
-            var pending = CH.channels.filter(function (c) { return c.id === CH.pendingId; })[0];
-            if (pending) CH.activeId = pending.id;
-            CH.pendingId = null;
+            var pending = CH.channels.filter(function (c) { return c.id === CH.pendingId || c.name === CH.pendingId; })[0];
+            if (pending) { CH.activeId = pending.id; CH.pendingId = null; }
+            else CH.refreshQueued = true; /* stale list: keep the pick for the retry */
           }
           if (!CH.activeId || !chActive()) {
             var first = CH.channels.filter(function (c) { return !c.archived; })[0] || CH.channels[0];
             CH.activeId = first ? first.id : null;
           }
+          if (CH.messagesChannelId !== CH.activeId) { CH.messages = []; }
           renderSidebar();
-          if (channelsPageOpen()) {
-            return refreshChannelMessages(false);
-          }
+          var done = channelsPageOpen() ? refreshChannelMessages(false) : Promise.resolve();
+          return done.then(function () {
+            if (CH.refreshQueued) { CH.refreshQueued = false; return refreshChannels(); }
+          });
         }).catch(function () {
           CH.loading = false;
           CH.conn = "polling";
+          if (CH.refreshQueued) { CH.refreshQueued = false; return refreshChannels(); }
         });
       }
       function refreshChannelMessages(markRead) {
@@ -18431,6 +18546,7 @@ export function initCrmApp(data, session) {
         return Promise.all(jobs).then(function (outs) {
           if (entity !== state.activeEntity || CH.activeId !== channelId) return;
           CH.messages = outs[0].messages || [];
+          CH.messagesChannelId = channelId;
           if (threadId && outs[1]) {
             CH.threadParent = outs[1].threadParent;
             CH.threadMessages = outs[1].messages || [];
@@ -18468,7 +18584,23 @@ export function initCrmApp(data, session) {
         var html = esc(body);
         CH.team.forEach(function (person) {
           var needle = "@" + esc(person.name);
-          html = html.split(needle).join('<span class="ch-mention">@' + esc(person.name) + "</span>");
+          /* Highlight only a real mention: the name must end at a
+             word boundary, matching the server mention parser, so
+             "@Nameword" does not light up as a mention. */
+          var out = "";
+          var rest = html;
+          for (;;) {
+            var at = rest.indexOf(needle);
+            if (at === -1) { out += rest; break; }
+            var after = rest.charAt(at + needle.length);
+            if (after === "" || /[\s.,;:!?)]/.test(after)) {
+              out += rest.slice(0, at) + '<span class="ch-mention">' + needle + "</span>";
+            } else {
+              out += rest.slice(0, at + needle.length);
+            }
+            rest = rest.slice(at + needle.length);
+          }
+          html = out;
         });
         return html.replace(/\n/g, "<br>");
       }
@@ -18613,7 +18745,9 @@ export function initCrmApp(data, session) {
               "</div>";
           } else {
             main = '<div class="ch-messages" id="chMessages">' +
-              (CH.messages.length
+              (CH.messagesChannelId !== channel.id
+                ? '<p class="result-note">Loading messages...</p>'
+                : CH.messages.length
                 ? CH.messages.map(function (m) { return chMessageHtml(m, false); }).join("")
                 : '<p class="result-note">No messages yet. Say hello to start the conversation.</p>') +
               "</div>" + chComposerHtml("main", "Message #" + channel.name);
@@ -18671,6 +18805,17 @@ export function initCrmApp(data, session) {
         });
         return out;
       }
+      function bindChannelNamePreview() {
+        var input = $("mChName");
+        var preview = $("mChNamePreview");
+        if (!input || !preview) return;
+        function show() {
+          var slug = input.value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+          preview.textContent = slug && slug !== input.value.trim() ? "It will show as #" + slug + "." : "";
+        }
+        input.addEventListener("input", show);
+        show();
+      }
       function createChannelFlow(linked) {
         if (!chCanPost()) { toast("Your role can read channels. Ask an admin or a teammate to create one."); return; }
         var linkedNote = linked
@@ -18679,7 +18824,8 @@ export function initCrmApp(data, session) {
           : "";
         openModal("New channel", "Channels belong to " + businessName(state.activeEntity) + " and stay inside that business.",
           '<div class="m-field"><label for="mChName">Channel name</label><input id="mChName" type="text" placeholder="e.g. delivery-updates" value="' +
-            esc(linked ? linked.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") : "") + '"></div>' +
+            esc(linked ? linked.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") : "") + '">' +
+          '<p class="m-sub">Channel names use lowercase letters and hyphens. <span id="mChNamePreview"></span></p></div>' +
           '<div class="m-field"><label for="mChTopic">Topic</label><input id="mChTopic" type="text" placeholder="What this channel is for, in one line"></div>' +
           '<div class="m-field"><label for="mChDesc">Description</label><textarea id="mChDesc" rows="2" placeholder="More detail for new members"></textarea></div>' +
           '<div class="m-field"><label for="mChVis">Who can read it</label><select id="mChVis">' +
@@ -18714,10 +18860,12 @@ export function initCrmApp(data, session) {
             });
             return false;
           });
+        bindChannelNamePreview();
       }
       function editChannelFlow(channel) {
         openModal("Edit channel", "Renaming keeps every message, thread, and member.",
-          '<div class="m-field"><label for="mChName">Channel name</label><input id="mChName" type="text" value="' + esc(channel.name) + '"></div>' +
+          '<div class="m-field"><label for="mChName">Channel name</label><input id="mChName" type="text" value="' + esc(channel.name) + '">' +
+          '<p class="m-sub">Channel names use lowercase letters and hyphens. <span id="mChNamePreview"></span></p></div>' +
           '<div class="m-field"><label for="mChTopic">Topic</label><input id="mChTopic" type="text" value="' + esc(channel.topic) + '"></div>' +
           '<div class="m-field"><label for="mChDesc">Description</label><textarea id="mChDesc" rows="2">' + esc(channel.description) + "</textarea></div>" +
           '<div class="m-field"><label for="mChVis">Who can read it</label><select id="mChVis">' +
@@ -18741,6 +18889,7 @@ export function initCrmApp(data, session) {
             });
             return false;
           });
+        bindChannelNamePreview();
       }
       function membersFlow(channel) {
         var memberIds = channel.members.map(function (m) { return m.userId; });
@@ -18769,9 +18918,8 @@ export function initCrmApp(data, session) {
             if (!sel) { closeModal(); return; }
             chPost({ action: "add-member", channelId: channel.id, userId: sel.value }).then(function (res) {
               if (!res || !res.ok) return;
-              closeModal();
               toast("Member added.");
-              refreshChannels();
+              refreshChannels().then(function () { var fresh = chActive(); if (fresh) membersFlow(fresh); });
             });
             return false;
           });
@@ -18780,9 +18928,8 @@ export function initCrmApp(data, session) {
             chPost({ action: "remove-member", channelId: channel.id, userId: btn.getAttribute("data-ch-remove-member") })
               .then(function (res) {
                 if (!res || !res.ok) return;
-                closeModal();
                 toast("Member updated.");
-                refreshChannels();
+                refreshChannels().then(function () { var fresh = chActive(); if (fresh) membersFlow(fresh); });
               });
           });
         });
@@ -18790,8 +18937,8 @@ export function initCrmApp(data, session) {
       function deleteChannelFlow(channel) {
         openModal("Delete #" + channel.name + "?",
           "Every message, thread, and reaction in this channel is deleted for the whole team. This cannot be undone. Archiving keeps the history and turns posting off.",
-          '<p class="m-sub">Type the channel name to confirm.</p>' +
-          '<div class="m-field"><label for="mChConfirm">Channel name</label><input id="mChConfirm" type="text" placeholder="' + esc(channel.name) + '"></div>',
+          '<p class="m-sub">Type <strong>' + esc(channel.name) + '</strong> to confirm.</p>' +
+          '<div class="m-field"><label for="mChConfirm">Channel name</label><input id="mChConfirm" type="text" placeholder="Type the channel name here" autocomplete="off"></div>',
           "Delete channel", function () {
             if ($("mChConfirm").value.trim() !== channel.name) {
               toast("Type the channel name exactly to delete it.");
@@ -18869,6 +19016,8 @@ export function initCrmApp(data, session) {
               if (CH.mentionIds[kind].indexOf(id) === -1) CH.mentionIds[kind].push(id);
               menu.style.display = "none";
               box.focus();
+              var caret = start + name.length + 2;
+              if (box.setSelectionRange) box.setSelectionRange(caret, caret);
             });
           });
         });
@@ -18907,6 +19056,8 @@ export function initCrmApp(data, session) {
         Array.prototype.forEach.call(host.querySelectorAll("[data-ch-open]"), function (btn) {
           btn.addEventListener("click", function () {
             CH.activeId = btn.getAttribute("data-ch-open");
+            CH.messages = [];
+            CH.messagesChannelId = null;
             CH.threadParent = null;
             CH.threadMessages = [];
             CH.searchResults = null;
@@ -18964,6 +19115,8 @@ export function initCrmApp(data, session) {
         Array.prototype.forEach.call(host.querySelectorAll("[data-ch-hit]"), function (btn) {
           btn.addEventListener("click", function () {
             CH.activeId = btn.getAttribute("data-ch-hit");
+            CH.messages = [];
+            CH.messagesChannelId = null;
             CH.searchResults = null;
             var parentId = btn.getAttribute("data-ch-hit-parent");
             renderChannelsPage();
@@ -19387,7 +19540,7 @@ export function initCrmApp(data, session) {
         }
         if (!s || s.db) { state.sub = null; renderPage(); return; }
         var dbKey = currentDbKey();
-        if (dbKey === "channels:team-channels") { renderChannelsPage(); if (CH.entity !== state.activeEntity) refreshChannels(); return; }
+        if (dbKey === "channels:team-channels") { renderChannelsPage(); refreshChannels(); return; }
         if (dbKey === "users:team-invites") { renderInvitesPage(); refreshInvites(); return; }
         if (state.module === "website" && state.sub === "website-editor") { renderWebsiteEditorList(); return; }
         if (state.module === "accounting" && ACCT_REPORTS[state.sub]) { renderAcctReport(state.sub); return; }
@@ -20895,7 +21048,7 @@ export function initCrmApp(data, session) {
           } else base[preset.colId] = preset.value;
         }
         d.records.unshift(base);
-        (META["crm:" + d.id] = META["crm:" + d.id] || {})[id] = { createdAt: TODAY, createdBy: OWNERS[base.owner].name, updatedAt: TODAY, updatedBy: OWNERS[base.owner].name };
+        stampMeta("crm:" + d.id, id);
         /* A new lead is assigned by the round-robin rule; apply the owner
            the engine picked so the panel and board show it right away. */
         api.createCrmRecord(d.id, base);
@@ -20955,13 +21108,10 @@ export function initCrmApp(data, session) {
         var key = b.getAttribute("data-side");
         if (key === "account") { e.stopPropagation(); openAccountMenu(b); return; }
         if (key === "library") {
-          /* ONE HOME (Stream 3): Library opens the Library group
-             (Meetings, which has no rail tab of its own). The SOP
-             library is no longer opened from here: it lives under
-             Processes, and opening it from there keeps the Processes
-             sidebar on screen. */
+          /* Library opens the SOP library under Processes. It used
+             to open Meetings, duplicating the Meetings button. */
           state.notFound = null; state.page = null; PROPS_OPEN = {};
-          state.module = "meetings"; state.selected = "library"; state.sub = "meetings"; state.mapId = null; state.workflowId = null; state.websitePageId = null;
+          state.module = "workflows"; state.selected = "workflows"; state.sub = "sop-library-and-knowledge-base"; state.mapId = null; state.workflowId = null; state.websitePageId = null;
           state.query = ""; state.groupFilter = "all";
           closeSidebarMobile(); renderPage();
           snapRailCollapsed();
@@ -21661,6 +21811,7 @@ export function initCrmApp(data, session) {
                     if (res.cols) pages.cols = res.cols;
                     if (!pages.rows.some(function (r) { return r[0] === res.id; })) pages.rows.push(res.cells);
                   }
+                  stampMeta("website:pages", res.id);
                   closeModal();
                   location.hash = "#/website/editor/" + res.id;
                 } else toast("Could not create the page.");

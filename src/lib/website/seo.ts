@@ -9,7 +9,7 @@
 //     - schema-<type>  = JSON-LD @type applied to that post type
 //   website:post-seo      rows wd-seo-*  cols [Target, Focus keyphrase,
 //     SEO title, Meta description, Canonical URL, Robots, Cornerstone,
-//     Breadcrumbs]
+//     Breadcrumbs, Entity]
 //     Target is the page/post/job id the row describes (e.g. wp1, jp1).
 //     The row id is NOT the target id; one target has at most one row.
 //     Breadcrumbs is Yes/No (default Yes): whether the page shows in
@@ -92,6 +92,10 @@ export type PostSeoRow = {
   cornerstone: boolean;
   /** Show this page in the breadcrumb trail. Defaults to true. */
   breadcrumbs: boolean;
+  /** Business tag (Entity column, evening sweep Dec 13, 2026). Empty
+   * on rows created before the column existed; untagged rows are
+   * Demo-home in the ERP scoping rules. */
+  entity: string;
 };
 
 export type SeoMeta = {
@@ -183,6 +187,7 @@ export async function readPostSeo(db: ActusDb, targetId: string): Promise<PostSe
       robots: String(row[6] ?? "index, follow"),
       cornerstone: String(row[7] ?? "").toLowerCase() === "yes",
       breadcrumbs: String(row[8] ?? "").toLowerCase() !== "no",
+      entity: String(row[9] ?? ""),
     };
   }
   return null;

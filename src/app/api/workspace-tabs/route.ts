@@ -81,7 +81,7 @@ export async function POST(request: Request) {
   }
   const entity = typeof body.entity === "string" ? body.entity.trim() : "";
   if (!entity) return authJson({ error: "Pick an entity first." }, 400);
-  if (!(await knownEntity(entity))) return authJson({ error: "Unknown entity: " + entity }, 400);
+  if (!(await knownEntity(entity))) return authJson({ error: "That business is not recognized." }, 400);
   const action = typeof body.action === "string" ? body.action : "";
   try {
     if (action === "set-mode") {

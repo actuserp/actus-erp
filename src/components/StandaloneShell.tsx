@@ -46,7 +46,7 @@ const MODULES: { id: string; label: string }[] = [
   { id: "workflows", label: "Processes" },
   { id: "databases", label: "Databases / views" },
   { id: "integrations", label: "Integrations" },
-  { id: "marketing", label: "marketing/advertising" },
+  { id: "marketing", label: "Marketing/advertising" },
   { id: "website", label: "Website" },
 ];
 

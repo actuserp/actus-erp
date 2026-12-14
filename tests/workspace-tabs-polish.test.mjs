@@ -53,7 +53,7 @@ test("visual icon picker: filter, grid, tooltips, selected state, emoji", () => 
 
 test("defect 1: single tab toggle never writes a whole-module On", () => {
   assert.doesNotMatch(crm, /setSidebarTabVisible\("module:" \+ key\.split\(":"\)\[0\], true\)/);
-  assert.match(crm, /sidebarTabExplicit\(modKey\) === false\) setSidebarTabVisible\(modKey, null\)/);
+  assert.match(crm, /sidebarTabExplicit\(modKey\) === false\) \{[\s\S]{0,600}setSidebarTabVisible\(modKey, null\)/);
   assert.match(crm, /var value = on === null \? "" :/);
 });
 
@@ -185,7 +185,7 @@ test("rail active state reflects the current page only", () => {
   // Meetings microphone entry: active only on the Meetings module
   // page itself, never on Account or Add or hide tabs.
   assert.match(crm, /item\("meetings", "mic", "Meetings", "[^"]*", !state\.page && state\.module === "meetings"\)/);
-  assert.match(crm, /!state\.page && sidebarGroupFor\(\) === "library"/);
+  assert.match(crm, /state\.module === "workflows" && state\.sub === "sop-library-and-knowledge-base"/);
   // Add or hide tabs highlights on the customization sub-page;
   // the account button highlights on the account sub-page.
   assert.match(crm, /state\.page === "account" && ACCOUNT_TAB === "customization"/);

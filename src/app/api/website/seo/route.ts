@@ -49,6 +49,7 @@ async function allPostSeo(db: ReturnType<typeof getDb>) {
       robots: String(c[6] ?? "index, follow"),
       cornerstone: String(c[7] ?? "").toLowerCase() === "yes",
       breadcrumbs: String(c[8] ?? "").toLowerCase() !== "no",
+      entity: String(c[9] ?? ""),
     };
   });
 }
@@ -90,6 +91,7 @@ export async function POST(request: Request) {
     robots?: string;
     cornerstone?: boolean | string;
     breadcrumbs?: boolean | string;
+    entity?: string;
     analyze?: { bodyText?: string; headings?: string[]; images?: { src: string; alt: string }[] };
   };
   if (typeof body.targetId !== "string" || !body.targetId) {
@@ -106,6 +108,9 @@ export async function POST(request: Request) {
     }, db);
     return jsonResponse({ ok: true, meta, analysis });
   }
+  if (typeof body.entity === "string" && body.entity !== "" && !/^Entity \d+$/.test(body.entity)) {
+    return jsonResponse({ error: "That business is not recognized." }, 400);
+  }
   const cornerstone = body.cornerstone === true || body.cornerstone === "Yes" || body.cornerstone === "yes";
   const existing = await readPostSeo(db, body.targetId);
   const breadcrumbs = body.breadcrumbs === false || body.breadcrumbs === "No" || body.breadcrumbs === "no" ? false : (body.breadcrumbs ?? existing?.breadcrumbs ?? true);
@@ -119,6 +124,10 @@ export async function POST(request: Request) {
     body.robots ?? existing?.robots ?? "index, follow",
     cornerstone ? "Yes" : "No",
     breadcrumbs ? "Yes" : "No",
+    // Entity column (evening sweep Dec 13, 2026): an edit keeps the
+    // row's business tag; a new row takes the caller's tag, or stays
+    // untagged (Demo-home) when none is sent.
+    existing?.entity || (typeof body.entity === "string" ? body.entity : ""),
   ];
   await db.exec("BEGIN");
   try {

@@ -3,6 +3,9 @@ import { websiteDb, listSeedRows, getSeedRow, setSeedCell } from "@/lib/website/
 import { trashItem } from "@/lib/website/content";
 import { WEBSITE_DBS, type ContentKind } from "@/lib/website/types";
 import { jsonResponse } from "@/lib/crm-server";
+import { getSessionUser } from "@/lib/auth";
+import { resolveActingUser } from "@/lib/column-access";
+import { actorName } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -36,7 +39,10 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ kind: str
   const db = await websiteDb();
   const row = await getSeedRow(db, dbKey, id);
   if (!row) return jsonResponse({ error: "not found" }, 404);
-  const author = typeof body.author === "string" ? body.author : "Ron Burgundy";
+  const author = actorName(
+    await resolveActingUser(db, await getSessionUser(request), body.author),
+    body.author
+  );
   for (const [label, value] of Object.entries(body.fields)) {
     await setSeedCell(db, dbKey, id, label, value, author);
   }

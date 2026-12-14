@@ -218,7 +218,8 @@ liveTest("a logAudit edit with before/after shows up with the values parsed", as
   assert.equal(edited.total, 1);
   assert.equal(edited.entries[0].before, "In progress");
   assert.equal(edited.entries[0].after, "Done");
-  assert.equal(edited.entries[0].entity, "Entity 1");
+  assert.equal(edited.entries[0].entity, "Demo Company");
+  assert.equal(edited.entries[0].entityTag, "Entity 1");
   // The new entry is the newest row.
   const all = await listAuditEntries(liveDb, {}, 1, 0);
   assert.equal(all.entries[0].id, id);
