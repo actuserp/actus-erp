@@ -174,7 +174,7 @@ if (live) {
   mods.markerKey = marker.key;
   mods.markerCols = marker.cols;
   const entityIdx = marker.cols.findIndex((c) => c[0] === "Entity");
-  const secretIdx = marker.cols.findIndex((c) => c[0] !== "Entity");
+  const secretIdx = marker.cols.findIndex((c, i) => i > 0 && c[0] !== "Entity");
   mods.secretColId = "c" + secretIdx;
   const mkRow = (id, label, entity, secret) => {
     const cells = [id, ...marker.cols.map(() => "")];
@@ -219,13 +219,14 @@ liveTest("boot payload for one business carries no other-business rows or maps",
   assert.ok(!text.includes("BetaMarker"), "other business row leaked into boot payload");
   assert.ok(!text.includes("Second Business LLC"), "other business name leaked");
   const maps = await mods.state.loadMaps(db, ["Entity 1"]);
-  assert.ok(maps.some((m) => m.id === "batch-a-map-a"));
-  assert.ok(!maps.some((m) => m.id === "batch-a-map-b"), "other business map leaked");
+  assert.ok(maps["batch-a-map-a"]);
+  assert.ok(!maps["batch-a-map-b"], "other business map leaked");
 });
 
 liveTest("writes to another business are refused by the guards", async () => {
   const cols = mods.markerCols;
   const beta = ["batch-a-beta", ...cols.map(() => "")];
+  beta[cols.findIndex((c) => c[0] === "Entity") + 1] = "Entity 2";
   await assert.rejects(
     () => mods.guards.guardSeedRowWrite(db, mods.markerKey, cols, beta, beta, ["Entity 1"], "Alpha User"),
     /do not have access/
@@ -245,14 +246,14 @@ liveTest("map save awaits commit, reload reproduces, stale edit is rejected", as
     ["Entity 1"]
   );
   assert.equal(saved.revision, 2);
-  const reloaded = (await mods.state.loadMaps(db, ["Entity 1"])).find((m) => m.id === "batch-a-map-a");
+  const reloaded = (await mods.state.loadMaps(db, ["Entity 1"]))["batch-a-map-a"];
   assert.equal(reloaded.revision, 2);
   assert.match(JSON.stringify(reloaded.current), /New step/);
   await assert.rejects(
     () => mods.maps.saveMap(db, { id: "batch-a-map-a", title: "Alpha tree", entity: "Entity 1", current: { nodes: [] }, revision: 1 }, ["Entity 1"]),
     /changed since you opened it/
   );
-  const after = (await mods.state.loadMaps(db, ["Entity 1"])).find((m) => m.id === "batch-a-map-a");
+  const after = (await mods.state.loadMaps(db, ["Entity 1"]))["batch-a-map-a"];
   assert.match(JSON.stringify(after.current), /New step/, "stale write must not overwrite");
 });
 
@@ -277,22 +278,22 @@ liveTest("MCP is off by default, token-bound, read-scoped, and revocation sticks
 
 liveTest("AI chat payload respects company and field permissions for two roles", async () => {
   const fakeProvider = [];
-  const capture = async (scope) => {
-    const messages = await mods.ai.buildChatMessages(db, "AlphaMarker BetaMarker", scope, []);
+  const capture = async (scope, question) => {
+    const messages = await mods.ai.buildChatMessages(db, question, scope, []);
     fakeProvider.push(messages);
     return JSON.stringify(messages);
   };
-  const memberAlpha = await capture({
-    entity: "Entity 1",
-    caller: { name: "Member A", role: "Member", entities: ["Entity 1"] },
-  });
+  const memberAlpha = await capture(
+    { entity: "Entity 1", caller: { name: "Member A", role: "Member", entities: ["Entity 1"] } },
+    "AlphaMarker"
+  );
   assert.ok(memberAlpha.includes("AlphaMarker"));
   assert.ok(!memberAlpha.includes("BetaMarker"), "provider payload leaked the other company");
   assert.ok(!memberAlpha.includes("alpha-secret-value"), "restricted field leaked to Member");
-  const adminBeta = await capture({
-    entity: "Entity 2",
-    caller: { name: "Admin B", role: "Admin", entities: ["Entity 2"] },
-  });
+  const adminBeta = await capture(
+    { entity: "Entity 2", caller: { name: "Admin B", role: "Admin", entities: ["Entity 2"] } },
+    "BetaMarker"
+  );
   assert.ok(adminBeta.includes("BetaMarker"));
   assert.ok(!adminBeta.includes("AlphaMarker"), "provider payload leaked the other company");
   assert.equal(fakeProvider.length, 2);
@@ -318,10 +319,10 @@ liveTest("concurrent journal postings get unique numbers and complete lines", as
       })
     )
   );
-  assert.equal(new Set(results.map((r) => r.number)).size, 8, "JE numbers must be unique");
-  assert.equal(new Set(results.map((r) => r.id)).size, 8, "entry ids must be unique");
+  assert.equal(new Set(results.map((r) => r.entryNumber)).size, 8, "JE numbers must be unique");
+  assert.equal(new Set(results.map((r) => r.entryId)).size, 8, "entry ids must be unique");
   const lines = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = 'accounting:journal-lines'").all();
-  const mine = lines.map((r) => JSON.parse(r.cells)).filter((c) => results.some((r) => r.id === c[2]));
+  const mine = lines.map((r) => JSON.parse(r.cells)).filter((c) => results.some((r) => r.entryId === c[2]));
   assert.equal(mine.length, 16, "every concurrent entry kept both lines");
 });
 
@@ -347,13 +348,13 @@ liveTest("period close locks one business, reversal corrects, reopen is audited"
     date: "2027-02-11", memo: "Other business open", entity: "Entity 2",
     lines: [{ accountId: a, debit: 1, credit: 0 }, { accountId: b, debit: 0, credit: 1 }],
   });
-  assert.ok(other.number);
+  assert.ok(other.entryNumber);
   // Correction is a linked reversal in an open period; original untouched.
-  const reversal = await mods.journal.reverseJournalEntry(db, { entryId: posted.id, date: "2027-03-01" });
-  assert.match(reversal.number, /^JE-/);
+  const reversal = await mods.journal.reverseJournalEntry(db, { entryId: posted.entryId, date: "2027-03-01" });
+  assert.match(reversal.entryNumber, /^JE-/);
   const entries = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = 'accounting:journal-entries'").all();
-  const revRow = entries.map((r) => JSON.parse(r.cells)).find((c) => c[0] === reversal.id);
-  assert.match(String(revRow[3]), new RegExp("Reversal of " + posted.number));
+  const revRow = entries.map((r) => JSON.parse(r.cells)).find((c) => c[0] === reversal.entryId);
+  assert.match(String(revRow[3]), new RegExp("Reversal of " + posted.entryNumber));
   await assert.rejects(
     () => mods.period.reopenPeriod(db, { entity: "Entity 1", periodStart: "2027-02-01", periodEnd: "2027-02-28", actor: "Owner", reason: "" }),
     /reason/

@@ -252,17 +252,22 @@ if (pageId) {
 }
 
 // ---- MCP: refused calls ----
-const noTokenClient = await mcpClient(null);
-const noToken = await callToolRefused(noTokenClient, "create_page", { title: "No token", slug: "/mcp-smoke-no-token-" + RUN });
-check("create_page with no token is refused", noToken.refused && /token/i.test(noToken.text), noToken.text.slice(0, 120));
+// Batch A P0: no token or an unknown token cannot even connect.
+let noTokenText = "";
+try {
+  await mcpClient(null);
+} catch (err) {
+  noTokenText = err.message;
+}
+check("connecting with no token is refused", /token/i.test(noTokenText), noTokenText.slice(0, 120));
 
-const wrongClient = await mcpClient("actus_mcp_this-token-does-not-exist");
-const wrong = await callToolRefused(wrongClient, "create_page", { title: "Wrong token", slug: "/mcp-smoke-wrong-" + RUN });
-check(
-  "create_page with a wrong token is refused",
-  wrong.refused && /unknown|invalid/i.test(wrong.text),
-  wrong.text.slice(0, 120)
-);
+let wrongText = "";
+try {
+  await mcpClient("actus_mcp_this-token-does-not-exist");
+} catch (err) {
+  wrongText = err.message;
+}
+check("connecting with a wrong token is refused", /token/i.test(wrongText), wrongText.slice(0, 120));
 
 const seoClient = await mcpClient(seoToken);
 const scope = await callToolRefused(seoClient, "create_page", { title: "Wrong scope", slug: "/mcp-smoke-scope-" + RUN });
@@ -318,12 +323,12 @@ try {
   check("draft_social_post with a social token creates a DRAFT", false, err.message.slice(0, 120));
 }
 
-const noSocialToken = await callToolRefused(noTokenClient, "draft_social_post", {
+const noSocialToken = await callToolRefused(draftClient, "draft_social_post", {
   text: "No token social post",
   platform: "linkedin",
 });
 check(
-  "draft_social_post with no token is refused",
+  "draft_social_post without the social scope is refused",
   noSocialToken.refused && /token/i.test(noSocialToken.text),
   noSocialToken.text.slice(0, 120)
 );
