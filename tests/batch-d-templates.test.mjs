@@ -126,7 +126,9 @@ async function setupCounts(entity) {
       `%"${entity}"%`),
     roles: await count("SELECT COUNT(*) AS c FROM seed_rows WHERE db_key = 'users:roles-and-permissions'"),
     crm: await count("SELECT COUNT(*) AS c FROM crm_records"),
-    seedRows: await count("SELECT COUNT(*) AS c FROM seed_rows"),
+    // Audit trail excluded: each install writes one audit entry by
+    // design. Setup rows are what must not duplicate.
+    seedRows: await count("SELECT COUNT(*) AS c FROM seed_rows WHERE db_key <> 'users:audit-trail'"),
   };
 }
 
