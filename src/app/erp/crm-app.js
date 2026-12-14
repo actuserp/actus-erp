@@ -6267,10 +6267,55 @@ export function initCrmApp(data, session) {
         api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, config: { color: color || "" } }).then(function () { renderPage(); });
         renderPage();
       }
+      function tabColorBtnsHtml(tab) {
+        return ["", "red", "orange", "yellow", "green", "blue", "purple", "pink", "gray"].map(function (c) {
+          var sel = ((tab.config && tab.config.color) || "") === c;
+          return '<button type="button" class="tab-color-pick' + (sel ? " selected" : "") + '" data-tab-color="' + c + '" title="' + (c || "No color") + '" aria-label="' + (c ? c + " dot" : "No color dot") + '" aria-pressed="' + (sel ? "true" : "false") + '">' +
+            (c ? '<span class="tab-color-dot" style="background:' + TAB_COLOR_DOTS[c] + '"></span>' : "None") + "</button>";
+        }).join("");
+      }
+      function bindTabColorBtns(root, tab) {
+        if (!root) return;
+        Array.prototype.forEach.call(root.querySelectorAll("[data-tab-color]"), function (b) {
+          b.addEventListener("click", function () {
+            Array.prototype.forEach.call(root.querySelectorAll("[data-tab-color]"), function (x) {
+              var sel = x === b;
+              x.classList.toggle("selected", sel);
+              x.setAttribute("aria-pressed", sel ? "true" : "false");
+            });
+            saveTabColor(tab, b.getAttribute("data-tab-color"));
+          });
+        });
+      }
+      function tabLockBtnHtml(tab, id) {
+        var locked = !!(tab.config && tab.config.locked);
+        return '<button type="button" class="btn tab-lock-btn" id="' + id + '" data-tab-lock="' + esc(tab.id) + '" title="' + (locked ? "Locked. Click to unlock this tab." : "Lock this tab so it cannot be renamed, deleted, or restyled.") + '" aria-label="' + (locked ? "Unlock this tab" : "Lock this tab") + '" aria-pressed="' + (locked ? "true" : "false") + '">' + smallIcon(locked ? "lock" : "unlock") + "</button>";
+      }
+      function toggleTabLock(tab) {
+        var locked = !(tab.config && tab.config.locked);
+        tab.config = tab.config || {};
+        if (locked) tab.config.locked = true; else delete tab.config.locked;
+        api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, config: { locked: locked } }).then(function (res) {
+          if (!res || !res.ok) toast("Could not " + (locked ? "lock" : "unlock") + " that tab.");
+          renderPage();
+        });
+        renderPage();
+        toast(locked ? "Tab locked: " + tab.label + "." : "Tab unlocked: " + tab.label + ".");
+      }
       function duplicateCustomTab(tab) {
         api.workspaceTab({ action: "duplicate", entity: state.activeEntity, id: tab.id }).then(function (res) {
           if (!res || !res.ok || !res.tab) { toast("Could not duplicate that tab."); return; }
-          (res.tabs || [res.tab]).forEach(function (t) { WORKSPACE_TABS.push(t); });
+          (res.tabs || [res.tab]).forEach(function (t) {
+            WORKSPACE_TABS = WORKSPACE_TABS.filter(function (x) { return x.id !== t.id; });
+            WORKSPACE_TABS.push(t);
+            if (t.kind === "database" && t.target && !SEED[t.target]) {
+              var srcTab = [tab].concat(customTabDescendants(tab)).filter(function (x) { return x.label === t.label.replace(/ copy$/, ""); })[0];
+              var srcSeed = srcTab && srcTab.target ? SEED[srcTab.target] : null;
+              SEED[t.target] = { cols: srcSeed ? srcSeed.cols : [["Title"], ["Status", "chip"], ["Due", "date"], ["Place", "place"], ["Entity", "chip"]], rows: [] };
+              VIEW_STORE[t.target] = tabTemplateViews(SEED[t.target].cols);
+              ACTIVE_VIEW[t.target] = "v-table";
+            }
+          });
           closeModal();
           toast("Tab duplicated: " + res.tab.label + ". Setup copied, records were not.");
           openCustomTab(res.tab.id);
@@ -7025,7 +7070,7 @@ export function initCrmApp(data, session) {
           '<div class="m-field"><label for="setupTabName">Tab name</label>' +
           '<input id="setupTabName" type="text" value="' + esc(tab.label) + '" placeholder="Untitled tab"></div>' +
           iconPickerHtml(tab.icon) +
-          '<div class="m-field"><label>Color dot</label><div class="tab-color-row">' + colorBtns + "</div></div>" +
+          '<div class="m-field"><label>Color dot</label><div class="tab-color-row">' + tabColorBtnsHtml(tab) + "</div></div>" +
           '<div class="m-field"><label for="setupSearch">Search choices and existing data sources</label>' +
           '<input id="setupSearch" type="search" placeholder="Search databases, pages, dashboards, charts"></div>' +
           '<h3>Start blank</h3><div class="setup-grid">' + blank + "</div>" +
@@ -7083,6 +7128,7 @@ export function initCrmApp(data, session) {
       }
       function bindTabSetup(tab) {
         bindIconPicker($("pageInner"), function (value) { saveTabIcon(tab, value); });
+        bindTabColorBtns($("pageInner"), tab);
         var setupName = $("setupTabName");
         if (setupName) {
           setupName.addEventListener("change", function () { saveTabRename(tab, setupName.value); });
@@ -7150,15 +7196,10 @@ export function initCrmApp(data, session) {
       function customTabMenuFlow(id) {
         var tab = customTabById(id);
         if (!tab) return;
-        var colorBtns = ["", "red", "orange", "yellow", "green", "blue", "purple", "pink", "gray"].map(function (c) {
-          var sel = ((tab.config && tab.config.color) || "") === c;
-          return '<button type="button" class="tab-color-pick' + (sel ? " selected" : "") + '" data-tab-color="' + c + '" title="' + (c || "No color") + '" aria-label="' + (c ? c + " dot" : "No color dot") + '" aria-pressed="' + (sel ? "true" : "false") + '">' +
-            (c ? '<span class="tab-color-dot" style="background:' + TAB_COLOR_DOTS[c] + '"></span>' : "None") + "</button>";
-        }).join("");
         openModal("Tab options", "\"" + tab.label + "\" in " + entityDisplayName(state.activeEntity) + ". Rename it, change its icon or color dot, duplicate it, hide it, or delete it. Hiding keeps every record.",
           '<div class="m-field"><label for="mTabName">Tab name</label><input id="mTabName" type="text" value="' + esc(tab.label) + '"></div>' +
           iconPickerHtml(tab.icon) +
-          '<div class="m-field"><label>Color dot</label><div class="tab-color-row">' + colorBtns + "</div></div>" +
+          '<div class="m-field"><label>Color dot</label><div class="tab-color-row">' + tabColorBtnsHtml(tab) + "</div></div>" +
           '<p><button type="button" class="btn" id="mTabDuplicateBtn">Duplicate this tab</button> ' +
           '<button type="button" class="btn" id="mTabHideBtn">' + (tab.visible ? "Hide this tab" : "Show this tab") + "</button> " +
           '<button type="button" class="btn" id="mTabDeleteBtn">Delete this tab</button></p>',
@@ -7182,16 +7223,7 @@ export function initCrmApp(data, session) {
         });
         $("mTabDeleteBtn").addEventListener("click", function () { deleteCustomTabFlow(tab); });
         $("mTabDuplicateBtn").addEventListener("click", function () { duplicateCustomTab(tab); });
-        Array.prototype.forEach.call($("modalBody").querySelectorAll("[data-tab-color]"), function (b) {
-          b.addEventListener("click", function () {
-            Array.prototype.forEach.call($("modalBody").querySelectorAll("[data-tab-color]"), function (x) {
-              var sel = x === b;
-              x.classList.toggle("selected", sel);
-              x.setAttribute("aria-pressed", sel ? "true" : "false");
-            });
-            saveTabColor(tab, b.getAttribute("data-tab-color"));
-          });
-        });
+        bindTabColorBtns($("modalBody"), tab);
       }
       function customTabDescendants(tab) {
         var out = [];
@@ -7239,7 +7271,7 @@ export function initCrmApp(data, session) {
             });
           return;
         }
-        openModal("Delete this tab?", "\"" + tab.label + "\" goes away from " + entityDisplayName(state.activeEntity) + "." + childNote + " The thing it points at stays exactly as it is.",
+        openModal("Delete this tab?", "\"" + tab.label + "\" goes away from " + entityDisplayName(state.activeEntity) + "." + childNote + (tab.kind === "link" || tab.kind === "report" ? " The thing it points at stays exactly as it is." : " This tab holds no database, so there is no data to keep or delete."),
           '<p class="m-sub" style="margin:0">You can add the tab again later.</p>',
           "Delete tab", function () {
             closeModal();
@@ -7293,7 +7325,7 @@ export function initCrmApp(data, session) {
           state.sub = null;
           state.db = "deals";
           renderPage();
-          toast(deleteData && targets.length ? "Tab and its database deleted." : "Tab deleted. Its data was kept.");
+          toast(deleteData && targets.length ? "Tab and its database deleted." : targets.length ? "Tab deleted. Its data was kept." : "Tab deleted.");
         });
       }
       function renderCustomTabPage() {
@@ -7307,7 +7339,7 @@ export function initCrmApp(data, session) {
           '<p class="page-sub">' + esc(entityDisplayName(state.activeEntity)) + " · " +
           (isMainTab ? "Main tab, a container for its sub-tabs" : esc(tab.kind) + " sub-tab") + "</p>" +
           (canChangeTabs() && isMainTab
-            ? '<p class="tab-lock-row"><button type="button" class="btn" id="customTabLockBtn" title="' + (tab.config && tab.config.locked ? "Locked. Click to unlock this tab." : "Lock this tab so it cannot be renamed, deleted, or restyled.") + '" aria-label="' + (tab.config && tab.config.locked ? "Unlock this tab" : "Lock this tab") + '">' + smallIcon(tab.config && tab.config.locked ? "lock" : "unlock") + "</button></p>"
+            ? '<p class="tab-lock-row">' + tabLockBtnHtml(tab, "customTabLockBtn") + "</p>"
             : "") +
           (canChangeTabs()
             ? '<p class="tab-rename-row"><input id="customTabRename" type="text" value="' + esc(tab.label) + '" aria-label="Tab name"> ' +
@@ -7393,14 +7425,7 @@ export function initCrmApp(data, session) {
           });
         }
         var lockBtn = $("customTabLockBtn");
-        if (lockBtn) lockBtn.addEventListener("click", function () {
-          var locked = !(tab.config && tab.config.locked);
-          tab.config = tab.config || {};
-          if (locked) tab.config.locked = true; else delete tab.config.locked;
-          api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, config: { locked: locked } }).then(function () { renderPage(); });
-          renderPage();
-          toast(locked ? "Tab locked: " + tab.label + "." : "Tab unlocked: " + tab.label + ".");
-        });
+        if (lockBtn) lockBtn.addEventListener("click", function () { toggleTabLock(tab); });
         var optionsBtn = $("customTabOptionsBtn");
         if (optionsBtn) optionsBtn.addEventListener("click", function () { customTabMenuFlow(tab.id); });
         Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-open-custom]"), function (b) {
@@ -7678,7 +7703,8 @@ export function initCrmApp(data, session) {
         el.innerHTML =
           '<button type="button" class="sub-back" id="subBack" aria-label="Back to module list">' +
             '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>All modules</button>' +
-          '<div class="sub-title"><span class="ic">' + smallIcon(m.icon) + "</span>" + esc(m.label) + "</div>" +
+          '<div class="sub-title"><span class="ic">' + smallIcon(m.icon) + "</span>" + esc(m.label) +
+            (customParent && !customParent.parentKey && canChangeTabs() ? tabLockBtnHtml(customParent, "sidebarTabLockBtn") : "") + "</div>" +
           '<nav class="sub-nav" aria-label="' + esc(m.label) + ' pages">' + items + "</nav>" +
           (canChangeTabs() ? '<button type="button" class="btn sub-new-db" id="subAddTabBtn">+ Add sub-tab</button>' : "") +
           '<button type="button" class="btn sub-new-db" id="subCustomizeBtn">Add or hide tabs</button>';
@@ -7690,6 +7716,8 @@ export function initCrmApp(data, session) {
         Array.prototype.forEach.call(el.querySelectorAll("[data-custom-menu]"), function (b) {
           b.addEventListener("click", function (e) { e.stopPropagation(); customTabMenuFlow(b.getAttribute("data-custom-menu")); });
         });
+        var sideLock = $("sidebarTabLockBtn");
+        if (sideLock && customParent) sideLock.addEventListener("click", function (e) { e.stopPropagation(); toggleTabLock(customParent); });
         var back = $("subBack");
         if (back) back.addEventListener("click", function () { el.classList.remove("open"); });
       }
@@ -11027,9 +11055,10 @@ export function initCrmApp(data, session) {
           /* ADMIN MODULES (f18): a database whose page is switched off is
              hidden from the registry; its rows stay in the database. A
              database with no page counts as shown. */
-          if (!seedDbVisible(parts[0], parts[1])) { hidden++; return; }
+          var isOrphanCustom = parts[0] === "custom" || !rawSub(parts[0], parts[1]);
+          if (!isOrphanCustom && !seedDbVisible(parts[0], parts[1])) { hidden++; return; }
           var homeEnt = dbEntityHome(key);
-          if (homeEnt && homeEnt !== state.activeEntity) { hidden++; return; }
+          if (!isOrphanCustom && homeEnt && homeEnt !== state.activeEntity) { hidden++; return; }
           var m = moduleById(parts[0]);
           var sub = findSub(parts[0], parts[1]);
           var sd = SEED[key];

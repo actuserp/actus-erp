@@ -41,6 +41,7 @@ import type { ActusDb } from "./db";
 import { localToday } from "./crm-server";
 import fs from "node:fs";
 import path from "node:path";
+import { deleteDatabase } from "./delete-database";
 
 export const PAYROLL_DB = "hr:payroll";
 export const PAY_STUBS_DB = "hr:pay-stubs";
@@ -1662,6 +1663,7 @@ export type DataRepairReport = {
     websiteMurphyRetagged: number;
     dashboardsBackfilled: number;
     savedSearchesBackfilled: number;
+    emptyTestOrphansRemoved: string[];
   };
   bankFeed: { tagged: number; entity: string };
   summary: string;
@@ -1854,6 +1856,30 @@ export async function applyDataRepair(
     savedSearchesBackfilled = demoTag === "Entity 1" ? 0 : Number(searches?.c ?? 0);
   } catch { savedSearchesBackfilled = 0; }
 
+  // Empty TEST orphan databases: custom databases left behind by
+  // delete-tab keep-data during testing, with no records and no tab
+  // pointing at them. Preview names them; only an explicit repair
+  // run removes them. A database with records, a tab, or a
+  // non-test name is never touched.
+  let emptyTestOrphans: string[] = [];
+  try {
+    const customs = (await db
+      .prepare("SELECT key, sub_key FROM seed_dbs WHERE module = 'custom'")
+      .all()) as { key: string; sub_key: string }[];
+    for (const c of customs) {
+      if (!/(^|-)test(-|$)|delete-data/.test(c.sub_key)) continue;
+      const rows = (await db.prepare("SELECT COUNT(*) AS c FROM seed_rows WHERE db_key = ?").get(c.key)) as { c: number } | undefined;
+      if (Number(rows?.c ?? 0) > 0) continue;
+      let refs = 0;
+      try {
+        const r = (await db.prepare("SELECT COUNT(*) AS c FROM workspace_tabs WHERE target = ?").get(c.key)) as { c: number } | undefined;
+        refs = Number(r?.c ?? 0);
+      } catch { refs = 0; }
+      if (refs > 0) continue;
+      emptyTestOrphans.push(c.key);
+    }
+  } catch { emptyTestOrphans = []; }
+
   // Changed/summary computation (Dec 13, 2026 doctor fix, separable
   // from the sweep planning above): drop planned writes that match
   // the current rows exactly, so the preview flag only rises on a
@@ -1889,6 +1915,7 @@ export async function applyDataRepair(
     sweepChanged ||
     dashboardsBackfilled > 0 ||
     savedSearchesBackfilled > 0 ||
+    emptyTestOrphans.length > 0 ||
     bankFeedTagged > 0 ||
     payroll.updates.length > 0 ||
     payroll.stubInserts.length > 0 ||
@@ -1975,6 +2002,12 @@ export async function applyDataRepair(
     }
   }
 
+  if (!dryRun && emptyTestOrphans.length) {
+    for (const key of emptyTestOrphans) {
+      try { await deleteDatabase(db, key); } catch { /* already gone */ }
+    }
+  }
+
   const parts: string[] = [];
   if (payroll.netsFixed.length) parts.push(`${payroll.netsFixed.length} pay-run net${payroll.netsFixed.length === 1 ? "" : "s"} fixed`);
   if (payroll.payDatesSet.length) parts.push(`${payroll.payDatesSet.length} pay date${payroll.payDatesSet.length === 1 ? "" : "s"} set`);
@@ -2007,6 +2040,7 @@ export async function applyDataRepair(
   if (sweep.websiteMurphyRetagged) parts.push(`${sweep.websiteMurphyRetagged} website rows scoped to Murphy Bed Plans`);
   if (dashboardsBackfilled) parts.push(`${dashboardsBackfilled} dashboards scoped to Demo Company`);
   if (savedSearchesBackfilled) parts.push(`${savedSearchesBackfilled} charts and reports scoped to Demo Company`);
+  if (emptyTestOrphans.length) parts.push(`${emptyTestOrphans.length} empty test database${emptyTestOrphans.length === 1 ? "" : "s"} removed (${emptyTestOrphans.join(", ")})`);
   // Summary coverage (Dec 13, 2026 doctor fix): every planned write
   // kind names itself here, so a changed preview always lists what
   // would change. Pay-run status fixes, column upgrades, and custom
@@ -2052,6 +2086,7 @@ export async function applyDataRepair(
       websiteMurphyRetagged: sweep.websiteMurphyRetagged,
       dashboardsBackfilled,
       savedSearchesBackfilled,
+      emptyTestOrphansRemoved: emptyTestOrphans,
     },
     bankFeed: { tagged: bankFeedTagged, entity: bankFeedEntity },
     summary,
