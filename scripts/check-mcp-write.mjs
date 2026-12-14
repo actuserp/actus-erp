@@ -394,8 +394,6 @@ if (socialPostId) {
 }
 await socialClient.close();
 await draftClient.close();
-await noTokenClient.close();
-await wrongClient.close();
 await seoClient.close();
 
 // ---- REST equivalents ----
