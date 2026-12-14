@@ -21878,9 +21878,50 @@ export function initCrmApp(data, session) {
           el.addEventListener("click", function () { openMap(el.getAttribute("data-map-open")); });
         });
       }
+      /* BPIC builder replication (Batch C): human purple, tool
+         orange, AI red. Cost follows the kind: person time, tool
+         subscription, or AI tokens, plus reviewer time when the
+         mode is AI-assisted. Actus's own code, BPIC's experience. */
+      function mapStepKind(step) {
+        var k = step && step.assigneeKind;
+        return k === "tool" || k === "ai" || k === "other" ? k : "person";
+      }
+      function mapStepMode(step) {
+        if (step && step.executionMode) return step.executionMode;
+        var k = mapStepKind(step);
+        return k === "ai" ? "ai-executed" : k === "tool" ? "automated" : "human";
+      }
+      function mapStepLaborHours(step) {
+        if (mapStepKind(step) !== "person" && mapStepMode(step) !== "ai-assisted") return 0;
+        return ((Number(step.minutesPerRun) || 0) + (Number(step.reworkMinutesPerRun) || 0)) / 60 * (Number(step.timesPerMonth) || 0);
+      }
       function mapStepCost(step) {
-        var hours = ((Number(step.minutesPerRun) || 0) + (Number(step.reworkMinutesPerRun) || 0)) / 60 * (Number(step.timesPerMonth) || 0);
-        return hours * (Number(step.hourlyRate) || 0);
+        if (!step) return 0;
+        var k = mapStepKind(step);
+        if (k === "tool") return Number(step.toolCostPerMonth) || 0;
+        if (k === "ai") {
+          var perRun = ((Number(step.aiInputTokens) || 0) * (step.aiInputRate == null ? 2.5 : Number(step.aiInputRate)) +
+            (Number(step.aiOutputTokens) || 0) * (step.aiOutputRate == null ? 10 : Number(step.aiOutputRate))) / 1000000;
+          return perRun * (Number(step.timesPerMonth) || 0) +
+            (mapStepMode(step) === "ai-assisted" ? mapStepLaborHours(step) * (Number(step.hourlyRate) || 0) : 0);
+        }
+        return mapStepLaborHours(step) * (Number(step.hourlyRate) || 0);
+      }
+      function mapDesignSummary(graph) {
+        var steps = (graph && graph.steps) || [];
+        var labor = 0, cost = 0, wait = 0, handling = 0, estimates = 0, capacity = null;
+        steps.forEach(function (st) {
+          labor += mapStepLaborHours(st); cost += mapStepCost(st);
+          wait += Number(st.waitMinutesPerRun) || 0;
+          handling += (Number(st.minutesPerRun) || 0) + (Number(st.reworkMinutesPerRun) || 0);
+          if (!st.verified) estimates++;
+          var mins = (Number(st.minutesPerRun) || 0) + (Number(st.reworkMinutesPerRun) || 0);
+          if (mapStepKind(st) === "person" && mins > 0) {
+            var cap = Math.floor(9600 / mins);
+            capacity = capacity === null ? cap : Math.min(capacity, cap);
+          }
+        });
+        return { steps: steps.length, labor: labor, cost: cost, wait: wait, handling: handling, estimates: estimates, capacity: capacity };
       }
       function mapPhaseTotal(graph) {
         var t = 0;
@@ -21912,7 +21953,7 @@ export function initCrmApp(data, session) {
         };
       }
       function mapNewStep() {
-        return { id: mapUid("s"), title: "New step", details: "", role: "", minutesPerRun: 30, reworkMinutesPerRun: 0, hourlyRate: 45, timesPerMonth: 10, linkDbKey: "", linkRecordId: "" };
+        return { id: mapUid("s"), title: "New step", details: "", role: "", assigneeKind: "person", assigneeName: "", executionMode: "human", queue: "", backupRole: "", responseMinutes: 0, minutesPerRun: 30, reworkMinutesPerRun: 0, waitMinutesPerRun: 0, hourlyRate: 45, timesPerMonth: 10, toolName: "", toolCostPerMonth: 0, aiInputTokens: 0, aiOutputTokens: 0, sopId: "", sopVersion: "", skillId: "", verified: false, linkDbKey: "", linkRecordId: "" };
       }
       /* The link a step shows on the canvas: the database label, the linked
          record when one is picked, and the live record count otherwise. */
@@ -22243,16 +22284,149 @@ export function initCrmApp(data, session) {
             (linked ? '<div class="map-node-meta">' + esc(linked) + "</div>" : '<span class="map-badge">To be mapped</span>');
         } else {
           var step = mapStepForNode(g, n);
-          var meta = step ? (Number(step.minutesPerRun) || 0) + " min/run, " + (Number(step.timesPerMonth) || 0) + "x/mo, " + money(mapStepCost(step)) + "/mo" : "";
+          var kind = mapStepKind(step);
+          cls += " kind-" + kind;
+          var kindLabel = kind === "person" ? "Person" : kind === "tool" ? "Tool" : kind === "ai" ? "AI" : "Other";
+          var who = step ? (step.assigneeName || step.role || step.toolName || "") : "";
+          var meta = step ? (Number(step.minutesPerRun) || 0) + " min/run, " + (Number(step.timesPerMonth) || 0) + "x/mo, " + money(mapStepCost(step)) + "/mo" + (step.verified ? "" : " (estimate)") : "";
           var linkMeta = mapStepLinkText(step);
-          inner = '<div class="map-eyebrow">' + esc(step && step.role ? step.role : "Task") + '</div><div class="map-node-title">' + esc(n.title) + "</div>" +
-            (meta ? '<div class="map-node-meta">' + meta + "</div>" : "") +
+          inner = '<div class="map-eyebrow">' + esc(kindLabel + (who ? " · " + who : "")) + '</div><div class="map-node-title">' + esc(n.title) + "</div>" +
+            (meta ? '<div class="map-node-meta">' + esc(meta) + "</div>" : "") +
             (linkMeta ? '<div class="map-node-meta">' + esc(linkMeta) + "</div>" : "");
         }
         var ports = ["left", "right", "top", "bottom"].map(function (p) {
           return '<button type="button" class="map-port port-' + p + '" data-port="' + p + '" data-node="' + n.id + '" role="button" aria-label="Connect from the ' + p + ' port" tabindex="0"></button>';
         }).join("");
         return '<div class="' + cls + sel + '" data-node="' + n.id + '" style="left:' + n.x + "px;top:" + n.y + 'px" role="button" tabindex="0" aria-label="' + esc(n.title) + '">' + inner + ports + "</div>";
+      }
+      /* Compare Current vs Future A/B/C and run the process
+         (Batch C, IDs 13, 19, 20, 33, 36): labor, cost, wait, and
+         capacity per design, the recorded chosen alternative,
+         publish an immutable version, start a run for a job or
+         order, and move it step by step with AI drafts to review. */
+      function mapCompareHtml() {
+        var m = MB.map;
+        var phases = [["current", "Current", m.current], ["afterA", "Future A", m.afterA], ["afterB", "Future B", m.afterB], ["afterC", "Future C", m.afterC]];
+        var rows = phases.map(function (ph) {
+          var d = mapDesignSummary(ph[2] || { steps: [] });
+          var chosen = MB.chosenPhase === ph[0];
+          return "<tr><td><strong>" + ph[1] + "</strong>" + (chosen ? ' <span class="map-badge">Chosen</span>' : "") + "</td><td>" + d.steps + "</td><td>" +
+            d.labor.toFixed(1) + " h/mo</td><td>" + money(d.cost) + "/mo</td><td>" + d.wait + " min</td><td>" + d.handling +
+            " min</td><td>" + (d.capacity === null ? "No human bottleneck" : d.capacity + " runs/mo") + "</td><td>" +
+            (d.steps === 0 ? "Not designed yet" : d.estimates ? d.estimates + " estimate(s), not verified" : "Verified") +
+            '</td><td><button type="button" class="btn btn-small" data-choose-phase="' + ph[0] + '">Choose</button></td></tr>';
+        }).join("");
+        return '<section class="map-run-panel"><h3>Compare designs</h3>' +
+          '<p class="result-note">Labor, cost, wait, and capacity for Current and each future. A design with unverified steps is an estimate, so savings from it are estimates too.</p>' +
+          '<table class="map-compare"><thead><tr><th>Design</th><th>Steps</th><th>Labor</th><th>Cost</th><th>Wait/run</th><th>Handling/run</th><th>Capacity</th><th>Evidence</th><th></th></tr></thead><tbody>' + rows + "</tbody></table>" +
+          '<h3>Run this process</h3>' +
+          '<p class="result-note">Publish the design on screen as an immutable version, then start a run bound to one job or order. Each step queues for its role, and waiting, handling, and rework are timed from the step events.</p>' +
+          '<div class="map-run-actions">' +
+          '<button type="button" class="btn" id="mapPublishBtn">Publish ' + esc(MB.phase === "current" ? "Current" : "Future " + MB.phase.slice(-1)) + ' version</button>' +
+          '<input id="mapRunLinked" type="text" placeholder="Job or order title" aria-label="Job or order title">' +
+          '<button type="button" class="btn btn-primary" id="mapStartRunBtn">Start run</button>' +
+          "</div>" +
+          '<div id="mapRunsList"><p class="result-note">Loading versions and runs...</p></div></section>';
+      }
+      function mapRunApi(body) {
+        return fetch("/api/process-runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ entity: state.activeEntity }, body)) })
+          .then(function (r) { return r.json(); });
+      }
+      function loadMapRuns() {
+        var el = $("mapRunsList");
+        if (!el || !MB.map) return;
+        fetch("/api/process-runs?entity=" + encodeURIComponent(state.activeEntity) + "&mapId=" + encodeURIComponent(MB.map.id))
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            if (!$("mapRunsList")) return;
+            if (data.choice) MB.chosenPhase = data.choice.chosen_phase;
+            var versions = data.versions || [], runs = data.runs || [];
+            MB.latestVersionId = versions.length ? versions[0].id : null;
+            var h = "";
+            if (versions.length) h += '<p class="result-note">Published: ' + versions.map(function (v) { return esc(v.phase) + " v" + v.version_no; }).join(", ") + "</p>";
+            if (!runs.length) h += '<p class="result-note">No runs yet. Publish a version, name the job or order, and start the first run.</p>';
+            runs.forEach(function (run) {
+              h += '<div class="map-run-row"><strong>' + esc(run.linked_title || "Run") + "</strong> <span>" + esc(run.status) + "</span> " +
+                '<span class="result-note">started ' + esc(String(run.started_at || "").slice(0, 16).replace("T", " ")) + " by " + esc(run.started_by || "") + "</span> " +
+                (run.status !== "completed" ?
+                  '<button type="button" class="btn btn-small" data-run-act="start-step" data-run-id="' + run.id + '">Start step</button>' +
+                  '<button type="button" class="btn btn-small" data-run-act="complete-step" data-run-id="' + run.id + '">Complete step</button>' +
+                  '<button type="button" class="btn btn-small" data-run-act="reopen-step" data-run-id="' + run.id + '">Reopen</button>' +
+                  '<button type="button" class="btn btn-small" data-run-act="pause" data-run-id="' + run.id + '">Pause</button>' +
+                  '<button type="button" class="btn btn-small" data-run-act="resume" data-run-id="' + run.id + '">Resume</button>' +
+                  '<button type="button" class="btn btn-small" data-run-skill="' + run.id + '">Run skill</button>' : "") +
+                "</div>";
+            });
+            var props = data.proposals || [];
+            if (props.length) {
+              var mt = data.metrics || {};
+              h += '<h4>AI drafts to review</h4><p class="result-note">Approval rate ' + (mt.approvalRate == null ? "no decisions yet" : mt.approvalRate + "%") +
+                ", error rate " + (mt.errorRate == null ? "n/a" : mt.errorRate + "%") + ", cost $" + (mt.costUsd || 0) +
+                ", minutes saved " + (mt.minutesSaved || 0) + ".</p>";
+              props.slice(0, 10).forEach(function (pr) {
+                h += '<div class="map-run-row"><span>' + esc(pr.status) + "</span> <span>" + esc(pr.model || "draft") + "</span><pre class=\"map-draft\">" + esc(pr.after_text || pr.error || "") + "</pre>" +
+                  (pr.status === "pending" ?
+                    '<button type="button" class="btn btn-small" data-prop-decide="approved" data-prop-id="' + pr.id + '">Approve</button>' +
+                    '<button type="button" class="btn btn-small" data-prop-decide="rejected" data-prop-id="' + pr.id + '">Reject</button>' : "") +
+                  "</div>";
+              });
+            }
+            $("mapRunsList").innerHTML = h;
+            bindMapRunPanel();
+          })
+          .catch(function () { var e2 = $("mapRunsList"); if (e2) e2.innerHTML = '<p class="result-note">Runs could not load. The doctor applies migration 0022 on first run.</p>'; });
+      }
+      function bindMapRunPanel() {
+        Array.prototype.forEach.call(document.querySelectorAll("[data-choose-phase]"), function (b) {
+          b.addEventListener("click", function () {
+            mapRunApi({ action: "choose-design", mapId: MB.map.id, phase: b.getAttribute("data-choose-phase") }).then(function (res) {
+              if (res.error) { toast(res.error); return; }
+              MB.chosenPhase = res.chosenPhase; toast("Chosen alternative recorded."); renderMapBuilder();
+            });
+          });
+        });
+        var pub = $("mapPublishBtn");
+        if (pub) pub.addEventListener("click", function () {
+          mapRunApi({ action: "publish", mapId: MB.map.id, phase: MB.phase, graph: mapActiveGraph() }).then(function (res) {
+            if (res.error) { toast(res.error); return; }
+            MB.latestVersionId = res.id; toast("Published version " + res.versionNo + ". It cannot be edited; publish again for changes."); loadMapRuns();
+          });
+        });
+        var start = $("mapStartRunBtn");
+        if (start) start.addEventListener("click", function () {
+          if (!MB.latestVersionId) { toast("Publish a version first, then start a run."); return; }
+          var title = ($("mapRunLinked") && $("mapRunLinked").value.trim()) || "";
+          mapRunApi({ action: "start-run", versionId: MB.latestVersionId, linkedTitle: title, idempotencyKey: "ui-" + MB.map.id + "-" + Date.now() }).then(function (res) {
+            if (res.error) { toast(res.error); return; }
+            toast("Run started" + (title ? " for " + title : "") + "."); loadMapRuns();
+          });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-run-act]"), function (b) {
+          b.addEventListener("click", function () {
+            mapRunApi({ action: "transition", runId: b.getAttribute("data-run-id"), stepAction: b.getAttribute("data-run-act"), idempotencyKey: "ui-" + Date.now() + "-" + Math.random().toString(36).slice(2) }).then(function (res) {
+              if (res.error) { toast(res.error); return; }
+              loadMapRuns();
+            });
+          });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-run-skill]"), function (b) {
+          b.addEventListener("click", function () {
+            var g = mapActiveGraph();
+            var step = (g.steps || []).filter(function (st) { return st.skillId; })[0];
+            mapRunApi({ action: "run-skill", runId: b.getAttribute("data-run-skill"), skillId: step ? step.skillId : "", stepId: step ? step.id : "", input: MB.map.title, minutesSaved: step ? Number(step.minutesPerRun) || 0 : 0, idempotencyKey: "ui-skill-" + Date.now() }).then(function (res) {
+              if (res.error && !res.proposal) { toast(res.error); return; }
+              toast("AI draft saved for review."); loadMapRuns();
+            });
+          });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-prop-decide]"), function (b) {
+          b.addEventListener("click", function () {
+            mapRunApi({ action: "decide-proposal", proposalId: b.getAttribute("data-prop-id"), decision: b.getAttribute("data-prop-decide") }).then(function (res) {
+              if (res.error) { toast(res.error); return; }
+              toast("Draft " + b.getAttribute("data-prop-decide") + "."); loadMapRuns();
+            });
+          });
+        });
       }
       function renderMapBuilder() {
         if (!state.mapId) return;
@@ -22321,9 +22495,12 @@ export function initCrmApp(data, session) {
           "</div>" +
           '<p class="map-hint">Drag a node to move it. Drag the dotted background to pan. Tap a line, or a node\'s left or top dot, for + to add a step and × to delete the connection. Drag from a later node back to an earlier one to draw a revision loop. Right-click a block to open its Inspector next to your mouse, or right-click empty canvas (press and hold on a phone) to add a shape there. Keyboard: Tab reaches nodes and ports, Enter selects or connects, arrow keys move a node, and Delete removes the selected step or connection.</p>' +
           "</div>" +
+          mapCompareHtml() +
           '<div id="mapOverlay">' + overlay + "</div>" +
           "</div>";
         bindMapBuilder();
+        bindMapRunPanel();
+        loadMapRuns();
         measureMapHeights();
         drawMapEdges();
         /* The + / x bar was placed with estimated node heights; nudge
@@ -22947,6 +23124,23 @@ export function initCrmApp(data, session) {
             body = "<h3>Step</h3>" +
               '<label class="map-f-lbl">Title<input class="map-f" id="mapNodeTitle" type="text" value="' + esc(n.title) + '"></label>' +
               '<label class="map-f-lbl">Role<input class="map-f" id="mapStepRole" type="text" value="' + esc(step ? step.role : "") + '" placeholder="Who does this step"></label>' +
+              '<label class="map-f-lbl">Done by<select class="map-f" data-step-field="assigneeKind">' +
+              [["person","Person (purple)"],["tool","Tool (orange)"],["ai","AI (red)"],["other","Other"]].map(function (o) { return '<option value="' + o[0] + '"' + (mapStepKind(step) === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select></label>" +
+              '<label class="map-f-lbl">Name (person, tool, or AI)<input class="map-f" data-step-field="assigneeName" type="text" value="' + esc(step ? step.assigneeName || "" : "") + '"></label>' +
+              '<label class="map-f-lbl">Execution mode<select class="map-f" data-step-field="executionMode">' +
+              [["human","Human"],["ai-assisted","AI-assisted (draft, human approves)"],["ai-executed","AI-executed"],["automated","Automated"]].map(function (o) { return '<option value="' + o[0] + '"' + (mapStepMode(step) === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select></label>" +
+              '<label class="map-f-lbl">Queue<input class="map-f" data-step-field="queue" type="text" value="' + esc(step ? step.queue || "" : "") + '" placeholder="Defaults to the role"></label>' +
+              '<label class="map-f-lbl">Backup role<input class="map-f" data-step-field="backupRole" type="text" value="' + esc(step ? step.backupRole || "" : "") + '"></label>' +
+              '<label class="map-f-lbl">Response time (minutes)<input class="map-f" data-step-field="responseMinutes" type="number" min="0" value="' + (step ? Number(step.responseMinutes) || 0 : 0) + '"></label>' +
+              '<label class="map-f-lbl">Rework minutes per run<input class="map-f" data-step-field="reworkMinutesPerRun" type="number" min="0" value="' + (step ? Number(step.reworkMinutesPerRun) || 0 : 0) + '"></label>' +
+              '<label class="map-f-lbl">Wait minutes per run<input class="map-f" data-step-field="waitMinutesPerRun" type="number" min="0" value="' + (step ? Number(step.waitMinutesPerRun) || 0 : 0) + '"></label>' +
+              '<label class="map-f-lbl">Tool cost ($/mo)<input class="map-f" data-step-field="toolCostPerMonth" type="number" min="0" step="0.01" value="' + (step ? Number(step.toolCostPerMonth) || 0 : 0) + '"></label>' +
+              '<label class="map-f-lbl">AI input tokens per run<input class="map-f" data-step-field="aiInputTokens" type="number" min="0" value="' + (step ? Number(step.aiInputTokens) || 0 : 0) + '"></label>' +
+              '<label class="map-f-lbl">AI output tokens per run<input class="map-f" data-step-field="aiOutputTokens" type="number" min="0" value="' + (step ? Number(step.aiOutputTokens) || 0 : 0) + '"></label>' +
+              '<label class="map-f-lbl">SOP id and version<input class="map-f" data-step-field="sopId" type="text" value="' + esc(step ? step.sopId || "" : "") + '" placeholder="SOP id"></label>' +
+              '<label class="map-f-lbl">SOP version<input class="map-f" data-step-field="sopVersion" type="text" value="' + esc(step ? step.sopVersion || "" : "") + '" placeholder="e.g. v3"></label>' +
+              '<label class="map-f-lbl">AI skill id<input class="map-f" data-step-field="skillId" type="text" value="' + esc(step ? step.skillId || "" : "") + '" placeholder="From the AI tab"></label>' +
+              '<label class="map-f-lbl"><input type="checkbox" data-step-field="verified"' + (step && step.verified ? " checked" : "") + '> Owner verified volume, rework, and rates</label>' +
               '<label class="map-f-lbl">Minutes per run<input class="map-f" id="mapStepMinutes" type="number" min="0" step="1" value="' + (step ? Number(step.minutesPerRun) || 0 : 0) + '"></label>' +
               '<label class="map-f-lbl">Runs per month<input class="map-f" id="mapStepRuns" type="number" min="0" step="1" value="' + (step ? Number(step.timesPerMonth) || 0 : 0) + '"></label>' +
               '<label class="map-f-lbl">Hourly rate ($)<input class="map-f" id="mapStepRate" type="number" min="0" step="1" value="' + (step ? Number(step.hourlyRate) || 0 : 0) + '"></label>' +
@@ -23029,6 +23223,20 @@ export function initCrmApp(data, session) {
           step.role = role.value.trim();
           MB.dirty = true;
           renderMapBuilder();
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-step-field]"), function (el) {
+          el.addEventListener("change", function () {
+            var g = mapActiveGraph();
+            var step = mapStepForNode(g, mapNodeById(g, MB.inspector.id));
+            if (!step) return;
+            var f = el.getAttribute("data-step-field");
+            if (el.type === "checkbox") step[f] = !!el.checked;
+            else if (el.type === "number") step[f] = Math.max(0, Number(el.value) || 0);
+            else step[f] = el.value.trim();
+            if (f === "assigneeKind" && !step.executionMode) step.executionMode = mapStepMode(step);
+            MB.dirty = true;
+            renderMapBuilder();
+          });
         });
         var linkDb = $("mapStepLinkDb");
         if (linkDb) linkDb.addEventListener("change", function () {
