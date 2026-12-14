@@ -697,7 +697,12 @@ export async function duplicateWorkspaceTab(
     let target = src.target;
     await db.exec("BEGIN");
     try {
-      if (src.kind === "database") {
+      /* A database tab, and a link tab pointing at a custom
+         database, both duplicate into a fresh empty database with
+         the same columns. Sharing the original target would let
+         delete-data on the copy destroy the original records. */
+      const linkToCustomDb = src.kind === "link" && src.target.startsWith("custom:");
+      if (src.kind === "database" || linkToCustomDb) {
         let cols: [string, string?][] = TAB_DATABASE_COLS;
         if (src.target) {
           const sd = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(src.target)) as { cols: string } | undefined;
@@ -705,18 +710,20 @@ export async function duplicateWorkspaceTab(
         }
         target = await createTabDatabase(db, parentKey, label, cols);
       }
+      const copyKind = linkToCustomDb ? "database" : src.kind;
       const newId = newTabId();
       const maxPos = (await db
         .prepare("SELECT COALESCE(MAX(position), -1) AS m FROM workspace_tabs WHERE entity = ? AND parent_key = ?")
         .get(entity, parentKey)) as { m: number };
       const rawPosition = Number(maxPos.m) + 1;
       const position = parentKey === "" ? Math.max(900000, rawPosition) : rawPosition;
-      const config = cleanConfig(src.kind, src.config);
+      const config = cleanConfig(copyKind, src.config);
+      delete config.locked;
       await db
         .prepare("INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)")
-        .run(newId, entity, parentKey, src.kind, label, src.icon, src.kind === "page" ? "" : target, JSON.stringify(config), position, actor);
+        .run(newId, entity, parentKey, copyKind, label, src.icon, copyKind === "page" ? "" : target, JSON.stringify(config), position, actor);
       await db.exec("COMMIT");
-      const tab: WorkspaceTab = { id: newId, entity, parentKey, kind: src.kind, label, icon: src.icon, target: src.kind === "page" ? "" : target, config, position, visible: true };
+      const tab: WorkspaceTab = { id: newId, entity, parentKey, kind: copyKind, label, icon: src.icon, target: copyKind === "page" ? "" : target, config, position, visible: true };
       created.push(tab);
       const children = (await db
         .prepare("SELECT id FROM workspace_tabs WHERE parent_key = ? AND entity = ? ORDER BY position")
@@ -791,6 +798,7 @@ export async function deleteWorkspaceTab(
       queue.push(child.id);
     }
   }
+  if (descendants.some((t) => tabIsLocked(t))) throw new Error(LOCKED_MSG);
   const childIds = descendants.map((t) => t.id);
   const deletedTargets: string[] = [];
   if (options.deleteData === true) {
@@ -803,6 +811,17 @@ export async function deleteWorkspaceTab(
       if (isCoreCrmDbKey(target)) {
         throw new Error("The core CRM databases cannot be deleted.");
       }
+    }
+    /* A target another tab still points at is shared, never
+       exclusive to this delete. Legacy duplicates made before
+       fresh-database duplication share the original target;
+       deleting the copy must not destroy the original. */
+    const deletingIds = new Set([id, ...childIds]);
+    for (let i = deletedTargets.length - 1; i >= 0; i--) {
+      const refs = (await db
+        .prepare("SELECT id FROM workspace_tabs WHERE target = ? AND kind IN ('database', 'link')")
+        .all(deletedTargets[i])) as { id: string }[];
+      if (refs.some((r) => !deletingIds.has(r.id))) deletedTargets.splice(i, 1);
     }
     for (const target of deletedTargets) {
       const exists = await db.prepare("SELECT key FROM seed_dbs WHERE key = ?").get(target);
