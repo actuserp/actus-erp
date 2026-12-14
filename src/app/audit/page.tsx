@@ -181,7 +181,7 @@ function AuditInner() {
     <main style={{ fontFamily: "system-ui", maxWidth: 1100, margin: "2rem auto", padding: "0 1rem" }}>
       <h1>Audit log</h1>
       <p>
-        Every record change, newest first. Filter by actor, entity, action, or date, or export the
+        Every record change, newest first. Filter by actor, business, action, or date, or export the
         filtered list as CSV.
       </p>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center", marginBottom: "1rem" }}>
@@ -199,8 +199,8 @@ function AuditInner() {
             </option>
           ))}
         </select>
-        <select style={inputStyle} value={entity} onChange={(e) => setEntity(e.target.value)} aria-label="Entity">
-          <option value="">All entities</option>
+        <select style={inputStyle} value={entity} onChange={(e) => setEntity(e.target.value)} aria-label="Business">
+          <option value="">All businesses</option>
           {entities.map((e) => (
             <option key={e} value={e}>
               {e}
@@ -237,7 +237,7 @@ function AuditInner() {
       ) : null}
       {loaded ? (
         <p>
-          {total} {total === 1 ? "entry" : "entries"} across all entities, newest first
+          {total} {total === 1 ? "entry" : "entries"} across all businesses, newest first
           {entries.length < total ? ` · showing ${entries.length}` : ""}.
         </p>
       ) : loading ? (
@@ -253,7 +253,7 @@ function AuditInner() {
               <th style={headStyle}>Date</th>
               <th style={headStyle}>Actor</th>
               <th style={headStyle}>Action</th>
-              <th style={headStyle}>Entity</th>
+              <th style={headStyle}>Business</th>
               <th style={headStyle}>Record</th>
               <th style={headStyle}>Change</th>
               <th style={headStyle}>Before</th>
@@ -266,7 +266,7 @@ function AuditInner() {
                 <td style={{ ...cellStyle, whiteSpace: "nowrap" }}>{e.when}</td>
                 <td style={cellStyle}>{e.by}</td>
                 <td style={cellStyle}>{e.action}</td>
-                <td style={cellStyle}>{e.entity}</td>
+                <td style={cellStyle}>{e.entity ? <span style={{ display: "inline-block", padding: "0.1rem 0.5rem", borderRadius: 999, background: "#eef2ff", color: "#3730a3", fontSize: "0.85em", whiteSpace: "nowrap" }}>{e.entity}</span> : ""}</td>
                 <td style={cellStyle}>{e.record}</td>
                 <td style={cellStyle}>{e.change}</td>
                 <td style={cellStyle}>{e.before ?? ""}</td>

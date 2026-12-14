@@ -154,14 +154,14 @@ test("groupHeadLabel uses a person chip for Person columns", () => {
   assert.equal(g.chipCalls.length, 0);
 });
 
-test("column menu offers Group by this column for groupable types only", () => {
-  assert.ok(crmAppSrc.includes('data-pop="cmGroup">Group by this column</button>'), "menu item present");
+test("column menu offers Group for groupable types only", () => {
+  assert.ok(crmAppSrc.includes('data-pop="cmGroup">Group</button>'), "menu item present");
   assert.ok(crmAppSrc.includes("popHandlers.cmGroup = function ()"), "cmGroup handler present");
   assert.ok(crmAppSrc.includes("av.groupBy = colId;"), "cmGroup groups the current table view in place");
   assert.ok(crmAppSrc.includes("api.updateView(dbKey, av.id, { groupBy: colId })"), "cmGroup persists the grouping");
   assert.ok(crmAppSrc.includes("createView(dbKey, \"table\", colId, null, { groupBy: colId })"), "non-table views get a new grouped table view");
   const menu = crmAppSrc.slice(crmAppSrc.indexOf("function columnMenuFlow"), crmAppSrc.indexOf("function deleteColumnFlow"));
-  assert.ok(menu.includes('(GROUPABLE_TYPES.indexOf(col.type) !== -1 ? \'<button type="button" class="pop-item" data-pop="cmGroup">Group by this column</button>\' : "")'), "the item is gated on GROUPABLE_TYPES");
+  assert.ok(menu.includes('if (GROUPABLE_TYPES.indexOf(col.type) !== -1) html += \'<button type="button" class="pop-item" data-pop="cmGroup">Group</button>\';'), "the item is gated on GROUPABLE_TYPES");
   assert.ok(crmAppSrc.includes('var GROUPABLE_TYPES = ["status", "select", "tags", "person"]'), "groupable types are Status, Select, Multi-select (tags), Person");
 });
 

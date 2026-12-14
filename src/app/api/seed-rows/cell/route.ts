@@ -8,6 +8,7 @@ import { cellValueError, normalizeCellValue, relationSelfLinkError } from "@/lib
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 import { handleOnboardingSave } from "@/lib/onboarding";
 import { guardSeedRowWrite } from "@/lib/write-guards";
+import { syncRelationAfterValueEdit } from "@/lib/relation-columns";
 
 export const dynamic = "force-dynamic";
 
@@ -73,6 +74,22 @@ export async function POST(request: Request) {
     | undefined;
   if (!row) return jsonResponse({ error: "row not found" }, 404);
   const cells = JSON.parse(row.cells) as unknown[];
+  // Moving a record to another business is admin-only and audited
+  // (Batch E). Normal forms hide Entity; this is the backstop for a
+  // direct cell write. The entities and entity-access tables manage
+  // businesses themselves and stay editable by their own rules.
+  if (
+    cols[body.seedIdx]?.[0] === "Entity" &&
+    parsed.key !== "users:entities" &&
+    parsed.key !== "users:entity-access" &&
+    String(cells[body.seedIdx + 1] ?? "") !== String(storedValue ?? "") &&
+    caller?.role !== "Admin"
+  ) {
+    return jsonResponse(
+      { error: "Moving a record to another business needs an admin. The record stays in its business." },
+      403
+    );
+  }
   const beforeCells = cells.slice();
   const beforeValue = cells[body.seedIdx + 1];
   const columnName = cols[body.seedIdx]?.[0] ?? "";
@@ -152,6 +169,11 @@ export async function POST(request: Request) {
     } catch (err) {
       console.error("[onboarding] hook failed:", err instanceof Error ? err.message : String(err));
     }
+  }
+  try {
+    await syncRelationAfterValueEdit(db, parsed.key, colId);
+  } catch (err) {
+    console.error("[relation] reciprocal sync failed:", err instanceof Error ? err.message : String(err));
   }
   return jsonResponse({ ok: true, effects, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
 }

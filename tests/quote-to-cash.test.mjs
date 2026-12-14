@@ -26,12 +26,13 @@ const clientJs = fs.readFileSync(path.join(root, "src", "app", "erp", "crm-app.j
 test("source: the master data has add and edit UI: CRM companies and contacts, seed suppliers and products", () => {
   // CRM (companies, contacts, deals): the + New button calls addRecord,
   // which defaults the record to the active entity; the record panel
-  // edits it. Seed tables (suppliers, products): + New record calls
+  // edits it. Seed tables (suppliers, products): the quiet + New row
+  // at the bottom of the table (Batch E) calls
   // addSeedRecord, and the row Edit button opens the record panel.
   assert.ok(clientJs.includes("newBtn") && clientJs.includes("+ New "), "the CRM pages have no + New button");
   assert.ok(clientJs.includes('nb.addEventListener("click", addRecord)'), "the CRM + New button never calls addRecord");
-  assert.ok(clientJs.includes("newSeedBtn") && clientJs.includes("+ New record"), "the seed tables have no + New record button");
-  assert.ok(clientJs.includes('nsb.addEventListener("click", function () { addSeedRecord(dbKey); })'), "the + New record button never calls addSeedRecord");
+  assert.ok(clientJs.includes("newSeedBtn") && clientJs.includes("notion-new-btn"), "the seed tables have no quiet + New row at the bottom");
+  assert.ok(clientJs.includes('nsb.addEventListener("click", function () { addSeedRecord(dbKey); })'), "the bottom + New row never calls addSeedRecord");
 });
 
 test("source: the chain check covers quotes, lines, orders, invoices, bills, and payments", () => {

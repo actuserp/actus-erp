@@ -10,6 +10,7 @@ import {
   isProcessCategory,
 } from "@/lib/process-categories";
 import { guardSeedRowWrite, seedCols, seedRowCells } from "@/lib/write-guards";
+import { syncRelationAfterValueEdit } from "@/lib/relation-columns";
 
 export const dynamic = "force-dynamic";
 
@@ -130,6 +131,11 @@ export async function POST(request: Request) {
       before: String(beforeValue ?? ""),
       after: String(storedValue ?? ""),
     });
+  }
+  try {
+    await syncRelationAfterValueEdit(db, parsed.key, body.colId);
+  } catch (err) {
+    console.error("[relation] reciprocal sync failed:", err instanceof Error ? err.message : String(err));
   }
   return jsonResponse({ ok: true, value: storedValue, ...(auditId ? { auditDbKey: AUDIT_DB_KEY } : {}) });
 }

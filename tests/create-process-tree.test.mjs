@@ -202,9 +202,9 @@ test("workflow builder and list wire the create route, with copy rules held", ()
   assert.ok(client.includes('id="wfCreateTree2"'), "create button in the blocked steps state");
   assert.ok(client.includes("createProcessTreeFlow({})"), "list create route");
   assert.ok(!client.includes("openMap(null)"), "no unnamed unsaved tree route");
-  assert.ok(client.includes('dbKey === "workflows:process-maps" && !sd'), "missing list database renders saved trees");
-  assert.ok(client.includes("renderProcessTreesList(s)"), "fallback list");
-  assert.ok(client.includes('editable && dbKey !== "workflows:process-maps"'), "generic New record stays off process trees");
+  assert.ok(client.includes('if (dbKey === "workflows:process-maps") { renderProcessTreesPage(); return; }'), "process trees always render the custom card page, never the generic table");
+  assert.ok(client.includes("function renderProcessTreesList(s)"), "fallback list kept for a missing list database");
+  assert.ok(!client.includes('id="newSeedBtn">+ New record'), "no giant New record button anywhere");
   const flow = slice("function createProcessTreeFlow", "function renderProcessTreesList");
   assert.ok(!flow.includes("—"), "no em dashes in create copy");
   assert.ok(!/it'?s not|not .{0,40}, it'?s/i.test(flow), "no contrast construction in create copy");

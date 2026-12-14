@@ -103,14 +103,14 @@ test("header CSS: the icon is small, the title shows a hover state, drag states 
 
 // --- 2. Column menu: title click, all items kept, Column access added ------
 
-test("column menu: every existing item is kept and Column access is added (admin only)", () => {
+test("column menu: Notion layout items and Column access (admin only)", () => {
   const menu = sliceBetween(crmAppSrc, "function columnMenuFlow(dbKey, colId, anchorEl) {", "function columnAccessFlow(");
-  for (const item of ["cmRename", "cmFilter", "cmHide", "cmGroup", "cmBoard", "cmCal", "cmTimeline", "cmGallery", "cmMap", "cmDelete", "cmAccess"]) {
+  for (const item of ["cmEditProp", "cmChangeType", "cmFilter", "cmSortAsc", "cmSortDesc", "cmHide", "cmGroup", "cmCalculate", "cmFreeze", "cmWrap", "cmInsertLeft", "cmInsertRight", "cmDuplicate", "cmBoard", "cmCal", "cmTimeline", "cmGallery", "cmMap", "cmDelete", "cmAccess"]) {
     assert.ok(menu.includes('data-pop="' + item + '"'), "menu is missing " + item);
   }
   assert.ok(menu.includes("Column access"), "menu must offer Column access");
   assert.ok(menu.includes("signedInIsAdmin()"), "Column access must be admin-only in the menu");
-  assert.ok(menu.includes("Rename column") && menu.includes("Filter by this column") && menu.includes("Hide column") && menu.includes("Group by this column") && menu.includes("Delete column"), "menu labels must be unchanged");
+  assert.ok(menu.includes("Edit property") && menu.includes("Change type") && menu.includes("Filter") && menu.includes("Hide column") && menu.includes(">Group</button>") && menu.includes("Delete column"), "menu labels follow the Notion layout (Batch E)");
 });
 
 test("column access modal: role/user pickers for view and edit, admin note, save persists", () => {

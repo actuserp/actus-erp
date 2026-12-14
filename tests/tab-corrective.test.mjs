@@ -46,10 +46,11 @@ test("hidden custom databases stay listed in All databases with delete", () => {
   assert.match(crm, /data-db-del/);
 });
 
-test("doctor repair preview names empty test orphans, explicit repair only", () => {
-  assert.match(repair, /emptyTestOrphans/);
-  assert.match(repair, /if \(!dryRun && emptyTestOrphans\.length\)/);
-  assert.match(repair, /empty test database/);
+test("repair never deletes a kept database, preview or explicit (Batch E)", () => {
+  assert.match(repair, /keptDatabases/);
+  assert.match(repair, /const emptyTestOrphans: string\[\] = \[\];/);
+  assert.ok(!/if \(!dryRun && emptyTestOrphans\.length\)/.test(repair), "no explicit-repair deletion of kept databases");
+  assert.match(repair, /Restore as tab/);
 });
 
 function fakeDb() {
