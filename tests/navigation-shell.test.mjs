@@ -360,7 +360,7 @@ test("source: BPIC, Research, and MBP have Customization toggles, and Meetings i
 test("source: the smoke run checks the sidebar on every standalone page", () => {
   assert.ok(smokeSrc.includes('"/onboarding"'), "smoke does not render /onboarding");
   assert.ok(smokeSrc.includes("shows the sidebar"), "smoke does not assert the sidebar");
-  assert.ok(smokeSrc.includes('text.includes("Back to the app")'), "smoke does not look for the sidebar");
+  assert.ok(smokeSrc.includes("data-app-sidebar"), "smoke does not look for the sidebar");
   assert.ok(smokeSrc.includes("/api/visibility?items=ai,usage,backup,audit,health,constraints"), "smoke does not gate the batch endpoint");
 });
 
