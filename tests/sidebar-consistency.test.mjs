@@ -16,30 +16,33 @@ register("./ts-alias-hooks.mjs", import.meta.url);
 const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
 const shell = read("src/components/StandaloneShell.tsx");
 
-test("shell: same sidebar pieces as the ERP rail", () => {
-  for (const label of ["Business", "Add a tab", "Library", "Meetings", "My Tasks", "Add or hide tabs", "Sign out"]) {
-    assert.ok(shell.includes(label), `shell missing ${label}`);
+test("shell: standalone routes render the exact ERP shell, no lookalike", () => {
+  assert.ok(shell.includes('import ErpShell from "@/app/erp/ErpShell"'), "shell does not render ErpShell");
+  assert.ok(shell.includes('import "@/app/erp/crm.css"'), "shell does not import ERP CSS");
+  assert.ok(shell.includes("initCrmApp("), "shell does not boot crm-app.js");
+  assert.ok(shell.includes("externalPage: active"), "shell does not use external-page mode");
+  assert.ok(shell.includes("createPortal(children, pageHost)"), "content does not land in pageInner");
+  assert.ok(!shell.includes("MODULE_ICONS"), "lookalike module rail is back");
+  const crmApp = read("src/app/erp/CrmApp.tsx");
+  assert.ok(crmApp.includes("<ErpShell"), "ERP does not render the shared shell");
+  const erpShell = read("src/app/erp/ErpShell.tsx");
+  for (const id of ["entitySwitcher", "moduleNav", "sideBottom", "subSidebar", "pageInner"]) {
+    assert.ok(erpShell.includes(`id="${id}"`), `ErpShell missing ${id}`);
   }
-  assert.ok(shell.includes('fetch("/api/shell")'), "shell does not fetch signed-in pieces");
-  assert.ok(shell.includes("actus-entity-choice"), "business switcher does not persist the choice");
-  assert.ok(shell.includes("/erp#/custom/${t.id}"), "custom tabs do not link into the ERP");
-  assert.ok(shell.includes('href="/erp#/add-tab"'), "Add a tab does not deep-link");
-  assert.ok(shell.includes("MODULE_ICONS"), "module rail has no icons");
-  // Signed out: brand and sign-in only.
-  assert.ok(shell.includes("signedOut"), "shell has no signed-out state");
+  const crm = read("src/app/erp/crm-app.js");
+  assert.ok(crm.includes("EXTERNAL_CONTEXT"), "no external page contexts");
+  for (const key of ["ai", "constraints", "usage", "backup", "audit", "health", "visibility", "onboarding", "waitlist", "templates"]) {
+    assert.ok(crm.includes(key + ": { label:"), `external context missing ${key}`);
+  }
+  // Signed out: session check first, no state fetch, brand and sign-in only.
+  assert.ok(shell.includes("fetchSession()"), "shell does not check the session");
+  assert.ok(shell.includes("session === null"), "shell has no signed-out state");
 });
 
 test("shell: templates page renders the shell too", () => {
   const src = read("src/app/templates/page.tsx");
   assert.ok(src.includes('<StandaloneShell active="templates">'));
   assert.ok(src.includes("</StandaloneShell>"));
-});
-
-test("shell API: session required, businesses and tabs scoped", () => {
-  const src = read("src/app/api/shell/route.ts");
-  assert.ok(src.includes('authJson({ error: "Not signed in" }, 401)'));
-  assert.ok(src.includes("session.entities.includes(tag)"));
-  assert.ok(src.includes("session.entities.includes(t.entity)"));
 });
 
 test("confirmations: no native window.confirm anywhere in tsx", () => {

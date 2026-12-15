@@ -60,7 +60,7 @@ for (const page of ["/health", "/audit", "/backup", "/usage", "/ai", "/constrain
   check(`page ${page} renders`, status === 200 && text.includes("<html"), `HTTP ${status}`);
   check(
     `page ${page} shows the sidebar`,
-    status === 200 && text.includes("data-app-sidebar") && text.includes("/erp#/accounting") && text.includes("Add a tab"),
+    status === 200 && text.includes('id="sidebar"') && text.includes('id="entitySwitcher"') && text.includes('id="moduleNav"') && text.includes('id="subSidebar"') && text.includes('id="sideBottom"'),
     `HTTP ${status}`
   );
 }

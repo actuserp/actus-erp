@@ -110,7 +110,7 @@ test("Usage is reachable from the app: the account menu has a Usage item that go
 test("Usage is linked from the standalone shell and covered by the HTTP smoke list", () => {
   // Batch 3: the per-page cross-link rows are gone; the shell is the nav now.
   const shellSrc = fs.readFileSync(path.join(root, "src/components/StandaloneShell.tsx"), "utf8");
-  assert.ok(shellSrc.includes('href: "/usage"'), "the standalone shell must link to /usage");
+  assert.ok(shellSrc.includes("externalPage: active"), "usage renders inside the exact ERP shell");
   assert.ok(smokeSrc.includes('"/usage"'), "check-smoke.mjs must render /usage");
 });
 

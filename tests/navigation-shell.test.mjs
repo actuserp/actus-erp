@@ -38,7 +38,7 @@ const visibility = await import("../src/lib/visibility.ts");
 const { GOVERNED_ITEMS, isGovernedItem, isItemVisible, setItemVisibility, listItemVisibility } = visibility;
 
 const shellSrc = fs.readFileSync(path.join(root, "src/components/StandaloneShell.tsx"), "utf8");
-const shellCss = fs.readFileSync(path.join(root, "src/components/StandaloneShell.module.css"), "utf8");
+const erpShellSrc = fs.readFileSync(path.join(root, "src/app/erp/ErpShell.tsx"), "utf8");
 const crmAppSrc = fs.readFileSync(path.join(root, "src/app/erp/crm-app.js"), "utf8");
 const crmCss = fs.readFileSync(path.join(root, "src/app/erp/crm.css"), "utf8");
 const crmAppTsx = fs.readFileSync(path.join(root, "src/app/erp/CrmApp.tsx"), "utf8");
@@ -167,46 +167,16 @@ test("shell: every standalone page renders it with its own active key", () => {
   }
 });
 
-test("shell: the module list mirrors seed-data/modules.json", () => {
-  const block = shellSrc.slice(shellSrc.indexOf("const MODULES"), shellSrc.indexOf("];", shellSrc.indexOf("const MODULES")));
-  const pairs = [...block.matchAll(/\{\s*id:\s*"([^"]+)",\s*label:\s*"([^"]+)"\s*\}/g)].map((m) => ({
-    id: m[1],
-    label: m[2],
-  }));
-  assert.deepEqual(
-    pairs.map((p) => p.id),
-    modulesJson.map((m) => m.id)
-  );
-  assert.deepEqual(
-    pairs.map((p) => p.label),
-    modulesJson.map((m) => m.label)
-  );
-});
-
-test("shell: the tools and account sections link every standalone page", () => {
-  for (const href of ["/ai", "/constraints", "/usage", "/backup", "/audit", "/health", "/settings/visibility"]) {
-    assert.ok(shellSrc.includes(`href: "${href}"`), `shell has no tool link to ${href}`);
+test("shell: standalone routes boot the exact ERP shell in external mode", () => {
+  assert.ok(shellSrc.includes('import ErpShell from "@/app/erp/ErpShell"'));
+  assert.ok(shellSrc.includes('import "@/app/erp/crm.css"'));
+  assert.ok(shellSrc.includes("externalPage: active"));
+  assert.ok(!shellSrc.includes("const MODULES"), "lookalike module list is back");
+  for (const id of ["entitySwitcher", "moduleNav", "sideBottom", "subSidebar"]) {
+    assert.ok(erpShellSrc.includes(`id="${id}"`), `ErpShell missing ${id}`);
   }
-  for (const href of ["/erp#/account", "/erp#/settings", "/erp#/help", "/erp#/whats-new"]) {
-    assert.ok(shellSrc.includes(`href: "${href}"`), `shell has no account link to ${href}`);
-  }
-  assert.ok(shellSrc.includes('href="/erp"'), "shell has no Back to the app link");
-  assert.ok(shellSrc.includes("/erp#/${m.id}"), "shell module links do not deep-link into /erp by hash");
-});
-
-test("shell: governed tool links hide on the batch visibility answer", () => {
-  assert.ok(
-    shellSrc.includes('fetch("/api/visibility?items=ai,usage,backup,audit,health,constraints")'),
-    "shell does not fetch the batch visibility answer"
-  );
-  assert.ok(shellSrc.includes("TOOLS.filter((t) => !t.governed || !hidden[t.key])"), "shell does not hide hidden tools");
-});
-
-test("shell: the sidebar is a sticky rail on desktop and a top strip on mobile", () => {
-  assert.ok(shellCss.includes("position: sticky"), "shell sidebar is not sticky");
-  assert.ok(shellCss.includes("height: 100vh"), "shell sidebar does not fill the viewport height");
-  assert.ok(shellCss.includes("@media (max-width: 760px)"), "shell has no mobile layout");
-  assert.ok(shellCss.includes("flex-direction: column"), "shell does not stack on mobile");
+  assert.ok(crmAppTsx.includes("<ErpShell"), "ERP does not share ErpShell");
+  assert.ok(crmAppSrc.includes("EXTERNAL_PAGE"), "crm-app has no external mode");
 });
 
 // --- The visibility API: batch mode ------------------------------------------
@@ -283,8 +253,8 @@ test("source: the toast is bottom-right and dismisses on click", () => {
   assert.ok(crmAppSrc.includes("function hideToast()"), "no hideToast");
   assert.ok(crmAppSrc.includes('var m = $("toastText")'), "toast does not write into the toastText span");
   assert.ok(crmAppSrc.includes('toastEl.addEventListener("click", hideToast)'), "toast has no click-to-dismiss binding");
-  assert.ok(crmAppTsx.includes('id="toastText"'), "toast has no toastText span");
-  assert.ok(crmAppTsx.includes('id="toastClose"'), "toast has no close button");
+  assert.ok(erpShellSrc.includes('id="toastText"'), "toast has no toastText span");
+  assert.ok(erpShellSrc.includes('id="toastClose"'), "toast has no close button");
   assert.ok(crmCss.includes("right: 18px; bottom: 18px"), "toast is not bottom-right");
   assert.ok(!crmCss.includes("left: 50%; bottom: 22px"), "toast is still bottom-center");
   assert.ok(crmCss.includes(".toast.show { opacity: 1; transform: translateY(0); pointer-events: auto; }"), "shown toast does not take clicks");
@@ -360,7 +330,7 @@ test("source: BPIC, Research, and MBP have Customization toggles, and Meetings i
 test("source: the smoke run checks the sidebar on every standalone page", () => {
   assert.ok(smokeSrc.includes('"/onboarding"'), "smoke does not render /onboarding");
   assert.ok(smokeSrc.includes("shows the sidebar"), "smoke does not assert the sidebar");
-  assert.ok(smokeSrc.includes("data-app-sidebar"), "smoke does not look for the sidebar");
+  assert.ok(smokeSrc.includes('id="sidebar"'), "smoke does not look for the exact shell");
   assert.ok(smokeSrc.includes("/api/visibility?items=ai,usage,backup,audit,health,constraints"), "smoke does not gate the batch endpoint");
 });
 
@@ -393,7 +363,7 @@ test("source: the account menu, Account page, and Help link to company setup and
   assert.ok(crmAppSrc.includes('id="acctOnboardingBtn">Resume company setup</button>'), "Account page has no setup entry");
   assert.ok(crmAppSrc.includes('<a class="btn" href="/onboarding">Resume company setup</a>'), "Help has no setup entry");
   assert.ok(crmAppSrc.includes('<a class="btn" href="/waitlist">Open the waitlist</a>'), "Help has no waitlist entry");
-  // The standalone shell keeps its Company setup and Waitlist links.
-  assert.ok(shellSrc.includes('label: "Company setup", href: "/onboarding"'), "shell lost the Company setup link");
-  assert.ok(shellSrc.includes('label: "Waitlist", href: "/waitlist"'), "shell lost the Waitlist link");
+  // External contexts keep Company setup and Waitlist labels.
+  assert.ok(crmAppSrc.includes('onboarding: { label: "Company setup"'), "external context lost Company setup");
+  assert.ok(crmAppSrc.includes('waitlist: { label: "Waitlist"'), "external context lost Waitlist");
 });
