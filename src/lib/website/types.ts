@@ -306,6 +306,7 @@ export interface PostRow {
   content?: PageContent;
   site?: string;
   publishDate?: string;
+  entity?: string;
 }
 
 // ---- from G (features 33-72) ----

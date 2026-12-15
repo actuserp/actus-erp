@@ -34,6 +34,8 @@ import {
   relatedForItem,
 } from "./post-types";
 import type { PostItem, PostType, PuckData, QueryFilter, TokenContext } from "./types";
+import { publicPostFields } from "./post-types";
+import { entityTag } from "./access";
 import type { ActusDb } from "../db";
 
 
@@ -62,7 +64,7 @@ function resolveProps(props: Record<string, unknown>, ctx: TokenContext): Record
 // One item card, shared by every listing skin. Title links to the item's
 // public URL; the excerpt is the first text base column after the title.
 export function itemCardHtml(item: PostItem): string {
-  const textCols = Object.entries(item.display).filter(
+  const textCols = Object.entries(publicPostFields(item)).filter(
     ([k, v]) => typeof v === "string" && v && k !== "title" && !k.startsWith("c0")
   );
   const excerpt = textCols.length ? String(textCols[0][1]) : "";
@@ -75,7 +77,7 @@ export function itemCardHtml(item: PostItem): string {
   );
 }
 
-export async function listingHtml(db: ActusDb, postType: PostType, props: Record<string, unknown>): Promise<string> {
+export async function listingHtml(db: ActusDb, postType: PostType, props: Record<string, unknown>, entity?: string | null): Promise<string> {
   const skin = typeof props.skin === "string" ? props.skin : "grid";
   const filter: QueryFilter = {
     category: typeof props.category === "string" ? props.category : undefined,
@@ -84,7 +86,9 @@ export async function listingHtml(db: ActusDb, postType: PostType, props: Record
     limit: typeof props.perPage === "number" ? props.perPage : 10,
   };
   const listed = await listPostItems(db, postType, { ...filter, status: undefined, limit: 10000, offset: 0 });
-  const publicItems = listed.items.filter(isPublicPostItem);
+  const publicItems = listed.items.filter(
+    (item) => isPublicPostItem(item) && (!entity || entityTag(item.fields.entity ?? item.display.entity) === entity)
+  );
   const items = publicItems.slice(filter.offset ?? 0, (filter.offset ?? 0) + (filter.limit ?? publicItems.length));
   const total = publicItems.length;
   const cards = items.map(itemCardHtml).join("\n");
@@ -123,6 +127,7 @@ async function fieldListHtml(db: ActusDb, post: PostItem): Promise<string> {
   const rows: string[] = [];
   for (const g of groups) {
     for (const f of g.fields) {
+      if (/(body|content|preview|token|password|secret|design|entity)/i.test(f.colId)) continue;
       const raw = post.fields[f.colId];
       if (raw === "" || raw === null || raw === undefined) continue;
       let val: string;
@@ -145,7 +150,13 @@ async function fieldListHtml(db: ActusDb, post: PostItem): Promise<string> {
   return `<dl class="wc-fields">${rows.join("")}</dl>`;
 }
 
-export async function renderPuckToHtml(db: ActusDb, puck: PuckData, ctx: { postType?: PostType; post?: PostItem; listingCount?: number }): Promise<string> {
+export type DirectoryItem = { title: string; text: string; href: string };
+
+export async function renderPuckToHtml(
+  db: ActusDb,
+  puck: PuckData,
+  ctx: { postType?: PostType; post?: PostItem; listingCount?: number; entity?: string | null; directoryItems?: DirectoryItem[] }
+): Promise<string> {
   const tokenCtx = await tokenCtxFor(ctx.post, db, ctx.listingCount);
   const out: string[] = [];
   for (const block of puck.content ?? []) {
@@ -156,10 +167,67 @@ export async function renderPuckToHtml(db: ActusDb, puck: PuckData, ctx: { postT
         out.push(`<h${level}>${esc(String(props.text ?? ""))}</h${level}>`);
         break;
       }
-      case "Text":
-      case "Paragraph":
-        out.push(`<p>${esc(String(props.text ?? ""))}</p>`);
+      case "Hero": {
+        const heading = String(props.heading ?? "");
+        const sub = String(props.subheading ?? "");
+        const cta = String(props.ctaLabel ?? props.ctaText ?? "");
+        const href = String(props.ctaHref ?? "");
+        out.push(
+          `<section class="wc-hero">${heading ? `<h1>${esc(heading)}</h1>` : ""}` +
+            (sub ? `<p>${esc(sub)}</p>` : "") +
+            (cta && href ? `<p><a class="wc-button" href="${esc(href)}">${esc(cta)}</a></p>` : "") +
+            `</section>`
+        );
         break;
+      }
+      case "DirectorySearch":
+      case "RelatedPages": {
+        const heading = String(props.heading ?? "");
+        const own = Array.isArray(props.items) ? (props.items as Record<string, unknown>[]) : [];
+        const items: DirectoryItem[] = own.length
+          ? own.map((i) => ({
+              title: String(i.title ?? ""),
+              text: String(i.text ?? ""),
+              href: String(i.href ?? "#"),
+            })).filter((i) => i.title)
+          : (ctx.directoryItems ?? []);
+        const list = items.length
+          ? `<ul class="wc-directory">${items.map((i) => `<li><a href="${esc(i.href)}">${esc(i.title)}</a>${i.text ? `<p>${esc(i.text)}</p>` : ""}</li>`).join("")}</ul>`
+          : `<p class="wc-empty">Nothing published here yet.</p>`;
+        out.push(
+          `<section class="wc-${block.type === "DirectorySearch" ? "directory-search" : "related-pages"}">` +
+            (heading ? `<h2>${esc(heading)}</h2>` : "") +
+            (block.type === "DirectorySearch"
+              ? `<label>Search <input type="search" name="q" placeholder="Search"></label>`
+              : "") +
+            list +
+            `</section>`
+        );
+        break;
+      }
+      case "Features":
+      case "Faq": {
+        const heading = String(props.heading ?? "");
+        const items = Array.isArray(props.items) ? (props.items as Record<string, unknown>[]) : [];
+        out.push(
+          `<section>${heading ? `<h2>${esc(heading)}</h2>` : ""}` +
+            items.map((i) => {
+              const title = String(i.title ?? i.question ?? "");
+              const text = String(i.text ?? i.answer ?? "");
+              return `${title ? `<h3>${esc(title)}</h3>` : ""}${text ? `<p>${esc(text)}</p>` : ""}`;
+            }).join("") +
+            `</section>`
+        );
+        break;
+      }
+      case "Text":
+      case "Paragraph": {
+        const heading = String(props.heading ?? "");
+        out.push(
+          `${heading ? `<h2>${esc(heading)}</h2>` : ""}<p>${esc(String(props.text ?? props.subheading ?? ""))}</p>`
+        );
+        break;
+      }
       case "Image":
         out.push(`<img src="${esc(String(props.src ?? ""))}" alt="${esc(String(props.alt ?? ""))}">`);
         break;
@@ -190,7 +258,7 @@ export async function renderPuckToHtml(db: ActusDb, puck: PuckData, ctx: { postT
           out.push(`<!-- QueryListing: unknown post type ${esc(ref)} -->`);
           break;
         }
-        out.push(await listingHtml(db, target, props));
+        out.push(await listingHtml(db, target, props, ctx.entity));
         break;
       }
       default:
@@ -291,24 +359,35 @@ export async function renderSingle(
 export async function renderArchive(
   db: ActusDb,
   postType: PostType,
-  filter: QueryFilter = {}
+  filter: QueryFilter = {},
+  entity?: string | null
 ): Promise<{ html: string; templateId: string | null; total: number }> {
   const templates = await loadTemplates(db);
   const tpl = templates.find((t) => t.kind === "archive" && t.postTypeId === postType.id);
   const listed = await listPostItems(db, postType, { ...filter, status: undefined, limit: 10000, offset: 0 });
-  const total = listed.items.filter(isPublicPostItem).length;
+  const publicItems = listed.items.filter(
+    (item) => isPublicPostItem(item) && (!entity || entityTag(item.fields.entity ?? item.display.entity) === entity)
+  );
+  const total = publicItems.length;
+  const directoryItems = publicItems.map((item) => ({
+    title: item.title,
+    text: String(publicPostFields(item).description ?? publicPostFields(item).detail ?? ""),
+    href: item.url.startsWith("/site/") ? item.url : "/site" + item.url,
+  }));
   const puck = tpl ? tpl.puck : defaultArchiveTemplate(postType);
-  const html = await renderPuckToHtml(db, puck, { postType, listingCount: total });
+  const html = await renderPuckToHtml(db, puck, { postType, listingCount: total, entity, directoryItems });
   return { html, templateId: tpl ? tpl.id : null, total };
 }
 
 export async function resolveSingleBySlug(
   db: ActusDb,
   postType: PostType,
-  slug: string
+  slug: string,
+  entity?: string | null
 ): Promise<{ item: PostItem; html: string; jsonLd: Record<string, unknown> | null; templateId: string | null } | null> {
   const item = await getPostItemBySlug(db, postType, slug);
   if (!item || !isPublicPostItem(item)) return null;
+  if (entity && entityTag(item.fields.entity ?? item.display.entity) !== entity) return null;
   const rendered = await renderSingle(db, postType, item);
   return { item, ...rendered };
 }
@@ -316,7 +395,8 @@ export async function resolveSingleBySlug(
 // Website builder (builder F): server-side data loading for the public
 // site. Pages fetch seed rows here and pass plain props to the client
 // components in src/components/website/blocks.tsx.
-import { websiteDb, listSeedRows } from "./store";
+import { websiteDb, listSeedRows, listSeedRowMetadata, getSeedRow } from "./store";
+import { rowBelongsToSite, type SiteRecord } from "./access";
 import { WEBSITE_DBS, type FormDef, type FormField, type PageContent, type PageRow, type PostRow } from "./types";
 
 export function parseContent(raw: string): PageContent {
@@ -329,34 +409,46 @@ export function parseContent(raw: string): PageContent {
 
 export function pageFromRow(row: { id: string; get: (l: string) => string }): PageRow {
   return {
-    id: row.id, title: row.get("Title"), slug: row.get("Slug"),
-    status: row.get("Status") as PageRow["status"],
+    id: row.id, title: row.get("Page") || row.get("Title"), slug: row.get("Slug"),
+    status: row.get("Status") as PageRow["status"], site: row.get("Site"), entity: row.get("Entity"),
     publishAt: row.get("Publish at"), unpublishAt: row.get("Unpublish at"),
     author: row.get("Author"), category: row.get("Category"), updated: row.get("Updated"),
-    content: parseContent(row.get("Content")),
+    content: parseContent(row.get("Body") || row.get("Content")),
   };
 }
 
 export function postFromRow(row: { id: string; get: (l: string) => string }): PostRow {
   return {
-    id: row.id, title: row.get("Title"), slug: row.get("Slug"),
-    category: row.get("Category"), tags: row.get("Tags"), author: row.get("Author"),
+    id: row.id, title: row.get("Post") || row.get("Title"), slug: row.get("Slug"),
+    category: row.get("Category"), tags: row.get("Tags"), author: row.get("Author"), site: row.get("Site"), entity: row.get("Entity"),
     status: row.get("Status") as PostRow["status"],
     publishAt: row.get("Publish at"), unpublishAt: row.get("Unpublish at"),
     published: row.get("Published"), excerpt: row.get("Excerpt"),
-    content: parseContent(row.get("Content")),
+    content: parseContent(row.get("Body") || row.get("Content")),
   };
 }
 
-export async function findPageBySlug(slug: string): Promise<PageRow | null> {
+export async function findPageBySlug(slug: string, site?: SiteRecord | null): Promise<PageRow | null> {
   const db = await websiteDb();
-  const row = (await listSeedRows(db, WEBSITE_DBS.pages)).rows.find((r) => r.get("Slug") === slug);
+  const bare = slug.replace(/^\/+/, "");
+  const meta = (await listSeedRowMetadata(db, WEBSITE_DBS.pages)).rows.find(
+    (r) => r.get("Slug").replace(/^\/+/, "") === bare && (!site || rowBelongsToSite({ site: r.get("Site"), entity: r.get("Entity") }, site))
+  );
+  if (!meta) return null;
+  const row = await getSeedRow(db, WEBSITE_DBS.pages, meta.id);
   return row ? pageFromRow(row) : null;
 }
 
-export async function findPostBySlug(slug: string): Promise<PostRow | null> {
+export async function findPostBySlug(slug: string, site?: SiteRecord | null): Promise<PostRow | null> {
   const db = await websiteDb();
-  const row = (await listSeedRows(db, WEBSITE_DBS.posts)).rows.find((r) => r.get("Slug") === slug);
+  const bare = slug.replace(/^\/+/, "");
+  const candidates = (await listSeedRowMetadata(db, WEBSITE_DBS.posts)).rows.filter(
+    (r) => (!site || rowBelongsToSite({ site: r.get("Site"), entity: r.get("Entity") }, site))
+  );
+  const meta = candidates.find((r) => r.get("Slug").replace(/^\/+/, "") === bare)
+    ?? candidates.find((r) => r.get("Slug").replace(/^\/+/, "") === "blog/" + bare);
+  if (!meta) return null;
+  const row = await getSeedRow(db, WEBSITE_DBS.posts, meta.id);
   return row ? postFromRow(row) : null;
 }
 
@@ -368,28 +460,36 @@ export interface SiteContext {
   directoryKinds: string[];
 }
 
-export async function loadSiteContext(): Promise<SiteContext> {
+export async function loadSiteContext(entity?: string | null): Promise<SiteContext> {
   const db = await websiteDb();
-  const testimonials = (await listSeedRows(db, WEBSITE_DBS.testimonials)).rows.map((r) => ({
+  const testimonials = (await listSeedRows(db, WEBSITE_DBS.testimonials)).rows
+    .filter((r) => !entity || entityTag(r.get("Entity")) === entity)
+    .map((r) => ({
     id: r.id, name: r.get("Name"), role: r.get("Role"), company: r.get("Company"),
     quote: r.get("Quote"), rating: Number(r.get("Rating")) || 0,
   }));
   const faqs = (await listSeedRows(db, WEBSITE_DBS.faqs)).rows
+    .filter((r) => !entity || entityTag(r.get("Entity")) === entity)
     .sort((a, b) => Number(a.get("Order")) - Number(b.get("Order")))
     .map((r) => ({ id: r.id, question: r.get("Question"), answer: r.get("Answer"), category: r.get("Category") }));
-  const plans = (await listSeedRows(db, WEBSITE_DBS.offers)).rows.map((r) => ({
+  const plans = (await listSeedRows(db, WEBSITE_DBS.offers)).rows
+    .filter((r) => !entity || entityTag(r.get("Entity")) === entity)
+    .map((r) => ({
     id: r.id, plan: r.get("Plan"), price: Number(r.get("Price")) || 0, period: r.get("Period"),
     features: r.get("Features"), cta: r.get("CTA"), featured: r.get("Featured") === "Featured",
   }));
-  const directory = (await listSeedRows(db, WEBSITE_DBS.employees)).rows.map((r) => ({
+  const directory = (await listSeedRows(db, WEBSITE_DBS.employees)).rows
+    .filter((r) => !entity || entityTag(r.get("Entity")) === entity)
+    .map((r) => ({
     id: r.id, name: r.get("Employee"), detail: `${r.get("Role")} — ${r.get("Department")}`, group: r.get("Department"),
   }));
   return { testimonials, faqs, plans, directory, directoryKinds: [...new Set(directory.map((d) => d.group))] };
 }
 
-export async function loadForm(id: string): Promise<FormDef | null> {
+export async function loadForm(id: string, entity?: string | null): Promise<FormDef | null> {
   const db = await websiteDb();
-  const row = (await listSeedRows(db, WEBSITE_DBS.forms)).rows.find((r) => r.id === id);
+  const row = await getSeedRow(db, WEBSITE_DBS.forms, id);
+  if (row && entity && entityTag(row.get("Entity")) !== entity) return null;
   if (!row) return null;
   let fields: FormField[] = [];
   try { fields = (JSON.parse(row.get("Fields")) as { fields: FormField[] }).fields; } catch { /* keep empty */ }

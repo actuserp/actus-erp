@@ -6,6 +6,8 @@ import { createPreviewToken, validatePreviewToken } from "@/lib/website/content"
 import type { ContentKind } from "@/lib/website/types";
 import { jsonResponse } from "@/lib/crm-server";
 import { requireWebsiteAdminAuth, websiteErrorResponse } from "@/lib/website";
+import { authorizeRow, entityTag, loadSites, resolveSite } from "@/lib/website/access";
+import { WEBSITE_DBS } from "@/lib/website/types";
 
 export const dynamic = "force-dynamic";
 
@@ -19,13 +21,25 @@ export async function POST(request: Request) {
   // from the admin UI (the Preview link button in admin.tsx calls this
   // with no token). GET stays open by design: the preview token itself
   // is the credential that validates the request.
+  const db = await websiteDb();
+  let editor;
   try {
-    await requireWebsiteAdminAuth(await websiteDb(), request, body.kind);
+    editor = (await requireWebsiteAdminAuth(db, request, body.kind)).editor;
   } catch (err) {
     return websiteErrorResponse(err);
   }
-  const db = await websiteDb();
-  const token = await createPreviewToken(db, body.kind as ContentKind, body.id);
+  let row;
+  try {
+    row = await authorizeRow(db, editor, body.kind === "pages" ? WEBSITE_DBS.pages : WEBSITE_DBS.posts, body.id);
+  } catch (err) {
+    return websiteErrorResponse(err);
+  }
+  const site = resolveSite(await loadSites(db), { siteId: row.get("Site") })
+    ?? resolveSite(await loadSites(db), { siteName: row.get("Site"), entity: entityTag(row.get("Entity")) });
+  const token = await createPreviewToken(db, body.kind as ContentKind, body.id, {
+    siteId: site?.id ?? "",
+    entity: entityTag(row.get("Entity")),
+  });
   return jsonResponse({ ok: true, token, param: `preview=${token}` });
 }
 

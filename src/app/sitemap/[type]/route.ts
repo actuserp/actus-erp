@@ -6,6 +6,7 @@
 
 import { getDb } from "@/lib/db";
 import { listSitemapUrls, readSeoSettings, SITEMAP_TYPES, sitemapEnabled, siteUrl, type SitemapType } from "@/lib/website/seo";
+import { publicSiteForRequest } from "@/lib/website/access";
 
 export const dynamic = "force-dynamic";
 
@@ -31,7 +32,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ type
     return new Response("Sitemap type disabled", { status: 404 });
   }
   const base = siteUrl(settings, originOf(request));
-  const urls = await listSitemapUrls(base, sitemapType, db);
+  const site = await publicSiteForRequest(db, request);
+  const urls = site ? await listSitemapUrls(base, sitemapType, db, site) : [];
   const body =
     `<?xml version="1.0" encoding="UTF-8"?>\n` +
     `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +

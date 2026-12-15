@@ -2,7 +2,8 @@
 // the category, including posts in its child categories.
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { categoryBySlug, listCategories, parseCategoryMarker, postsInCategory } from "@/lib/website/data";
+import { categoryBySlug, getSite, listCategories, parseCategoryMarker, postsInCategory } from "@/lib/website/data";
+import { headers } from "next/headers";
 import { PostCard } from "@/lib/website/render-components";
 
 export const dynamic = "force-dynamic";
@@ -17,10 +18,12 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function SiteCategoryPage({ params }: Props) {
   const { slug } = await params;
+  const site = await getSite((await headers()).get("host"));
+  if (!site) notFound();
   const category = await categoryBySlug(slug);
-  if (!category) notFound();
-  const posts = await postsInCategory(category);
-  const children = (await listCategories()).filter((c) => parseCategoryMarker(c.parent) === category.id);
+  if (!category || (category.entity && category.entity !== site.entity)) notFound();
+  const posts = await postsInCategory(category, { site });
+  const children = (await listCategories(site.entity)).filter((c) => parseCategoryMarker(c.parent) === category.id);
   return (
     <>
       <header className="wb-archive-head">

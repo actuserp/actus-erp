@@ -4,6 +4,8 @@ import { websiteDb } from "@/lib/website/store";
 import { isLiveNow, relatedPosts, tocFromBlocks, validatePreviewToken } from "@/lib/website/content";
 import { PageBlocks, AuthorBox } from "@/components/website/blocks";
 import { notFound } from "next/navigation";
+import { headers } from "next/headers";
+import { getSite } from "@/lib/website/data";
 
 export const dynamic = "force-dynamic";
 
@@ -13,16 +15,18 @@ export default async function SitePost({ params, searchParams }: {
 }) {
   const { slug } = await params;
   const { preview } = await searchParams;
-  const post = await findPostBySlug(slug);
+  const site = await getSite((await headers()).get("host"));
+  if (!site) notFound();
+  const post = await findPostBySlug(slug, site);
   if (!post) notFound();
   const db = await websiteDb();
-  const previewOk = preview ? await validatePreviewToken(db, preview ?? "", "posts", post.id) : false;
+  const previewOk = preview ? await validatePreviewToken(db, preview ?? "", "posts", post.id, { siteId: site.id, entity: site.entity }) : false;
   if (!previewOk && !isLiveNow(post.status, post.publishAt ?? "", post.unpublishAt ?? "")) notFound();
-  const ctx = await loadSiteContext();
+  const ctx = await loadSiteContext(site.entity);
   const related = await relatedPosts(db, post.id);
   const toc = tocFromBlocks(post.content?.blocks ?? []);
   return (
-    <main style={{ maxWidth: 800, margin: "0 auto", padding: 24 }}>
+    <div style={{ maxWidth: 800, margin: "0 auto", padding: 24 }}>
       {previewOk ? <p style={{ background: "#fef3c7", padding: 8 }}>Draft preview — this post is not published yet.</p> : null}
       <p>{post.category} · {post.tags} · {post.published || post.publishAt}</p>
       <h1>{post.title}</h1>
@@ -34,6 +38,6 @@ export default async function SitePost({ params, searchParams }: {
       ) : null}
       <PageBlocks blocks={post.content?.blocks ?? []} context={{ ...ctx, related }} />
       <AuthorBox name={post.author ?? ""} postCount={1} />
-    </main>
+    </div>
   );
 }

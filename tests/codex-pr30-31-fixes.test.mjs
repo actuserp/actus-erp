@@ -20,7 +20,7 @@ test("public query data: drafts excluded and private fields stripped", () => {
   assert.match(route, /!postType\.public/);
   assert.match(route, /status: undefined/);
   assert.match(route, /filter\(isPublicPostItem\)/);
-  assert.match(route, /fields: publicPostFields\(it\)/);
+  assert.match(route, /fields: publicPostFields\(it, allowed\)/);
 });
 
 test("nested feature page keeps stored slug and renders page body first", async () => {

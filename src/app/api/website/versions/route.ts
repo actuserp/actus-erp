@@ -8,7 +8,9 @@
 
 import { getDb } from "@/lib/db";
 import { jsonResponse, localToday } from "@/lib/crm-server";
-import { parsePuckBody } from "@/lib/website/puck-data";
+import { parsePuckBody, validatePuckDataStrict } from "@/lib/website/puck-data";
+import { authorizeRow, entityTag, requireWebsiteEditor } from "@/lib/website/access";
+import { websiteErrorResponse } from "@/lib/website";
 
 export const dynamic = "force-dynamic";
 
@@ -36,13 +38,21 @@ export async function GET(request: Request) {
   const pageId = new URL(request.url).searchParams.get("pageId");
   if (!pageId) return jsonResponse({ error: "pageId required" }, 400);
   const db = getDb();
-  const rows = await db
-    .prepare("SELECT cells FROM seed_rows WHERE db_key = ? ORDER BY position DESC")
-    .all(DB_KEY) as { cells: string }[];
-  const versions = rows
-    .map((r) => JSON.parse(r.cells) as unknown[])
-    .filter((cells) => String(cells[2] ?? "") === pageId)
-    .map(rowToVersion);
+  try {
+    const editor = await requireWebsiteEditor(db, request, { scope: "read" });
+    await authorizeRow(db, editor, "website:pages", pageId);
+  } catch (err) {
+    return websiteErrorResponse(err);
+  }
+  // Keyed read for this page only; bodies load only when one version
+  // is requested by ID (F38).
+  const versionId = new URL(request.url).searchParams.get("versionId");
+  const rows = versionId
+    ? await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ? AND cells::jsonb->>2 = ?").all(DB_KEY, versionId, pageId) as { cells: string }[]
+    : await db.prepare(
+        "SELECT jsonb_build_array(cells::jsonb->0, cells::jsonb->1, cells::jsonb->2, cells::jsonb->3, cells::jsonb->4, null::jsonb)::text AS cells FROM seed_rows WHERE db_key = ? AND cells::jsonb->>2 = ? ORDER BY position DESC LIMIT 100"
+      ).all(DB_KEY, pageId) as { cells: string }[];
+  const versions = rows.map((r) => rowToVersion(JSON.parse(r.cells) as unknown[]));
   return jsonResponse({ versions });
 }
 
@@ -61,6 +71,15 @@ export async function POST(request: Request) {
   }
   const source = typeof body.source === "string" && body.source ? body.source : "manual";
   const db = getDb();
+  let editor;
+  try {
+    editor = await requireWebsiteEditor(db, request, { scope: "pages" });
+    await authorizeRow(db, editor, "website:pages", body.pageId);
+  } catch (err) {
+    return websiteErrorResponse(err);
+  }
+  const strict = validatePuckDataStrict(JSON.parse(body.body));
+  if (strict.errors.length) return jsonResponse({ error: strict.errors.join(" ") }, 400);
   // The page must exist in website:pages.
   const page = await db
     .prepare("SELECT cells FROM seed_rows WHERE db_key = 'website:pages' AND id = ?")

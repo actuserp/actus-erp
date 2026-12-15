@@ -280,7 +280,7 @@ async function createSession(entity: string, auth: { scopes: string[] }): Promis
       inputSchema: {},
       annotations: readOnly,
     },
-    async (_args, extra) => { requireRead(extra); return textResult({ templates: await listTemplates(getDb()) }); }
+    async (_args, extra) => { requireRead(extra); return textResult({ templates: await listTemplates(getDb(), entity) }); }
   );
 
   server.registerTool(
@@ -322,7 +322,7 @@ async function createSession(entity: string, auth: { scopes: string[] }): Promis
       },
       annotations: readOnly,
     },
-    async ({ target }, extra) => { requireRead(extra); return textResult({ seo: await getSeo(getDb(), target) }); }
+    async ({ target }, extra) => { requireRead(extra); return textResult({ seo: await getSeo(getDb(), target, entity) }); }
   );
 
   server.registerTool(

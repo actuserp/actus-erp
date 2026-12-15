@@ -9,6 +9,8 @@ import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import { getPostType, isPublicPostItem, listPostItems, listingFacets, publicPostFields } from "@/lib/website/post-types";
 import type { QueryFilter } from "@/lib/website/types";
+import { entityTag, publicSiteForRequest } from "@/lib/website/access";
+import { listSeedRows } from "@/lib/website/store";
 
 export const dynamic = "force-dynamic";
 
@@ -35,13 +37,38 @@ export async function GET(request: Request) {
     limit: params.get("limit") ? Number(params.get("limit")) : undefined,
     offset: params.get("offset") ? Number(params.get("offset")) : undefined,
   };
+  const site = await publicSiteForRequest(db, request);
+  if (!site) return jsonResponse({ ok: true, postType: { id: postType.id, label: postType.label, dbKey: postType.dbKey }, total: 0, facets: { categories: [], tags: [], authors: [], statuses: [] }, items: [] });
   const listed = await listPostItems(db, postType, { ...filter, limit: 10000, offset: 0 });
-  const publicItems = listed.items.filter(isPublicPostItem);
+  const publicItems = listed.items
+    .filter(isPublicPostItem)
+    .filter((it) => entityTag(it.fields.entity ?? it.display.entity) === site.entity);
+  // Declared public fields only: field groups for this post type and
+  // business name the fields a visitor may see.
+  const declared = new Set<string>();
+  try {
+    const groups = await listSeedRows(db, "website:field-groups");
+    for (const g of groups.rows) {
+      if (g.get("Post type") !== postType.id && g.get("Post type") !== postType.dbKey) continue;
+      if (entityTag(g.get("Entity")) !== site.entity) continue;
+      try {
+        const fields = JSON.parse(g.get("Fields") || "[]") as { id?: string; label?: string; public?: boolean }[];
+        for (const f of fields) if (f.public !== false) { if (f.id) declared.add(f.id); if (f.label) declared.add(f.label.toLowerCase().replace(/[^a-z0-9]+/g, "")); }
+      } catch { /* ignore malformed group */ }
+    }
+  } catch { /* no field groups */ }
+  const allowed = declared.size ? [...declared] : undefined;
   const offset = Math.max(0, filter.offset ?? 0);
   const items = publicItems.slice(offset, offset + Math.min(filter.limit ?? publicItems.length, 500));
   const total = publicItems.length;
-  const facets = await listingFacets(db, postType);
-  facets.statuses = facets.statuses.filter((st) => isPublicPostItem({ status: st } as never));
+  const facetValues = (pick: (it: (typeof publicItems)[number]) => unknown) =>
+    [...new Set(publicItems.map((it) => String(pick(it) ?? "")).filter(Boolean))].sort();
+  const facets = {
+    categories: facetValues((it) => it.fields.category),
+    tags: [...new Set(publicItems.flatMap((it) => String(it.fields.tags ?? "").split(",").map((t) => t.trim()).filter(Boolean)))].sort(),
+    authors: facetValues((it) => it.author),
+    statuses: facetValues((it) => it.status),
+  };
   return jsonResponse({
     ok: true,
     postType: { id: postType.id, label: postType.label, dbKey: postType.dbKey },
@@ -55,8 +82,8 @@ export async function GET(request: Request) {
       date: it.date,
       status: it.status,
       author: it.author,
-      excerpt: String(publicPostFields(it).description ?? publicPostFields(it).detail ?? ""),
-      fields: publicPostFields(it),
+      excerpt: String(publicPostFields(it, allowed).description ?? publicPostFields(it, allowed).detail ?? ""),
+      fields: publicPostFields(it, allowed),
     })),
   });
 }

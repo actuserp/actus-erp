@@ -91,6 +91,36 @@ function safeLinks(value: unknown, cap = 12): { label: string; href: string; chi
     .slice(0, cap);
 }
 
+/**
+ * Merge design layers (Builder PR1): site design, then page root
+ * design, then explicit overrides. A key present with false, empty
+ * string, or empty array is an explicit owner choice and wins over
+ * every default; only an absent key inherits. Actus constants are
+ * initial defaults for a new Actus site, never a render-time override
+ * of saved values.
+ */
+export function mergeDesign(
+  ...layers: (Record<string, unknown> | null | undefined)[]
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const layer of layers) {
+    if (!layer) continue;
+    for (const [key, value] of Object.entries(layer)) {
+      if (value !== undefined) out[key] = value;
+    }
+  }
+  return out;
+}
+
+export function resolveDesign(
+  rootProps: Record<string, unknown> | undefined,
+  siteDesign?: Record<string, unknown> | null,
+  defaults?: Record<string, unknown> | null
+): WebsiteDesign {
+  const pageDesign = (rootProps?.design ?? {}) as Record<string, unknown>;
+  return designFromRoot({ design: mergeDesign(defaults, siteDesign, pageDesign) });
+}
+
 /** Read the design stored in root props, with safe values throughout. */
 export function designFromRoot(rootProps: Record<string, unknown> | undefined): WebsiteDesign {
   const raw = (rootProps?.design ?? {}) as Partial<WebsiteDesign>;
@@ -281,15 +311,15 @@ export type DatabasePreset = {
 
 export const DATABASE_PRESETS: DatabasePreset[] = [
   { id: "products", label: "Products", dbKey: "website:store-products", titleField: "Product", subtitleField: "Price", bodyField: "SKU", publishField: "Status" },
-  { id: "services", label: "Services", dbKey: "website:offers", titleField: "Plan", subtitleField: "Period", bodyField: "Features", publishField: "Featured" },
-  { id: "team", label: "Team", dbKey: "hr:employees", titleField: "Name", subtitleField: "Role", bodyField: "Department", publishField: "Publish" },
+  { id: "services", label: "Services", dbKey: "website:offers", titleField: "Plan", subtitleField: "Period", bodyField: "Features", publishField: "" },
+  { id: "team", label: "Team", dbKey: "hr:employees", titleField: "Name", subtitleField: "Role", bodyField: "Department", publishField: "" },
   { id: "jobs", label: "Jobs", dbKey: "hr:job-postings", titleField: "Title", subtitleField: "Location", bodyField: "Description", publishField: "Status" },
-  { id: "projects", label: "Projects", dbKey: "website:portfolio", titleField: "Title", subtitleField: "Category", bodyField: "Description", publishField: "Publish" },
-  { id: "reviews", label: "Reviews", dbKey: "website:testimonials", titleField: "Name", subtitleField: "Company", bodyField: "Quote", publishField: "Publish" },
-  { id: "locations", label: "Locations", dbKey: "website:locations", titleField: "Location", subtitleField: "City", bodyField: "Address", publishField: "Publish" },
-  { id: "promotions", label: "Promotions", dbKey: "website:offers", titleField: "Plan", subtitleField: "Price", bodyField: "Features", publishField: "Featured" },
+  { id: "projects", label: "Projects", dbKey: "website:portfolio", titleField: "Title", subtitleField: "Category", bodyField: "Description", publishField: "" },
+  { id: "reviews", label: "Reviews", dbKey: "website:testimonials", titleField: "Name", subtitleField: "Company", bodyField: "Quote", publishField: "" },
+  { id: "locations", label: "Locations", dbKey: "website:locations", titleField: "Location", subtitleField: "City", bodyField: "Address", publishField: "" },
+  { id: "promotions", label: "Promotions", dbKey: "website:offers", titleField: "Plan", subtitleField: "Price", bodyField: "Features", publishField: "" },
   { id: "availability", label: "Availability", dbKey: "website:bookings", titleField: "Service", subtitleField: "Date", bodyField: "Time", publishField: "Status" },
-  { id: "faq", label: "FAQ", dbKey: "website:faqs", titleField: "Question", subtitleField: "Category", bodyField: "Answer", publishField: "Publish" },
+  { id: "faq", label: "FAQ", dbKey: "website:faqs", titleField: "Question", subtitleField: "Category", bodyField: "Answer", publishField: "" },
 ];
 
 export function databasePreset(id: string): DatabasePreset {
@@ -303,10 +333,10 @@ const PUBLISHED_VALUES = new Set([
 export type DatabaseRecord = Record<string, string>;
 
 /**
- * Filter and map database rows for a section. When a publish field is
- * named and present on the row, only checked or live values show. Rows
- * without that field pass, so a database with no publish column still
- * works and the owner adds the checkbox when ready.
+ * Filter and map database rows for a section (F09). Only the declared
+ * mapping fields are projected. A named publish field is a visibility
+ * declaration: rows missing it, or holding a non-public value, are
+ * denied rather than shown, so internal and draft rows never render.
  */
 export function mapDatabaseRecords(
   rows: DatabaseRecord[],
@@ -315,9 +345,9 @@ export function mapDatabaseRecords(
   const limit = Math.min(60, Math.max(1, Number(mapping.limit) || 12));
   return rows
     .filter((row) => {
-      if (!mapping.publishField) return true;
+      if (!mapping.publishField) return false;
       const value = row[mapping.publishField];
-      if (value === undefined) return true;
+      if (value === undefined || value === "") return false;
       return PUBLISHED_VALUES.has(String(value).trim().toLowerCase());
     })
     .slice(0, limit)
@@ -463,7 +493,7 @@ export function proposeWebsiteAction(
           : kind === "aov-packages"
             ? makeBlock("Pricing", { heading: "Packages", subheading: "Edit the packages, then publish.", plans: [{ name: "Essential", price: "$0", period: "", features: ["Core service"], highlighted: false }, { name: "Complete", price: "$0", period: "", features: ["Core service", "Priority scheduling"], highlighted: true }] })
             : kind === "faq"
-              ? makeBlock("DatabaseSection", { heading: "Common questions", preset: "faq", dbKey: "website:faqs", titleField: "Question", subtitleField: "Category", bodyField: "Answer", publishField: "Publish", limit: 20 })
+              ? makeBlock("DatabaseSection", { heading: "Common questions", preset: "faq", dbKey: "website:faqs", titleField: "Question", subtitleField: "Category", bodyField: "Answer", publishField: "", limit: 20 })
               : makeBlock("ContactForm", { heading: "Get in touch", subheading: "Tell us what you need.", buttonLabel: "Send message", formId: "wf-f1" });
   const draft: PuckData = {
     root: { props: { title: copy.title, draftSource: "constraint", actionKind: kind, approval: "pending" } },

@@ -14,12 +14,16 @@ export function bareStagingSlug(value: string): string {
   return value.trim().toLowerCase().replace(/^\/+|\/+$/g, "");
 }
 
-export type StagingSite = { name: string; entity: string };
+import { entityTag, isPublicContent, rowBelongsToSite } from "./access";
+
+export type StagingSite = { id?: string; name: string; entity: string };
 export type StagingPage = {
   site?: string;
   slug: string;
   status: string;
   entity?: string;
+  publishAt?: string;
+  unpublishAt?: string;
 };
 
 export function sessionOwnsSite(site: StagingSite, sessionEntities: string[] | null): boolean {
@@ -33,16 +37,20 @@ export function resolveStagingPage<S extends StagingSite, P extends StagingPage>
   slugParts: string[] | undefined,
   sessionEntities: string[] | null
 ): { site: S; page: P } | null {
-  const site = sites.find((s) => stagingSlugify(s.name) === bareStagingSlug(siteSlug));
+  const byId = sites.find((s) => s.id && s.id === siteSlug);
+  const bySlug = sites.filter((s) => stagingSlugify(s.name) === bareStagingSlug(siteSlug));
+  const site = byId ?? (bySlug.length === 1 ? bySlug[0] : null);
   if (!site) return null;
   const path = bareStagingSlug((slugParts ?? []).join("/"));
-  const page = pages.find((p) => p.site === site.name && bareStagingSlug(p.slug) === path)
-    ?? (path === "" ? pages.find((p) => p.site === site.name && ["actus-home", "home", ""].includes(bareStagingSlug(p.slug))) : undefined);
+  const belongs = (p: P) =>
+    rowBelongsToSite({ site: p.site, entity: p.entity }, { id: site.id ?? "", name: site.name, entity: entityTag(site.entity), domain: "", status: "" });
+  const page = pages.find((p) => belongs(p) && bareStagingSlug(p.slug) === path)
+    ?? (path === "" ? pages.find((p) => belongs(p) && ["actus-home", "home", ""].includes(bareStagingSlug(p.slug))) : undefined);
   if (!page) return null;
-  if (page.status !== "Published") {
+  if (!isPublicContent(page)) {
     const owns =
       sessionOwnsSite(site, sessionEntities) &&
-      (!page.entity || (sessionEntities ?? []).includes(page.entity));
+      (sessionEntities ?? []).includes(entityTag(page.entity));
     if (!owns) return null;
   }
   return { site, page };

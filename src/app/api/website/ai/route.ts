@@ -18,10 +18,17 @@ import { jsonResponse } from "@/lib/crm-server";
 import { altText, groqKey, heroPlaceholder, translatePage, type WritingMode, writingAssist } from "@/lib/website/ai";
 import { getDb } from "@/lib/db";
 import { DB } from "@/lib/website/store";
+import { requireWebsiteAdminAuth, websiteErrorResponse } from "@/lib/website";
+import { authorizeRow } from "@/lib/website/access";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: Request) {
+  try {
+    await requireWebsiteAdminAuth(getDb(), request, "any");
+  } catch (err) {
+    return websiteErrorResponse(err);
+  }
   return NextResponse.json({
     ok: true,
     groqConfigured: Boolean(await groqKey()),
@@ -47,6 +54,12 @@ export async function POST(request: Request) {
     body = (await request.json()) as typeof body;
   } catch {
     return jsonResponse({ error: "request body must be JSON" }, 400);
+  }
+  let editor;
+  try {
+    editor = (await requireWebsiteAdminAuth(getDb(), request, "any")).editor;
+  } catch (err) {
+    return websiteErrorResponse(err);
   }
   try {
     // Editor generate/refine (A).
@@ -83,9 +96,10 @@ export async function POST(request: Request) {
     }
     if (body.action === "translate") {
       if (!body.text || !body.lang || !body.pageId) return NextResponse.json({ ok: false, error: "text, lang and pageId required" }, { status: 400 });
+      const db = getDb();
+      await authorizeRow(db, editor, DB.pages, body.pageId);
       const res = await translatePage(body.text, body.lang);
       if (!res.ok) return NextResponse.json({ ok: false, error: res.reason }, { status: 503 });
-      const db = getDb();
       await db.prepare(
         "INSERT INTO custom_values (db_key, col_id, row_id, value) VALUES (?, ?, ?, ?) " +
           "ON CONFLICT(db_key, col_id, row_id) DO UPDATE SET value = excluded.value"

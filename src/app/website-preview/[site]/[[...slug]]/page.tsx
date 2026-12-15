@@ -13,13 +13,14 @@ import { notFound, permanentRedirect } from "next/navigation";
 import { getDb } from "@/lib/db";
 import { getSessionUserFromHeaders } from "@/lib/auth";
 import { listPages, listPosts, listSites, getPuck } from "@/lib/website/store";
-import { isPageGated } from "@/lib/website/portal";
+import { isPageGated, resolvePortalToken } from "@/lib/website/portal";
 import { logSearch, trackEvent } from "@/lib/website/analytics";
 import { validatePuckData } from "@/lib/website/puck-data";
-import { loadWebsiteBlockData } from "@/lib/website/builder-server";
+import { loadWebsiteBlockData, resolveBoundTemplate } from "@/lib/website/builder-server";
 import { WebsiteDataProvider, WebsitePageBlocks } from "@/components/website/block-components";
 import { bareStagingSlug, resolveStagingPage, sessionOwnsSite, stagingSlugify } from "@/lib/website/staging";
 import { ACTUS_SLUG_REDIRECTS } from "@/lib/website/actus-site";
+import { isPublicContent, loadSiteDesign, rowBelongsToSite } from "@/lib/website/access";
 
 export const dynamic = "force-dynamic";
 
@@ -33,7 +34,10 @@ export default async function StagingPreviewPage({
 }) {
   const { site: siteSlug, slug } = await params;
   const sp = await searchParams;
-  const site = (await listSites()).find((s) => stagingSlugify(s.name) === bareStagingSlug(siteSlug));
+  const allSites = await listSites();
+  const byId = allSites.find((s) => s.id === siteSlug);
+  const bySlug = allSites.filter((s) => stagingSlugify(s.name) === bareStagingSlug(siteSlug));
+  const site = byId ?? (bySlug.length === 1 ? bySlug[0] : null);
   if (!site) notFound();
   const path = bareStagingSlug((slug ?? []).join("/"));
   if (ACTUS_SLUG_REDIRECTS[path]) permanentRedirect(`/website-preview/${siteSlug}/${ACTUS_SLUG_REDIRECTS[path]}`);
@@ -46,12 +50,13 @@ export default async function StagingPreviewPage({
   if (path === "search") {
     const q = (sp.q ?? "").trim();
     const needle = q.toLowerCase();
-    const visible = (status: string) => status === "Published" || ownsSite;
+    const visible = (row: { status: string; publishAt?: string; unpublishAt?: string }) =>
+      isPublicContent(row) || ownsSite;
     const pages = (await listPages()).filter(
-      (p) => p.site === site.name && visible(p.status) && (!needle || p.title.toLowerCase().includes(needle))
+      (p) => rowBelongsToSite(p, site) && visible(p) && (!needle || p.title.toLowerCase().includes(needle))
     );
     const posts = (await listPosts()).filter(
-      (p) => p.site === site.name && visible(p.status) && (!needle || p.title.toLowerCase().includes(needle))
+      (p) => rowBelongsToSite(p, site) && visible(p) && (!needle || p.title.toLowerCase().includes(needle))
     );
     if (q) await logSearch(q, pages.length + posts.length, site.name);
     return (
@@ -80,7 +85,8 @@ export default async function StagingPreviewPage({
   const resolved = resolveStagingPage([site], await listPages(), siteSlug, slug, session?.entities ?? null);
   if (!resolved) notFound();
   const page = resolved.page;
-  if ((await isPageGated(page.id)) && !sp.token) {
+  const portalOk = sp.token ? !!(await resolvePortalToken(sp.token, site)) : false;
+  if ((await isPageGated(page.id)) && !portalOk && !ownsSite) {
     return (
       <main style={{ fontFamily: "system-ui", padding: "2rem" }}>
         <h1>Members only</h1>
@@ -90,10 +96,11 @@ export default async function StagingPreviewPage({
     );
   }
   await trackEvent("Page view", page.title, page.slug, "Staging preview");
-  const data = validatePuckData(await getPuck(page.id));
+  const data = await resolveBoundTemplate(getDb(), validatePuckData(await getPuck(page.id)), site.entity);
   const blockData = data
-    ? await loadWebsiteBlockData(getDb(), data, site.entity || null)
+    ? await loadWebsiteBlockData(getDb(), data, site.entity || null, { site, audience: ownsSite ? "editor" : "public" })
     : { jobs: [], records: {} };
+  const siteDesign = await loadSiteDesign(getDb(), site);
   return (
     <div>
       <div style={{ background: "#fef3c7", color: "#92400e", padding: "0.4rem 1rem", textAlign: "center", fontSize: "0.85rem", fontFamily: "system-ui" }}>
@@ -101,7 +108,7 @@ export default async function StagingPreviewPage({
       </div>
       {data ? (
         <WebsiteDataProvider data={{ ...blockData, stagingBase: `/website-preview/${siteSlug}` }}>
-          <WebsitePageBlocks data={data} siteName={site.name} />
+          <WebsitePageBlocks data={data} siteName={site.name} siteDesign={siteDesign} />
         </WebsiteDataProvider>
       ) : (
         <main style={{ fontFamily: "system-ui", padding: "2rem" }}>

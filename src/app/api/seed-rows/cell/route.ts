@@ -11,6 +11,7 @@ import { guardSeedRowWrite } from "@/lib/write-guards";
 import { isSecretSeedCell, setIntegrationSecret, SECRET_SAVED_PLACEHOLDER } from "@/lib/integration-secrets";
 import { normalizeEntityTag } from "@/lib/company-access";
 import { syncRelationAfterValueEdit } from "@/lib/relation-columns";
+import { validatePuckDataStrict } from "@/lib/website/puck-data";
 
 export const dynamic = "force-dynamic";
 
@@ -71,6 +72,17 @@ export async function POST(request: Request) {
     if (selfError) return jsonResponse({ error: selfError }, 400);
   }
   const storedValue = normalizeCellValue(type, body.value ?? "");
+  // Website bodies validate strictly: unknown blocks refuse instead
+  // of being silently discarded on the next read.
+  if ((parsed.key === "website:pages" || parsed.key === "website:posts" || parsed.key === "website:templates") &&
+      cols[body.seedIdx]?.[0] === "Body" && String(storedValue ?? "").trim()) {
+    let parsedBody: unknown;
+    try { parsedBody = JSON.parse(String(storedValue)); } catch {
+      return jsonResponse({ error: "Body must be Puck JSON." }, 400);
+    }
+    const check = validatePuckDataStrict(parsedBody);
+    if (check.errors.length) return jsonResponse({ error: check.errors.join(" ") }, 400);
+  }
   const row = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?").get(parsed.key, body.rowId) as
     | { cells: string }
     | undefined;

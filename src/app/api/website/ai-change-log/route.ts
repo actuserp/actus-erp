@@ -2,12 +2,13 @@
 // newest last as stored. Public read, like the rest of the local app.
 
 import { getDb } from "@/lib/db";
-import { listAiChangeLog, websiteErrorResponse } from "@/lib/website";
+import { listAiChangeLog, requireWebsiteAdminAuth, websiteErrorResponse } from "@/lib/website";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
+    await requireWebsiteAdminAuth(getDb(), request, "any");
     return Response.json({ log: await listAiChangeLog(getDb()) });
   } catch (err) {
     return websiteErrorResponse(err);

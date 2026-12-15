@@ -170,12 +170,13 @@ test("publish checkbox filters and field mapping shapes records", () => {
     publishField: "Publish",
   });
   assert.deepEqual(mapped.map((r) => r.title), ["Kitchen remodel", "Bathroom"]);
-  // No publish column on the row: the record still shows.
+  // Audit Batch 2 F09: no publish value on the row denies visibility,
+  // so internal or draft rows never render by accident.
   const noColumn = builder.mapDatabaseRecords([{ Title: "Open role" }], {
     titleField: "Title",
     publishField: "Publish",
   });
-  assert.equal(noColumn.length, 1);
+  assert.equal(noColumn.length, 0);
 });
 
 // --- Phase 3: AI drafts ---------------------------------------------------------
@@ -371,7 +372,7 @@ liveTest("database section data is entity scoped and Actus draft is seeded", asy
     content: [
       {
         type: "DatabaseSection",
-        props: { id: "db-1", preset: "reviews", dbKey: "website:testimonials", titleField: "Name", publishField: "Publish" },
+        props: { id: "db-1", preset: "reviews", dbKey: "website:testimonials", titleField: "Name" }, // declared public collection; no visibility column exists
       },
       { type: "JobsList", props: { id: "jobs-1", heading: "Open roles" } },
     ],

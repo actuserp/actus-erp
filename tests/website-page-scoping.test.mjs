@@ -202,8 +202,8 @@ test("dashboard, editor list, and Pages table share one entity scope", () => {
   assert.match(crm, /Switch businesses above to /);
   // Page creation paths stamp the owning business.
   assert.match(read("src/app/api/website/templates/route.ts"), /Entity: ownerEntity/);
-  assert.match(read("src/lib/website.ts"), /pageCells\(page, auth\.entity/);
-  assert.match(read("src/lib/website.ts"), /postCells\(post, auth\.entity/);
+  assert.match(read("src/lib/website.ts"), /pageCells\(page, entity\)/); // entity derived from the authorized grant (Batch 2 F04)
+  assert.match(read("src/lib/website.ts"), /postCells\(post, entity\)/);
 });
 
 test("delete UI is reachable with a named confirmation everywhere", () => {

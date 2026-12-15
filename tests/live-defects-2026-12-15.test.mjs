@@ -32,7 +32,7 @@ test("module tabs get full Notion right-click menu", () => {
 });
 test("nested public routing and flat redirects", () => {
   const single = read("src/app/site/[postType]/[slug]/page.tsx");
-  assert.match(single, /findPublishedBySlug\(`\$\{postType\}\/\$\{slug\}`\)/);
+  assert.match(single, /findPublishedBySlug\(`\$\{postType\}\/\$\{slug\}`, await getSite/); // site-scoped slug lookup (Batch 2 F13)
   const segment = read("src/app/site/[postType]/page.tsx");
   assert.match(segment, /ACTUS_SLUG_REDIRECTS\[postType\]/);
   const staging = read("src/app/website-preview/[site]/[[...slug]]/page.tsx");

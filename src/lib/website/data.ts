@@ -22,6 +22,8 @@
 // "Remodeling, Budget".
 
 import { getDb } from "@/lib/db";
+import { entityTag, isPublicContent, loadSites, resolveSite, rowBelongsToSite, type SiteRecord } from "./access";
+import { getSeedRow, listSeedRowMetadata } from "./store";
 
 export const WEBSITE_DBS = {
   sites: "website:sites",
@@ -48,6 +50,10 @@ export type WebsitePage = {
   status: string;
   body: string;
   previewToken: string;
+  site: string;
+  entity: string;
+  publishAt: string;
+  unpublishAt: string;
 };
 
 export type WebsitePost = {
@@ -62,6 +68,10 @@ export type WebsitePost = {
   featuredImage: string;
   body: string;
   previewToken: string;
+  site: string;
+  entity: string;
+  publishAt: string;
+  unpublishAt: string;
 };
 
 export type WebsiteCategory = {
@@ -70,6 +80,7 @@ export type WebsiteCategory = {
   slug: string;
   parent: string;
   description: string;
+  entity?: string;
 };
 
 export type WebsiteTag = { id: string; name: string; slug: string };
@@ -102,55 +113,71 @@ async function readRows(dbKey: string): Promise<unknown[][]> {
 const str = (v: unknown): string => (v == null ? "" : String(v));
 
 export async function listSites(): Promise<WebsiteSite[]> {
-  return (await readRows(WEBSITE_DBS.sites)).map((c) => ({
-    id: str(c[0]),
-    name: str(c[1]),
-    domain: str(c[2]),
-    entity: str(c[3]),
-    status: str(c[4]),
-  }));
+  return (await loadSites(getDb())).map((site) => ({ ...site }));
 }
 
-/** The one seeded site ("Main site"); null when no site row exists yet. */
-export async function getSite(): Promise<WebsiteSite | null> {
-  return (await listSites())[0] ?? null;
+/** Resolve the public site by host, else the one Published site (F13). */
+export async function getPublicSite(host?: string | null): Promise<SiteRecord | null> {
+  return resolveSite(await loadSites(getDb()), { host, publicOnly: true });
 }
 
-export async function listPages(): Promise<WebsitePage[]> {
-  return (await readRows(WEBSITE_DBS.pages)).map((c) => ({
-    id: str(c[0]),
-    title: str(c[1]),
-    slug: str(c[2]),
-    status: str(c[3]),
-    body: str(c[4]),
-    previewToken: str(c[5]),
-  }));
+/** The public site for a host; with no host, the one Published site.
+ *  Several Published sites and no host match resolve to null rather
+ *  than guessing the first row (F13). */
+export async function getSite(host?: string | null): Promise<WebsiteSite | null> {
+  return await getPublicSite(host);
 }
 
-export async function listPosts(): Promise<WebsitePost[]> {
-  return (await readRows(WEBSITE_DBS.posts)).map((c) => ({
-    id: str(c[0]),
-    title: str(c[1]),
-    slug: str(c[2]),
-    author: str(c[3]),
-    publishDate: str(c[4]),
-    status: str(c[5]),
-    category: str(c[6]),
-    tags: str(c[7]),
-    featuredImage: str(c[8]),
-    body: str(c[9]),
-    previewToken: str(c[10]),
-  }));
+export async function listPages(site?: SiteRecord | null): Promise<WebsitePage[]> {
+  const table = await listSeedRowMetadata(getDb(), WEBSITE_DBS.pages);
+  return table.rows
+    .map((r) => ({
+      id: r.id,
+      title: r.get("Page"),
+      slug: r.get("Slug"),
+      status: r.get("Status"),
+      body: "",
+      previewToken: "",
+      site: r.get("Site"),
+      entity: entityTag(r.get("Entity")),
+      publishAt: r.get("Publish at"),
+      unpublishAt: r.get("Unpublish at"),
+    }))
+    .filter((page) => !site || rowBelongsToSite(page, site));
 }
 
-export async function listCategories(): Promise<WebsiteCategory[]> {
+export async function listPosts(site?: SiteRecord | null): Promise<WebsitePost[]> {
+  const table = await listSeedRowMetadata(getDb(), WEBSITE_DBS.posts);
+  return table.rows
+    .map((r) => ({
+      id: r.id,
+      title: r.get("Post"),
+      slug: r.get("Slug"),
+      author: r.get("Author"),
+      publishDate: r.get("Publish date") || r.get("Published"),
+      status: r.get("Status"),
+      category: r.get("Category"),
+      tags: r.get("Tags"),
+      featuredImage: r.get("Featured image"),
+      body: "",
+      previewToken: "",
+      site: r.get("Site"),
+      entity: entityTag(r.get("Entity")),
+      publishAt: r.get("Publish at"),
+      unpublishAt: r.get("Unpublish at"),
+    }))
+    .filter((post) => !site || rowBelongsToSite(post, site));
+}
+
+export async function listCategories(entity?: string | null): Promise<WebsiteCategory[]> {
   return (await readRows(WEBSITE_DBS.categories)).map((c) => ({
     id: str(c[0]),
     name: str(c[1]),
     slug: str(c[2]),
     parent: str(c[3]),
     description: str(c[4]),
-  }));
+    entity: entityTag(c[5]),
+  })).filter((c) => !entity || c.entity === entity);
 }
 
 export async function listTags(): Promise<WebsiteTag[]> {
@@ -179,17 +206,28 @@ export async function listRedirects(): Promise<WebsiteRedirect[]> {
   }));
 }
 
-/** "Published" is the only status the public site shows without a token. */
-export function isPublished(status: string): boolean {
-  return status === "Published";
+/** The one public predicate (F13), shared with search and sitemap. */
+export function isPublished(status: string, publishAt = "", unpublishAt = ""): boolean {
+  return isPublicContent({ status, publishAt, unpublishAt });
 }
 
-export async function findPublishedPage(slug: string): Promise<WebsitePage | null> {
-  return (await listPages()).find((p) => p.slug === slug && isPublished(p.status)) ?? null;
+async function withBody<T extends WebsitePage | WebsitePost>(item: T, dbKey: string): Promise<T> {
+  const row = await getSeedRow(getDb(), dbKey, item.id);
+  return { ...item, body: row?.get("Body") ?? "", previewToken: "" };
 }
 
-export async function findPublishedPost(slug: string): Promise<WebsitePost | null> {
-  return (await listPosts()).find((p) => p.slug === slug && isPublished(p.status)) ?? null;
+export async function findPublishedPage(slug: string, site?: SiteRecord | null): Promise<WebsitePage | null> {
+  const page = (await listPages(site)).find(
+    (p) => p.slug.replace(/^\/+/, "") === slug.replace(/^\/+/, "") && isPublished(p.status, p.publishAt, p.unpublishAt)
+  );
+  return page ? await withBody(page, WEBSITE_DBS.pages) : null;
+}
+
+export async function findPublishedPost(slug: string, site?: SiteRecord | null): Promise<WebsitePost | null> {
+  const post = (await listPosts(site)).find(
+    (p) => p.slug.replace(/^\/+/, "") === slug.replace(/^\/+/, "") && isPublished(p.status, p.publishAt, p.unpublishAt)
+  );
+  return post ? await withBody(post, WEBSITE_DBS.posts) : null;
 }
 
 /**
@@ -198,11 +236,12 @@ export async function findPublishedPost(slug: string): Promise<WebsitePost | nul
  * second record under a slug that is already live.
  */
 export async function findPublishedBySlug(
-  slug: string
+  slug: string,
+  site?: SiteRecord | null
 ): Promise<{ kind: "page"; page: WebsitePage } | { kind: "post"; post: WebsitePost } | null> {
-  const page = await findPublishedPage(slug);
+  const page = await findPublishedPage(slug, site);
   if (page) return { kind: "page", page };
-  const post = await findPublishedPost(slug);
+  const post = await findPublishedPost(slug, site);
   if (post) return { kind: "post", post };
   return null;
 }
@@ -214,13 +253,21 @@ export async function findPublishedBySlug(
  */
 export async function findBySlugForPreview(
   slug: string,
-  token: string
+  token: string,
+  site?: SiteRecord | null
 ): Promise<{ kind: "page"; page: WebsitePage } | { kind: "post"; post: WebsitePost } | null> {
   if (!token) return null;
-  const page = (await listPages()).find((p) => p.slug === slug && p.previewToken === token);
-  if (page) return { kind: "page", page };
-  const post = (await listPosts()).find((p) => p.slug === slug && p.previewToken === token);
-  if (post) return { kind: "post", post };
+  const { validatePreviewToken } = await import("./content");
+  const db = getDb();
+  const bare = slug.replace(/^\/+/, "");
+  const page = (await listPages(site)).find((p) => p.slug.replace(/^\/+/, "") === bare);
+  if (page && await validatePreviewToken(db, token, "pages", page.id, { siteId: site?.id, entity: site?.entity })) {
+    return { kind: "page", page: await withBody(page, WEBSITE_DBS.pages) };
+  }
+  const post = (await listPosts(site)).find((p) => p.slug.replace(/^\/+/, "") === bare);
+  if (post && await validatePreviewToken(db, token, "posts", post.id, { siteId: site?.id, entity: site?.entity })) {
+    return { kind: "post", post: await withBody(post, WEBSITE_DBS.posts) };
+  }
   return null;
 }
 
@@ -257,10 +304,12 @@ export function postTagLabels(post: WebsitePost): string[] {
 }
 
 /** Published posts, newest first by publish date. */
-export async function listPublishedPosts(): Promise<WebsitePost[]> {
-  return (await listPosts())
-    .filter((p) => isPublished(p.status))
-    .sort((a, b) => (a.publishDate < b.publishDate ? 1 : a.publishDate > b.publishDate ? -1 : 0));
+export async function listPublishedPosts(site?: SiteRecord | null): Promise<WebsitePost[]> {
+  const posts = (await listPosts(site))
+    .filter((p) => isPublished(p.status, p.publishAt, p.unpublishAt))
+    .sort((a, b) => (a.publishDate < b.publishDate ? 1 : a.publishDate > b.publishDate ? -1 : 0))
+    .slice(0, 50);
+  return await Promise.all(posts.map((p) => withBody(p, WEBSITE_DBS.posts)));
 }
 
 /**
@@ -270,7 +319,7 @@ export async function listPublishedPosts(): Promise<WebsitePost[]> {
  */
 export async function postsInCategory(
   category: WebsiteCategory,
-  opts: { includeChildren?: boolean } = {}
+  opts: { includeChildren?: boolean; site?: SiteRecord | null } = {}
 ): Promise<WebsitePost[]> {
   const ids = new Set([category.id]);
   if (opts.includeChildren !== false) {
@@ -278,25 +327,28 @@ export async function postsInCategory(
       if (parseCategoryMarker(c.parent) === category.id) ids.add(c.id);
     }
   }
-  return (await listPublishedPosts()).filter((p) => ids.has(parseCategoryMarker(p.category)));
+  return (await listPublishedPosts(opts.site)).filter((p) => ids.has(parseCategoryMarker(p.category)));
 }
 
 /** Published posts carrying a tag (matched on the slugified tag label). */
-export async function postsWithTag(tagSlug: string): Promise<WebsitePost[]> {
-  return (await listPublishedPosts()).filter((p) =>
+export async function postsWithTag(tagSlug: string, site?: SiteRecord | null): Promise<WebsitePost[]> {
+  return (await listPublishedPosts(site)).filter((p) =>
     postTagLabels(p).some((t) => slugify(t) === tagSlug)
   );
 }
 
 /** Open job postings from hiring, for the JobsList block. */
-export async function listOpenJobs(): Promise<{ id: string; title: string; department: string; location: string; posted: string; description: string }[]> {
+export async function listOpenJobs(entity?: string | null): Promise<{ id: string; title: string; department: string; location: string; posted: string; description: string }[]> {
   const db = getDb();
   const has = await db
     .prepare("SELECT key FROM seed_dbs WHERE key = ?")
     .get("hr:job-postings") as { key: string } | undefined;
   if (!has) return [];
+  const colsRow = await db.prepare("SELECT cols FROM seed_dbs WHERE key = 'hr:job-postings'").get() as { cols: string } | undefined;
+  const cols = colsRow ? (JSON.parse(colsRow.cols) as [string, string?][]).map((c) => c[0]) : [];
+  const entityIdx = cols.indexOf("Entity");
   return (await readRows("hr:job-postings"))
-    .filter((c) => str(c[4]) === "Open")
+    .filter((c) => str(c[4]) === "Open" && (!entity || entityIdx < 0 || entityTag(c[entityIdx + 1]) === entity))
     .map((c) => ({
       id: str(c[0]),
       title: str(c[1]),

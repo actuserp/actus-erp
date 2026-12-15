@@ -25,6 +25,7 @@ import { getDb } from "@/lib/db";
 import { publicUrlFor, slugify } from "./urls";
 import { analyzeSeo, type SeoAnalysis, type SeoAnalysisInput } from "./seo-analysis";
 import type { ActusDb } from "../db";
+import { entityTag, isPublicContent, publicSiteForRequest, rowBelongsToSite, type SiteRecord } from "./access";
 
 
 export type { SeoAnalysis, SeoAnalysisInput };
@@ -143,9 +144,26 @@ export type SitemapEntry = {
 type SeedRow = { cells: string };
 
 async function readSeedRows(db: ActusDb, dbKey: string): Promise<unknown[][]> {
+  // F38: metadata projection. Body-like cells never leave Postgres
+  // for discovery reads; indexes stay aligned with the full row.
   try {
+    const cols = await readSeedCols(db, dbKey);
+    const excluded = new Set(["Body", "Content", "Preview token", "Snapshot"]);
+    const keep = [0, ...cols.map((c, i) => (excluded.has(c) ? -1 : i + 1)).filter((i) => i > 0)];
+    if (cols.length && keep.length < cols.length + 1) {
+      const parts: string[] = [];
+      for (let i = 0; i <= cols.length; i++) parts.push(keep.includes(i) ? `cells::jsonb->${i}` : `null::jsonb`);
+      const rows = await db.prepare(
+        `SELECT jsonb_build_array(${parts.join(", ")})::text AS cells FROM seed_rows WHERE db_key = ? ORDER BY position ASC`
+      ).all(dbKey) as SeedRow[];
+      return rows.map((r) => JSON.parse(r.cells) as unknown[]);
+    }
     const rows = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? ORDER BY position ASC").all(dbKey) as SeedRow[];
-    return rows.map((r) => JSON.parse(r.cells) as unknown[]);
+    return rows.map((r) => {
+      const cells = JSON.parse(r.cells) as unknown[];
+      cols.forEach((c, i) => { if (excluded.has(c)) cells[i + 1] = ""; });
+      return cells;
+    });
   } catch {
     return [];
   }
@@ -432,12 +450,13 @@ function rowLastmod(row: unknown[]): string {
  * members, Review testimonials, products in stock. `baseUrl` is the
  * site origin (settings site-url wins when set; see siteUrl()).
  */
-export async function listSitemapUrls(baseUrl: string, type?: SitemapType, db?: ActusDb): Promise<SitemapEntry[]> {
+export async function listSitemapUrls(baseUrl: string, type?: SitemapType, db?: ActusDb, site?: SiteRecord | null): Promise<SitemapEntry[]> {
   const conn = db ?? getDb();
   const settings = await readSeoSettings(conn);
   const base = baseUrl.replace(/\/$/, "");
   const types = type ? [type] : ([...SITEMAP_TYPES] as SitemapType[]);
-  const owner = await siteOwnerEntity(conn);
+  if (site && site.status !== "Published") return [];
+  const owner = site?.entity ?? (await siteOwnerEntity(conn));
   const out: SitemapEntry[] = [];
   for (const t of types) {
     if (!sitemapEnabled(settings, t)) continue;
@@ -451,9 +470,20 @@ export async function listSitemapUrls(baseUrl: string, type?: SitemapType, db?: 
     for (const source of sources) {
     const cols = await readSeedCols(conn, source.dbKey as string);
     const entityIdx = cols.indexOf("Entity");
+    const siteIdx = cols.indexOf("Site");
+    const statusIdx = cols.indexOf("Status");
+    const publishIdx = cols.indexOf("Publish at");
+    const unpublishIdx = cols.indexOf("Unpublish at");
     const rows = await readSeedRows(conn, source.dbKey as string);
     for (const row of rows) {
-      if (entityIdx >= 0 && String(row[entityIdx + 1] ?? "").trim() !== owner) continue;
+      if (entityTag(entityIdx >= 0 ? String(row[entityIdx + 1] ?? "") : "") !== owner) continue;
+      if (site && siteIdx >= 0 && !rowBelongsToSite({ site: String(row[siteIdx + 1] ?? ""), entity: entityIdx >= 0 ? String(row[entityIdx + 1] ?? "") : "" }, site)) continue;
+      if ((source.dbKey === "website:pages" || source.dbKey === "website:posts") && statusIdx >= 0) {
+        if (!isPublicContent({ status: String(row[statusIdx + 1] ?? ""), publishAt: publishIdx >= 0 ? String(row[publishIdx + 1] ?? "") : "", unpublishAt: unpublishIdx >= 0 ? String(row[unpublishIdx + 1] ?? "") : "" })) continue;
+      }
+      if (source.dbKey === "purchasing:products-and-stock" && statusIdx >= 0) {
+        if (!["In stock", "Published", "Active"].includes(String(row[statusIdx + 1] ?? ""))) continue;
+      }
       // Only the published status for the type counts (Live pages, Open
       // jobs, In progress projects, Active team members, Review
       // testimonials). A statusCol of -1 means "no status column": every

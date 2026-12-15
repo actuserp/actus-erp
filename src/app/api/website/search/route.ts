@@ -1,10 +1,11 @@
-// Website search API (builder F, features 10, 17).
-// scope=admin scans everything; scope=public returns only live pages
-// and posts (scheduled/draft/trashed never leak to visitors).
-import { websiteDb, listSeedRows } from "@/lib/website/store";
-import { searchAll, isLiveNow } from "@/lib/website/content";
-import { WEBSITE_DBS } from "@/lib/website/types";
+// Website search API. F14: scope is explicit. Public search only
+// returns live content for the site resolved by host. Admin search
+// requires an authorized editor and stays inside that business.
+// Any other scope is rejected instead of falling through.
+import { websiteDb } from "@/lib/website/store";
+import { searchAll } from "@/lib/website/content";
 import { jsonResponse } from "@/lib/crm-server";
+import { publicSiteForRequest, requireWebsiteEditor } from "@/lib/website/access";
 
 export const dynamic = "force-dynamic";
 
@@ -12,21 +13,21 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const q = url.searchParams.get("q") ?? "";
   const scope = url.searchParams.get("scope") ?? "public";
-  if (!q.trim()) return jsonResponse({ ok: true, hits: [] });
-  const db = await websiteDb();
-  let hits = await searchAll(db, q);
-  if (scope === "public") {
-    hits = hits.filter((h) => {
-      if (h.dbKey !== WEBSITE_DBS.pages && h.dbKey !== WEBSITE_DBS.posts) return false;
-      return true;
-    });
-    const liveIds = new Set<string>();
-    for (const key of [WEBSITE_DBS.pages, WEBSITE_DBS.posts]) {
-      for (const row of (await listSeedRows(db, key)).rows) {
-        if (isLiveNow(row.get("Status"), row.get("Publish at"), row.get("Unpublish at"))) liveIds.add(row.id);
-      }
-    }
-    hits = hits.filter((h) => liveIds.has(h.id));
+  if (scope !== "public" && scope !== "admin") {
+    return jsonResponse({ ok: false, error: "unknown search scope" }, 400);
   }
+  const db = await websiteDb();
+  if (scope === "admin") {
+    let editor;
+    try { editor = await requireWebsiteEditor(db, request, { scope: "read" }); }
+    catch (err) { const e = err as { status?: number; message?: string }; return jsonResponse({ ok: false, error: e.message ?? "Unauthorized" }, e.status ?? 401); }
+    if (!q.trim()) return jsonResponse({ ok: true, hits: [] });
+    const hits = await searchAll(db, q, { entity: editor.entity });
+    return jsonResponse({ ok: true, hits });
+  }
+  if (!q.trim()) return jsonResponse({ ok: true, hits: [] });
+  const site = await publicSiteForRequest(db, request);
+  if (!site) return jsonResponse({ ok: true, hits: [] });
+  const hits = await searchAll(db, q, { entity: site.entity, site, publicOnly: true });
   return jsonResponse({ ok: true, hits });
 }

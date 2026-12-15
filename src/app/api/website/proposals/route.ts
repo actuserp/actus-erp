@@ -36,6 +36,7 @@ export async function GET(request: Request) {
   if (!session) return authJson({ error: "Not signed in" }, 401);
   const db = getDb();
   const entity = resolveConstraintEntity(session, new URL(request.url).searchParams.get("entity"));
+  if (!session.entities.includes(entity)) return authJson({ error: "You do not have access to that business." }, 403);
   const proposals = await listWebsiteProposals(db, entity);
   return authJson({ proposals, businessName: await businessName(db, entity) });
 }
@@ -51,6 +52,7 @@ export async function POST(request: Request) {
     return authJson({ error: "request body must be JSON" }, 400);
   }
   const entity = resolveConstraintEntity(session, typeof body.entity === "string" ? body.entity : null);
+  if (!session.entities.includes(entity)) return authJson({ error: "You do not have access to that business." }, 403);
   const name = await businessName(db, entity);
   const actor = session.name || session.email || "Owner";
   const action = String(body.action ?? "");

@@ -59,13 +59,13 @@ export function templateBody(def: ActusPostTypeDef, kind: "single" | "archive"):
   const content =
     kind === "archive"
       ? [
-          { type: "Hero", props: { id: "Hero-archive", heading: def.label, subheading: `Browse ${def.label.toLowerCase()}.`, ctaLabel: "Join the waitlist", ctaHref: "/waitlist", align: "left", background: "dark" } },
-          { type: "DirectorySearch", props: { id: "DirectorySearch-archive", heading: `Find a ${def.singular.toLowerCase()}`, items: [] } },
-          { type: "RelatedPages", props: { id: "RelatedPages-archive", heading: def.label, items: [] } },
+          { type: "Hero", props: { id: "Hero-archive", sectionKey: "hero", heading: def.label, subheading: `Browse ${def.label.toLowerCase()}.`, ctaLabel: "Join the waitlist", ctaHref: "/waitlist", align: "left", background: "dark" } },
+          { type: "DirectorySearch", props: { id: "DirectorySearch-archive", sectionKey: "directory", heading: `Find a ${def.singular.toLowerCase()}`, items: [] } },
+          { type: "RelatedPages", props: { id: "RelatedPages-archive", sectionKey: "related", heading: def.label, items: [] } },
         ]
       : def.sections.map((section, i) => ({
           type: section === "FAQ" ? "Faq" : section.startsWith("Related") ? "RelatedPages" : "Text",
-          props: { id: `Section-${i + 1}`, heading: section, text: "", items: [] },
+          props: { id: `Section-${i + 1}`, sectionKey: section.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""), heading: section, text: "", items: [] },
         }));
   return JSON.stringify({ root: { props: { title: `${def.label} ${kind}` } }, content, zones: {} });
 }

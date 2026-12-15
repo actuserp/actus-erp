@@ -43,11 +43,28 @@ export function HeaderFooterEditor() {
   const [contact, setContact] = useState(ACTUS_FOOTER.contact);
   const [aiLink, setAiLink] = useState(true);
   const [footerText, setFooterText] = useState(ACTUS_FOOTER.text);
+  const [sites, setSites] = useState<{ id: string; name: string }[]>([]);
+  const [siteId, setSiteId] = useState("");
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (forSite?: string) => {
     try {
-      const res = await fetch("/api/website/settings");
+      const res = await fetch("/api/website/settings" + (forSite ? "?siteId=" + encodeURIComponent(forSite) : ""));
       const j = (await res.json()) as Record<string, unknown>;
+      const siteList = (j.sites as { id: string; name: string }[]) ?? [];
+      setSites(siteList);
+      if (typeof j.siteId === "string" && j.siteId) setSiteId(j.siteId);
+      const design = (j.siteDesign ?? {}) as Record<string, unknown>;
+      if (typeof design.headerText === "string") setLogoText(design.headerText);
+      if (typeof design.logoImage === "string") setLogoImage(design.logoImage);
+      if (typeof design.stickyHeader === "boolean") setSticky(design.stickyHeader);
+      if (Array.isArray(design.headerLinks) && design.headerLinks.length) setMenu(design.headerLinks as Link[]);
+      if (Array.isArray(design.footerColumns)) setColumns(design.footerColumns as Column[]);
+      if (typeof design.footerText === "string") setFooterText(design.footerText);
+      if (typeof design.copyright === "string") setCopyright(design.copyright);
+      if (Array.isArray(design.socialLinks)) setSocial(design.socialLinks as Link[]);
+      if (typeof design.footerNewsletter === "boolean") setNewsletter(design.footerNewsletter);
+      if (typeof design.footerContact === "string") setContact(design.footerContact);
+      if (typeof design.aiLink === "boolean") setAiLink(design.aiLink);
       const header = (j.header ?? {}) as Record<string, unknown>;
       const footer = (j.footer ?? {}) as Record<string, unknown>;
       const mega = (j.menu ?? {}) as { items?: Link[] };
@@ -84,22 +101,13 @@ export function HeaderFooterEditor() {
       footerLinks: columns.flatMap((c) => c.links), copyright,
       socialLinks: social, footerNewsletter: newsletter, footerContact: contact, aiLink,
     };
-    const posts: [string, Record<string, unknown>][] = [
-      ["header", { header: { logoText, logoImage, menuId: "main", sticky, announcement: Boolean(announcement), ctaLabel, ctaHref, phone } }],
-      ["footer", { footer: { columns, copyright, socialLinks: social, newsletter, contact, aiLink, text: footerText } }],
-      ["menu", { menu: { id: "main", items: menu } }],
-      ["announcement", { text: announcement }],
-      ["headerFooter", { design }],
-    ];
-    for (const [section, body] of posts) {
-      const res = await fetch("/api/website/settings", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ section, ...body }),
-      });
-      const j = (await res.json()) as { ok?: boolean; error?: string; pagesUpdated?: number };
-      if (!j.ok) { setMsg(`Save failed at ${section}: ${j.error ?? res.status}`); return; }
-      if (section === "headerFooter") setMsg(`Saved site-wide. Header and footer updated on ${j.pagesUpdated ?? 0} page(s) across all post types.`);
-    }
+    if (!siteId) { setMsg("Pick a site first."); return; }
+    const res = await fetch("/api/website/settings", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ section: "headerFooter", siteId, design }),
+    });
+    const j = (await res.json()) as { ok?: boolean; error?: string };
+    setMsg(j.ok ? "Saved. Header and footer design is stored once for this site." : `Save failed: ${j.error ?? res.status}`);
   }
 
   const linkEditor = (links: Link[], setLinks: (l: Link[]) => void, allowChildren: boolean) => (
@@ -132,6 +140,11 @@ export function HeaderFooterEditor() {
   return (
     <div>
       {msg ? <p style={{ background: "#ecfdf5", padding: "0.5rem" }}>{msg}</p> : null}
+      <label>Site
+        <select style={input} value={siteId} onChange={(e) => { setSiteId(e.target.value); void load(e.target.value); }}>
+          {sites.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}
+        </select>
+      </label>
       <DeviceToggle device={device} onChange={setDevice}>
         <div style={{ fontFamily: "system-ui" }}>
           {announcement ? <div style={{ background: "#16685a", color: "#fff", textAlign: "center", padding: "10px 16px", fontWeight: 600 }}>{announcement}</div> : null}
@@ -214,7 +227,7 @@ export function HeaderFooterEditor() {
       {linkEditor(social, setSocial, false)}
       <button type="button" onClick={() => setSocial([...social, { label: "New social", href: "https://" }])}>Add social link</button>
       <div style={{ marginTop: 20 }}>
-        <button type="button" onClick={() => void save()}>Save header and footer site-wide</button>
+        <button type="button" onClick={() => void save()}>Save header and footer for this site</button>
       </div>
     </div>
   );

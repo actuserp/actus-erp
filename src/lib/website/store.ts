@@ -13,6 +13,7 @@ import type { ActusDb } from "../db";
 export interface SeedRow {
   id: string;
   cells: unknown[];
+  cols: string[];
   /** Cell value by column label. */
   get: (label: string) => string;
 }
@@ -27,6 +28,7 @@ function rowFromCells(cols: string[], cells: unknown[]): SeedRow {
   return {
     id: String(cells[0] ?? ""),
     cells,
+    cols,
     // cells[0] is the row id; column i lives at cells[i + 1].
     get: (label: string) => {
       const i = cols.indexOf(label);
@@ -47,9 +49,77 @@ export async function listSeedRows(db: ActusDb, dbKey: string): Promise<SeedTabl
   return { key: dbKey, cols, rows: rows.map((r) => rowFromCells(cols, JSON.parse(r.cells) as unknown[])) };
 }
 
+/** Keyed single-row read (F38): one cols lookup plus one row by
+ *  primary key, never a full table scan to find one record. */
 export async function getSeedRow(db: ActusDb, dbKey: string, id: string): Promise<SeedRow | null> {
-  const table = await listSeedRows(db, dbKey);
-  return table.rows.find((r) => r.id === id) ?? null;
+  const def = await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(dbKey) as
+    | { cols: string }
+    | undefined;
+  if (!def) return null;
+  const cols = (JSON.parse(def.cols) as [string, string?][]).map((c) => c[0]);
+  const row = await db
+    .prepare("SELECT id, cells FROM seed_rows WHERE db_key = ? AND id = ?")
+    .get(dbKey, id) as { id: string; cells: string } | undefined;
+  return row ? rowFromCells(cols, JSON.parse(row.cells) as unknown[]) : null;
+}
+
+/** Metadata list (F38): every row's cells except the named heavy
+ *  columns (Body, Preview token), projected in SQL so page bodies
+ *  never leave the database for a list, search, or sitemap read. */
+export async function listSeedRowMetadata(
+  db: ActusDb,
+  dbKey: string,
+  excludeLabels: string[] = ["Body", "Preview token", "Content", "Snapshot"]
+): Promise<SeedTable> {
+  const def = await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(dbKey) as
+    | { cols: string }
+    | undefined;
+  if (!def) return { key: dbKey, cols: [], rows: [] };
+  const cols = (JSON.parse(def.cols) as [string, string?][]).map((c) => c[0]);
+  const keep = cols.map((label, i) => (excludeLabels.includes(label) ? null : i + 1)).filter((i) => i !== null) as number[];
+  const projection = [0, ...keep].map((i) => `cells::jsonb -> ${i}`).join(", ");
+  const rows = await db
+    .prepare(`SELECT id, jsonb_build_array(${projection})::text AS cells FROM seed_rows WHERE db_key = ? ORDER BY position ASC`)
+    .all(dbKey) as { id: string; cells: string }[];
+  return {
+    key: dbKey,
+    cols,
+    rows: rows.map((r) => {
+      const picked = JSON.parse(r.cells) as unknown[];
+      const cells: unknown[] = [r.id];
+      cols.forEach((label, i) => {
+        cells[i + 1] = excludeLabels.includes(label) ? "" : picked[keep.indexOf(i + 1) + 1] ?? "";
+      });
+      return rowFromCells(cols, cells);
+    }),
+  };
+}
+
+/** Patch only the named cells of one row (F04): every other cell,
+ *  including Site and Entity ownership, keeps its stored value. */
+export async function patchSeedCells(
+  db: ActusDb,
+  dbKey: string,
+  id: string,
+  patch: Record<string, unknown>,
+  by = "Ron Burgundy"
+): Promise<boolean> {
+  const def = await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(dbKey) as
+    | { cols: string }
+    | undefined;
+  if (!def) return false;
+  const cols = (JSON.parse(def.cols) as [string, string?][]).map((c) => c[0]);
+  const row = await db
+    .prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?")
+    .get(dbKey, id) as { cells: string } | undefined;
+  if (!row) return false;
+  const cells = JSON.parse(row.cells) as unknown[];
+  for (const [label, value] of Object.entries(patch)) {
+    const i = cols.indexOf(label);
+    if (i >= 0) cells[i + 1] = value;
+  }
+  await updateSeedRow(db, dbKey, id, cells, by);
+  return true;
 }
 
 export async function insertSeedRow(db: ActusDb, dbKey: string, cells: unknown[], by = "Ron Burgundy"): Promise<void> {
@@ -75,15 +145,7 @@ export async function deleteSeedRow(db: ActusDb, dbKey: string, id: string): Pro
 
 /** Set one labelled column on a row, keeping the other cells untouched. */
 export async function setSeedCell(db: ActusDb, dbKey: string, id: string, label: string, value: unknown, by = "Ron Burgundy"): Promise<boolean> {
-  const table = await listSeedRows(db, dbKey);
-  const row = table.rows.find((r) => r.id === id);
-  if (!row) return false;
-  const i = table.cols.indexOf(label);
-  if (i < 0) return false;
-  const cells = row.cells.slice();
-  cells[i + 1] = value; // cells[0] is the row id
-  await updateSeedRow(db, dbKey, id, cells, by);
-  return true;
+  return patchSeedCells(db, dbKey, id, { [label]: value }, by);
 }
 
 // ---- Draft preview tokens (feature 3) ----
@@ -100,9 +162,13 @@ export async function ensureWebsiteTables(db: ActusDb): Promise<void> {
       kind TEXT NOT NULL,
       item_id TEXT NOT NULL,
       created_at TEXT NOT NULL,
-      expires_at TEXT NOT NULL
+      expires_at TEXT NOT NULL,
+      site_id TEXT NOT NULL DEFAULT '',
+      entity TEXT NOT NULL DEFAULT ''
     );
   `);
+  await db.exec("ALTER TABLE website_preview_tokens ADD COLUMN IF NOT EXISTS site_id TEXT NOT NULL DEFAULT ''");
+  await db.exec("ALTER TABLE website_preview_tokens ADD COLUMN IF NOT EXISTS entity TEXT NOT NULL DEFAULT ''");
 }
 
 export async function websiteDb(): Promise<ActusDb> {
@@ -161,7 +227,18 @@ export async function listRows(dbKey: string): Promise<RowMap[]> {
 }
 
 export async function getRow(dbKey: string, id: string): Promise<RowMap | null> {
-  return (await listRows(dbKey)).find((r) => r.id === id) ?? null;
+  const db = getDb();
+  const cols = await colsOf(dbKey);
+  const row = await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = ? AND id = ?").get(dbKey, id) as
+    | { id: string; cells: string }
+    | undefined;
+  if (!row) return null;
+  const cells = JSON.parse(row.cells) as unknown[];
+  const out: RowMap = { id: row.id };
+  cols.forEach((label, i) => {
+    out[label] = cells[i + 1] ?? "";
+  });
+  return out;
 }
 
 export async function insertRow(dbKey: string, values: Record<string, unknown>): Promise<string> {
@@ -219,7 +296,12 @@ export async function listSites(): Promise<SiteRow[]> {
 }
 
 export async function listPages(): Promise<PageRow[]> {
-  return (await listRows(DB.pages)).map((r) => ({
+  const db = getDb();
+  const table = await listSeedRowMetadata(db, DB.pages);
+  return table.rows.map((row) => {
+    const r: RowMap = { id: row.id };
+    for (const col of table.cols) r[col] = row.get(col);
+    return ({
     id: String(r.id),
     title: String(r.Page ?? ""),
     slug: String(r.Slug ?? ""),
@@ -227,12 +309,20 @@ export async function listPages(): Promise<PageRow[]> {
     status: String(r.Status ?? ""),
     type: String(r.Type ?? ""),
     updated: String(r.Updated ?? ""),
+    publishAt: String(r["Publish at"] ?? ""),
+    unpublishAt: String(r["Unpublish at"] ?? ""),
     entity: String(r.Entity ?? ""),
-  }));
+    });
+  });
 }
 
 export async function listPosts(): Promise<PostRow[]> {
-  return (await listRows(DB.posts)).map((r) => ({
+  const db = getDb();
+  const table = await listSeedRowMetadata(db, DB.posts);
+  return table.rows.map((row) => {
+    const r: RowMap = { id: row.id };
+    for (const col of table.cols) r[col] = row.get(col);
+    return ({
     id: String(r.id),
     title: String(r.Post ?? ""),
     slug: String(r.Slug ?? ""),
@@ -241,7 +331,11 @@ export async function listPosts(): Promise<PostRow[]> {
     author: String(r.Author ?? ""),
     status: String(r.Status ?? ""),
     publishDate: String(r["Publish date"] ?? ""),
-  }));
+    publishAt: String(r["Publish at"] ?? ""),
+    unpublishAt: String(r["Unpublish at"] ?? ""),
+    entity: String(r.Entity ?? ""),
+    });
+  });
 }
 
 // ---- Puck data (custom_values, col id "puck") ----------------------------

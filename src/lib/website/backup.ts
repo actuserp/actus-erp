@@ -6,6 +6,7 @@
 
 import { getDb } from "@/lib/db";
 import { DB, getPuck, listPages, listPosts, listRows } from "./store";
+import { entityTag, rowBelongsToSite, type SiteRecord } from "./access";
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -80,20 +81,27 @@ export function buildZip(entries: ZipEntry[]): Buffer {
   return Buffer.concat([...local, ...central, end]);
 }
 
-export async function siteBackup(siteName: string): Promise<{ filename: string; zip: Buffer; files: string[] }> {
+export async function siteBackup(site: SiteRecord): Promise<{ filename: string; zip: Buffer; files: string[] }> {
   const db = getDb();
-  const pages = (await listPages()).filter((p) => p.site === siteName);
-  const posts = (await listPosts()).filter((p) => p.site === siteName);
+  const siteName = site.name;
+  // F15: export only this site and business. Comments, settings, and
+  // analytics rows from other businesses never ride along.
+  const pages = (await listPages()).filter((p) => rowBelongsToSite(p, site));
+  const posts = (await listPosts()).filter((p) => rowBelongsToSite(p, site));
+  const pageIds = new Set([...pages.map((p) => p.id), ...posts.map((p) => p.id)]);
+  const own = (rows: Record<string, unknown>[]) =>
+    rows.filter((r) => entityTag(r.Entity) === site.entity);
   const entries: ZipEntry[] = [];
   const json = (name: string, data: unknown) => {
     entries.push({ name, data: Buffer.from(JSON.stringify(data, null, 2), "utf8") });
   };
-  json("site.json", { site: siteName, exportedAt: new Date().toISOString(), pages: pages.length, posts: posts.length });
+  json("site.json", { site: siteName, siteId: site.id, entity: site.entity, exportedAt: new Date().toISOString(), pages: pages.length, posts: posts.length });
   json("pages.json", pages);
   json("posts.json", posts);
-  json("comments.json", await listRows(DB.comments));
-  json("settings.json", await listRows(DB.seoSettings));
-  json("analytics.json", await listRows(DB.analytics));
+  json("comments.json", own(await listRows(DB.comments)).filter((r) => !r.Page || pageIds.has(String(r.Page))));
+  json("settings.json", own(await listRows(DB.seoSettings)));
+  json("analytics.json", own(await listRows(DB.analytics)));
+  json("submissions.json", own(await listRows("website:form-submissions")));
   for (const page of pages) {
     const puck = await getPuck(page.id);
     if (puck) json(`puck/${page.id}.json`, puck);

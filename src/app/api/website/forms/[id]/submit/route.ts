@@ -4,7 +4,8 @@
 // stores file fields in Supabase Storage via the uploads route's rules,
 // saves the submission in website:form-submissions, and creates a CRM
 // contact + "New lead" deal (feature 29).
-import { websiteDb, listSeedRows, insertSeedRow, setSeedCell } from "@/lib/website/store";
+import { websiteDb, getSeedRow } from "@/lib/website/store";
+import { entityTag } from "@/lib/website/access";
 import { createCrmLead, visibleFields } from "@/lib/website/content";
 import { WEBSITE_DBS, newWfId, type FormField } from "@/lib/website/types";
 import { uploadToStorage } from "@/lib/uploads";
@@ -21,7 +22,7 @@ export const runtime = "nodejs";
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }) {
   const { id } = await ctx.params;
   const db = await websiteDb();
-  const formRow = (await listSeedRows(db, WEBSITE_DBS.forms)).rows.find((r) => r.id === id);
+  const formRow = await getSeedRow(db, WEBSITE_DBS.forms, id);
   if (!formRow) return jsonResponse({ error: "form not found" }, 404);
   let fields: FormField[] = [];
   try { fields = JSON.parse(formRow.get("Fields")).fields as FormField[]; } catch { /* keep empty */ }
@@ -67,7 +68,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     }
     await recordUploadEntitlement(db, {
       name,
-      entity: formRow.get("Entity") || "Entity 1",
+      entity: entityTag(formRow.get("Entity")),
       kind: "form-submission",
     });
     uploadUrls.push("/api/uploads/" + name);
@@ -82,10 +83,20 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   if (uploadUrls.length) messageParts.push(`Files: ${uploadUrls.join(", ")}`);
   const message = messageParts.join(" | ").slice(0, 500);
 
+  // F15: ownership comes from the form row, never the caller, and
+  // submission + CRM contact + deal land in one transaction. A
+  // mid-write failure leaves none of the three. Uploaded files are
+  // stored before the transaction; if it fails they stay unreferenced
+  // in private storage under the form business entitlement.
+  const entity = entityTag(formRow.get("Entity"));
   const submissionId = newWfId("s");
-  await insertSeedRow(db, WEBSITE_DBS.submissions, [submissionId, id, name, email, message, today, "", ""], "Ron Burgundy");
-
-  const lead = await createCrmLead(db, { name, email, message, formName: formRow.get("Form"), uploadUrls, entity: formRow.get("Entity") || undefined });
-  await setSeedCell(db, WEBSITE_DBS.submissions, submissionId, "CRM deal", lead.dealId);
+  const lead = await createCrmLead(db, {
+    name, email, message, formName: formRow.get("Form"), uploadUrls, entity,
+    submission: {
+      id: submissionId,
+      cells: [submissionId, id, name, email, message, today, "", "", entity],
+      dealCellIndex: 7,
+    },
+  });
   return jsonResponse({ ok: true, submissionId, contactId: lead.contactId, dealId: lead.dealId, uploadUrls });
 }

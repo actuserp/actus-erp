@@ -18,8 +18,20 @@ export function PuckBlock({ block }: { block: PuckData["content"][number] }) {
 }
 
 /** Render a validated page body through the shared library. */
-export function PuckBlocks({ data, blockData }: { data: PuckData; blockData?: WebsiteBlockData }) {
-  const page = <WebsitePageBlocks data={data} />;
+export function PuckBlocks({
+  data,
+  blockData,
+  siteName,
+  siteDesign,
+  chrome,
+}: {
+  data: PuckData;
+  blockData?: WebsiteBlockData;
+  siteName?: string;
+  siteDesign?: Record<string, unknown> | null;
+  chrome?: boolean;
+}) {
+  const page = <WebsitePageBlocks data={data} siteName={siteName} siteDesign={siteDesign} chrome={chrome} />;
   if (!blockData) return page;
   return <WebsiteDataProvider data={blockData}>{page}</WebsiteDataProvider>;
 }

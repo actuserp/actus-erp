@@ -10,11 +10,18 @@ import { getDb } from "@/lib/db";
 import { jsonResponse, parseDbKey } from "@/lib/crm-server";
 import { getPostType, listDatabases, loadPostTypes } from "@/lib/website/post-types";
 import { newWebsiteId, upsertWebsiteRow } from "@/lib/website/admin";
+import { requireWebsiteAdminAuth, websiteErrorResponse } from "@/lib/website";
+import { getSeedRow, insertSeedRow, patchSeedCells } from "@/lib/website/store";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   const db = getDb();
+  try {
+    await requireWebsiteAdminAuth(db, request, "any");
+  } catch (err) {
+    return websiteErrorResponse(err);
+  }
   const id = new URL(request.url).searchParams.get("id");
   const postTypes = await loadPostTypes(db);
   if (id) {
@@ -26,6 +33,11 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  try {
+    await requireWebsiteAdminAuth(getDb(), request, "any");
+  } catch (err) {
+    return websiteErrorResponse(err);
+  }
   const body = (await request.json()) as {
     id?: string;
     label?: string;
@@ -47,22 +59,24 @@ export async function POST(request: Request) {
   if (!id.startsWith("wc-")) return jsonResponse({ error: "post type ids are prefixed wc-" }, 400);
   const singleTemplateId = typeof body.singleTemplateId === "string" ? body.singleTemplateId : "";
   const schema = typeof body.schema === "string" ? body.schema : "";
-  await db.exec("BEGIN");
-  try {
-    await upsertWebsiteRow(db, "website:post-types", id, [
-      id,
-      body.label.trim(),
-      body.dbKey,
-      body.slugPattern,
-      body.public === false ? "No" : "Yes",
-      singleTemplateId,
-      schema,
+  const existing = await getSeedRow(db, "website:post-types", id);
+  if (existing) {
+    const patch: Record<string, unknown> = {
+      "Post type": body.label.trim(),
+      Database: body.dbKey,
+      "Slug pattern": body.slugPattern,
+      Public: body.public === false ? "No" : "Yes",
+    };
+    if (body.singleTemplateId !== undefined) patch["Single template"] = singleTemplateId;
+    if (body.schema !== undefined) patch.Schema = schema;
+    if (body.settings !== undefined) patch.Settings = JSON.stringify(body.settings);
+    await patchSeedCells(db, "website:post-types", id, patch);
+  } else {
+    await insertSeedRow(db, "website:post-types", [
+      id, body.label.trim(), body.dbKey, body.slugPattern,
+      body.public === false ? "No" : "Yes", singleTemplateId, schema,
       body.settings ? JSON.stringify(body.settings) : "",
     ]);
-    await db.exec("COMMIT");
-  } catch (err) {
-    await db.exec("ROLLBACK");
-    throw err;
   }
   const postType = await getPostType(db, id);
   return jsonResponse({ ok: true, postType });
