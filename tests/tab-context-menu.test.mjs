@@ -11,6 +11,7 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const app = fs.readFileSync(path.join(root, "src/app/erp/crm-app.js"), "utf8");
 const css = fs.readFileSync(path.join(root, "src/app/erp/crm.css"), "utf8");
 const tabsLib = fs.readFileSync(path.join(root, "src/lib/workspace-tabs.ts"), "utf8");
+const sw = fs.readFileSync(path.join(root, "public/actus-sw.js"), "utf8");
 const tabsRoute = fs.readFileSync(path.join(root, "src/app/api/workspace-tabs/route.ts"), "utf8");
 
 test("contextmenu opens the custom menu on every sidebar tab kind", () => {
@@ -88,4 +89,12 @@ test("move to validates destination on the server", () => {
   assert.match(tabsLib, /parent_key = \?/, "parent persisted");
   assert.match(tabsLib, /createdBy: r\.created_by/);
   assert.match(tabsLib, /updatedAt:/);
+});
+
+test("offline cache is served by the service worker and inserts stay valid", () => {
+  assert.match(app, /serviceWorker\.register\("\/actus-sw\.js"\)/);
+  assert.match(sw, /actus-offline-pages/);
+  assert.match(sw, /cache\.match/);
+  assert.doesNotMatch(tabsLib, /created_by, updated_at, created_by/);
+  assert.match(tabsLib, /parent_key = \?, updated_at = now\(\) WHERE id = \? AND entity = \?/);
 });

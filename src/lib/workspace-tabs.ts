@@ -546,7 +546,7 @@ export async function createWorkspaceTab(db: ActusDb, input: CreateTabInput): Pr
     const position = parentKey === "" ? Math.max(900000, rawPosition) : rawPosition;
     await db
       .prepare(
-        "INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by, updated_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)"
+        "INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)"
       )
       .run(id, entity, parentKey, input.kind, label, icon, target, JSON.stringify(config), position, input.actor);
     await db.exec("COMMIT");
@@ -609,7 +609,7 @@ export async function restoreKeptDatabaseTab(
   const position = Math.max(900000, Number(maxPos.m) + 1);
   await db
     .prepare(
-      "INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by, updated_at, created_by) VALUES (?, ?, '', 'database', ?, 'table', ?, '{}', ?, 1, ?)"
+      "INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by) VALUES (?, ?, '', 'database', ?, 'table', ?, '{}', ?, 1, ?)"
     )
     .run(id, entity, clean, key, position, actor);
   await db.prepare("DELETE FROM meta WHERE key = ?").run("deleted-db:" + key);
@@ -696,8 +696,8 @@ export async function updateWorkspaceTab(
     tab.config = cleanConfig(tab.kind, { ...tab.config, ...patch.config });
   }
   await db
-    .prepare("UPDATE workspace_tabs SET label = ?, icon = ?, visible = ?, config = ?, position = ?, updated_at = now() WHERE id = ? AND entity = ?")
-    .run(tab.label, tab.icon, tab.visible ? 1 : 0, JSON.stringify(tab.config), tab.position, id, entity);
+    .prepare("UPDATE workspace_tabs SET label = ?, icon = ?, visible = ?, config = ?, position = ?, parent_key = ?, updated_at = now() WHERE id = ? AND entity = ?")
+    .run(tab.label, tab.icon, tab.visible ? 1 : 0, JSON.stringify(tab.config), tab.position, tab.parentKey, id, entity);
   try {
     await logAuditEvent(db, {
       dbKey: "users:entities",
@@ -809,7 +809,7 @@ export async function duplicateWorkspaceTab(
       const config = cleanConfig(copyKind, src.config);
       // Audit Dec 14: duplicating a locked tab keeps the lock on the copy.
       await db
-        .prepare("INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by, updated_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)")
+        .prepare("INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)")
         .run(newId, entity, parentKey, copyKind, label, src.icon, copyKind === "page" ? "" : target, JSON.stringify(config), position, actor);
       await db.exec("COMMIT");
       const tab: WorkspaceTab = { id: newId, entity, parentKey, kind: copyKind, label, icon: src.icon, target: copyKind === "page" ? "" : target, config, position, visible: true };

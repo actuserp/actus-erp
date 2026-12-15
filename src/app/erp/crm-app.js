@@ -7754,6 +7754,9 @@ export function initCrmApp(data, session, options) {
           else if (e.key === "End") { e.preventDefault(); items[items.length - 1].focus(); }
         });
       }
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/actus-sw.js").catch(function () {});
+      }
       document.addEventListener("contextmenu", function (e) {
         var desc = tabDescriptorFromElement(e.target);
         if (!desc) return;
