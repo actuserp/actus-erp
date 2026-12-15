@@ -184,7 +184,7 @@ export async function POST(request: Request) {
       case "data-set":
       case "record-counts": {
         const library = await listWidgetLibrary(db, entity);
-        const pkg = library.find((p) => p.manifest.slug === slug && p.status === "approved");
+        const pkg = library.find((p) => p.manifest.slug === slug && p.status === "private") || library.find((p) => p.manifest.slug === slug && p.status === "approved");
         if (!pkg) return authJson({ error: "That widget is not in the library." }, 404);
         const installs = await listWidgetInstalls(db, entity, ownerEmail);
         const install = installs.find((i) => i.slug === slug && i.scope === scope);
@@ -212,7 +212,7 @@ export async function POST(request: Request) {
           let cells: unknown[] = [];
           try { cells = JSON.parse(r.cells) as unknown[]; } catch { continue; }
           const flat = cells.map((c) => String(c ?? ""));
-          if (flat.some((c) => c === entity) || !flat.some((c) => session.entities.includes(c))) {
+          if (flat.some((c) => c === entity)) {
             total += 1;
             const stage = flat.find((c) => /^(new|qualified|proposal|negotiation|won|lost|open|closed)$/i.test(c)) || "Open";
             byStage[stage] = (byStage[stage] || 0) + 1;

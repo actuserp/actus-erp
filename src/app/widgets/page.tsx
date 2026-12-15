@@ -196,6 +196,7 @@ export default function WidgetsPage() {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("All");
   const [openSlug, setOpenSlug] = useState("");
+  const [embed, setEmbed] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [githubUrl, setGithubUrl] = useState("");
   const [privateUrl, setPrivateUrl] = useState("");
@@ -217,7 +218,12 @@ export default function WidgetsPage() {
     setCanManage(json.canManage === true);
   }, []);
 
-  useEffect(() => { void load(""); }, [load]);
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const slug = q.get("embed") || "";
+    if (slug) { setEmbed(true); setOpenSlug(slug); }
+    void load(q.get("entity") || "");
+  }, [load]);
 
   async function post(body: Record<string, unknown>) {
     setBusy(true);
@@ -306,6 +312,13 @@ export default function WidgetsPage() {
     }
   }
 
+  if (embed) {
+    return openPkg && openInstall ? (
+      <iframe ref={frameRef} title={openPkg.manifest.name} sandbox="allow-scripts"
+        srcDoc={widgetDocument(openPkg.manifest)}
+        style={{ width: "100%", height: "calc(100vh - 8px)", border: 0, background: "#fff" }} />
+    ) : <main style={{ padding: "2rem 1rem" }}><p>{message || "Loading widget…"}</p></main>;
+  }
   return (
     <StandaloneShell active="widgets">
       {confirmModal}

@@ -10,7 +10,7 @@ test("Actus home uses canonical mega header footer",()=>{
 });
 test("staging footer links stay in staging",()=>{
  const s=read("src/components/website/block-components.tsx");
- assert.match(s,/stagingHref/); assert.match(s,/actus-home/);
+ assert.match(s,/stagingHref/); assert.match(s,/return stagingBase;/);
  const page=read("src/app/website-preview/[site]/[[...slug]]/page.tsx");
  assert.match(page,/stagingBase/); assert.match(page,/siteName=\{site\.name\}/);
 });

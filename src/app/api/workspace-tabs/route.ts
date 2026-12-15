@@ -63,7 +63,12 @@ export async function GET(request: Request) {
   const session = await getSessionUser(request);
   if (!session) return authJson({ error: "Not signed in" }, 401);
   const db = getDb();
-  return authJson({ ok: true, tabs: await listWorkspaceTabs(db), modes: await listWorkspaceModes(db) });
+  const tabs = (await listWorkspaceTabs(db)).filter((t) => {
+    if (!session.entities.includes(t.entity)) return false;
+    const w = (t.config as { widget?: { scope?: string; ownerEmail?: string } }).widget;
+    return w?.scope !== "user" || w.ownerEmail === (session.email || session.name);
+  });
+  return authJson({ ok: true, tabs, modes: await listWorkspaceModes(db) });
 }
 
 export async function POST(request: Request) {
