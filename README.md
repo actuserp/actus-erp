@@ -47,6 +47,10 @@ To check a fresh install end to end, run `npm run doctor -- --expectations scrip
 
 Self-deploy guide: [docs/deploy.md](docs/deploy.md). The short version: create your own Supabase project, run `npm run db:migrate`, `npm run seed`, and `npm run doctor` from your computer against that project, set the environment variables in Vercel, then import your copy of the repo and deploy. Open your Vercel address with `/erp` at the end and set up your sign-in with the bootstrap secret.
 
+## Auditing Actus
+
+Start with [AUDIT-BRIEF.md](AUDIT-BRIEF.md): build state, architecture, feature inventory, website and SEO state, accounting anchors, and known limitations. [CODEX-AUDIT-INSTRUCTIONS.md](CODEX-AUDIT-INSTRUCTIONS.md) is the exact audit scope and findings format for an AI reviewer.
+
 ## License
 
 Actus is open source under the MIT license. Built by Business Process Improvement Consultant.
