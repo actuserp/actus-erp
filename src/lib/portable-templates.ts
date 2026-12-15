@@ -45,6 +45,7 @@ import type { ActusDb } from "./db";
 import { logAuditEvent } from "./audit";
 import { normalizeEntityTag } from "./company-access";
 import { STARTER_MODULES, type WorkspaceMode } from "./workspace-tabs";
+import { SECRET_DB_KEYS, containsSecretValue, redactSecretText } from "./integration-secrets";
 
 export const TEMPLATE_KIND = "actus-template";
 export const TEMPLATE_VERSION = 1;
@@ -135,7 +136,7 @@ export function templateContentHash(template: PortableTemplate): string {
 export function scrubTemplateValue(value: unknown, sourceBusinessName = ""): unknown {
   if (typeof value === "string") {
     if (RELATION_MARKER.test(value)) return "";
-    let out = value.replace(EMAIL, "[email removed]");
+    let out = redactSecretText(value).replace(EMAIL, "[email removed]");
     if (sourceBusinessName && out.includes(sourceBusinessName)) {
       out = out.split(sourceBusinessName).join("[business]");
     }
@@ -176,6 +177,39 @@ export function findCredentialKey(value: unknown, path = ""): string | null {
   return null;
 }
 
+/** First secret-shaped value path in a template, or null. Import gate:
+ *  a hand-edited file carrying a live key in any text field is refused,
+ *  not just one carrying a credential-shaped key name. */
+export function findSecretValue(value: unknown, path = ""): string | null {
+  if (typeof value === "string") return containsSecretValue(value) ? path || "value" : null;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const hit = findSecretValue(value[i], `${path}[${i}]`);
+      if (hit) return hit;
+    }
+  }
+  if (value && typeof value === "object") {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const hit = findSecretValue(v, path ? `${path}.${k}` : k);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+/** A personal tab belongs to one user, not the business: user-scope
+ *  widget tabs and any tab carrying an owner identity. */
+export function isPersonalTab(tab: Record<string, unknown>): boolean {
+  const config = (tab.config && typeof tab.config === "object" ? tab.config : {}) as Record<string, unknown>;
+  const widget = (config.widget && typeof config.widget === "object" ? config.widget : {}) as Record<string, unknown>;
+  return (
+    widget.scope === "user" ||
+    config.scope === "user" ||
+    typeof widget.ownerEmail === "string" && widget.ownerEmail !== "" ||
+    typeof config.ownerEmail === "string" && config.ownerEmail !== ""
+  );
+}
+
 function isRecord(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
 }
@@ -201,6 +235,8 @@ export function validateTemplate(data: unknown): { ok: true; template: PortableT
   if (!text(data.name).trim()) errors.push("Template needs a name");
   const credential = findCredentialKey(data);
   if (credential) errors.push(`Template carries a credential-shaped field "${credential}"; templates never carry credentials`);
+  const secretValue = findSecretValue(data);
+  if (secretValue) errors.push(`Template carries a secret value at "${secretValue}"; templates never carry credentials`);
   const setupRows = Array.isArray(data.setupRows) ? data.setupRows : [];
   for (const row of setupRows) {
     if (!isRecord(row) || !(SETUP_ROW_DBS as readonly string[]).includes(text(row.dbKey))) {
@@ -224,10 +260,11 @@ export function validateTemplate(data: unknown): { ok: true; template: PortableT
   template.sidebar = {
     mode: sidebar.mode === "starter" || sidebar.mode === "full" ? sidebar.mode : null,
     modules: Array.isArray(sidebar.modules) ? sidebar.modules.filter((m): m is string => typeof m === "string") : [],
-    tabs: asArray(sidebar.tabs),
+    // Personal tabs never install from a template, even hand-edited.
+    tabs: asArray(sidebar.tabs).filter((t) => !isPersonalTab(t) && !SECRET_DB_KEYS.has(text(t.target))),
   };
   template.schemas = {
-    databases,
+    databases: databases.filter((d) => !SECRET_DB_KEYS.has(text(d.key))),
     userDbs: asArray(schemas.userDbs),
     customCols: asArray(schemas.customCols),
     labels: asArray(schemas.labels),
@@ -238,7 +275,9 @@ export function validateTemplate(data: unknown): { ok: true; template: PortableT
   };
   template.maps = asArray(data.maps);
   template.setupRows = setupRows.filter(isRecord) as PortableTemplate["setupRows"];
-  template.skills = asArray(data.skills);
+  // Private skill notes (memory and context) never travel; the
+  // recipe itself (instructions, examples, tools) does.
+  template.skills = asArray(data.skills).map((sk) => ({ ...sk, contextNotes: "", memoryNotes: "" }));
   template.skillVersions = asArray(data.skillVersions);
   template.taskLinks = asArray(data.taskLinks);
   template.aiSettings = isRecord(data.aiSettings) ? { approvalMode: text(data.aiSettings.approvalMode) || "ask" } : null;
@@ -306,11 +345,16 @@ export async function exportTemplate(db: ActusDb, entity: string, opts: ExportOp
   const tag = normalizeEntityTag(entity);
   const biz = opts.businessName ?? "";
 
-  const tabs = await tryAll<Record<string, unknown>>(
+  const allTabs = await tryAll<Record<string, unknown>>(
     db,
     "SELECT id, parent_key, kind, label, icon, target, config, position, visible FROM workspace_tabs WHERE entity = ? ORDER BY parent_key ASC, position ASC, label ASC",
     [tag]
   );
+  // Personal tabs and secret-settings tabs stay behind (audit Batch 1).
+  const tabs = allTabs.filter((t) => {
+    const config = parseJson(t.config, {}) as Record<string, unknown>;
+    return !isPersonalTab({ ...t, config }) && !SECRET_DB_KEYS.has(text(t.target));
+  });
   const modeRows = await tryAll<{ mode: string }>(db, "SELECT mode FROM entity_workspace WHERE entity = ?", [tag]);
   const mode = modeRows[0]?.mode === "starter" || modeRows[0]?.mode === "full" ? (modeRows[0].mode as WorkspaceMode) : null;
 
@@ -346,7 +390,7 @@ export async function exportTemplate(db: ActusDb, entity: string, opts: ExportOp
     "SELECT key, module, sub_key, cols FROM seed_dbs ORDER BY key ASC"
   );
   const databases = dbRows
-    .filter((d) => !otherTabTargets.has(d.key) && !deleted.has(d.key))
+    .filter((d) => !otherTabTargets.has(d.key) && !deleted.has(d.key) && !SECRET_DB_KEYS.has(d.key))
     .map((d) => ({ key: d.key, module: d.module, subKey: d.sub_key, cols: parseJson(d.cols, []) }));
   const included = new Set(databases.map((d) => d.key));
   const schemaKey = (key: string) => included.has(key) || key.startsWith("crm:");
@@ -438,7 +482,8 @@ export async function exportTemplate(db: ActusDb, entity: string, opts: ExportOp
     )
   ).map((s) => ({
     id: s.id, name: s.name, instructions: s.instructions, examples: s.examples,
-    contextNotes: s.context_notes, memoryNotes: s.memory_notes, tools: s.tools,
+    // Private skill notes stay with the business that wrote them.
+    contextNotes: "", memoryNotes: "", tools: s.tools,
   }));
   const skillIds = new Set(skills.map((s) => text(s.id)));
   const skillVersions = (

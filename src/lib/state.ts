@@ -16,6 +16,7 @@ import type { CoaRow as AcctCoaRow, EntryRow as AcctEntryRow, LineRow as AcctLin
 import { loadDashboards, loadSavedSearches } from "./saved-search";
 import { listWorkspaceModes, listWorkspaceTabs } from "./workspace-tabs";
 import { crmRecordVisible, filterSeedRows, normalizeEntityTag } from "./company-access";
+import { migrateLegacyIntegrationSecrets, scrubSecretSeedRows, integrationSecretStatus } from "./integration-secrets";
 
 function readJson<T>(name: string): T {
   return JSON.parse(fs.readFileSync(path.join(seedDataDir(), name), "utf8")) as T;
@@ -36,6 +37,9 @@ type CrmMeta = {
 };
 
 export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<string, unknown>> {
+  // Legacy plain secret cells move to the encrypted store before any
+  // payload is built, and secret cells are scrubbed below regardless.
+  await migrateLegacyIntegrationSecrets(db);
   const modules = readJson("modules.json");
   // Overlay read: a private install's subpages add the bpic/mbp rail sections.
   const subpages = readSeedJson<Record<string, { label: string; icon: string; desc: string; db?: string; key?: string }[]>>(
@@ -127,7 +131,10 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
     const parsedRows = rows.map((r) => JSON.parse(r.cells) as unknown[]);
     seed[sdb.key] = {
       cols,
-      rows: caller?.entities ? filterSeedRows(sdb.key, cols, parsedRows, caller.entities, caller.name) : parsedRows,
+      rows: scrubSecretSeedRows(
+        sdb.key,
+        caller?.entities ? filterSeedRows(sdb.key, cols, parsedRows, caller.entities, caller.name) : parsedRows
+      ),
     };
   }
 
@@ -599,7 +606,16 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
     }
   }
 
+  const secretEntity = caller?.entities?.[0] ?? "Entity 1";
+  const integrationSecrets = {
+    stripeSecret: await integrationSecretStatus(db, { entity: secretEntity, provider: "stripe", name: "secret-key" }),
+    stripeWebhook: await integrationSecretStatus(db, { entity: secretEntity, provider: "stripe", name: "webhook-secret" }),
+    groq: await integrationSecretStatus(db, { entity: "Entity 1", provider: "groq", name: "api-key" }),
+    wireRouting: await integrationSecretStatus(db, { entity: secretEntity, provider: "wire", name: "routing-number" }),
+    wireAccount: await integrationSecretStatus(db, { entity: secretEntity, provider: "wire", name: "account-number" }),
+  };
   return {
+    integrationSecrets,
     owners,
     stages,
     stageColors,

@@ -1,6 +1,7 @@
 import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import { deleteConnection } from "@/lib/simplefin-store";
+import { isResponse, requireBusinessSession } from "@/lib/route-auth";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -11,7 +12,9 @@ export const runtime = "nodejs";
 // Already imported feed rows stay in the inbox.
 export async function POST(request: Request) {
   const body = (await request.json().catch(() => null)) as { entity?: unknown } | null;
-  const entity = body && typeof body.entity === "string" && body.entity.trim() ? body.entity.trim() : "Entity 1";
+  const gate = await requireBusinessSession(request, body && typeof body.entity === "string" ? body.entity : null, ["Admin"]);
+  if (isResponse(gate)) return gate;
+  const entity = gate.entity;
   await deleteConnection(entity, getDb());
   return jsonResponse({ ok: true, connected: false, entity });
 }

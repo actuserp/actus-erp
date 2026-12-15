@@ -25,6 +25,7 @@
 import Stripe from "stripe";
 import type { ActusDb } from "./db";
 import { getDb } from "./db";
+import { getIntegrationSecret, migrateLegacyIntegrationSecrets } from "./integration-secrets";
 
 export type StripeMode = "test" | "live";
 
@@ -81,6 +82,7 @@ export function keyMatchesMode(key: string, mode: StripeMode): boolean {
 export async function readStoredSettings(db?: ActusDb): Promise<StripeSettings> {
   try {
     const conn = db ?? getDb();
+    await migrateLegacyIntegrationSecrets(conn);
     const rows = (await conn
       .prepare("SELECT id, cells FROM seed_rows WHERE db_key = ?")
       .all(STRIPE_SETTINGS_DB_KEY)) as { id: string; cells: string }[];
@@ -90,11 +92,16 @@ export async function readStoredSettings(db?: ActusDb): Promise<StripeSettings> 
       byId.set(r.id, typeof cells[2] === "string" ? cells[2] : "");
     }
     const modeRaw = (byId.get(ROW_MODE) || "test").trim().toLowerCase();
+    // Secret and webhook keys live only in the encrypted store
+    // (audit Batch 1); the settings cells stay blank.
+    const entityRow = rows.find((r) => r.id === ROW_SECRET_KEY);
+    const entityCells = entityRow ? (JSON.parse(entityRow.cells) as unknown[]) : [];
+    const entity = String(entityCells[4] ?? "Entity 1") || "Entity 1";
     return {
       mode: modeRaw === "live" ? "live" : "test",
       publishableKey: (byId.get(ROW_PUBLISHABLE_KEY) || "").trim(),
-      secretKey: (byId.get(ROW_SECRET_KEY) || "").trim(),
-      webhookSecret: (byId.get(ROW_WEBHOOK_SECRET) || "").trim(),
+      secretKey: await getIntegrationSecret(conn, { entity, provider: "stripe", name: "secret-key" }),
+      webhookSecret: await getIntegrationSecret(conn, { entity, provider: "stripe", name: "webhook-secret" }),
     };
   } catch {
     return { ...EMPTY_SETTINGS };

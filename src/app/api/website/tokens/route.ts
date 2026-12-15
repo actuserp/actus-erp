@@ -1,11 +1,15 @@
 // MCP token management, used by the Settings page.
-// No Bearer token is needed here: this is the local-only management
-// endpoint (same trust boundary as the rest of the app, which has no
-// sign-in until module 11). The raw token is returned once, at creation,
-// and never again; only its SHA-256 hash is stored.
+//
+// Audit Batch 1: minting a token is a grant, so the handler proves a
+// signed-in Active profile, scopes the token to a business that
+// profile is assigned to, limits scopes/publish to what the issuer's
+// own role holds, and records the issuer as the token owner. The raw
+// token is returned once, at creation, and never again; only its
+// SHA-256 hash is stored. Listing shows Admins their businesses'
+// tokens and everyone else only their own.
 
 import { getDb } from "@/lib/db";
-import { getSessionUser } from "@/lib/auth";
+import { authJson, getSessionUser } from "@/lib/auth";
 import {
   createMcpToken,
   listMcpTokens,
@@ -15,10 +19,16 @@ import {
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    // Display fields only; the hash column is never sent to the client.
-    return Response.json({ tokens: await listMcpTokens(getDb()) });
+    const session = await getSessionUser(request);
+    if (!session) return authJson({ error: "Not signed in" }, 401);
+    const tokens = await listMcpTokens(getDb(), {
+      role: session.role,
+      email: session.email,
+      entities: session.entities,
+    });
+    return Response.json({ tokens });
   } catch (err) {
     return websiteErrorResponse(err);
   }
@@ -26,21 +36,29 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
+    const session = await getSessionUser(request);
+    if (!session) return authJson({ error: "Not signed in" }, 401);
     let body: Record<string, unknown>;
     try {
       body = (await request.json()) as Record<string, unknown>;
     } catch {
       throw new WebsiteHttpError(400, "request body must be JSON.");
     }
-    const session = await getSessionUser(request).catch(() => null);
+    const entity =
+      typeof body.entity === "string" && body.entity.trim() ? body.entity.trim() : session.defaultEntity;
     const token = await createMcpToken(getDb(), {
       name: body.name as string,
       scopes: Array.isArray(body.scopes) ? (body.scopes as string[]) : [],
       canPublish: body.canPublish === true,
-      entity: typeof body.entity === "string" && body.entity ? body.entity : session?.defaultEntity ?? "",
+      entity,
+      owner: {
+        userId: session.userId,
+        name: session.name,
+        email: session.email,
+        role: session.role,
+        entities: session.entities,
+      },
     });
-    // The raw token rides in this one response. Show it once and store it
-    // somewhere safe: it cannot be recovered from Actus afterwards.
     return Response.json({ token }, { status: 201 });
   } catch (err) {
     return websiteErrorResponse(err);

@@ -20,6 +20,7 @@ import {
   type ChartConfig,
   type DashboardBlock,
 } from "./charting";
+import { SECRET_DB_KEYS, redactSecretText } from "./integration-secrets";
 
 export type SavedFilter = {
   colId: string;
@@ -264,6 +265,16 @@ export async function runSavedSearch(
 ): Promise<RunResult | null> {
   const raw = await getDbRows(db, def.dbKey);
   if (!raw) return null;
+  // Audit Batch 1: secret-settings databases never report out, and
+  // secret-shaped values are redacted from any other report.
+  if (SECRET_DB_KEYS.has(def.dbKey)) {
+    return { dbKey: def.dbKey, cols: raw.cols, rows: [], groups: [], total: 0, moneyTotals: {}, accessDenied: true };
+  }
+  for (const r of raw.rows) {
+    for (const k of Object.keys(r.values)) {
+      if (typeof r.values[k] === "string") r.values[k] = redactSecretText(r.values[k] as string);
+    }
+  }
   // Company isolation (Batch A P0): rows for other businesses never
   // enter the filters, groups, or totals.
   let data = raw;

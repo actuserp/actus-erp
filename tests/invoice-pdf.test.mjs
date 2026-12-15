@@ -208,13 +208,23 @@ liveTest("the Stripe status turns test-ready when a stored test secret is saved"
     assert.equal(status.secretKey, "stored");
     assert.equal(status.secretKeyMode, "test");
     assert.equal(status.secretKeyWrongMode, false);
+    const cellRow = await liveDb
+      .prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?")
+      .get("integrations:stripe-settings", "st3");
+    assert.equal(JSON.parse(cellRow.cells)[2], "", "legacy secret cell is blanked after migration");
     const { GET } = await import("../src/app/api/stripe/status/route.ts");
     const json = await (await GET()).json();
     assert.equal(json.status, "test-ready");
   } finally {
+    // Audit Batch 1: reading migrated the legacy cell into the
+    // encrypted integration_secrets store and blanked the cell, so
+    // clearing the cell alone no longer removes the key. Clear the
+    // store the same way the Settings save path does (empty value).
+    const { setIntegrationSecret } = await import("../src/lib/integration-secrets.ts");
+    await setIntegrationSecret(liveDb, { entity: "Entity 1", provider: "stripe", name: "secret-key" }, "");
     await liveDb
       .prepare("UPDATE seed_rows SET cells = ? WHERE db_key = ? AND id = ?")
-      .run(JSON.stringify(["st3", "Secret key", "", "This computer"]), "integrations:stripe-settings", "st3");
+      .run(JSON.stringify(["st3", "Secret key", "", "This computer", "Entity 1"]), "integrations:stripe-settings", "st3");
   }
   const after = await stripe.describeSettings(liveDb);
   assert.equal(after.configured, false);

@@ -15,6 +15,7 @@
 // cold dev server too. The client also caches the answer per app load.
 import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
+import { getIntegrationSecret, migrateLegacyIntegrationSecrets } from "@/lib/integration-secrets";
 
 export const dynamic = "force-dynamic";
 
@@ -48,7 +49,14 @@ export async function GET() {
   const modeRaw = (byId.get(ROW_MODE) || "test").trim().toLowerCase();
   const mode = modeRaw === "live" ? "live" : "test";
   const publishableKey = env("STRIPE_PUBLISHABLE_KEY") || (byId.get(ROW_PUBLISHABLE_KEY) || "").trim();
-  const secretKey = env("STRIPE_SECRET_KEY") || (byId.get(ROW_SECRET_KEY) || "").trim();
+  // Audit Batch 1: the secret key lives in the encrypted store; the
+  // settings cell stays blank. Migrate any legacy plaintext first.
+  let storedSecret = "";
+  try {
+    await migrateLegacyIntegrationSecrets(db);
+    storedSecret = (await getIntegrationSecret(db, { entity: "Entity 1", provider: "stripe", name: "secret-key" })) || "";
+  } catch { /* not configured */ }
+  const secretKey = env("STRIPE_SECRET_KEY") || storedSecret || (byId.get(ROW_SECRET_KEY) || "").trim();
   // A key whose prefix says it belongs to the other mode does NOT count:
   // a live key pasted while the mode is test must not silently become usable.
   const km = keyMode(secretKey);

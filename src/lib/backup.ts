@@ -7,6 +7,11 @@
 // install's backup holds only Demo data.
 //
 // Tables NOT backed up, on purpose:
+// - integration_secrets, upload_entitlements: encrypted credentials
+//   and private-file grants. Secret settings cells, e-sign link
+//   tokens, and payroll routing numbers are scrubbed from the tables
+//   that are backed up, on export and again on restore, so an old
+//   backup cannot replant plaintext (audit Batch 1).
 // - meta: the seeded marker and internal counters stay with the install.
 // - social_connections, simplefin_connections: encrypted credentials
 //   tied to this install's key; restoring them elsewhere would not
@@ -20,6 +25,7 @@
 import type { ActusDb } from "./db";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from "node:crypto";
 import { insertMeta, localToday } from "./crm-server";
+import { migrateLegacyIntegrationSecrets, redactSecretText, scrubSecretSeedRows } from "./integration-secrets";
 
 export const BACKUP_VERSION = 1;
 
@@ -732,12 +738,38 @@ async function selectTableRows(
   });
 }
 
+/** Blank credential values in a backup's tables, in place. */
+export function scrubBackupSecrets(tables: Record<string, Record<string, unknown>[]>): void {
+  for (const row of tables.seed_rows ?? []) {
+    if (Array.isArray(row.cells)) {
+      row.cells = scrubSecretSeedRows(String(row.db_key ?? ""), [row.cells as unknown[]])[0];
+    }
+  }
+  for (const row of tables.esign_envelopes ?? []) {
+    row.token = null;
+    row.token_hash = null;
+  }
+  for (const row of tables.payroll_originator_settings ?? []) {
+    row.routing_number = "";
+  }
+  for (const table of ["custom_values", "crm_records", "automation_runs", "esign_audit"]) {
+    for (const row of tables[table] ?? []) {
+      for (const [key, value] of Object.entries(row)) {
+        if (typeof value === "string") row[key] = redactSecretText(value);
+        else if (value && typeof value === "object") row[key] = JSON.parse(redactSecretText(JSON.stringify(value)));
+      }
+    }
+  }
+}
+
 /** Dump every backed-up table. Deterministic order, so two backups of the same data match. */
 export async function exportBackup(db: ActusDb): Promise<BackupData> {
+  await migrateLegacyIntegrationSecrets(db);
   const tables: Record<string, Record<string, unknown>[]> = {};
   for (const [table, spec] of Object.entries(BACKUP_TABLES)) {
     tables[table] = await selectTableRows(db, table, spec, true);
   }
+  scrubBackupSecrets(tables);
   return { version: BACKUP_VERSION, kind: "actus-backup", exportedAt: new Date().toISOString(), tables };
 }
 
@@ -914,6 +946,7 @@ export async function restoreBackup(db: ActusDb, data: BackupData): Promise<void
   if (!checked.ok) {
     throw new Error("Refusing to restore an invalid backup: " + checked.errors.join("; "));
   }
+  scrubBackupSecrets(data.tables);
   await db.exec("BEGIN");
   try {
     for (const [table, spec] of Object.entries(BACKUP_TABLES)) {

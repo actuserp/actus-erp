@@ -10,6 +10,7 @@
 // before the test suite, so CI fails loudly with this message instead
 // of skipping. Exits 0 when a Postgres answers (and prints which one).
 import { findLivePostgres } from "../tests/test-db.mjs";
+import { redactDatabaseUrls } from "./redact-database-url.mjs";
 
 const found = await findLivePostgres();
 if (!found) {
@@ -22,5 +23,5 @@ if (!found) {
   );
   process.exit(1);
 }
-console.log(`Postgres reachable at ${found.url.replace(/:[^:/@]+@/, ":***@")}`);
+console.log(`Postgres reachable at ${redactDatabaseUrls(found.url)}`);
 await found.admin.end();

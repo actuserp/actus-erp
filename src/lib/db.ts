@@ -40,6 +40,7 @@
 //     Auth now; see src/lib/auth.ts.
 
 import { Client, types as pgTypes } from "pg";
+import { redactSecretText } from "./integration-secrets";
 
 // COUNT(*) and other int8 columns come back as strings from node-postgres
 // by default. Parse them as numbers so `count.c > 0` and `count.c + 1`
@@ -85,7 +86,7 @@ function getClient(): Promise<Client> {
         ssl: connectionString.includes("sslmode=require") ? { rejectUnauthorized: false } : undefined,
       });
       c.on("error", (err) => {
-        console.error("[actus-db] connection error:", err instanceof Error ? err.message : String(err));
+        console.error("[actus-db] connection error:", redactSecretText(err instanceof Error ? err.message : String(err)));
         if (clientPromise) clientPromise = null;
       });
       await c.connect();

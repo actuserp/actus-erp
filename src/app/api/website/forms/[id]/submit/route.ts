@@ -11,6 +11,7 @@ import { uploadToStorage } from "@/lib/uploads";
 import { jsonResponse } from "@/lib/crm-server";
 import crypto from "node:crypto";
 import { FormRateLimiter, guardFormSubmission } from "@/lib/website/builder";
+import { recordUploadEntitlement } from "@/lib/upload-entitlements";
 
 const rateLimiter = new FormRateLimiter(5, 10 * 60 * 1000);
 
@@ -58,12 +59,17 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     if (!file || typeof file === "string" || file.size === 0) continue;
     if (file.size > 10 * 1024 * 1024) return jsonResponse({ error: `file ${f.label} over 10 MB` }, 400);
     const safe = file.name.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80) || "file";
-    const name = crypto.randomUUID() + "-" + safe;
+    const name = "private-" + crypto.randomUUID() + "-" + safe;
     try {
       await uploadToStorage(name, Buffer.from(await file.arrayBuffer()));
     } catch (err) {
       return jsonResponse({ error: err instanceof Error ? err.message : "Upload failed." }, 500);
     }
+    await recordUploadEntitlement(db, {
+      name,
+      entity: formRow.get("Entity") || "Entity 1",
+      kind: "form-submission",
+    });
     uploadUrls.push("/api/uploads/" + name);
   }
 

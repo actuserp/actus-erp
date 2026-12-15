@@ -8,6 +8,8 @@ import { cellValueError, normalizeCellValue, relationSelfLinkError } from "@/lib
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 import { handleOnboardingSave } from "@/lib/onboarding";
 import { guardSeedRowWrite } from "@/lib/write-guards";
+import { isSecretSeedCell, setIntegrationSecret, SECRET_SAVED_PLACEHOLDER } from "@/lib/integration-secrets";
+import { normalizeEntityTag } from "@/lib/company-access";
 import { syncRelationAfterValueEdit } from "@/lib/relation-columns";
 
 export const dynamic = "force-dynamic";
@@ -93,7 +95,32 @@ export async function POST(request: Request) {
   const beforeCells = cells.slice();
   const beforeValue = cells[body.seedIdx + 1];
   const columnName = cols[body.seedIdx]?.[0] ?? "";
-  cells[body.seedIdx + 1] = storedValue;
+  // Secret settings cells (audit Batch 1): an Admin's value goes to
+  // the encrypted store and the cell stays blank, so the secret
+  // never reaches state, backups, AI/MCP, templates, or the audit
+  // trail. A blank or placeholder write keeps the saved secret.
+  const secretSpec = isSecretSeedCell(parsed.key, body.rowId, cells, body.seedIdx);
+  let effectiveValue: unknown = storedValue;
+  if (secretSpec) {
+    if (!session || session.role !== "Admin") {
+      return jsonResponse({ error: "Only an Admin can save integration secrets." }, 403);
+    }
+    const entity = normalizeEntityTag(secretSpec.entityIndex ? cells[secretSpec.entityIndex] : undefined);
+    if (!session.entities.includes(entity)) {
+      return jsonResponse({ error: "You do not have access to that business." }, 403);
+    }
+    const secretValue = String(storedValue ?? "").trim();
+    if (secretValue && secretValue !== SECRET_SAVED_PLACEHOLDER) {
+      await setIntegrationSecret(
+        db,
+        { entity, provider: secretSpec.provider, name: secretSpec.name },
+        secretValue,
+        session.name
+      );
+    }
+    effectiveValue = "";
+  }
+  cells[body.seedIdx + 1] = effectiveValue;
   try {
     await guardSeedRowWrite(db, parsed.key, cols, beforeCells, cells, caller?.entities, caller?.name);
   } catch (err) {
@@ -111,7 +138,7 @@ export async function POST(request: Request) {
   // The before/after values ride on the entry so the audit viewer can
   // show what changed, not just that it changed.
   const auditId =
-    beforeValue !== storedValue
+    beforeValue !== effectiveValue
       ? await logAudit(db, {
           action: "edited",
           actor,
@@ -121,8 +148,8 @@ export async function POST(request: Request) {
           title: String(cells[1] ?? ""),
           detail: columnName,
           entity: await seedRowEntity(db, body.dbKey, cells),
-          before: String(beforeValue ?? ""),
-          after: String(storedValue ?? ""),
+          before: secretSpec ? "[redacted]" : String(beforeValue ?? ""),
+          after: secretSpec ? "[redacted]" : String(effectiveValue ?? ""),
         })
       : null;
   // Website builder (module 15, builder B): changing the slug of a
@@ -146,14 +173,14 @@ export async function POST(request: Request) {
   // Flow automation: a cell change can complete a job, flip an approval,
   // or drop stock below reorder. Engine errors never fail the save.
   let effects: AutomationEffect[] = [];
-  if (beforeValue !== storedValue) {
+  if (beforeValue !== effectiveValue) {
     try {
       effects = await handleAutomationEvent(db, {
         type: "seed_row.updated",
         dbKey: body.dbKey,
         rowId: body.rowId,
         changedColumn: columnName,
-        changedValue: storedValue ?? "",
+        changedValue: effectiveValue ?? "",
         before: beforeValue,
         after: cells,
       });

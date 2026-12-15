@@ -2,6 +2,7 @@ import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import { claimAccessUrl, decodeClaimToken } from "@/lib/simplefin";
 import { saveConnection } from "@/lib/simplefin-store";
+import { isResponse, requireBusinessSession } from "@/lib/route-auth";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -16,7 +17,11 @@ export async function POST(request: Request) {
   if (!body || typeof body.token !== "string" || !body.token.trim()) {
     return jsonResponse({ error: "Paste a SimpleFIN token first." }, 400);
   }
-  const entity = typeof body.entity === "string" && body.entity.trim() ? body.entity.trim() : "Entity 1";
+  // Audit Batch 1: connecting a bank feed stores a credential for one
+  // business, so it is Admin-only and business-scoped in the handler.
+  const gate = await requireBusinessSession(request, typeof body.entity === "string" ? body.entity : null, ["Admin"]);
+  if (isResponse(gate)) return gate;
+  const entity = gate.entity;
   let claimUrl: string;
   try {
     claimUrl = decodeClaimToken(body.token);

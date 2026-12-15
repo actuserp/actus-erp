@@ -8,6 +8,7 @@
 
 import type { ActusDb } from "./db";
 import { getDb } from "./db";
+import { getIntegrationSecret, migrateLegacyIntegrationSecrets } from "./integration-secrets";
 
 export const WIRE_SETTINGS_DB_KEY = "integrations:wire-settings";
 
@@ -25,6 +26,7 @@ const ROW_ACCOUNT_NUMBER = "w4";
 
 export async function readWireSettings(db: ActusDb = getDb()): Promise<WireSettings> {
   try {
+    await migrateLegacyIntegrationSecrets(db);
     const rows = (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = ?").all(WIRE_SETTINGS_DB_KEY)) as {
       id: string;
       cells: string;
@@ -34,11 +36,14 @@ export async function readWireSettings(db: ActusDb = getDb()): Promise<WireSetti
       const cells = JSON.parse(r.cells) as unknown[];
       byId.set(r.id, typeof cells[2] === "string" ? cells[2] : "");
     }
+    const entityRow = rows.find((r) => r.id === ROW_ROUTING_NUMBER);
+    const entityCells = entityRow ? (JSON.parse(entityRow.cells) as unknown[]) : [];
+    const entity = String(entityCells[4] ?? "Entity 1") || "Entity 1";
     return {
       bankName: (byId.get(ROW_BANK_NAME) || "").trim(),
       accountName: (byId.get(ROW_ACCOUNT_NAME) || "").trim(),
-      routingNumber: (byId.get(ROW_ROUTING_NUMBER) || "").trim(),
-      accountNumber: (byId.get(ROW_ACCOUNT_NUMBER) || "").trim(),
+      routingNumber: await getIntegrationSecret(db, { entity, provider: "wire", name: "routing-number" }),
+      accountNumber: await getIntegrationSecret(db, { entity, provider: "wire", name: "account-number" }),
     };
   } catch {
     return { bankName: "", accountName: "", routingNumber: "", accountNumber: "" };

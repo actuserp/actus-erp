@@ -41,6 +41,9 @@ export async function POST(request: Request) {
         businessName,
         signedAt: envelope.signedAt,
         signedFileName: envelope.signedFileName,
+        signedUrl: envelope.signedFileName
+          ? "/api/uploads/" + envelope.signedFileName + "?signer=" + encodeURIComponent(body.token.trim())
+          : null,
       },
     });
   }
@@ -114,7 +117,7 @@ export async function POST(request: Request) {
       signerName: envelope.signerName,
       signerEmail: envelope.signerEmail,
       fileName: envelope.fileName,
-      fileUrl: envelope.fileName ? "/api/uploads/" + envelope.fileName : null,
+      fileUrl: envelope.fileName ? "/api/uploads/" + envelope.fileName + "?signer=" + encodeURIComponent(body.token.trim()) : null,
       expiresAt: envelope.expiresAt,
     },
     fields: fields.map((f) => ({
