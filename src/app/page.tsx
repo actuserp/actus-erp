@@ -24,7 +24,7 @@ const FEATURES: { name: string; blurb: string }[] = [
     blurb: "The tree of how work flows, inside the ERP.",
   },
   {
-    name: "Notion-style databases and views",
+    name: "Flexible databases and views",
     blurb: "Tables and views you shape around your business.",
   },
   { name: "Integrations", blurb: "Connect the tools you already use." },

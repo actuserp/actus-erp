@@ -254,8 +254,8 @@ export async function setPageCss(pageId: string, css: string): Promise<{ css: st
 
 // ---- Header / footer templates (feature 34) and mega menu (feature 35) ---
 
-export type HeaderTemplate = { logoText: string; menuId: string; sticky: boolean; announcement: boolean };
-export type FooterTemplate = { columns: { title: string; links: string[] }[]; copyright: string };
+export type HeaderTemplate = { logoText: string; logoImage?: string; menuId: string; sticky: boolean; announcement: boolean; ctaLabel?: string; ctaHref?: string; phone?: string };
+export type FooterTemplate = { columns: { title: string; links: ({ label: string; href: string } | string)[] }[]; copyright: string; socialLinks?: { label: string; href: string }[]; newsletter?: boolean; contact?: string; aiLink?: boolean; text?: string };
 export type MenuItem = { label: string; href?: string; children?: { label: string; href: string }[] };
 export type MegaMenu = { id: string; items: MenuItem[] };
 

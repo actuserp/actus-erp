@@ -23,7 +23,8 @@ test("keyword targets carry the researched volumes", () => {
   assert.equal(byTerm["service business management"].volume, 480);
   assert.equal(byTerm["erp small business"].volume, 2400);
   assert.equal(byTerm["open source erp"].volume, 590);
-  assert.equal(byTerm["quickbooks alternative"].volume, 3600);
+  assert.equal(byTerm["free accounting software for small business"].volume, 4400);
+  assert.equal(byTerm["quickbooks alternative"], undefined);
   assert.equal(byTerm["open source crm"].november, 2900);
   assert.equal(byTerm["open source accounting"].volume, 590);
   assert.equal(byTerm["business dashboard"].volume, 1000);
@@ -38,7 +39,7 @@ test("Actus draft language uses the primary keywords naturally", () => {
     "open source erp",
     "field service software for small business",
     "service business management",
-    "quickbooks alternative",
+    "accounting and payroll",
     "open source crm",
     "open source accounting",
     "business dashboard",
@@ -67,5 +68,7 @@ test("Doctor refresh only fires on the unchanged starter", () => {
 test("sitemap lists published items only", () => {
   const seoLib = fs.readFileSync(path.join(root, "src/lib/website/seo.ts"), "utf8");
   assert.match(seoLib, /Only published items are listed/);
-  assert.match(seoLib, /String\(row\[src\.statusCol \+ 1\] \?\? ""\) !== src\.status\) continue/);
+  assert.match(seoLib, /String\(row\[source\.statusCol \+ 1\] \?\? ""\) !== source\.status\) continue/);
+  assert.match(seoLib, /siteOwnerEntity/);
+  assert.match(seoLib, /Sitemap: \$\{base\}\/sitemap\.xml/);
 });

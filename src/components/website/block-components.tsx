@@ -71,6 +71,7 @@ function sectionStyle(p: Props, design: WebsiteDesign): CSSProperties {
   if (image && /^(https?:\/\/|\/)/.test(image)) {
     style.backgroundImage = `url("${image.replace(/"/g, "")}")`;
     style.backgroundSize = "cover";
+    if (p.parallax) style.backgroundAttachment = "fixed";
     style.backgroundPosition = "center";
   }
   return style;
@@ -121,7 +122,7 @@ function LeadForm({
 }: {
   p: Props;
   design: WebsiteDesign;
-  kind: "contact" | "quote" | "booking";
+  kind: "contact" | "quote" | "booking" | "feature";
 }) {
   const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
   const [error, setError] = useState("");
@@ -174,12 +175,24 @@ function LeadForm({
     <form onSubmit={submit} style={{ display: "grid", gap: 12, maxWidth: 520 }}>
       <input required name="name" placeholder="Your name" aria-label="Your name" style={inputStyle} />
       <input required type="email" name="email" placeholder="Email" aria-label="Email" style={inputStyle} />
+      {kind === "feature" ? (
+        <>
+          <input required name="businessType" placeholder="Business type (trade and team size)" aria-label="Business type" style={inputStyle} />
+          <textarea required name="problem" placeholder="The problem: where does work wait or break?" aria-label="Problem" rows={3} style={inputStyle} />
+          <textarea required name="workaround" placeholder="Current workaround" aria-label="Current workaround" rows={3} style={inputStyle} />
+          <select required name="frequency" aria-label="How often does this happen?" style={inputStyle} defaultValue="">
+            <option value="" disabled>How often does this happen?</option>
+            <option>Daily</option><option>Weekly</option><option>Monthly</option><option>A few times a year</option>
+          </select>
+        </>
+      ) : null}
       {kind === "booking" ? (
         <>
           <input required type="date" name="date" aria-label="Preferred date" style={inputStyle} />
           <input type="time" name="time" aria-label="Preferred time" style={inputStyle} />
         </>
       ) : null}
+      {kind !== "feature" ? (
       <textarea
         required={kind !== "booking"}
         name="message"
@@ -188,6 +201,7 @@ function LeadForm({
         rows={4}
         style={inputStyle}
       />
+      ) : null}
       {service ? <input type="hidden" name="service" value={service} /> : null}
       {/* Honeypot: people never see or fill this. The backend rejects it. */}
       <input
@@ -222,6 +236,66 @@ function LeadForm({
         </p>
       ) : null}
     </form>
+  );
+}
+
+
+// ---- Widget showcase blocks (Dec 15, 2026) -------------------------------
+function DirectorySearch({ p, design }: { p: Props; design: WebsiteDesign }) {
+  const items = arr<{ title?: string; text?: string; href?: string }>(p, "items");
+  const [q, setQ] = useState("");
+  const shown = items.filter((i) => !q || `${i.title} ${i.text}`.toLowerCase().includes(q.toLowerCase()));
+  return (
+    <div style={sectionStyle(p, design)}><div style={inner}>
+      <Heading p={p} design={design} />
+      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search the directory" aria-label="Search the directory"
+        style={{ padding: "10px 12px", border: "1px solid #c9ced4", borderRadius: 8, width: "100%", boxSizing: "border-box", marginBottom: 14 }} />
+      <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 10 }}>
+        {shown.map((i, n) => (<li key={n} style={{ border: "1px solid #e3e6e9", borderRadius: 10, padding: 14 }}>
+          <a href={safeHref(i.href)} style={{ fontWeight: 700, color: design.colorPrimary }}>{i.title}</a>
+          <p style={{ margin: "4px 0 0", opacity: 0.8 }}>{i.text}</p></li>))}
+      </ul>
+      {shown.length === 0 ? <p style={{ opacity: 0.75 }}>No matches. Try another search.</p> : null}
+    </div></div>
+  );
+}
+function NewsletterForm({ p, design }: { p: Props; design: WebsiteDesign }) {
+  const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault(); setState("sending");
+    const data = new FormData(e.currentTarget);
+    try {
+      const res = await fetch("/api/website/newsletter", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: data.get("name"), email: data.get("email") }) });
+      if (!res.ok) throw new Error("failed");
+      setState("sent");
+    } catch { setState("error"); }
+  }
+  if (state === "sent") return <div style={sectionStyle(p, design)}><div style={inner}><p role="status">You are on the list. Welcome aboard.</p></div></div>;
+  return (
+    <div style={sectionStyle(p, design)}><div style={inner}>
+      <Heading p={p} design={design} />
+      <form onSubmit={submit} style={{ display: "flex", gap: 10, flexWrap: "wrap", maxWidth: 640 }}>
+        <input name="name" placeholder="Your name" aria-label="Your name" style={{ padding: "10px 12px", border: "1px solid #c9ced4", borderRadius: 8, flex: "1 1 160px" }} />
+        <input required type="email" name="email" placeholder="Email" aria-label="Email" style={{ padding: "10px 12px", border: "1px solid #c9ced4", borderRadius: 8, flex: "1 1 220px" }} />
+        <button type="submit" disabled={state === "sending"} style={{ background: design.colorPrimary, color: "#fff", border: "none", padding: "12px 22px", borderRadius: 8, fontWeight: 600, cursor: "pointer" }}>
+          {state === "sending" ? "Joining..." : str(p, "buttonLabel") || "Join the newsletter"}
+        </button>
+      </form>
+      {state === "error" ? <p role="alert" style={{ color: "#b42318" }}>Signup failed. Please try again.</p> : null}
+    </div></div>
+  );
+}
+function CookieNotice({ p, design }: { p: Props; design: WebsiteDesign }) {
+  const [gone, setGone] = useState(false);
+  useEffect(() => { try { setGone(localStorage.getItem("actus-cookie-ok") === "1"); } catch { /* private mode */ } }, []);
+  if (gone) return null;
+  return (
+    <div role="region" aria-label="Cookie notice" style={{ position: "fixed", left: 16, right: 16, bottom: 16, zIndex: 60, background: "#1a2b3c", color: "#fff", borderRadius: 12, padding: "14px 18px", display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", fontFamily: design.fontBody }}>
+      <span style={{ flex: "1 1 280px" }}>{str(p, "text") || "We use cookies to remember your preferences and measure visits."}</span>
+      <button type="button" onClick={() => { try { localStorage.setItem("actus-cookie-ok", "1"); } catch { /* ignore */ } setGone(true); }}
+        style={{ background: design.colorSecondary, color: "#fff", border: "none", padding: "10px 18px", borderRadius: 8, fontWeight: 600, cursor: "pointer" }}>Accept</button>
+    </div>
   );
 }
 
@@ -395,10 +469,19 @@ export function WebsiteBlockView({
   const data = useContext(WebsiteDataContext);
   const wrap = (node: ReactNode) => {
     const animation = str(p, "animation");
+    // Anchor ids from the block heading (Dec 15, 2026 live defect:
+    // header links #constraints, #process-tree, #pricing changed the
+    // hash but nothing scrolled, because no section carried the id).
+    const headingText = str(p, "heading").toLowerCase();
+    const anchorId = str(p, "anchorId")
+      || (headingText.includes("constraint") ? "constraints"
+        : headingText.includes("process tree") ? "process-tree"
+        : block.type === "Pricing" || headingText === "pricing" ? "pricing"
+        : headingText.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""));
     const cls = animation && animation !== "none" ? `actus-anim-${animation}` : undefined;
     const video = str(p, "backgroundVideo");
     return (
-      <div className={cls} style={{ position: "relative" }} data-block-type={block.type} data-block-id={String(p.id ?? "")}>
+      <div className={cls} id={anchorId || undefined} style={{ position: "relative", scrollMarginTop: 84 }} data-block-type={block.type} data-block-id={String(p.id ?? "")}>
         {video && /^(https?:\/\/|\/)/.test(video) ? (
           <video
             src={video}
@@ -446,7 +529,7 @@ export function WebsiteBlockView({
       );
     }
     case "Header": {
-      const links = arr<{ label?: string; href?: string }>(p, "links");
+      const links = arr<{ label?: string; href?: string; children?: { label?: string; href?: string }[] }>(p, "links");
       return wrap(
         <header
           style={{
@@ -464,13 +547,30 @@ export function WebsiteBlockView({
             zIndex: 5,
           }}
         >
-          <strong style={{ fontFamily: design.fontHeading, fontSize: 19 }}>{str(p, "logoText") || str(p, "businessName")}</strong>
-          <nav style={{ display: "flex", gap: 18, flexWrap: "wrap" }}>
+          <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            {str(p, "logoImage") || design.logoImage ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={str(p, "logoImage") || design.logoImage} alt={str(p, "logoText") || design.headerText} style={{ height: 36, width: "auto" }} />
+            ) : null}
+            <strong style={{ fontFamily: design.fontHeading, fontSize: 19 }}>{str(p, "logoText") || str(p, "businessName")}</strong>
+          </span>
+          <nav style={{ display: "flex", gap: 18, flexWrap: "wrap", alignItems: "center" }}>
             {links.map((l, i) => (
-              <a key={i} href={safeHref(l.href)} style={{ color: design.colorText, textDecoration: "none", fontWeight: 600 }}>
-                {l.label}
-              </a>
+              <span key={i} style={{ position: "relative" }} className="actus-submenu">
+                <a href={safeHref(l.href)} style={{ color: design.colorText, textDecoration: "none", fontWeight: 600 }}>
+                  {l.label}{l.children?.length ? " ▾" : ""}
+                </a>
+                {l.children?.length ? (
+                  <span style={{ display: "flex", gap: 10, marginLeft: 8 }}>
+                    {l.children.map((c, j) => (
+                      <a key={j} href={safeHref(c.href)} style={{ color: design.colorText, textDecoration: "none", opacity: 0.8 }}>{c.label}</a>
+                    ))}
+                  </span>
+                ) : null}
+              </span>
             ))}
+            {design.headerPhone ? <a href={`tel:${design.headerPhone.replace(/[^0-9+]/g, "")}`} style={{ color: design.colorText, fontWeight: 600 }}>{design.headerPhone}</a> : null}
+            {design.headerCtaLabel ? <CtaButton label={design.headerCtaLabel} href={design.headerCtaHref || "/waitlist"} design={design} /> : null}
           </nav>
         </header>
       );
@@ -591,7 +691,7 @@ export function WebsiteBlockView({
         <div style={sectionStyle(p, design)} id="contact">
           <div style={inner}>
             <Heading p={{ heading: str(p, "heading"), subheading: str(p, "subheading") || str(p, "text") }} design={design} />
-            <LeadForm p={p} design={design} kind="contact" />
+            <LeadForm p={p} design={design} kind={str(p, "formKind") === "feature" ? "feature" : "contact"} />
           </div>
         </div>
       );
@@ -721,6 +821,31 @@ export function WebsiteBlockView({
                 ))}
               </nav>
             ) : null}
+            {arr<{ title?: string; links?: { label?: string; href?: string }[] }>(p, "columns").length ? (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 20, marginTop: 20 }}>
+                {arr<{ title?: string; links?: { label?: string; href?: string }[] }>(p, "columns").map((col, i) => (
+                  <div key={i}>
+                    <strong style={{ color: "#fff" }}>{col.title}</strong>
+                    <ul style={{ listStyle: "none", margin: "8px 0 0", padding: 0, lineHeight: 1.9 }}>
+                      {(col.links ?? []).map((l, j) => <li key={j}><a href={safeHref(l.href)} style={{ color: "#c8d3dd" }}>{l.label}</a></li>)}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            {arr<{ label?: string; href?: string }>(p, "socialLinks").length ? (
+              <nav aria-label="Social links" style={{ display: "flex", gap: 14, marginTop: 16, flexWrap: "wrap" }}>
+                {arr<{ label?: string; href?: string }>(p, "socialLinks").map((l, i) => (
+                  <a key={i} href={safeHref(l.href)} style={{ color: "#c8d3dd" }}>{l.label}</a>
+                ))}
+              </nav>
+            ) : null}
+            {str(p, "contact") ? <p style={{ marginTop: 12 }}>{str(p, "contact")}</p> : null}
+            {p.newsletter ? <NewsletterForm p={{ heading: "Newsletter", buttonLabel: "Join" }} design={design} /> : null}
+            <p style={{ marginTop: 16, fontSize: 13, opacity: 0.8 }}>
+              {str(p, "copyright") || `© ${new Date().getFullYear()} ${str(p, "businessName")}`}
+              {p.aiLink !== false ? <> · <a href="/ai-assistants" style={{ color: "#c8d3dd" }}>For AI assistants</a> · <a href="/llms.txt" style={{ color: "#c8d3dd" }}>llms.txt</a></> : null}
+            </p>
           </div>
         </footer>
       );
@@ -820,6 +945,60 @@ export function WebsiteBlockView({
         </div>
       );
     }
+
+    case "VideoEmbed": {
+      const url = str(p, "url");
+      const embed = url.includes("youtube.com/watch?v=") ? `https://www.youtube-nocookie.com/embed/${url.split("v=")[1].split("&")[0]}`
+        : url.includes("youtu.be/") ? `https://www.youtube-nocookie.com/embed/${url.split("youtu.be/")[1].split("?")[0]}`
+        : url.includes("vimeo.com/") ? `https://player.vimeo.com/video/${url.split("vimeo.com/")[1].split("?")[0]}` : "";
+      return wrap(<div style={sectionStyle(p, design)}><div style={inner}><Heading p={p} design={design} />
+        {embed ? <div style={{ aspectRatio: "16 / 9" }}><iframe title={str(p, "heading") || "Video"} src={embed} style={{ width: "100%", height: "100%", border: 0, borderRadius: 12 }} allow="accelerometer; autoplay; encrypted-media; picture-in-picture" allowFullScreen /></div>
+        : <p style={{ opacity: 0.75 }}>Add a video URL to show the embed.</p>}</div></div>);
+    }
+    case "EmbedHtml": {
+      const src = str(p, "src");
+      const ok = /^https:\/\//.test(src);
+      return wrap(<div style={sectionStyle(p, design)}><div style={inner}><Heading p={p} design={design} />
+        {ok ? <iframe title={str(p, "heading") || "Embedded content"} src={src} style={{ width: "100%", height: Math.min(900, Math.max(160, num(p, "height", 420))), border: "1px solid #e3e6e9", borderRadius: 12 }} loading="lazy" />
+        : <p style={{ opacity: 0.75 }}>Add an https embed URL. Raw scripts are never injected.</p>}</div></div>);
+    }
+    case "TableOfContents": {
+      const items = arr<{ label?: string; href?: string }>(p, "items");
+      return wrap(<nav aria-label="Table of contents" style={sectionStyle(p, design)}><div style={inner}><Heading p={p} design={design} />
+        <ol style={{ lineHeight: 1.9 }}>{items.map((i, n) => <li key={n}><a href={safeHref(i.href)} style={{ color: design.colorPrimary }}>{i.label}</a></li>)}</ol></div></nav>);
+    }
+    case "RelatedPages": {
+      const items = arr<{ title?: string; text?: string; href?: string; image?: string }>(p, "items");
+      return wrap(<div style={sectionStyle(p, design)}><div style={inner}><Heading p={p} design={design} />
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
+          {items.map((i, n) => <a key={n} href={safeHref(i.href)} style={{ border: "1px solid #e3e6e9", borderRadius: 12, padding: 16, textDecoration: "none", color: design.colorText }}>
+            {i.image ? <img src={i.image} alt={i.title || ""} style={{ width: "100%", height: 140, objectFit: "cover", borderRadius: 8, marginBottom: 10 }} /> : null}<strong>{i.title}</strong><p style={{ opacity: 0.8, margin: "6px 0 0" }}>{i.text}</p></a>)}
+        </div></div></div>);
+    }
+    case "AuthorBox":
+      return wrap(<div style={sectionStyle(p, design)}><div style={{ ...inner, display: "flex", gap: 16, alignItems: "center", border: "1px solid #e3e6e9", borderRadius: 12, padding: 18 }}>
+        <div aria-hidden="true" style={{ width: 56, height: 56, borderRadius: "50%", background: design.colorPrimary, color: "#fff", display: "grid", placeItems: "center", fontWeight: 700, fontSize: 20 }}>{(str(p, "name") || "A").slice(0, 1)}</div>
+        <div><strong>{str(p, "name")}</strong>{str(p, "role") ? <div style={{ opacity: 0.75 }}>{str(p, "role")}</div> : null}
+        <p style={{ margin: "6px 0 0", opacity: 0.85 }}>{str(p, "bio")}</p></div></div></div>);
+    case "DirectorySearch":
+      return wrap(<DirectorySearch p={p} design={design} />);
+    case "NewsletterForm":
+      return wrap(<NewsletterForm p={p} design={design} />);
+    case "CookieNotice":
+      return <CookieNotice p={p} design={design} />;
+    case "AnnouncementBar":
+      return wrap(<div role="region" aria-label="Announcement" style={{ background: design.colorPrimary, color: "#fff", textAlign: "center", padding: "10px 16px", fontFamily: design.fontBody, fontWeight: 600 }}>
+        {str(p, "text")} {str(p, "href") ? <a href={safeHref(str(p, "href"))} style={{ color: "#fff", textDecoration: "underline" }}>{str(p, "label") || "Learn more"}</a> : null}</div>);
+    case "DashboardCharts": {
+      const items = arr<{ label?: string; value?: number }>(p, "items");
+      const max = Math.max(1, ...items.map((i) => Number(i.value) || 0));
+      return wrap(<div style={sectionStyle(p, design)}><div style={inner}><Heading p={p} design={design} />
+        <div style={{ display: "grid", gap: 10 }}>{items.map((i, n) => (
+          <div key={n} style={{ display: "grid", gridTemplateColumns: "140px 1fr 48px", gap: 10, alignItems: "center" }}>
+            <span>{i.label}</span>
+            <div style={{ background: "#eef0f2", borderRadius: 999, height: 16 }}><div style={{ width: `${Math.round(((Number(i.value) || 0) / max) * 100)}%`, background: design.colorSecondary, height: 16, borderRadius: 999 }} /></div>
+            <strong>{i.value}</strong></div>))}</div></div></div>);
+    }
     case "CustomCss": {
       const css = scopeCustomCss(str(p, "css"));
       return css ? <style dangerouslySetInnerHTML={{ __html: css }} /> : null;
@@ -852,9 +1031,45 @@ const ANIMATION_CSS = `
  */
 export function WebsitePageBlocks({ data }: { data: PuckData }) {
   const design = designFromRoot(data.root?.props);
+  useEffect(() => {
+    const scrollToHash = () => {
+      const id = window.location.hash.replace(/^#/, "");
+      if (!id) return;
+      document.getElementById(decodeURIComponent(id))?.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+    const t = window.setTimeout(scrollToHash, 60);
+    window.addEventListener("hashchange", scrollToHash);
+    return () => { window.clearTimeout(t); window.removeEventListener("hashchange", scrollToHash); };
+  }, []);
   const hasHeader = data.content.some((b) => b.type === "Header");
   const hasFooter = data.content.some((b) => b.type === "Footer");
   const customCss = scopeCustomCss(design.customCss);
+  // Per-device overrides (Dec 15, 2026): block props.responsive
+  // { tablet: {...}, mobile: {...} } cascade desktop -> tablet -> mobile.
+  // Fields: paddingY, fontSize, textAlign, columns, hide, hideImage.
+  const deviceRules = (device: "tablet" | "mobile") => data.content.map((b) => {
+    const id = String(b.props.id ?? "").replace(/[^a-zA-Z0-9_-]/g, "");
+    const r = ((b.props.responsive ?? {}) as Record<string, Record<string, unknown>>)[device];
+    if (!id || !r) return "";
+    const sel = `.actus-site [data-block-id="${id}"]`;
+    const rules: string[] = [];
+    if (r.hide) rules.push(`${sel} { display: none !important; }`);
+    if (r.hideImage) rules.push(`${sel} img { display: none !important; }`);
+    const pad = Number(r.paddingY);
+    if (Number.isFinite(pad) && r.paddingY !== undefined && r.paddingY !== "")
+      rules.push(`${sel} > div { padding-top: ${Math.min(160, Math.max(0, pad))}px !important; padding-bottom: ${Math.min(160, Math.max(0, pad))}px !important; }`);
+    const fs = Number(r.fontSize);
+    if (Number.isFinite(fs) && r.fontSize !== undefined && r.fontSize !== "")
+      rules.push(`${sel} h1, ${sel} h2 { font-size: ${Math.min(72, Math.max(14, fs))}px !important; }`);
+    if (r.textAlign === "center" || r.textAlign === "left" || r.textAlign === "right")
+      rules.push(`${sel} { text-align: ${r.textAlign} !important; }`);
+    const cols = Number(r.columns);
+    if (Number.isFinite(cols) && cols >= 1 && cols <= 4)
+      rules.push(`${sel} [style*="grid-template-columns"] { grid-template-columns: repeat(${cols}, 1fr) !important; }`);
+    return rules.join("\n");
+  }).filter(Boolean).join("\n");
+  const tabletRules = deviceRules("tablet");
+  const responsiveMobileRules = deviceRules("mobile");
   // Mobile overrides: per-block padding and visibility under 640px.
   const mobileRules = data.content
     .map((b) => {
@@ -879,10 +1094,13 @@ export function WebsitePageBlocks({ data }: { data: PuckData }) {
         fontFamily: design.fontBody,
       }}
     >
-      <style dangerouslySetInnerHTML={{ __html: ANIMATION_CSS + (mobileRules ? `@media (max-width: 640px){${mobileRules}}` : "") + customCss }} />
+      <style dangerouslySetInnerHTML={{ __html: ANIMATION_CSS + (tabletRules ? `@media (max-width: 1024px){${tabletRules}}` : "") + (mobileRules || responsiveMobileRules ? `@media (max-width: 640px){${mobileRules}\n${responsiveMobileRules}}` : "") + customCss }} />
+      {design.announcementText ? (
+        <WebsiteBlockView block={{ type: "AnnouncementBar", props: { id: "global-announcement", text: design.announcementText, href: design.announcementHref, label: design.announcementHref ? "Learn more" : "" } }} design={design} />
+      ) : null}
       {!hasHeader && design.headerText ? (
         <WebsiteBlockView
-          block={{ type: "Header", props: { id: "global-header", logoText: design.headerText, links: design.headerLinks, sticky: true } }}
+          block={{ type: "Header", props: { id: "global-header", logoText: design.headerText, logoImage: design.logoImage, links: design.headerLinks, sticky: design.stickyHeader !== false } }}
           design={design}
         />
       ) : null}
@@ -898,9 +1116,9 @@ export function WebsitePageBlocks({ data }: { data: PuckData }) {
             </div>
           ))
         : null}
-      {!hasFooter && design.footerText ? (
+      {!hasFooter && (design.footerText || design.footerColumns?.length) ? (
         <WebsiteBlockView
-          block={{ type: "Footer", props: { id: "global-footer", businessName: design.headerText, text: design.footerText, links: design.footerLinks } }}
+          block={{ type: "Footer", props: { id: "global-footer", businessName: design.headerText, text: design.footerText, links: design.footerLinks, columns: design.footerColumns, copyright: design.copyright, socialLinks: design.socialLinks, newsletter: design.footerNewsletter, contact: design.footerContact, aiLink: design.aiLink !== false } }}
           design={design}
         />
       ) : null}

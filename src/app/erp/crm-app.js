@@ -7408,6 +7408,10 @@ export function initCrmApp(data, session, options) {
           var m = moduleById(mod.getAttribute("data-module"));
           if (m) return { kind: "module", key: "module:" + m.id, id: m.id, module: m.id, label: tabLabelOverride("module:" + m.id, m.label), icon: m.icon, href: "/erp#/" + m.id };
         }
+        var favEl = el.closest("[data-fav-href]");
+        if (favEl) {
+          return { kind: "side", key: "fav:" + favEl.getAttribute("data-fav-href"), id: favEl.getAttribute("data-fav-href"), label: (favEl.getAttribute("aria-label") || "").replace(/^Favorite: /, "") || "Favorite", icon: "star", href: favEl.getAttribute("data-fav-href") };
+        }
         var side = el.closest("[data-side]");
         if (side && side.getAttribute("data-side") !== "account") {
           var sideKey = side.getAttribute("data-side");
@@ -7690,6 +7694,7 @@ export function initCrmApp(data, session, options) {
           item("rename", "Rename", "Ctrl+Shift+R", locked) +
           item("move", "Move to", "Ctrl+Shift+P", locked) +
           item("trash", "Move to Trash", "", locked, true) +
+          (desc.kind === "module" || desc.kind === "custom" ? item("hide", desc.tab && !desc.tab.visible ? "Show tab" : "Hide tab", "", locked) + item("add-sub", "Add sub-tab", "", locked) : "") +
           '<div class="ctx-sep"></div>' +
           '<button type="button" class="ctx-item" data-ctx="turn" aria-haspopup="true" aria-expanded="false"' + (locked ? " disabled" : "") + '><span>Turn into</span><span class="ctx-shortcut">›</span></button>' +
           '<div class="ctx-submenu" hidden>' +
@@ -7738,6 +7743,18 @@ export function initCrmApp(data, session, options) {
           else if (action === "rename") renameTabDesc(desc);
           else if (action === "move") moveTabDesc(desc);
           else if (action === "trash") trashTabDesc(desc);
+          else if (action === "hide") {
+            if (desc.tab) {
+              desc.tab.visible = !desc.tab.visible;
+              api.workspaceTab({ action: "update", entity: state.activeEntity, id: desc.tab.id, visible: desc.tab.visible });
+              renderPage();
+              toast(desc.tab.visible ? "Tab shown: " + desc.label + "." : "Tab hidden: " + desc.label + ". Restore it in Add or hide tabs.");
+            } else if (desc.kind === "module") {
+              openCustomizeSidebar();
+              toast("Hide " + desc.label + " in Add or hide tabs.");
+            }
+          }
+          else if (action === "add-sub") addTabFlow(desc.kind === "custom" ? desc.id : desc.module, desc.label);
           else if (action.indexOf("turn-") === 0) turnIntoTabDesc(desc, action.slice(5));
           else if (action === "open-tab") window.open(desc.href, "_blank", "noopener");
           else if (action === "open-window") window.open(desc.href, "_blank", "noopener,width=1100,height=800");
@@ -8286,7 +8303,7 @@ export function initCrmApp(data, session, options) {
         el.innerHTML =
           '<button type="button" class="sub-back" id="subBack" aria-label="Back to module list">' +
             '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>All modules</button>' +
-          '<div class="sub-title"><span class="ic">' + smallIcon(m.icon) + "</span>" + esc(m.label) +
+          '<div class="sub-title" data-module="' + esc(group) + '" title="Right-click for tab options"><span class="ic">' + smallIcon(m.icon) + "</span>" + esc(m.label) +
             (customParent && !customParent.parentKey && canChangeTabs() ? tabLockBtnHtml(customParent, "sidebarTabLockBtn") : "") + "</div>" +
           '<nav class="sub-nav" aria-label="' + esc(m.label) + ' pages">' + items + "</nav>" +
           /* Channels has one page, so the two tab-customization

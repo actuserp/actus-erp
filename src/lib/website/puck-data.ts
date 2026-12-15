@@ -49,6 +49,16 @@ export const WEBSITE_BLOCK_TYPES = [
   "DatabaseSection",
   "ReusableBlock",
   "CustomCss",
+  "VideoEmbed",
+  "EmbedHtml",
+  "TableOfContents",
+  "RelatedPages",
+  "AuthorBox",
+  "DirectorySearch",
+  "NewsletterForm",
+  "CookieNotice",
+  "AnnouncementBar",
+  "DashboardCharts",
 ] as const;
 
 export type WebsiteBlockType = (typeof WEBSITE_BLOCK_TYPES)[number];

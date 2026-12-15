@@ -74,6 +74,7 @@ const sectionFields = {
     ["Fade in", "fade-in"],
   ]),
   hideOnMobile: radio("Hide on mobile", "Hidden", "Shown"),
+  responsiveJson: area("Per-device overrides (JSON: tablet/mobile paddingY, fontSize, textAlign, columns, hide, hideImage)"),
 };
 
 type BlockDef = {
@@ -340,6 +341,16 @@ export const BLOCK_DEFS: Record<WebsiteBlockType, BlockDef> = {
     },
     defaultProps: {"css": "h2 { letter-spacing: 0.01em; }"},
   },
+  VideoEmbed: { label: "Video embed", fields: { heading: text("Heading"), url: text("Video URL") }, defaultProps: { heading: "Watch", url: "" } },
+  EmbedHtml: { label: "Embed (iframe)", fields: { heading: text("Heading"), src: text("Embed URL (https)"), height: num("Height (px)") }, defaultProps: { heading: "Embedded content", src: "", height: 420 } },
+  TableOfContents: { label: "Table of contents", fields: { heading: text("Heading"), itemsJson: area("Items (JSON)") }, defaultProps: { heading: "On this page", items: [] } },
+  RelatedPages: { label: "Related pages", fields: { heading: text("Heading"), itemsJson: area("Items (JSON)") }, defaultProps: { heading: "Related pages", items: [] } },
+  AuthorBox: { label: "Author box", fields: { name: text("Name"), role: text("Role"), bio: area("Bio") }, defaultProps: { name: "Author name", role: "", bio: "" } },
+  DirectorySearch: { label: "Directory search", fields: { heading: text("Heading"), itemsJson: area("Items (JSON)") }, defaultProps: { heading: "Directory", items: [] } },
+  NewsletterForm: { label: "Newsletter form", fields: { heading: text("Heading"), subheading: text("Subheading"), buttonLabel: text("Button label") }, defaultProps: { heading: "Join the newsletter", subheading: "", buttonLabel: "Join the newsletter" } },
+  CookieNotice: { label: "Cookie notice", fields: { text: area("Notice text") }, defaultProps: { text: "We use cookies to remember your preferences and measure visits." } },
+  AnnouncementBar: { label: "Announcement bar", fields: { text: text("Announcement"), label: text("Link label"), href: text("Link URL") }, defaultProps: { text: "Announcement", label: "Learn more", href: "" } },
+  DashboardCharts: { label: "Dashboard charts", fields: { heading: text("Heading"), itemsJson: area("Items (JSON)") }, defaultProps: { heading: "Dashboard", items: [] } },
 };
 
 function componentFor(type: WebsiteBlockType) {
@@ -350,6 +361,12 @@ function componentFor(type: WebsiteBlockType) {
     defaultProps: { ...def.defaultProps },
     render: (props: Record<string, unknown>) => {
       const normalized = { ...props };
+      if (typeof props.responsiveJson === "string" && props.responsiveJson.trim()) {
+        try { normalized.responsive = JSON.parse(props.responsiveJson) as unknown; } catch { normalized.responsive = props.responsive; }
+      }
+      if (typeof props.itemsJson === "string" && props.itemsJson.trim()) {
+        try { normalized.items = JSON.parse(props.itemsJson) as unknown; } catch { normalized.items = props.items; }
+      }
       if (type === "SortableTable" && typeof props.rowsJson === "string" && props.rowsJson.trim()) {
         try {
           normalized.rows = JSON.parse(props.rowsJson) as unknown;

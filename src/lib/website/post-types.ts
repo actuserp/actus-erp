@@ -45,6 +45,7 @@ export async function loadPostTypes(db: ActusDb): Promise<PostType[]> {
     pub: colIndex(cols, "Public"),
     tpl: colIndex(cols, "Single template"),
     schema: colIndex(cols, "Schema"),
+    settings: colIndex(cols, "Settings"),
   };
   return rows.map((r) => ({
     id: r.id,
@@ -54,6 +55,10 @@ export async function loadPostTypes(db: ActusDb): Promise<PostType[]> {
     public: String(r.cells[i.pub + 1] ?? "Yes").toLowerCase() !== "no",
     singleTemplateId: (r.cells[i.tpl + 1] as string) || null,
     schema: (r.cells[i.schema + 1] as string) || null,
+    settings: (() => {
+      try { return JSON.parse(String(r.cells[i.settings + 1] ?? "{}")) as PostType["settings"]; }
+      catch { return {}; }
+    })(),
   }));
 }
 

@@ -39,19 +39,39 @@ export type PostType = {
   public: boolean;
   singleTemplateId: string | null;
   schema: string | null; // JSON-LD schema per post type: "JobPosting", "Review", ...
+  settings?: {
+    singular?: string;
+    archiveSlug?: string;
+    archive?: boolean;
+    supports?: string[];
+    menuPosition?: number;
+    sitemap?: boolean;
+  };
 };
 
 // ---- Field groups / ACF (website:field-groups) ----
 export const FIELD_TYPES = [
   "text",
+  "textarea",
+  "rich text",
   "number",
   "date",
   "image",
+  "gallery",
+  "url",
+  "email",
   "file",
   "select",
   "checkbox",
+  "true/false",
   "relation",
+  "relationship",
+  "taxonomy",
   "repeater",
+  "group",
+  "color",
+  "embed",
+  "FAQ repeater",
 ] as const;
 export type FieldType = (typeof FIELD_TYPES)[number];
 

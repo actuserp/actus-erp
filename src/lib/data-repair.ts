@@ -44,6 +44,9 @@ import { actusSeoStarterBody, isUnchangedActusStarterBody } from "./website/actu
 import fs from "node:fs";
 import path from "node:path";
 import { ACTUS_SITE_PAGES, actusSitePageData } from "./website/actus-site";
+import { LEGACY_ACTUS_DRAFTS } from "./website/actus-site-legacy";
+import { ACTUS_POST_TYPES, SEO_SECTION_FIELDS, sectionFields, templateBody } from "./website/actus-post-types";
+import { createHash } from "node:crypto";
 import { stringifyPuckBody } from "./website/puck-data";
 
 export const PAYROLL_DB = "hr:payroll";
@@ -570,6 +573,7 @@ export type SweepRepairPlan = {
    *  business, plus a missing Actus starter draft inserted once. */
   websitePagesRescoped: number;
   websiteRepairItems: string[];
+  websiteWarnings: string[];
   demoTag: string;
 };
 
@@ -735,6 +739,7 @@ export function planSweepRepair(
     websiteMurphyRetagged: 0,
     websitePagesRescoped: 0,
     websiteRepairItems: [],
+    websiteWarnings: [],
     demoTag: "",
   };
   const dirty = new Map<string, { dbKey: string; id: string; cells: unknown[] }>();
@@ -1930,6 +1935,120 @@ export function planSweepRepair(
     }
   }
 
+
+  // Competitor copy rule (Dec 15, 2026): branded comparison drafts
+  // rewrite to generic migration and business-type pages, and every
+  // unchanged seeded Actus draft refreshes to current copy and SEO
+  // targets. A body whose hash differs from the seeded fingerprint
+  // is a user edit: preserved untouched, with a named warning when
+  // it still carries a branded slug or competitor name.
+  {
+    const pagesTable = tables.get("website:pages");
+    if (actusTagAll && pagesTable) {
+      const entityIdx = colIdx(pagesTable, "Entity");
+      const slugIdx = colIdx(pagesTable, "Slug");
+      const bodyIdx = colIdx(pagesTable, "Body");
+      const titleIdx = colIdx(pagesTable, "Page");
+      const canon = (v: unknown): string => Array.isArray(v) ? "[" + v.map(canon).join(",") + "]"
+        : v && typeof v === "object" ? "{" + Object.keys(v as Record<string, unknown>).sort()
+          .filter((k) => k !== "id").map((k) => JSON.stringify(k) + ":" + canon((v as Record<string, unknown>)[k])).join(",") + "}"
+        : JSON.stringify(v) ?? "null";
+      const bodyHash = (body: unknown): string => {
+        try { return createHash("sha256").update(canon(JSON.parse(String(body ?? "")))).digest("hex"); }
+        catch { return ""; }
+      };
+      const competitor = /\b(notion|quickbooks|odoo|erpnext|slack|hubspot|salesforce)\b/i;
+      const refreshed: string[] = [];
+      for (const [id, cells] of [...pagesTable.rows.entries()]) {
+        if (entityIdx >= 0 && String(cells[entityIdx + 1] || "") !== actusTagAll) continue;
+        const slug = slugIdx >= 0 ? String(cells[slugIdx + 1] || "") : "";
+        const legacy = LEGACY_ACTUS_DRAFTS[slug];
+        if (!legacy) continue;
+        const body = bodyIdx >= 0 ? cells[bodyIdx + 1] : "";
+        if (!legacy.newSlug) {
+          // Removed page (best-of listicle, Dec 15, 2026 correction):
+          // delete only the unchanged seeded draft and its exact SEO
+          // row. An edited copy is preserved with a warning.
+          if (!legacy.hashes.includes(bodyHash(body))) {
+            plan.websiteWarnings.push(`Warning: Actus draft "${String(cells[1] || slug)}" (${slug}) has your edits. Best-of pages are off the Actus site, so delete or rewrite it yourself; preserved untouched.`);
+            continue;
+          }
+          plan.deletes.push({ dbKey: "website:pages", id });
+          pagesTable.rows.delete(id);
+          plan.websitePagesRescoped += 1;
+          plan.websiteRepairItems.push(`Actus draft "${legacy.title}" (${slug}) is removed: no best-of or listicle pages on the Actus site`);
+          const seoTable = tables.get("website:post-seo");
+          if (seoTable) {
+            const targetIdx = colIdx(seoTable, "Target");
+            for (const [seoId, seoCells] of [...seoTable.rows.entries()]) {
+              if (targetIdx >= 0 && String(seoCells[targetIdx + 1] || "") === id) {
+                plan.deletes.push({ dbKey: "website:post-seo", id: seoId });
+                seoTable.rows.delete(seoId);
+              }
+            }
+          }
+          continue;
+        }
+        const page = ACTUS_SITE_PAGES.find((pg) => pg.slug === legacy.newSlug);
+        if (!page) continue;
+        if (!legacy.hashes.includes(bodyHash(body))) {
+          if (slug !== legacy.newSlug || competitor.test(String(body)) || competitor.test(String(cells[1] || "")))
+            plan.websiteWarnings.push(`Warning: Actus draft "${String(cells[1] || slug)}" (${slug}) has your edits and still names a competitor or uses a branded slug. Preserved untouched; rename and edit it yourself to follow the competitor copy rule.`);
+          continue;
+        }
+        const nextBody = stringifyPuckBody(actusSitePageData(page));
+        const titleChanged = titleIdx >= 0 && String(cells[titleIdx + 1] || "") !== page.title;
+        const pageChanged = slug !== legacy.newSlug || titleChanged
+          || canon(JSON.parse(String(body))) !== canon(JSON.parse(nextBody));
+        if (pageChanged) {
+          const next = touch("website:pages", id);
+          if (!next) continue;
+          if (slugIdx >= 0) next[slugIdx + 1] = page.slug;
+          if (titleIdx >= 0) next[titleIdx + 1] = page.title;
+          if (bodyIdx >= 0) next[bodyIdx + 1] = nextBody;
+          pagesTable.rows.set(id, next);
+          plan.websitePagesRescoped += 1;
+          if (slug !== legacy.newSlug || slug === "best-open-source-erp")
+            plan.websiteRepairItems.push(`Actus draft "${legacy.title}" (${slug}) is rewritten as "${page.title}" (${page.slug}) with no competitor mentions`);
+          else refreshed.push(slug);
+        }
+        // SEO row: update only exact seeded values, never user edits.
+        const seoTable = tables.get("website:post-seo");
+        if (seoTable) {
+          for (const [seoId, seoCells] of [...seoTable.rows.entries()]) {
+            const targetIdx = colIdx(seoTable, "Target");
+            if (targetIdx < 0 || String(seoCells[targetIdx + 1] || "") !== id) continue;
+            const kwIdx = colIdx(seoTable, "Focus keyphrase");
+            const seoTitleIdx = colIdx(seoTable, "SEO title");
+            const metaIdx = colIdx(seoTable, "Meta description");
+            const canonIdx = colIdx(seoTable, "Canonical URL");
+            const exact = (kwIdx < 0 || [legacy.keyword, legacy.altKeyword].includes(String(seoCells[kwIdx + 1] || "")))
+              && (seoTitleIdx < 0 || [`${legacy.title} | Actus ERP`, `${legacy.altTitle} | Actus ERP`].includes(String(seoCells[seoTitleIdx + 1] || "")))
+              && (metaIdx < 0 || [legacy.meta, legacy.altMeta].includes(String(seoCells[metaIdx + 1] || "")))
+              && (canonIdx < 0 || String(seoCells[canonIdx + 1] || "") === `/${slug}`);
+            if (!exact) break;
+            const seoChanged = (kwIdx >= 0 && String(seoCells[kwIdx + 1] || "") !== page.keyword)
+              || (seoTitleIdx >= 0 && String(seoCells[seoTitleIdx + 1] || "") !== `${page.title} | Actus ERP`)
+              || (metaIdx >= 0 && String(seoCells[metaIdx + 1] || "") !== page.answer.slice(0, 155))
+              || (canonIdx >= 0 && String(seoCells[canonIdx + 1] || "") !== `/${page.slug}`);
+            if (!seoChanged) break;
+            if (!pageChanged && slug === legacy.newSlug && slug !== "best-open-source-erp") refreshed.push(slug);
+            const seoNext = touch("website:post-seo", seoId);
+            if (!seoNext) break;
+            if (kwIdx >= 0) seoNext[kwIdx + 1] = page.keyword;
+            if (seoTitleIdx >= 0) seoNext[seoTitleIdx + 1] = `${page.title} | Actus ERP`;
+            if (metaIdx >= 0) seoNext[metaIdx + 1] = page.answer.slice(0, 155);
+            if (canonIdx >= 0) seoNext[canonIdx + 1] = `/${page.slug}`;
+            seoTable.rows.set(seoId, seoNext);
+            break;
+          }
+        }
+      }
+      if (refreshed.length)
+        plan.websiteRepairItems.push(`${refreshed.length} unchanged Actus draft(s) refresh to current copy and business-type SEO targets (${refreshed.join(", ")})`);
+    }
+  }
+
   // Actus marketing site drafts (Dec 15, 2026 goal): when an Actus ERP
   // business exists, missing mapped pages insert as unpublished drafts
   // on the Actus ERP site, named in preview. Existing slugs untouched.
@@ -1957,6 +2076,63 @@ export function planSweepRepair(
       if (inserted > 0) {
         plan.websitePagesRescoped += inserted;
         plan.websiteRepairItems.push(`${inserted} Actus website draft page(s) are inserted for ${legalByTagAll.get(actusTagAll) || actusTagAll}`);
+      }
+      const formsTable = tables.get("website:forms");
+      if (formsTable && !formsTable.rows.has("wf-feature-request")) {
+        const fields = JSON.stringify({ fields: [
+          { id: "name", label: "Your name", type: "text", required: true },
+          { id: "email", label: "Email", type: "email", required: true },
+          { id: "businessType", label: "Business type", type: "text", required: true },
+          { id: "problem", label: "Problem", type: "textarea", required: true },
+          { id: "workaround", label: "Current workaround", type: "textarea", required: true },
+          { id: "frequency", label: "How often does this happen?", type: "select", options: ["Daily", "Weekly", "Monthly", "A few times a year"], required: true },
+        ] });
+        const cells: unknown[] = ["wf-feature-request"];
+        for (const c of formsTable.cols) cells.push(
+          c[0] === "Form" ? "Feature request" : c[0] === "Type" ? "Feature request"
+          : c[0] === "Fields" ? fields : c[0] === "Entity" ? actusTagAll : "");
+        plan.inserts.push({ dbKey: "website:forms", id: "wf-feature-request", cells });
+        formsTable.rows.set("wf-feature-request", cells);
+        plan.websitePagesRescoped += 1;
+        plan.websiteRepairItems.push(`Feature request form is inserted for ${legalByTagAll.get(actusTagAll) || actusTagAll} (submissions create CRM records)`);
+      }
+      // Seeded post types, single/archive templates, named section field
+      // groups, and the SEO group (Dec 15, 2026). Insert when missing only.
+      let cptInserted = 0;
+      const insertRow = (dbKey: string, id: string, values: Record<string, string>) => {
+        const table = tables.get(dbKey);
+        if (!table || table.rows.has(id)) return;
+        const cells: unknown[] = [id];
+        for (const c of table.cols) cells.push(values[c[0]] ?? "");
+        plan.inserts.push({ dbKey, id, cells });
+        table.rows.set(id, cells);
+        cptInserted += 1;
+      };
+      for (const def of ACTUS_POST_TYPES) {
+        insertRow("website:post-types", def.id, {
+          "Post type": def.label, Database: "website:pages", "Slug pattern": def.slugPattern,
+          Public: "Yes", "Single template": `${def.id}-single`, Schema: def.schema,
+          Settings: JSON.stringify({ singular: def.singular, archiveSlug: def.archiveSlug, archive: Boolean(def.archiveSlug), supports: ["title", "editor", "featured image", "excerpt", "author", "revisions"], menuPosition: 20, sitemap: true }),
+        });
+        for (const kind of ["single", "archive"] as const) {
+          insertRow("website:templates", `${def.id}-${kind}`, {
+            Template: `${def.label} ${kind}`, Kind: kind, "Post type": def.id,
+            Description: `${def.label} ${kind} template with named sections in page order.`,
+            Updated: "2026-12-15", Body: templateBody(def, kind),
+          });
+        }
+        def.sections.forEach((section, i) => {
+          insertRow("website:field-groups", `${def.id}-section-${i + 1}`, {
+            Group: section, "Post type": def.id, Fields: JSON.stringify(sectionFields(section)), Entity: actusTagAll,
+          });
+        });
+        insertRow("website:field-groups", `${def.id}-seo`, {
+          Group: "SEO", "Post type": def.id, Fields: JSON.stringify(SEO_SECTION_FIELDS), Entity: actusTagAll,
+        });
+      }
+      if (cptInserted > 0) {
+        plan.websitePagesRescoped += cptInserted;
+        plan.websiteRepairItems.push(`${cptInserted} post type, template, and section field group row(s) are inserted (Pages, Features, Industries, Blog posts, Use cases, Docs)`);
       }
     }
   }
@@ -2060,6 +2236,7 @@ export type DataRepairReport = {
     websiteMurphyRetagged: number;
     websitePagesRescoped: number;
     websiteRepairItems: string[];
+    websiteWarnings: string[];
     dashboardsBackfilled: number;
     savedSearchesBackfilled: number;
     emptyTestOrphansRemoved: string[];
@@ -2497,14 +2674,15 @@ export async function applyDataRepair(
       websiteMurphyRetagged: sweep.websiteMurphyRetagged,
       websitePagesRescoped: sweep.websitePagesRescoped,
       websiteRepairItems: sweep.websiteRepairItems,
+      websiteWarnings: sweep.websiteWarnings,
       dashboardsBackfilled,
       savedSearchesBackfilled,
       emptyTestOrphansRemoved: emptyTestOrphans,
       keptDatabases,
     },
     bankFeed: { tagged: bankFeedTagged, entity: bankFeedEntity },
-    items: changed ? [...sweep.websiteRepairItems, ...parts.filter((part) => !part.includes("website pages scoped"))] : [],
-    counts: { items: changed ? [...sweep.websiteRepairItems, ...parts.filter((part) => !part.includes("website pages scoped"))].length : 0, websitePagesRescoped: sweep.websitePagesRescoped, keptDatabases: keptDatabases.length },
+    items: [...(changed ? [...sweep.websiteRepairItems, ...parts.filter((part) => !part.includes("website pages scoped"))] : []), ...sweep.websiteWarnings],
+    counts: { items: (changed ? [...sweep.websiteRepairItems, ...parts.filter((part) => !part.includes("website pages scoped"))].length : 0) + sweep.websiteWarnings.length, websitePagesRescoped: sweep.websitePagesRescoped, keptDatabases: keptDatabases.length },
     summary,
   };
 }

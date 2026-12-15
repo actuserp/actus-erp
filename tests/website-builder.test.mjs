@@ -52,7 +52,7 @@ test("every block type round-trips through parse and stringify", () => {
     assert.equal(parsed.content[0].type, type);
     assert.equal(parsed.zones.side[0].type, type, `${type} zone`);
   }
-  assert.equal(puck.WEBSITE_BLOCK_TYPES.length, 28);
+  assert.equal(puck.WEBSITE_BLOCK_TYPES.length, 38);
 });
 
 test("editor config defines fields and defaults for every block type", () => {

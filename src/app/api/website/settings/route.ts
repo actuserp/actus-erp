@@ -90,6 +90,27 @@ export async function POST(request: Request) {
       await setCookieBannerText(String(body.text ?? ""));
       return NextResponse.json({ ok: true });
     }
+    if (section === "headerFooter") {
+      // Site-wide header/footer (Dec 15, 2026): write the design fields
+      // into every website page root, across all post types.
+      const { listSeedRows, setSeedCell, websiteDb } = await import("@/lib/website/store");
+      const db = await websiteDb();
+      const design = (body.design ?? {}) as Record<string, unknown>;
+      const pages = await listSeedRows(db, "website:pages");
+      let pagesUpdated = 0;
+      for (const page of pages.rows) {
+        let data: { root?: { props?: Record<string, unknown> } } = {};
+        try { data = JSON.parse(page.get("Body")); } catch { continue; }
+        data.root = data.root ?? { props: {} };
+        data.root.props = data.root.props ?? {};
+        const current = (data.root.props.design ?? {}) as Record<string, unknown>;
+        data.root.props.design = { ...current, ...design };
+        await setSeedCell(db, "website:pages", page.id, "Body", JSON.stringify(data));
+        pagesUpdated += 1;
+      }
+      await logActivity("Changed header and footer site-wide", "Ron Burgundy", "Website");
+      return NextResponse.json({ ok: true, pagesUpdated });
+    }
     if (section === "chatwoot") {
       await setChatwootUrl(String(body.url ?? ""));
       return NextResponse.json({ ok: true });
