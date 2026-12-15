@@ -11,6 +11,7 @@
 
 import { Suspense, useCallback, useEffect, useState } from "react";
 import StandaloneShell from "@/components/StandaloneShell";
+import { useConfirm } from "@/components/ConfirmModal";
 
 type AuditEntry = {
   id: string;
@@ -54,6 +55,7 @@ const headStyle: React.CSSProperties = { textAlign: "left", borderBottom: "1px s
 const inputStyle: React.CSSProperties = { padding: "0.4rem 0.5rem", border: "1px solid #d1d5db", borderRadius: 6 };
 
 function AuditInner() {
+  const { confirm, confirmModal } = useConfirm();
   const [entries, setEntries] = useState<AuditEntry[]>([]);
   const [total, setTotal] = useState(0);
   // Set only after a successful load. Before that, or when the load
@@ -148,13 +150,12 @@ function AuditInner() {
 
   const rollback = async (entry: HistoryEntry) => {
     if (!entry.hasSnapshot || entry.status !== "completed") return;
-    if (
-      !window.confirm(
-        `Roll back this import? "${entry.label}" will be undone: ${entry.dbKey || "whole install"} returns to exactly how it was before the import.`
-      )
-    ) {
-      return;
-    }
+    if (!(await confirm({
+      title: `Roll back this import?`,
+      body: `"${entry.label}" will be undone: ${entry.dbKey || "whole install"} returns to exactly how it was before the import.`,
+      confirmLabel: "Roll back import",
+      danger: true,
+    }))) return;
     setRollingBack(entry.id);
     setNotice("");
     try {
@@ -179,6 +180,7 @@ function AuditInner() {
 
   return (
     <main style={{ fontFamily: "system-ui", maxWidth: 1100, margin: "2rem auto", padding: "0 1rem" }}>
+      {confirmModal}
       <h1>Audit log</h1>
       <p>
         Every record change, newest first. Filter by actor, business, action, or date, or export the

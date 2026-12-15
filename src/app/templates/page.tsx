@@ -8,6 +8,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import StandaloneShell from "@/components/StandaloneShell";
+import { useConfirm } from "@/components/ConfirmModal";
 
 type Business = { entity: string; name: string };
 type TemplateCard = {
@@ -28,6 +30,7 @@ function summaryLine(summary: Record<string, number>): string {
 }
 
 export default function TemplatesPage() {
+  const { confirm, confirmModal } = useConfirm();
   const [businesses, setBusinesses] = useState<Business[]>([]);
   const [entity, setEntity] = useState("");
   const [entityName, setEntityName] = useState("");
@@ -97,7 +100,7 @@ export default function TemplatesPage() {
     const preview = await post({ action: "preview", template });
     if (!preview) return;
     const t = preview.template;
-    if (!window.confirm(`Install "${t.name}" into ${entityName || "this business"}? It carries ${summaryLine(t.summary)}. Setup only, no records.`)) {
+    if (!(await confirm({ title: `Install "${t.name}" into ${entityName || "this business"}?`, body: `It carries ${summaryLine(t.summary)}. Setup only, no records.`, confirmLabel: "Install template" }))) {
       return;
     }
     const json = await post({ action: "import", template });
@@ -107,6 +110,8 @@ export default function TemplatesPage() {
   }
 
   return (
+    <StandaloneShell active="templates">
+    {confirmModal}
     <main style={{ maxWidth: 860, margin: "0 auto", padding: "2rem 1rem" }}>
       <h1>Templates</h1>
       <p>
@@ -181,5 +186,6 @@ export default function TemplatesPage() {
         </>
       )}
     </main>
+    </StandaloneShell>
   );
 }

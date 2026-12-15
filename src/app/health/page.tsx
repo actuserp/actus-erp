@@ -9,12 +9,14 @@
 
 import { Suspense, useCallback, useEffect, useState } from "react";
 import StandaloneShell from "@/components/StandaloneShell";
+import { useConfirm } from "@/components/ConfirmModal";
 
 type HealthCheck = { id: string; label: string; status: "pass" | "fail"; detail: string };
 type HealthReport = { ok: boolean; checkedAt: string; checks: HealthCheck[]; versionLabel?: string };
-type RepairReport = { ok: boolean; preview: boolean; changed: boolean; items: string[]; counts: { items: number; websitePagesRescoped: number; keptDatabases: number }; summary: string; error?: string };
+type RepairReport = { ok: boolean; preview: boolean; previewToken?: string; changed: boolean; items: string[]; counts: { items: number; websitePagesRescoped: number; keptDatabases: number }; summary: string; error?: string };
 
 function HealthInner() {
+  const { confirm, confirmModal } = useConfirm();
   const [report, setReport] = useState<HealthReport | null>(null);
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
@@ -56,19 +58,23 @@ function HealthInner() {
 
   const runRepair = useCallback(async () => {
     if (!repair || repair.items.length === 0) return;
-    const named = repair.items.join("\n");
-    if (!window.confirm(`Run doctor repair for these ${repair.items.length} item(s)?\n\n${named}`)) return;
+    if (!(await confirm({
+      title: `Run doctor repair for these ${repair.items.length} item(s)?`,
+      body: "Exactly these previewed items will run. If the data changed since the preview, the repair stops and asks for a fresh preview.",
+      items: repair.items,
+      confirmLabel: "Run repair",
+    }))) return;
     setRepairBusy(true); setRepairError("");
     try {
-      const res = await fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preview: false }) });
+      const res = await fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preview: false, previewToken: repair.previewToken }) });
       const body = (await res.json()) as RepairReport;
-      if (!res.ok) { setRepairError(body.error ?? `Repair failed (HTTP ${res.status}).`); return; }
+      if (!res.ok) { setRepairError(body.error ?? `Repair failed (HTTP ${res.status}).`); if (res.status === 409) await previewRepair(); return; }
       setRepairResult(body);
       await previewRepair();
       await recheck();
     } catch { setRepairError("Could not run the doctor repair."); }
     finally { setRepairBusy(false); }
-  }, [repair, previewRepair, recheck]);
+  }, [repair, previewRepair, recheck, confirm]);
 
   useEffect(() => {
     recheck();
@@ -79,6 +85,7 @@ function HealthInner() {
 
   return (
     <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
+      {confirmModal}
       <h1>System health</h1>
       <p>Health checks report only. The Doctor section below previews exact repair items first. Nothing repairs until an admin confirms the named items.</p>
       <p>

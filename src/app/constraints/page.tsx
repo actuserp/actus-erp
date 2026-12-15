@@ -11,6 +11,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import StandaloneShell from "@/components/StandaloneShell";
+import { useConfirm } from "@/components/ConfirmModal";
 
 type Signal = { id: string; label: string; side: string; detail: string; weight: number; score: number; count: number; amount: number };
 type FunnelStage = { stage: string; label: string; measured: string; detail: string; health: string };
@@ -88,6 +89,7 @@ const inputStyle = { padding: "0.5rem", border: "1px solid #d1d5db", borderRadiu
 const cardStyle = { border: "1px solid #e5e7eb", borderRadius: "0.5rem", padding: "1rem" } as const;
 
 export default function ConstraintsPage() {
+  const { confirm, confirmModal } = useConfirm();
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -133,6 +135,16 @@ export default function ConstraintsPage() {
     // First load only; Recheck applies window and target changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Direct load with a hash (for example /constraints#experiments
+  // from search) lands on that section once the analysis renders;
+  // the browser's own anchor jump runs before the section exists.
+  useEffect(() => {
+    if (!analysis) return;
+    const id = window.location.hash.replace(/^#/, "");
+    if (!id) return;
+    document.getElementById(id)?.scrollIntoView();
+  }, [analysis]);
 
   const post = useCallback(async (payload: Record<string, unknown>, label: string) => {
     setSaving(label);
@@ -210,6 +222,7 @@ export default function ConstraintsPage() {
 
   return (
     <StandaloneShell active="constraints">
+      {confirmModal}
       <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
         <h1>Constraints</h1>
         <p>
@@ -504,8 +517,8 @@ export default function ConstraintsPage() {
                       disabled={saving !== ""}
                       aria-label={`Delete experiment ${e.title}`}
                       style={{ marginLeft: "0.5rem" }}
-                      onClick={() => {
-                        if (window.confirm(`Delete experiment "${e.title}"? This removes it from this business.`)) {
+                      onClick={async () => {
+                        if (await confirm({ title: `Delete experiment "${e.title}"?`, body: "This removes it from this business.", confirmLabel: "Delete experiment", danger: true })) {
                           void post({ action: "delete-experiment", id: e.id }, "delete");
                         }
                       }}

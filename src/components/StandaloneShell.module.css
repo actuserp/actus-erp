@@ -103,3 +103,37 @@
     padding-bottom: 8px;
   }
 }
+
+/* Shared shell (Dec 15, 2026): business switcher, icon rail,
+   custom tabs, bottom Library/Meetings/My Tasks/account. */
+.sidebar { display: flex; flex-direction: column; }
+.business { display: block; padding: 0 8px 12px; }
+.businessSelect {
+  width: 100%; padding: 6px 8px; border: 1px solid #d1d5db;
+  border-radius: 6px; background: #fff; font-size: 14px; font-weight: 600;
+}
+.link { display: flex; align-items: center; gap: 8px; }
+.ic { display: inline-flex; flex: 0 0 16px; justify-content: center; }
+.bottom { margin-top: auto; }
+.sep { border-top: 1px solid #e5e7eb; margin: 8px; }
+.accountWrap { position: relative; }
+.accountBtn {
+  width: 100%; border: none; background: none; cursor: pointer;
+  font: inherit; text-align: left;
+}
+.avatar {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; border-radius: 50%; flex: 0 0 24px;
+  background: #16685a; color: #fff; font-size: 11px; font-weight: 700;
+}
+.menu {
+  position: absolute; left: 0; bottom: calc(100% + 4px); min-width: 220px;
+  background: #fff; border: 1px solid #e5e7eb; border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0,0,0,0.16); padding: 6px; z-index: 50;
+}
+.menuItem {
+  display: block; width: 100%; box-sizing: border-box; text-align: left;
+  padding: 7px 10px; border: none; background: none; border-radius: 6px;
+  font: inherit; font-size: 14px; color: #1f2937; text-decoration: none; cursor: pointer;
+}
+.menuItem:hover { background: #eef2f7; }
