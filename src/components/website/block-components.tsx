@@ -110,7 +110,7 @@ function CtaButton({ label, href, design }: { label: string; href: string; desig
   if (!label) return null;
   return (
     <a
-      href={resolve(href)}
+      href={resolve(/waitlist/i.test(label) && (href === "/" || href === "") ? "/#contact" : href)}
       style={{
         display: "inline-block",
         background: design.colorPrimary,
@@ -826,7 +826,7 @@ export function WebsiteBlockView({
             </p>
             {str(p, "tagline") || str(p, "text") ? <p style={{ margin: "0 0 12px" }}>{str(p, "tagline") || str(p, "text")}</p> : null}
             <p style={{ margin: 0, fontSize: 14 }}>{[str(p, "phone"), str(p, "email")].filter(Boolean).join("  ·  ")}</p>
-            {links.length ? (
+            {links.length && !arr(p, "columns").length ? (
               <nav style={{ display: "flex", gap: 16, marginTop: 14, flexWrap: "wrap" }}>
                 {links.map((l, i) => (
                   <a key={i} href={resolveHref(l.href ?? "#")} style={{ color: "#c8d3dd" }}>

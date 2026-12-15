@@ -82,7 +82,7 @@ function widgetDocument(manifest: Manifest): string {
           }
           return `<label>${esc(f.label)} <input name="${esc(f.key)}" type="${f.kind === "number" ? "number" : f.kind === "date" ? "date" : "text"}"></label>`;
         }).join("");
-        return `<section><h3>${esc(b.title || "Form")}</h3><form data-widget-form="${i}">${fields}<button type="submit">Save</button></form></section>`;
+        return `<section><h3>${esc(b.title || "Form")}</h3><form data-widget-form="${i}">${fields}<button type="submit">Save</button><p data-widget-status role="status" class="muted"></p></form></section>`;
       }
       case "list":
         return `<section><h3>${esc(b.title || "List")}</h3><ul id="list${i}" class="list"></ul></section>`;
@@ -152,8 +152,12 @@ function drawLists(){
 document.querySelectorAll("[data-widget-form]").forEach(function(form){
   form.addEventListener("submit",function(ev){
     ev.preventDefault();
-    var data={};new FormData(form).forEach(function(v,k){data[k]=v;});
+    var data={};new FormData(form).forEach(function(v,k){data[k]=String(v).trim();});
+    var status=form.querySelector("[data-widget-status]");
+    if(data.url!==undefined&&!/^https:\/\//.test(data.url||"")){if(status)status.textContent="Enter an https audio URL.";return;}
+    if(data.title!==undefined&&!data.title){if(status)status.textContent="Enter a title.";return;}
     entries.unshift(data);drawLists();
+    if(status)status.textContent="Saving...";
     send("data-set",{key:"entries",value:entries});
     form.reset();
   });
@@ -179,6 +183,7 @@ window.addEventListener("message",function(ev){
   if(d.type==="calculate"){var out=document.getElementById("calcOut"+d.index);if(out)out.textContent="$"+Number(d.value).toLocaleString(undefined,{maximumFractionDigits:2});}
   if(d.type==="record-counts")drawChart(d.index,d.series||[]);
   if(d.type==="data-get"){entries=(d.data&&d.data.entries)||[];drawLists();}
+  if(d.type==="data-set"){document.querySelectorAll("[data-widget-status]").forEach(function(el){el.textContent=d.ok?"Saved.":(d.error||"Save failed.");});}
 });
 </script></body></html>`;
 }
@@ -222,7 +227,7 @@ export default function WidgetsPage() {
     const q = new URLSearchParams(window.location.search);
     const slug = q.get("embed") || "";
     if (slug) { setEmbed(true); setOpenSlug(slug); }
-    void load(q.get("entity") || "");
+    void load(q.get("entity") || window.localStorage.getItem("actus-entity-choice") || "");
   }, [load]);
 
   async function post(body: Record<string, unknown>) {
@@ -273,7 +278,8 @@ export default function WidgetsPage() {
         const json = await post({ action: "data-get", slug: openSlug, scope });
         reply({ type: "data-get", data: json?.data ?? {} });
       } else if (d.type === "data-set") {
-        await post({ action: "data-set", slug: openSlug, scope, key: d.key, value: d.value });
+        const json = await post({ action: "data-set", slug: openSlug, scope, key: d.key, value: d.value });
+        reply({ type: "data-set", ok: !!json, error: json ? "" : "Save failed. Check the business selector matches where this widget is installed." });
       } else if (d.type === "record-counts") {
         const json = await post({ action: "record-counts", slug: openSlug, scope, source: d.source });
         reply({ type: "record-counts", index: d.index, series: json?.series ?? [] });
@@ -333,7 +339,7 @@ export default function WidgetsPage() {
         {businesses.length > 1 && (
           <label style={{ display: "block", marginBottom: "1rem" }}>
             Business{" "}
-            <select value={entity} onChange={(e) => void load(e.target.value)}>
+            <select value={entity} onChange={(e) => { window.localStorage.setItem("actus-entity-choice", e.target.value); void load(e.target.value); }}>
               {businesses.map((b) => <option key={b.entity} value={b.entity}>{b.name}</option>)}
             </select>
           </label>
