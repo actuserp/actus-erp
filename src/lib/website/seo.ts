@@ -35,6 +35,11 @@ export const POST_SEO_DB = "website:post-seo";
 /** Post types the sitemap and schema settings know about. */
 export const SITEMAP_TYPES = [
   "pages",
+  "features",
+  "industries",
+  "blog",
+  "use-cases",
+  "docs",
   "posts",
   "jobs",
   "projects",
@@ -58,6 +63,11 @@ export const SITEMAP_SOURCES: Record<
   { dbKey: string | null; statusCol: number; status: string; pathPrefix: string }
 > = {
   pages: { dbKey: "marketing:website-pages", statusCol: 2, status: "Live", pathPrefix: "" },
+  features: { dbKey: "website:pages", statusCol: 2, status: "Published", pathPrefix: "/features" },
+  industries: { dbKey: "website:pages", statusCol: 2, status: "Published", pathPrefix: "/industries" },
+  blog: { dbKey: "website:pages", statusCol: 2, status: "Published", pathPrefix: "/blog" },
+  "use-cases": { dbKey: "website:pages", statusCol: 2, status: "Published", pathPrefix: "/use-cases" },
+  docs: { dbKey: "website:pages", statusCol: 2, status: "Published", pathPrefix: "/docs" },
   posts: { dbKey: null, statusCol: 0, status: "Published", pathPrefix: "/blog" },
   jobs: { dbKey: "hr:job-postings", statusCol: 3, status: "Open", pathPrefix: "/jobs" },
   projects: { dbKey: "projects:projects", statusCol: 2, status: "In progress", pathPrefix: "/projects" },
@@ -74,6 +84,11 @@ export const DEFAULT_SCHEMA: Record<string, string> = {
   posts: "Article",
   jobs: "JobPosting",
   pages: "WebPage",
+  features: "WebPage",
+  industries: "WebPage",
+  blog: "Article",
+  "use-cases": "WebPage",
+  docs: "TechArticle",
   homepage: "LocalBusiness",
   products: "Product",
   faqs: "FAQPage",
@@ -446,6 +461,8 @@ export async function listSitemapUrls(baseUrl: string, type?: SitemapType, db?: 
       if (source.statusCol >= 0 && String(row[source.statusCol + 1] ?? "") !== source.status) continue;
       const url = publicUrlFor(source.dbKey as string, row);
       if (!url) continue;
+      if (source.pathPrefix && !(url === source.pathPrefix || url.startsWith(source.pathPrefix + "/"))) continue;
+      if (t === "pages" && source.dbKey === "website:pages" && /^\/(features|industries|blog|use-cases|docs)(\/|$)/.test(url)) continue;
       if (!out.some((e) => e.loc === base + url))
         out.push({ type: t, loc: base + url, lastmod: rowLastmod(row) });
     }
@@ -476,7 +493,10 @@ export async function getSchemaForTarget(targetId: string, db?: ActusDb, publicP
     case "website:pages":
       // Puck pages: row[4] is the page body, not a date, so no
       // datePublished. The homepage gets the "homepage" type.
-      return await getSchemaFor(url === "/" ? "homepage" : "pages", base, settings);
+      const pt = url.startsWith("/features/") ? "features" : url.startsWith("/industries/") ? "industries"
+        : url.startsWith("/blog/") ? "blog" : url.startsWith("/use-cases/") ? "use-cases"
+        : url.startsWith("/docs/") ? "docs" : "pages";
+      return await getSchemaFor(url === "/" ? "homepage" : pt, base, settings);
     case "website:posts":
       return await getSchemaFor("posts", { ...base, datePublished: String(found.row[4] ?? "") }, settings);
     case "hr:job-postings":

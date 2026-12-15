@@ -3080,7 +3080,7 @@
     "mc3",
     "EUR, Euro",
     "Export sales",
-    "\u20ac1,860",
+    "€1,860",
     1.08,
     2008.8,
     "Entity 1"
@@ -3089,7 +3089,7 @@
     "mc4",
     "GBP, Pound sterling",
     "Ad spend card",
-    "\u00a3640",
+    "£640",
     1.27,
     812.8,
     "Entity 1"
@@ -3098,7 +3098,7 @@
     "mc5",
     "JPY, Japanese yen",
     "Business checking",
-    "\u00a53,840,000",
+    "¥3,840,000",
     0.0064,
     24576,
     "Entity 1"
@@ -18759,7 +18759,7 @@
   "rows": [
    [
     "wa-v1",
-    "Version 1 \u00b7 Home",
+    "Version 1 · Home",
     "wa-1",
     "2026-12-08",
     "manual",
@@ -18770,7 +18770,7 @@
    ],
    [
     "wa-v2",
-    "Version 1 \u00b7 Careers",
+    "Version 1 · Careers",
     "wa-2",
     "2026-12-08",
     "manual",
@@ -19462,6 +19462,9 @@
    ],
    [
     "Schema"
+   ],
+   [
+    "Settings"
    ]
   ],
   "rows": [
@@ -19472,7 +19475,8 @@
     "/jobs/:slug",
     "Yes",
     "wc-tpl-job-single",
-    "JobPosting"
+    "JobPosting",
+    ""
    ],
    [
     "wc-pt-testimonials",
@@ -19481,7 +19485,68 @@
     "/testimonials/:slug",
     "Yes",
     "",
-    "Review"
+    "Review",
+    ""
+   ],
+   [
+    "wc-pt-pages",
+    "Pages",
+    "website:pages",
+    "/:slug",
+    "Yes",
+    "wc-pt-pages-single",
+    "WebPage",
+    "{\"singular\":\"Page\",\"archiveSlug\":\"\",\"archive\":false,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true}"
+   ],
+   [
+    "wc-pt-features",
+    "Features",
+    "website:pages",
+    "/features/:slug",
+    "Yes",
+    "wc-pt-features-single",
+    "WebPage",
+    "{\"singular\":\"Feature\",\"archiveSlug\":\"/features\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true}"
+   ],
+   [
+    "wc-pt-industries",
+    "Industries",
+    "website:pages",
+    "/industries/:slug",
+    "Yes",
+    "wc-pt-industries-single",
+    "WebPage",
+    "{\"singular\":\"Industry\",\"archiveSlug\":\"/industries\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true}"
+   ],
+   [
+    "wc-pt-blog",
+    "Blog posts",
+    "website:pages",
+    "/blog/:slug",
+    "Yes",
+    "wc-pt-blog-single",
+    "Article",
+    "{\"singular\":\"Blog post\",\"archiveSlug\":\"/blog\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true}"
+   ],
+   [
+    "wc-pt-use-cases",
+    "Use cases",
+    "website:pages",
+    "/use-cases/:slug",
+    "Yes",
+    "wc-pt-use-cases-single",
+    "WebPage",
+    "{\"singular\":\"Use case\",\"archiveSlug\":\"/use-cases\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true}"
+   ],
+   [
+    "wc-pt-docs",
+    "Docs",
+    "website:pages",
+    "/docs/:slug",
+    "Yes",
+    "wc-pt-docs-single",
+    "TechArticle",
+    "{\"singular\":\"Doc\",\"archiveSlug\":\"/docs\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true}"
    ]
   ]
  },
@@ -19514,6 +19579,293 @@
     "Testimonial details",
     "wc-pt-testimonials",
     "[{\"colId\": \"rating\", \"type\": \"number\", \"label\": \"Rating\", \"help\": \"Stars out of 5.\", \"required\": true}, {\"colId\": \"quote\", \"type\": \"text\", \"label\": \"Quote\", \"help\": \"The customer's words, shown on the site.\", \"required\": true}, {\"colId\": \"photo\", \"type\": \"image\", \"label\": \"Photo\", \"help\": \"Customer photo (image URL).\", \"required\": false}, {\"colId\": \"featured\", \"type\": \"checkbox\", \"label\": \"Featured\", \"help\": \"Show on the homepage.\", \"required\": false}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-pages-section-1",
+    "Hero",
+    "wc-pt-pages",
+    "[{\"colId\":\"hero_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"hero_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-pages-section-2",
+    "Body",
+    "wc-pt-pages",
+    "[{\"colId\":\"body_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"body_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-pages-section-3",
+    "FAQ",
+    "wc-pt-pages",
+    "[{\"colId\":\"faq_items\",\"type\":\"repeater\",\"label\":\"Questions and answers\",\"itemType\":\"text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-pages-section-4",
+    "Call to action",
+    "wc-pt-pages",
+    "[{\"colId\":\"call_to_action_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"call_to_action_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-pages-seo",
+    "SEO",
+    "wc-pt-pages",
+    "[{\"colId\":\"focus_keyphrase\",\"type\":\"text\",\"label\":\"Focus keyphrase\"},{\"colId\":\"seo_title\",\"type\":\"text\",\"label\":\"SEO title\"},{\"colId\":\"meta_description\",\"type\":\"text\",\"label\":\"Meta description\"},{\"colId\":\"canonical\",\"type\":\"text\",\"label\":\"Canonical URL\"},{\"colId\":\"robots\",\"type\":\"select\",\"label\":\"Robots\",\"options\":[\"index,follow\",\"noindex,follow\",\"noindex,nofollow\"]},{\"colId\":\"schema_type\",\"type\":\"text\",\"label\":\"Schema type\"},{\"colId\":\"social_image\",\"type\":\"image\",\"label\":\"Social image\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-features-section-1",
+    "Hero",
+    "wc-pt-features",
+    "[{\"colId\":\"hero_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"hero_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-features-section-2",
+    "Problem",
+    "wc-pt-features",
+    "[{\"colId\":\"problem_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"problem_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-features-section-3",
+    "How Actus handles it",
+    "wc-pt-features",
+    "[{\"colId\":\"how_actus_handles_it_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"how_actus_handles_it_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-features-section-4",
+    "Customization",
+    "wc-pt-features",
+    "[{\"colId\":\"customization_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"customization_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-features-section-5",
+    "Widgets or examples",
+    "wc-pt-features",
+    "[{\"colId\":\"widgets_or_examples_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"widgets_or_examples_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-features-section-6",
+    "FAQ",
+    "wc-pt-features",
+    "[{\"colId\":\"faq_items\",\"type\":\"repeater\",\"label\":\"Questions and answers\",\"itemType\":\"text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-features-section-7",
+    "Related industries",
+    "wc-pt-features",
+    "[{\"colId\":\"related_industries_links\",\"type\":\"repeater\",\"label\":\"Related links\",\"itemType\":\"text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-features-section-8",
+    "Call to action",
+    "wc-pt-features",
+    "[{\"colId\":\"call_to_action_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"call_to_action_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-features-seo",
+    "SEO",
+    "wc-pt-features",
+    "[{\"colId\":\"focus_keyphrase\",\"type\":\"text\",\"label\":\"Focus keyphrase\"},{\"colId\":\"seo_title\",\"type\":\"text\",\"label\":\"SEO title\"},{\"colId\":\"meta_description\",\"type\":\"text\",\"label\":\"Meta description\"},{\"colId\":\"canonical\",\"type\":\"text\",\"label\":\"Canonical URL\"},{\"colId\":\"robots\",\"type\":\"select\",\"label\":\"Robots\",\"options\":[\"index,follow\",\"noindex,follow\",\"noindex,nofollow\"]},{\"colId\":\"schema_type\",\"type\":\"text\",\"label\":\"Schema type\"},{\"colId\":\"social_image\",\"type\":\"image\",\"label\":\"Social image\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-industries-section-1",
+    "Hero with industry image",
+    "wc-pt-industries",
+    "[{\"colId\":\"hero_with_industry_image_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"hero_with_industry_image_image\",\"type\":\"image\",\"label\":\"Image\"},{\"colId\":\"hero_with_industry_image_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-industries-section-2",
+    "Daily problems",
+    "wc-pt-industries",
+    "[{\"colId\":\"daily_problems_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"daily_problems_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-industries-section-3",
+    "Jobs and scheduling flow",
+    "wc-pt-industries",
+    "[{\"colId\":\"jobs_and_scheduling_flow_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"jobs_and_scheduling_flow_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-industries-section-4",
+    "Custom fields and tabs for this trade",
+    "wc-pt-industries",
+    "[{\"colId\":\"custom_fields_and_tabs_for_this_trade_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"custom_fields_and_tabs_for_this_trade_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-industries-section-5",
+    "Custom reporting",
+    "wc-pt-industries",
+    "[{\"colId\":\"custom_reporting_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"custom_reporting_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-industries-section-6",
+    "FAQ",
+    "wc-pt-industries",
+    "[{\"colId\":\"faq_items\",\"type\":\"repeater\",\"label\":\"Questions and answers\",\"itemType\":\"text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-industries-section-7",
+    "Related features",
+    "wc-pt-industries",
+    "[{\"colId\":\"related_features_links\",\"type\":\"repeater\",\"label\":\"Related links\",\"itemType\":\"text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-industries-section-8",
+    "Call to action",
+    "wc-pt-industries",
+    "[{\"colId\":\"call_to_action_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"call_to_action_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-industries-seo",
+    "SEO",
+    "wc-pt-industries",
+    "[{\"colId\":\"focus_keyphrase\",\"type\":\"text\",\"label\":\"Focus keyphrase\"},{\"colId\":\"seo_title\",\"type\":\"text\",\"label\":\"SEO title\"},{\"colId\":\"meta_description\",\"type\":\"text\",\"label\":\"Meta description\"},{\"colId\":\"canonical\",\"type\":\"text\",\"label\":\"Canonical URL\"},{\"colId\":\"robots\",\"type\":\"select\",\"label\":\"Robots\",\"options\":[\"index,follow\",\"noindex,follow\",\"noindex,nofollow\"]},{\"colId\":\"schema_type\",\"type\":\"text\",\"label\":\"Schema type\"},{\"colId\":\"social_image\",\"type\":\"image\",\"label\":\"Social image\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-blog-section-1",
+    "Answer first intro",
+    "wc-pt-blog",
+    "[{\"colId\":\"answer_first_intro_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"answer_first_intro_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-blog-section-2",
+    "Body",
+    "wc-pt-blog",
+    "[{\"colId\":\"body_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"body_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-blog-section-3",
+    "Examples",
+    "wc-pt-blog",
+    "[{\"colId\":\"examples_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"examples_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-blog-section-4",
+    "FAQ",
+    "wc-pt-blog",
+    "[{\"colId\":\"faq_items\",\"type\":\"repeater\",\"label\":\"Questions and answers\",\"itemType\":\"text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-blog-section-5",
+    "Author box",
+    "wc-pt-blog",
+    "[{\"colId\":\"author_box_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"author_box_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-blog-section-6",
+    "Related posts",
+    "wc-pt-blog",
+    "[{\"colId\":\"related_posts_links\",\"type\":\"repeater\",\"label\":\"Related links\",\"itemType\":\"text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-blog-seo",
+    "SEO",
+    "wc-pt-blog",
+    "[{\"colId\":\"focus_keyphrase\",\"type\":\"text\",\"label\":\"Focus keyphrase\"},{\"colId\":\"seo_title\",\"type\":\"text\",\"label\":\"SEO title\"},{\"colId\":\"meta_description\",\"type\":\"text\",\"label\":\"Meta description\"},{\"colId\":\"canonical\",\"type\":\"text\",\"label\":\"Canonical URL\"},{\"colId\":\"robots\",\"type\":\"select\",\"label\":\"Robots\",\"options\":[\"index,follow\",\"noindex,follow\",\"noindex,nofollow\"]},{\"colId\":\"schema_type\",\"type\":\"text\",\"label\":\"Schema type\"},{\"colId\":\"social_image\",\"type\":\"image\",\"label\":\"Social image\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-use-cases-section-1",
+    "Situation",
+    "wc-pt-use-cases",
+    "[{\"colId\":\"situation_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"situation_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-use-cases-section-2",
+    "Constraint",
+    "wc-pt-use-cases",
+    "[{\"colId\":\"constraint_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"constraint_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-use-cases-section-3",
+    "Steps",
+    "wc-pt-use-cases",
+    "[{\"colId\":\"steps_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"steps_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-use-cases-section-4",
+    "Result",
+    "wc-pt-use-cases",
+    "[{\"colId\":\"result_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"result_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-use-cases-section-5",
+    "FAQ",
+    "wc-pt-use-cases",
+    "[{\"colId\":\"faq_items\",\"type\":\"repeater\",\"label\":\"Questions and answers\",\"itemType\":\"text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-use-cases-seo",
+    "SEO",
+    "wc-pt-use-cases",
+    "[{\"colId\":\"focus_keyphrase\",\"type\":\"text\",\"label\":\"Focus keyphrase\"},{\"colId\":\"seo_title\",\"type\":\"text\",\"label\":\"SEO title\"},{\"colId\":\"meta_description\",\"type\":\"text\",\"label\":\"Meta description\"},{\"colId\":\"canonical\",\"type\":\"text\",\"label\":\"Canonical URL\"},{\"colId\":\"robots\",\"type\":\"select\",\"label\":\"Robots\",\"options\":[\"index,follow\",\"noindex,follow\",\"noindex,nofollow\"]},{\"colId\":\"schema_type\",\"type\":\"text\",\"label\":\"Schema type\"},{\"colId\":\"social_image\",\"type\":\"image\",\"label\":\"Social image\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-docs-section-1",
+    "Task",
+    "wc-pt-docs",
+    "[{\"colId\":\"task_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"task_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-docs-section-2",
+    "Steps",
+    "wc-pt-docs",
+    "[{\"colId\":\"steps_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"steps_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-docs-section-3",
+    "Screenshots",
+    "wc-pt-docs",
+    "[{\"colId\":\"screenshots_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"screenshots_image\",\"type\":\"image\",\"label\":\"Image\"},{\"colId\":\"screenshots_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-docs-section-4",
+    "Next steps",
+    "wc-pt-docs",
+    "[{\"colId\":\"next_steps_heading\",\"type\":\"text\",\"label\":\"Heading\",\"required\":true},{\"colId\":\"next_steps_text\",\"type\":\"text\",\"label\":\"Text\"}]",
+    "Entity 1"
+   ],
+   [
+    "wc-pt-docs-seo",
+    "SEO",
+    "wc-pt-docs",
+    "[{\"colId\":\"focus_keyphrase\",\"type\":\"text\",\"label\":\"Focus keyphrase\"},{\"colId\":\"seo_title\",\"type\":\"text\",\"label\":\"SEO title\"},{\"colId\":\"meta_description\",\"type\":\"text\",\"label\":\"Meta description\"},{\"colId\":\"canonical\",\"type\":\"text\",\"label\":\"Canonical URL\"},{\"colId\":\"robots\",\"type\":\"select\",\"label\":\"Robots\",\"options\":[\"index,follow\",\"noindex,follow\",\"noindex,nofollow\"]},{\"colId\":\"schema_type\",\"type\":\"text\",\"label\":\"Schema type\"},{\"colId\":\"social_image\",\"type\":\"image\",\"label\":\"Social image\"}]",
     "Entity 1"
    ]
   ]
@@ -19575,6 +19927,114 @@
     "A starter services page. Blocks come from the block library.",
     "2026-12-08",
     "{\"content\": [], \"root\": {\"props\": {\"title\": \"Services\"}}}"
+   ],
+   [
+    "wc-pt-pages-single",
+    "Pages single",
+    "single",
+    "wc-pt-pages",
+    "Pages single template with named sections in page order.",
+    "2026-12-15",
+    "{\"root\":{\"props\":{\"title\":\"Pages single\"}},\"content\":[{\"type\":\"Text\",\"props\":{\"id\":\"Section-1\",\"heading\":\"Hero\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-2\",\"heading\":\"Body\",\"text\":\"\",\"items\":[]}},{\"type\":\"Faq\",\"props\":{\"id\":\"Section-3\",\"heading\":\"FAQ\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-4\",\"heading\":\"Call to action\",\"text\":\"\",\"items\":[]}}],\"zones\":{}}"
+   ],
+   [
+    "wc-pt-pages-archive",
+    "Pages archive",
+    "archive",
+    "wc-pt-pages",
+    "Pages archive template with named sections in page order.",
+    "2026-12-15",
+    "{\"root\":{\"props\":{\"title\":\"Pages archive\"}},\"content\":[{\"type\":\"Hero\",\"props\":{\"id\":\"Hero-archive\",\"heading\":\"Pages\",\"subheading\":\"Browse pages.\",\"ctaLabel\":\"Join the waitlist\",\"ctaHref\":\"/waitlist\",\"align\":\"left\",\"background\":\"dark\"}},{\"type\":\"DirectorySearch\",\"props\":{\"id\":\"DirectorySearch-archive\",\"heading\":\"Find a page\",\"items\":[]}},{\"type\":\"RelatedPages\",\"props\":{\"id\":\"RelatedPages-archive\",\"heading\":\"Pages\",\"items\":[]}}],\"zones\":{}}"
+   ],
+   [
+    "wc-pt-features-single",
+    "Features single",
+    "single",
+    "wc-pt-features",
+    "Features single template with named sections in page order.",
+    "2026-12-15",
+    "{\"root\":{\"props\":{\"title\":\"Features single\"}},\"content\":[{\"type\":\"Text\",\"props\":{\"id\":\"Section-1\",\"heading\":\"Hero\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-2\",\"heading\":\"Problem\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-3\",\"heading\":\"How Actus handles it\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-4\",\"heading\":\"Customization\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-5\",\"heading\":\"Widgets or examples\",\"text\":\"\",\"items\":[]}},{\"type\":\"Faq\",\"props\":{\"id\":\"Section-6\",\"heading\":\"FAQ\",\"text\":\"\",\"items\":[]}},{\"type\":\"RelatedPages\",\"props\":{\"id\":\"Section-7\",\"heading\":\"Related industries\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-8\",\"heading\":\"Call to action\",\"text\":\"\",\"items\":[]}}],\"zones\":{}}"
+   ],
+   [
+    "wc-pt-features-archive",
+    "Features archive",
+    "archive",
+    "wc-pt-features",
+    "Features archive template with named sections in page order.",
+    "2026-12-15",
+    "{\"root\":{\"props\":{\"title\":\"Features archive\"}},\"content\":[{\"type\":\"Hero\",\"props\":{\"id\":\"Hero-archive\",\"heading\":\"Features\",\"subheading\":\"Browse features.\",\"ctaLabel\":\"Join the waitlist\",\"ctaHref\":\"/waitlist\",\"align\":\"left\",\"background\":\"dark\"}},{\"type\":\"DirectorySearch\",\"props\":{\"id\":\"DirectorySearch-archive\",\"heading\":\"Find a feature\",\"items\":[]}},{\"type\":\"RelatedPages\",\"props\":{\"id\":\"RelatedPages-archive\",\"heading\":\"Features\",\"items\":[]}}],\"zones\":{}}"
+   ],
+   [
+    "wc-pt-industries-single",
+    "Industries single",
+    "single",
+    "wc-pt-industries",
+    "Industries single template with named sections in page order.",
+    "2026-12-15",
+    "{\"root\":{\"props\":{\"title\":\"Industries single\"}},\"content\":[{\"type\":\"Text\",\"props\":{\"id\":\"Section-1\",\"heading\":\"Hero with industry image\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-2\",\"heading\":\"Daily problems\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-3\",\"heading\":\"Jobs and scheduling flow\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-4\",\"heading\":\"Custom fields and tabs for this trade\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-5\",\"heading\":\"Custom reporting\",\"text\":\"\",\"items\":[]}},{\"type\":\"Faq\",\"props\":{\"id\":\"Section-6\",\"heading\":\"FAQ\",\"text\":\"\",\"items\":[]}},{\"type\":\"RelatedPages\",\"props\":{\"id\":\"Section-7\",\"heading\":\"Related features\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-8\",\"heading\":\"Call to action\",\"text\":\"\",\"items\":[]}}],\"zones\":{}}"
+   ],
+   [
+    "wc-pt-industries-archive",
+    "Industries archive",
+    "archive",
+    "wc-pt-industries",
+    "Industries archive template with named sections in page order.",
+    "2026-12-15",
+    "{\"root\":{\"props\":{\"title\":\"Industries archive\"}},\"content\":[{\"type\":\"Hero\",\"props\":{\"id\":\"Hero-archive\",\"heading\":\"Industries\",\"subheading\":\"Browse industries.\",\"ctaLabel\":\"Join the waitlist\",\"ctaHref\":\"/waitlist\",\"align\":\"left\",\"background\":\"dark\"}},{\"type\":\"DirectorySearch\",\"props\":{\"id\":\"DirectorySearch-archive\",\"heading\":\"Find a industry\",\"items\":[]}},{\"type\":\"RelatedPages\",\"props\":{\"id\":\"RelatedPages-archive\",\"heading\":\"Industries\",\"items\":[]}}],\"zones\":{}}"
+   ],
+   [
+    "wc-pt-blog-single",
+    "Blog posts single",
+    "single",
+    "wc-pt-blog",
+    "Blog posts single template with named sections in page order.",
+    "2026-12-15",
+    "{\"root\":{\"props\":{\"title\":\"Blog posts single\"}},\"content\":[{\"type\":\"Text\",\"props\":{\"id\":\"Section-1\",\"heading\":\"Answer first intro\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-2\",\"heading\":\"Body\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-3\",\"heading\":\"Examples\",\"text\":\"\",\"items\":[]}},{\"type\":\"Faq\",\"props\":{\"id\":\"Section-4\",\"heading\":\"FAQ\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-5\",\"heading\":\"Author box\",\"text\":\"\",\"items\":[]}},{\"type\":\"RelatedPages\",\"props\":{\"id\":\"Section-6\",\"heading\":\"Related posts\",\"text\":\"\",\"items\":[]}}],\"zones\":{}}"
+   ],
+   [
+    "wc-pt-blog-archive",
+    "Blog posts archive",
+    "archive",
+    "wc-pt-blog",
+    "Blog posts archive template with named sections in page order.",
+    "2026-12-15",
+    "{\"root\":{\"props\":{\"title\":\"Blog posts archive\"}},\"content\":[{\"type\":\"Hero\",\"props\":{\"id\":\"Hero-archive\",\"heading\":\"Blog posts\",\"subheading\":\"Browse blog posts.\",\"ctaLabel\":\"Join the waitlist\",\"ctaHref\":\"/waitlist\",\"align\":\"left\",\"background\":\"dark\"}},{\"type\":\"DirectorySearch\",\"props\":{\"id\":\"DirectorySearch-archive\",\"heading\":\"Find a blog post\",\"items\":[]}},{\"type\":\"RelatedPages\",\"props\":{\"id\":\"RelatedPages-archive\",\"heading\":\"Blog posts\",\"items\":[]}}],\"zones\":{}}"
+   ],
+   [
+    "wc-pt-use-cases-single",
+    "Use cases single",
+    "single",
+    "wc-pt-use-cases",
+    "Use cases single template with named sections in page order.",
+    "2026-12-15",
+    "{\"root\":{\"props\":{\"title\":\"Use cases single\"}},\"content\":[{\"type\":\"Text\",\"props\":{\"id\":\"Section-1\",\"heading\":\"Situation\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-2\",\"heading\":\"Constraint\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-3\",\"heading\":\"Steps\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-4\",\"heading\":\"Result\",\"text\":\"\",\"items\":[]}},{\"type\":\"Faq\",\"props\":{\"id\":\"Section-5\",\"heading\":\"FAQ\",\"text\":\"\",\"items\":[]}}],\"zones\":{}}"
+   ],
+   [
+    "wc-pt-use-cases-archive",
+    "Use cases archive",
+    "archive",
+    "wc-pt-use-cases",
+    "Use cases archive template with named sections in page order.",
+    "2026-12-15",
+    "{\"root\":{\"props\":{\"title\":\"Use cases archive\"}},\"content\":[{\"type\":\"Hero\",\"props\":{\"id\":\"Hero-archive\",\"heading\":\"Use cases\",\"subheading\":\"Browse use cases.\",\"ctaLabel\":\"Join the waitlist\",\"ctaHref\":\"/waitlist\",\"align\":\"left\",\"background\":\"dark\"}},{\"type\":\"DirectorySearch\",\"props\":{\"id\":\"DirectorySearch-archive\",\"heading\":\"Find a use case\",\"items\":[]}},{\"type\":\"RelatedPages\",\"props\":{\"id\":\"RelatedPages-archive\",\"heading\":\"Use cases\",\"items\":[]}}],\"zones\":{}}"
+   ],
+   [
+    "wc-pt-docs-single",
+    "Docs single",
+    "single",
+    "wc-pt-docs",
+    "Docs single template with named sections in page order.",
+    "2026-12-15",
+    "{\"root\":{\"props\":{\"title\":\"Docs single\"}},\"content\":[{\"type\":\"Text\",\"props\":{\"id\":\"Section-1\",\"heading\":\"Task\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-2\",\"heading\":\"Steps\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-3\",\"heading\":\"Screenshots\",\"text\":\"\",\"items\":[]}},{\"type\":\"Text\",\"props\":{\"id\":\"Section-4\",\"heading\":\"Next steps\",\"text\":\"\",\"items\":[]}}],\"zones\":{}}"
+   ],
+   [
+    "wc-pt-docs-archive",
+    "Docs archive",
+    "archive",
+    "wc-pt-docs",
+    "Docs archive template with named sections in page order.",
+    "2026-12-15",
+    "{\"root\":{\"props\":{\"title\":\"Docs archive\"}},\"content\":[{\"type\":\"Hero\",\"props\":{\"id\":\"Hero-archive\",\"heading\":\"Docs\",\"subheading\":\"Browse docs.\",\"ctaLabel\":\"Join the waitlist\",\"ctaHref\":\"/waitlist\",\"align\":\"left\",\"background\":\"dark\"}},{\"type\":\"DirectorySearch\",\"props\":{\"id\":\"DirectorySearch-archive\",\"heading\":\"Find a doc\",\"items\":[]}},{\"type\":\"RelatedPages\",\"props\":{\"id\":\"RelatedPages-archive\",\"heading\":\"Docs\",\"items\":[]}}],\"zones\":{}}"
    ]
   ]
  },
@@ -19794,7 +20254,7 @@
    [
     "wg9",
     "Footer template",
-    "{\"columns\":[{\"title\":\"Services\",\"links\":[\"Murphy beds\",\"Cabinetry\",\"Showroom visits\"]},{\"title\":\"Company\",\"links\":[\"About\",\"Contact\",\"Careers\"]}],\"copyright\":\"\u00a9 2026 My Business\"}",
+    "{\"columns\":[{\"title\":\"Services\",\"links\":[\"Murphy beds\",\"Cabinetry\",\"Showroom visits\"]},{\"title\":\"Company\",\"links\":[\"About\",\"Contact\",\"Careers\"]}],\"copyright\":\"© 2026 My Business\"}",
     "",
     "Entity 1"
    ],

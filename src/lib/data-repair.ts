@@ -45,6 +45,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ACTUS_SITE_PAGES, actusSitePageData } from "./website/actus-site";
 import { LEGACY_ACTUS_DRAFTS } from "./website/actus-site-legacy";
+import { ACTUS_POST_TYPES, SEO_SECTION_FIELDS, sectionFields, templateBody } from "./website/actus-post-types";
 import { createHash } from "node:crypto";
 import { stringifyPuckBody } from "./website/puck-data";
 
@@ -2094,6 +2095,44 @@ export function planSweepRepair(
         formsTable.rows.set("wf-feature-request", cells);
         plan.websitePagesRescoped += 1;
         plan.websiteRepairItems.push(`Feature request form is inserted for ${legalByTagAll.get(actusTagAll) || actusTagAll} (submissions create CRM records)`);
+      }
+      // Seeded post types, single/archive templates, named section field
+      // groups, and the SEO group (Dec 15, 2026). Insert when missing only.
+      let cptInserted = 0;
+      const insertRow = (dbKey: string, id: string, values: Record<string, string>) => {
+        const table = tables.get(dbKey);
+        if (!table || table.rows.has(id)) return;
+        const cells: unknown[] = [id];
+        for (const c of table.cols) cells.push(values[c[0]] ?? "");
+        plan.inserts.push({ dbKey, id, cells });
+        table.rows.set(id, cells);
+        cptInserted += 1;
+      };
+      for (const def of ACTUS_POST_TYPES) {
+        insertRow("website:post-types", def.id, {
+          "Post type": def.label, Database: "website:pages", "Slug pattern": def.slugPattern,
+          Public: "Yes", "Single template": `${def.id}-single`, Schema: def.schema,
+          Settings: JSON.stringify({ singular: def.singular, archiveSlug: def.archiveSlug, archive: Boolean(def.archiveSlug), supports: ["title", "editor", "featured image", "excerpt", "author", "revisions"], menuPosition: 20, sitemap: true }),
+        });
+        for (const kind of ["single", "archive"] as const) {
+          insertRow("website:templates", `${def.id}-${kind}`, {
+            Template: `${def.label} ${kind}`, Kind: kind, "Post type": def.id,
+            Description: `${def.label} ${kind} template with named sections in page order.`,
+            Updated: "2026-12-15", Body: templateBody(def, kind),
+          });
+        }
+        def.sections.forEach((section, i) => {
+          insertRow("website:field-groups", `${def.id}-section-${i + 1}`, {
+            Group: section, "Post type": def.id, Fields: JSON.stringify(sectionFields(section)), Entity: actusTagAll,
+          });
+        });
+        insertRow("website:field-groups", `${def.id}-seo`, {
+          Group: "SEO", "Post type": def.id, Fields: JSON.stringify(SEO_SECTION_FIELDS), Entity: actusTagAll,
+        });
+      }
+      if (cptInserted > 0) {
+        plan.websitePagesRescoped += cptInserted;
+        plan.websiteRepairItems.push(`${cptInserted} post type, template, and section field group row(s) are inserted (Pages, Features, Industries, Blog posts, Use cases, Docs)`);
       }
     }
   }

@@ -34,6 +34,7 @@ export async function POST(request: Request) {
     public?: boolean;
     singleTemplateId?: string | null;
     schema?: string | null;
+    settings?: Record<string, unknown>;
   };
   if (typeof body.label !== "string" || !body.label.trim()) return jsonResponse({ error: "label required" }, 400);
   if (typeof body.dbKey !== "string" || !body.dbKey) return jsonResponse({ error: "dbKey required" }, 400);
@@ -56,6 +57,7 @@ export async function POST(request: Request) {
       body.public === false ? "No" : "Yes",
       singleTemplateId,
       schema,
+      body.settings ? JSON.stringify(body.settings) : "",
     ]);
     await db.exec("COMMIT");
   } catch (err) {

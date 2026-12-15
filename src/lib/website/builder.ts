@@ -20,10 +20,23 @@ export type WebsiteDesign = {
   colorText: string;
   sectionPadding: number;
   headerText: string;
-  headerLinks: { label: string; href: string }[];
+  headerLinks: { label: string; href: string; children?: { label: string; href: string }[] }[];
   footerText: string;
   footerLinks: { label: string; href: string }[];
   customCss: string;
+  logoImage?: string;
+  stickyHeader?: boolean;
+  announcementText?: string;
+  announcementHref?: string;
+  headerCtaLabel?: string;
+  headerCtaHref?: string;
+  headerPhone?: string;
+  footerColumns?: { title: string; links: { label: string; href: string }[] }[];
+  copyright?: string;
+  socialLinks?: { label: string; href: string }[];
+  footerNewsletter?: boolean;
+  footerContact?: string;
+  aiLink?: boolean;
 };
 
 export const DEFAULT_DESIGN: WebsiteDesign = {
@@ -39,6 +52,19 @@ export const DEFAULT_DESIGN: WebsiteDesign = {
   footerText: "",
   footerLinks: [],
   customCss: "",
+  logoImage: "",
+  stickyHeader: true,
+  announcementText: "",
+  announcementHref: "",
+  headerCtaLabel: "",
+  headerCtaHref: "",
+  headerPhone: "",
+  footerColumns: [],
+  copyright: "",
+  socialLinks: [],
+  footerNewsletter: false,
+  footerContact: "",
+  aiLink: true,
 };
 
 const SAFE_FONT = /^[a-zA-Z0-9 ,\-'"]{1,120}$/;
@@ -50,13 +76,16 @@ export function safeHref(value: unknown, fallback = "#"): string {
   return v && SAFE_HREF.test(v) && !/["'<>\s]/.test(v) ? v : fallback;
 }
 
-function safeLinks(value: unknown): { label: string; href: string }[] {
+function safeLinks(value: unknown): { label: string; href: string; children?: { label: string; href: string }[] }[] {
   if (!Array.isArray(value)) return [];
   return value
     .filter((l): l is Record<string, unknown> => !!l && typeof l === "object")
     .map((l) => ({
       label: String(l.label ?? "").slice(0, 80),
       href: safeHref(l.href),
+      children: Array.isArray(l.children)
+        ? (l.children as Record<string, unknown>[]).map((c) => ({ label: String(c.label ?? "").slice(0, 80), href: safeHref(c.href) })).filter((c) => c.label).slice(0, 12)
+        : undefined,
     }))
     .filter((l) => l.label)
     .slice(0, 12);
@@ -83,6 +112,24 @@ export function designFromRoot(rootProps: Record<string, unknown> | undefined): 
     footerText: String(raw.footerText ?? "").slice(0, 240),
     footerLinks: safeLinks(raw.footerLinks),
     customCss: typeof raw.customCss === "string" ? raw.customCss.slice(0, 8000) : "",
+    logoImage: typeof raw.logoImage === "string" && /^(https?:\/\/|\/|data:image\/)/.test(raw.logoImage) ? raw.logoImage.slice(0, 500) : "",
+    stickyHeader: raw.stickyHeader !== false,
+    announcementText: String(raw.announcementText ?? "").slice(0, 240),
+    announcementHref: safeHref(raw.announcementHref, ""),
+    headerCtaLabel: String(raw.headerCtaLabel ?? "").slice(0, 80),
+    headerCtaHref: safeHref(raw.headerCtaHref, ""),
+    headerPhone: String(raw.headerPhone ?? "").slice(0, 40),
+    footerColumns: Array.isArray(raw.footerColumns)
+      ? raw.footerColumns.slice(0, 6).map((c) => {
+          const col = (c ?? {}) as Record<string, unknown>;
+          return { title: String(col.title ?? "").slice(0, 80), links: safeLinks(col.links) };
+        })
+      : [],
+    copyright: String(raw.copyright ?? "").slice(0, 240),
+    socialLinks: safeLinks(raw.socialLinks),
+    footerNewsletter: raw.footerNewsletter === true,
+    footerContact: String(raw.footerContact ?? "").slice(0, 240),
+    aiLink: raw.aiLink !== false,
   };
 }
 

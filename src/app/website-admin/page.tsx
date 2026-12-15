@@ -8,6 +8,8 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useState } from "react";
+import { CptAdmin } from "@/components/website/CptAdmin";
+import { HeaderFooterEditor } from "@/components/website/HeaderFooterEditor";
 
 type Json = Record<string, unknown>;
 
@@ -121,6 +123,10 @@ function AdminInner() {
           ))}
         </ul>
       </Section>
+
+      <Section id="post-types" title="Post types, field groups, and section editor"><CptAdmin /></Section>
+
+      <Section id="header-footer" title="Header and Footer editor"><HeaderFooterEditor /></Section>
 
       <Section title="Bulk SEO editor (46)">
         <table>
