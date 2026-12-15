@@ -16,9 +16,11 @@ import {
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    return Response.json({ media: await listMedia(getDb()) });
+    const { requireWebsiteEditor } = await import("@/lib/website/access");
+    const editor = await requireWebsiteEditor(getDb(), request, { scope: "read" });
+    return Response.json({ media: await listMedia(getDb(), editor.entity) });
   } catch (err) {
     return websiteErrorResponse(err);
   }

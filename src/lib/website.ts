@@ -46,6 +46,7 @@ import { insertMeta, localToday, touchMeta } from "./crm-server";
 import { uploadToStorageUnique } from "./uploads";
 import { withPreservedEntityCell } from "./website/admin";
 import { redactSecretText } from "./integration-secrets";
+import { validatePuckDataStrict } from "./website/puck-data";
 import type { ActusDb } from "./db";
 
 
@@ -78,6 +79,9 @@ export type WebsitePage = {
   status: WebsiteStatus;
   template: string;
   updated: string;
+  site?: string;
+  entity?: string;
+  revision?: string;
   body: PuckData;
 };
 
@@ -88,6 +92,9 @@ export type WebsitePost = {
   status: WebsiteStatus;
   category: string;
   published: string;
+  site?: string;
+  entity?: string;
+  revision?: string;
   body: PuckData;
 };
 
@@ -195,6 +202,10 @@ export function validatePuckData(value: unknown): PuckData {
   if (v.zones !== undefined && (typeof v.zones !== "object" || Array.isArray(v.zones) || v.zones === null)) {
     throw new WebsiteHttpError(400, "Puck JSON zones, when present, must be an object.");
   }
+  // Saves refuse unknown or malformed blocks explicitly (Builder PR1)
+  // instead of silently discarding them on the next read.
+  const strict = validatePuckDataStrict(value);
+  if (strict.errors.length) throw new WebsiteHttpError(400, strict.errors.join(" "));
   return value as PuckData;
 }
 
@@ -261,6 +272,42 @@ async function updateSeedRow(db: ActusDb, dbKey: string, id: string, cells: unkn
   await touchMeta(db, dbKey, id, "Ron Burgundy");
 }
 
+/** Patch only named columns of one row, preserving every other cell
+ *  including Site and Entity ownership (F04). */
+async function patchSeedRowByLabel(
+  db: ActusDb,
+  dbKey: string,
+  id: string,
+  patch: Record<string, unknown>
+): Promise<void> {
+  const colsRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(dbKey)) as
+    | { cols: string }
+    | undefined;
+  const existing = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?").get(dbKey, id)) as
+    | { cells: string }
+    | undefined;
+  if (!colsRow || !existing) throw new WebsiteHttpError(404, "not found");
+  const cols = (JSON.parse(colsRow.cols) as [string, string?][]).map((c) => c[0]);
+  const cells = JSON.parse(existing.cells) as unknown[];
+  for (const [label, value] of Object.entries(patch)) {
+    const i = cols.indexOf(label);
+    if (i >= 0) cells[i + 1] = value;
+  }
+  await db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = ? AND id = ?").run(JSON.stringify(cells), dbKey, id);
+  await touchMeta(db, dbKey, id, "Ron Burgundy");
+}
+
+function entityOfCells(dbKey: string, cells: unknown[]): string {
+  // Entity is the last ownership cell on pages and posts; blank is Entity 1.
+  const idx = dbKey === WEBSITE_PAGE_DB ? 14 : dbKey === WEBSITE_POST_DB ? 16 : -1;
+  return String((idx >= 0 ? cells[idx] : "") ?? "").trim() || "Entity 1";
+}
+
+function assertAuthEntity(auth: McpTokenAuth, entity: string): void {
+  const mine = String(auth.entity ?? "").trim() || "Entity 1";
+  if (mine !== entity) throw new WebsiteHttpError(403, "You do not have access to that business.");
+}
+
 async function deleteSeedRow(db: ActusDb, dbKey: string, id: string): Promise<void> {
   await db.prepare("DELETE FROM seed_rows WHERE db_key = ? AND id = ?").run(dbKey, id);
   await db.prepare("DELETE FROM custom_values WHERE db_key = ? AND row_id = ?").run(dbKey, id);
@@ -296,11 +343,22 @@ export function validateSlug(slug: unknown): string {
   return s;
 }
 
-async function assertSlugFree(db: ActusDb, dbKey: string, slug: string, exceptId?: string): Promise<void> {
+/** Slug uniqueness is per site and business (F13): the same slug on
+ *  another site or business is a different page, not a collision. */
+async function assertSlugFree(
+  db: ActusDb,
+  dbKey: string,
+  slug: string,
+  exceptId?: string,
+  entity?: string,
+  site?: string
+): Promise<void> {
+  const siteIdx = dbKey === WEBSITE_PAGE_DB ? 8 : 15;
   for (const row of await readSeedRows(db, dbKey)) {
-    if (row.id !== exceptId && String(row.cells[2] ?? "") === slug) {
-      throw new WebsiteHttpError(409, "slug " + slug + " is already used by another " + (dbKey === WEBSITE_PAGE_DB ? "page" : "post") + ".");
-    }
+    if (row.id === exceptId || String(row.cells[2] ?? "") !== slug) continue;
+    if (entity && entityOfCells(dbKey, row.cells) !== entity) continue;
+    if (site !== undefined && String(row.cells[siteIdx] ?? "") !== site) continue;
+    throw new WebsiteHttpError(409, "slug " + slug + " is already used by another " + (dbKey === WEBSITE_PAGE_DB ? "page" : "post") + " on this site.");
   }
 }
 
@@ -314,6 +372,8 @@ function pageFromRow(row: SeedRow): WebsitePage {
     status: (row.cells[3] ?? "Draft") as WebsiteStatus,
     template: String(row.cells[6] ?? ""),
     updated: String(row.cells[7] ?? ""),
+    site: String(row.cells[8] ?? ""),
+    entity: entityOfCells(WEBSITE_PAGE_DB, row.cells),
     body: parsePuckCell(row.cells[4], row.id),
   };
 }
@@ -331,14 +391,20 @@ export async function listPages(db: ActusDb, entity?: string | null): Promise<We
 }
 
 export async function getPage(db: ActusDb, id: string, entity?: string | null): Promise<WebsitePage> {
-  const row = (await readSeedRowsForEntity(db, WEBSITE_PAGE_DB, entity)).find((r) => r.id === id);
+  const row = (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = ? AND id = ?").get(WEBSITE_PAGE_DB, id)) as
+    | { id: string; cells: string }
+    | undefined;
   if (!row) throw new WebsiteHttpError(404, "no page " + id + ".");
-  return pageFromRow(row);
+  const cells = JSON.parse(row.cells) as unknown[];
+  if (entity && entityOfCells(WEBSITE_PAGE_DB, cells) !== entity) {
+    throw new WebsiteHttpError(403, "You do not have access to that business.");
+  }
+  return pageFromRow({ id: row.id, cells });
 }
 
 export async function createPage(
   db: ActusDb,
-  input: { title: string; slug: string; templateId?: string; body?: unknown },
+  input: { title: string; slug: string; templateId?: string; body?: unknown; site?: string },
   auth: McpTokenAuth
 ): Promise<WebsitePage> {
   const title = typeof input.title === "string" ? input.title.trim() : "";
@@ -353,8 +419,10 @@ export async function createPage(
     body = emptyPuckData(title);
   }
   const templateId = typeof input.templateId === "string" ? input.templateId : "";
+  const entity = String(auth.entity ?? "").trim() || "Entity 1";
+  const site = typeof input.site === "string" ? input.site.trim() : "";
   return await withTx(db, async () => {
-    await assertSlugFree(db, WEBSITE_PAGE_DB, slug);
+    await assertSlugFree(db, WEBSITE_PAGE_DB, slug, undefined, entity, site);
     const page: WebsitePage = {
       id: newId("wpg-"),
       title,
@@ -364,7 +432,9 @@ export async function createPage(
       updated: localToday(),
       body,
     };
-    await insertSeedRow(db, WEBSITE_PAGE_DB, page.id, pageCells(page, auth.entity ?? ""));
+    const cells = pageCells(page, entity);
+    cells[8] = site;
+    await insertSeedRow(db, WEBSITE_PAGE_DB, page.id, cells);
     await logAiChange(db, auth, "create_page", page.id, "Created draft page \"" + title + "\" (" + slug + ").");
     return page;
   });
@@ -377,15 +447,20 @@ export async function updatePage(
   auth: McpTokenAuth
 ): Promise<WebsitePage> {
   const existing = await getPage(db, id);
+  assertAuthEntity(auth, existing.entity ?? "Entity 1");
   const title = input.title === undefined ? existing.title : input.title.trim();
   if (!title) throw new WebsiteHttpError(400, "title must not be empty.");
   const slug = input.slug === undefined ? existing.slug : validateSlug(input.slug);
   const body = input.body === undefined ? existing.body : validatePuckData(input.body);
   return await withTx(db, async () => {
-    await assertSlugFree(db, WEBSITE_PAGE_DB, slug, id);
+    await assertSlugFree(db, WEBSITE_PAGE_DB, slug, id, existing.entity, existing.site ?? "");
     await maybeSnapshotPageVersion(db, "page", id, existing.body, auth.name);
     const updated: WebsitePage = { ...existing, title, slug, body, updated: localToday() };
-    await updateSeedRow(db, WEBSITE_PAGE_DB, id, pageCells(updated));
+    const patch: Record<string, unknown> = { Updated: updated.updated };
+    if (input.title !== undefined) patch.Page = title;
+    if (input.slug !== undefined) patch.Slug = slug;
+    if (input.body !== undefined) patch.Body = JSON.stringify(body);
+    await patchSeedRowByLabel(db, WEBSITE_PAGE_DB, id, patch);
     await logAiChange(db, auth, "update_page", id, "Updated draft page \"" + title + "\" (" + slug + "); still a draft.");
     return updated;
   });
@@ -399,10 +474,11 @@ export async function publishPage(db: ActusDb, id: string, auth: McpTokenAuth): 
     );
   }
   const existing = await getPage(db, id);
+  assertAuthEntity(auth, existing.entity ?? "Entity 1");
   return await withTx(db, async () => {
     await maybeSnapshotPageVersion(db, "page", id, existing.body, auth.name);
     const published: WebsitePage = { ...existing, status: "Published", updated: localToday() };
-    await updateSeedRow(db, WEBSITE_PAGE_DB, id, pageCells(published));
+    await patchSeedRowByLabel(db, WEBSITE_PAGE_DB, id, { Status: "Published", Updated: published.updated });
     await logAiChange(db, auth, "publish_page", id, "Published page \"" + published.title + "\" (" + published.slug + ").");
     return published;
   });
@@ -418,6 +494,8 @@ function postFromRow(row: SeedRow): WebsitePost {
     status: (row.cells[5] ?? "Draft") as WebsiteStatus,
     category: String(row.cells[6] ?? ""),
     published: String(row.cells[11] ?? ""),
+    site: String(row.cells[15] ?? ""),
+    entity: entityOfCells(WEBSITE_POST_DB, row.cells),
     body: parsePuckCell(row.cells[9], row.id),
   };
 }
@@ -430,15 +508,21 @@ export async function listPosts(db: ActusDb, entity?: string | null): Promise<We
   return (await readSeedRowsForEntity(db, WEBSITE_POST_DB, entity)).map(postFromRow);
 }
 
-export async function getPost(db: ActusDb, id: string): Promise<WebsitePost> {
-  const row = (await readSeedRows(db, WEBSITE_POST_DB)).find((r) => r.id === id);
+export async function getPost(db: ActusDb, id: string, entity?: string | null): Promise<WebsitePost> {
+  const row = (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = ? AND id = ?").get(WEBSITE_POST_DB, id)) as
+    | { id: string; cells: string }
+    | undefined;
   if (!row) throw new WebsiteHttpError(404, "no post " + id + ".");
-  return postFromRow(row);
+  const cells = JSON.parse(row.cells) as unknown[];
+  if (entity && entityOfCells(WEBSITE_POST_DB, cells) !== entity) {
+    throw new WebsiteHttpError(403, "You do not have access to that business.");
+  }
+  return postFromRow({ id: row.id, cells });
 }
 
 export async function createPost(
   db: ActusDb,
-  input: { title: string; slug: string; category?: string; body?: unknown },
+  input: { title: string; slug: string; category?: string; body?: unknown; site?: string },
   auth: McpTokenAuth
 ): Promise<WebsitePost> {
   const title = typeof input.title === "string" ? input.title.trim() : "";
@@ -446,8 +530,10 @@ export async function createPost(
   const slug = validateSlug(input.slug);
   const body = input.body === undefined ? emptyPuckData(title) : validatePuckData(input.body);
   const category = typeof input.category === "string" ? input.category.trim() : "";
+  const entity = String(auth.entity ?? "").trim() || "Entity 1";
+  const site = typeof input.site === "string" ? input.site.trim() : "";
   return await withTx(db, async () => {
-    await assertSlugFree(db, WEBSITE_POST_DB, slug);
+    await assertSlugFree(db, WEBSITE_POST_DB, slug, undefined, entity, site);
     const post: WebsitePost = {
       id: newId("wpo-"),
       title,
@@ -457,7 +543,9 @@ export async function createPost(
       published: "",
       body,
     };
-    await insertSeedRow(db, WEBSITE_POST_DB, post.id, postCells(post, auth.entity ?? ""));
+    const cells = postCells(post, entity);
+    cells[15] = site;
+    await insertSeedRow(db, WEBSITE_POST_DB, post.id, cells);
     await logAiChange(db, auth, "create_post", post.id, "Created draft post \"" + title + "\" (" + slug + ").");
     return post;
   });
@@ -470,6 +558,7 @@ export async function updatePost(
   auth: McpTokenAuth
 ): Promise<WebsitePost> {
   const existing = await getPost(db, id);
+  assertAuthEntity(auth, existing.entity ?? "Entity 1");
   const title = input.title === undefined ? existing.title : input.title.trim();
   if (!title) throw new WebsiteHttpError(400, "title must not be empty.");
   const slug = input.slug === undefined ? existing.slug : validateSlug(input.slug);
@@ -489,7 +578,7 @@ export async function updatePost(
     status = input.status;
   }
   return await withTx(db, async () => {
-    await assertSlugFree(db, WEBSITE_POST_DB, slug, id);
+    await assertSlugFree(db, WEBSITE_POST_DB, slug, id, existing.entity, existing.site ?? "");
     await maybeSnapshotPageVersion(db, "post", id, existing.body, auth.name);
     const updated: WebsitePost = {
       ...existing,
@@ -500,7 +589,16 @@ export async function updatePost(
       status,
       published: status === "Published" && !existing.published ? localToday() : existing.published,
     };
-    await updateSeedRow(db, WEBSITE_POST_DB, id, postCells(updated));
+    const patch: Record<string, unknown> = {};
+    if (input.title !== undefined) patch.Post = title;
+    if (input.slug !== undefined) patch.Slug = slug;
+    if (input.category !== undefined) patch.Category = category;
+    if (input.body !== undefined) patch.Body = JSON.stringify(body);
+    if (input.status !== undefined) {
+      patch.Status = status;
+      patch.Published = updated.published;
+    }
+    await patchSeedRowByLabel(db, WEBSITE_POST_DB, id, patch);
     await logAiChange(
       db,
       auth,
@@ -520,6 +618,7 @@ export async function publishPost(db: ActusDb, id: string, auth: McpTokenAuth): 
     );
   }
   const existing = await getPost(db, id);
+  assertAuthEntity(auth, existing.entity ?? "Entity 1");
   return await withTx(db, async () => {
     await maybeSnapshotPageVersion(db, "post", id, existing.body, auth.name);
     const published: WebsitePost = {
@@ -527,7 +626,7 @@ export async function publishPost(db: ActusDb, id: string, auth: McpTokenAuth): 
       status: "Published",
       published: existing.published || localToday(),
     };
-    await updateSeedRow(db, WEBSITE_POST_DB, id, postCells(published));
+    await patchSeedRowByLabel(db, WEBSITE_POST_DB, id, { Status: "Published", Published: published.published });
     await logAiChange(db, auth, "publish_post", id, "Published post \"" + published.title + "\" (" + published.slug + ").");
     return published;
   });
@@ -545,8 +644,11 @@ function templateFromRow(row: SeedRow): WebsiteTemplate {
   };
 }
 
-export async function listTemplates(db: ActusDb): Promise<WebsiteTemplate[]> {
-  return (await readSeedRows(db, WEBSITE_TEMPLATE_DB)).map(templateFromRow);
+export async function listTemplates(db: ActusDb, entity?: string | null): Promise<WebsiteTemplate[]> {
+  const rows = await readSeedRows(db, WEBSITE_TEMPLATE_DB);
+  return rows
+    .filter((r) => !entity || !r.cells[7] || String(r.cells[7]) === entity)
+    .map(templateFromRow);
 }
 
 export async function getTemplate(db: ActusDb, id: string): Promise<WebsiteTemplate> {
@@ -609,7 +711,7 @@ export async function uploadWebsiteMedia(
     uploaded: localToday(),
   };
   await withTx(db, async () => {
-    await insertSeedRow(db, WEBSITE_MEDIA_DB, media.id, [media.id, media.filename, media.url, "", media.alt, "", media.size, media.url, media.uploaded]);
+    await insertSeedRow(db, WEBSITE_MEDIA_DB, media.id, [media.id, media.filename, media.url, "", media.alt, "", media.size, media.url, media.uploaded, String(auth.entity ?? "").trim() || "Entity 1"]);
     await logAiChange(db, auth, "upload_media", media.id, "Uploaded " + name + " (" + media.size + " bytes).");
   });
   return media;
@@ -617,7 +719,43 @@ export async function uploadWebsiteMedia(
 
 // ---- SEO ----
 
-export async function getSeo(db: ActusDb, targetId: string): Promise<WebsiteSeo> {
+export async function getSeo(db: ActusDb, targetId: string, entity?: string | null): Promise<WebsiteSeo> {
+  let targetTitle = "";
+  if (entity) {
+    // Authorize the target first; a foreign target refuses even when
+    // an SEO row exists for it.
+    let authorized = false;
+    for (const load of [getPage, getPost]) {
+      try {
+        await load(db, targetId, entity);
+        authorized = true;
+        break;
+      } catch (err) {
+        if (err instanceof WebsiteHttpError && err.status === 403) throw err;
+      }
+    }
+    if (!authorized) {
+      // SEO targets also live in marketing pages, jobs, and projects.
+      for (const dbKey of ["marketing:website-pages", "hr:job-postings", "projects:projects", "hr:employees", "purchasing:products-and-stock"]) {
+        const row = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?").get(dbKey, targetId)) as
+          | { cells: string }
+          | undefined;
+        if (!row) continue;
+        const colsRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(dbKey)) as
+          | { cols: string }
+          | undefined;
+        const cols = colsRow ? (JSON.parse(colsRow.cols) as [string, string?][]).map((c) => c[0]) : [];
+        const idx = cols.indexOf("Entity");
+        const cells = JSON.parse(row.cells) as unknown[];
+        const owner = idx >= 0 ? String(cells[idx + 1] ?? "").trim() || "Entity 1" : "Entity 1";
+        if (owner !== entity) throw new WebsiteHttpError(403, "You do not have access to that business.");
+        targetTitle = String(cells[1] ?? "");
+        authorized = true;
+        break;
+      }
+    }
+    if (!authorized) throw new WebsiteHttpError(404, "no page or post " + targetId + ".");
+  }
   const rows = await readSeedRows(db, WEBSITE_SEO_DB);
   const row = rows.find((r) => String(r.cells[1] ?? "") === targetId);
   if (row) {
@@ -646,13 +784,15 @@ export async function getSeo(db: ActusDb, targetId: string): Promise<WebsiteSeo>
   let title = "";
   let type: "page" | "post" = "page";
   try {
-    title = (await getPage(db, targetId)).title;
-  } catch {
+    title = (await getPage(db, targetId, entity)).title;
+  } catch (err) {
+    if (err instanceof WebsiteHttpError && err.status === 403) throw err;
     try {
-      title = (await getPost(db, targetId)).title;
+      title = (await getPost(db, targetId, entity)).title;
       type = "post";
     } catch {
-      throw new WebsiteHttpError(404, "no page or post " + targetId + " to get SEO for.");
+      if (!targetTitle) throw new WebsiteHttpError(404, "no page or post " + targetId + " to get SEO for.");
+      title = targetTitle;
     }
   }
   return { target: targetId, type, title, description: "", keyphrase: "", schema: null, exists: false };
@@ -666,14 +806,16 @@ export async function updateSeo(
 ): Promise<WebsiteSeo> {
   // The target must be a real page or post; its type is recorded on the row.
   let type: "page" | "post";
+  const entity = String(auth.entity ?? "").trim() || "Entity 1";
   try {
-    await getPage(db, targetId);
+    await getPage(db, targetId, entity);
     type = "page";
-  } catch {
-    await getPost(db, targetId);
+  } catch (err) {
+    if (err instanceof WebsiteHttpError && err.status === 403) throw err;
+    await getPost(db, targetId, entity);
     type = "post";
   }
-  const current = await getSeo(db, targetId);
+  const current = await getSeo(db, targetId, entity);
   const title = input.title === undefined ? current.title : String(input.title);
   const description = input.description === undefined ? current.description : String(input.description);
   const keyphrase = input.keyphrase === undefined ? current.keyphrase : String(input.keyphrase);
@@ -707,7 +849,7 @@ export async function updateSeo(
     if (existing) await updateSeedRow(db, WEBSITE_SEO_DB, id, cells);
     else await insertSeedRow(db, WEBSITE_SEO_DB, id, cells);
     await logAiChange(db, auth, "update_seo", targetId, "Updated SEO for " + type + " " + targetId + " (title \"" + title + "\").");
-    return await getSeo(db, targetId);
+    return await getSeo(db, targetId, entity);
   });
 }
 
@@ -970,37 +1112,23 @@ export function isSameOriginBrowserRequest(request: Request): boolean {
   return seen;
 }
 
-export type WebsiteAdminAuth = { via: "token"; auth: McpTokenAuth } | { via: "same-origin" };
+export type WebsiteAdminAuth = { via: "token" | "session"; editor: import("./website/access").WebsiteEditor };
 
-// Throws WebsiteHttpError(401/403) unless the request carries a valid
-// Bearer <redacted> token with the scope (or publish permission), or comes
-// from the same-origin admin UI in the browser. A Bearer <redacted> token that
-// is present but unknown fails closed even on a same-origin request.
+// F01: admin website routes need a verified editor identity: a
+// signed-in profile assigned to the business, or an MCP grant for
+// that business. Same-origin headers alone prove nothing and are no
+// longer accepted. A Bearer <redacted> token present but unknown fails closed.
 export async function requireWebsiteAdminAuth(
   db: ActusDb,
   request: Request,
   scope: WebsiteScope | "publish" | "any"
 ): Promise<WebsiteAdminAuth> {
-  const raw = parseBearerToken(request);
-  if (raw) {
-    const auth = await validateMcpToken(db, raw);
-    if (!auth) {
-      throw new WebsiteHttpError(401, "Unknown MCP token. Create one in Settings, MCP tokens, and try again.");
-    }
-    if (scope === "publish") {
-      if (!auth.canPublish) {
-        throw new WebsiteHttpError(403, "Token \"" + auth.name + "\" is draft-only; publishing needs a token with publish permission.");
-      }
-    } else if (scope !== "any" && !auth.scopes.includes(scope)) {
-      throw new WebsiteHttpError(403, "Token \"" + auth.name + "\" does not have the \"" + scope + "\" scope.");
-    }
-    return { via: "token", auth };
-  }
-  if (isSameOriginBrowserRequest(request)) return { via: "same-origin" };
-  throw new WebsiteHttpError(
-    401,
-    "This operation needs an MCP token (send Authorization: Bearer <token>) or must come from the Actus admin UI in this browser."
-  );
+  const { requireWebsiteEditor } = await import("./website/access");
+  const editor = await requireWebsiteEditor(db, request, {
+    scope: scope === "publish" ? "any" : scope,
+    publish: scope === "publish",
+  });
+  return { via: editor.via, editor };
 }
 
 // ---- Auth for the MCP tools ----

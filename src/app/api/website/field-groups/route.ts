@@ -16,13 +16,24 @@ import { jsonResponse, seedDefaultFor } from "@/lib/crm-server";
 import { getPostType, loadFieldGroups } from "@/lib/website/post-types";
 import { FIELD_TYPES, type FieldDef } from "@/lib/website/types";
 import { newWebsiteId, upsertWebsiteRow } from "@/lib/website/admin";
+import { requireWebsiteAdminAuth, websiteErrorResponse } from "@/lib/website";
+import { entityTag } from "@/lib/website/access";
+import { getSeedRow, insertSeedRow, patchSeedCells } from "@/lib/website/store";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   const db = getDb();
+  let editor;
+  try {
+    editor = (await requireWebsiteAdminAuth(db, request, "any")).editor;
+  } catch (err) {
+    return websiteErrorResponse(err);
+  }
   const postTypeId = new URL(request.url).searchParams.get("postType");
-  const groups = (await loadFieldGroups(db)).filter((g) => !postTypeId || g.postTypeId === postTypeId);
+  const groups = (await loadFieldGroups(db)).filter(
+    (g) => (!postTypeId || g.postTypeId === postTypeId) && entityTag((g as { entity?: string }).entity) === editor.entity
+  );
   return jsonResponse({ ok: true, fieldGroups: groups });
 }
 
@@ -40,6 +51,12 @@ function validField(f: unknown): f is FieldDef {
 }
 
 export async function POST(request: Request) {
+  let editor;
+  try {
+    editor = (await requireWebsiteAdminAuth(getDb(), request, "any")).editor;
+  } catch (err) {
+    return websiteErrorResponse(err);
+  }
   const body = (await request.json()) as { id?: string; name?: string; postTypeId?: string; fields?: unknown[] };
   if (typeof body.name !== "string" || !body.name.trim()) return jsonResponse({ error: "name required" }, 400);
   if (typeof body.postTypeId !== "string" || !body.postTypeId) return jsonResponse({ error: "postTypeId required" }, 400);
@@ -109,7 +126,17 @@ export async function POST(request: Request) {
         await updateCol.run(f.label, f.type, options, target, dbKey, f.colId);
       }
     }
-    await upsertWebsiteRow(db, "website:field-groups", id, [id, body.name.trim(), body.postTypeId, JSON.stringify(fields)]);
+    const existingGroup = await getSeedRow(db, "website:field-groups", id);
+    if (existingGroup?.get("Entity") && entityTag(existingGroup.get("Entity")) !== editor.entity) {
+      throw new Error("You do not have access to that business.");
+    }
+    if (existingGroup) {
+      await patchSeedCells(db, "website:field-groups", id, {
+        Group: body.name.trim(), "Post type": body.postTypeId, Fields: JSON.stringify(fields),
+      });
+    } else {
+      await insertSeedRow(db, "website:field-groups", [id, body.name.trim(), body.postTypeId, JSON.stringify(fields), editor.entity]);
+    }
     await db.exec("COMMIT");
   } catch (err) {
     await db.exec("ROLLBACK");

@@ -293,10 +293,15 @@ liveTest("live: seed ships the post-seo rows with the Breadcrumbs and Entity col
   }
   // An SEO edit through the API keeps the row's Entity tag instead of
   // rewriting the row back to the pre-sweep 9-cell shape.
+  const { createMcpToken } = await import("../src/lib/website.ts");
+  const seoTok = await createMcpToken(liveDb, {
+    name: "seo screen test", scopes: ["seo", "read"], canPublish: false, entity: "Entity 1",
+    owner: { userId: "u1", name: "Demo Admin", email: "demo.admin@actusdemo.example", role: "Admin", entities: ["Entity 1"] },
+  });
   const edit = await seoRoute.POST(
     new Request("http://localhost/api/website/seo", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + seoTok.token },
       body: JSON.stringify({
         targetId: "wp1",
         keyphrase: "wall bed plans",
@@ -309,7 +314,7 @@ liveTest("live: seed ships the post-seo rows with the Breadcrumbs and Entity col
       }),
     })
   );
-  assert.equal((await edit.json()).ok, true);
+  const editJson = await edit.json(); assert.equal(editJson.ok, true, JSON.stringify(editJson));
   const wp1 = await liveDb
     .prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?")
     .get("website:post-seo", "wd-seo-home");
@@ -388,10 +393,15 @@ liveTest("live: homepage schema is LocalBusiness at the served path", async () =
 });
 
 liveTest("live: SEO API upsert saves breadcrumbs and the meta follows", async () => {
+  const { createMcpToken } = await import("../src/lib/website.ts");
+  const seoTok = await createMcpToken(liveDb, {
+    name: "seo upsert test", scopes: ["seo", "read"], canPublish: false, entity: "Entity 1",
+    owner: { userId: "u1", name: "Demo Admin", email: "demo.admin@actusdemo.example", role: "Admin", entities: ["Entity 1"] },
+  });
   const post = await seoRoute.POST(
     new Request("http://localhost/api/website/seo", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + seoTok.token },
       body: JSON.stringify({
         targetId: "wb-post-1",
         keyphrase: "kitchen remodel budget",
@@ -405,7 +415,7 @@ liveTest("live: SEO API upsert saves breadcrumbs and the meta follows", async ()
     })
   );
   const saved = await post.json();
-  assert.equal(saved.ok, true);
+  assert.equal(saved.ok, true, JSON.stringify(saved));
   assert.equal(saved.row.breadcrumbs, false);
   // A new post-seo row is written in the current shape, Entity cell
   // included (untagged here, which the ERP treats as Demo-home).
@@ -414,7 +424,7 @@ liveTest("live: SEO API upsert saves breadcrumbs and the meta follows", async ()
     .get("website:post-seo", "wd-seo-wb-post-1");
   const createdCells = JSON.parse(created.cells);
   assert.equal(createdCells.length, 10);
-  assert.equal(createdCells[9], "");
+  assert.equal(createdCells[9], "Entity 1"); // ownership stamped from the editor grant (Batch 2 F15)
   const meta = await seo.getMetaFor("wb-post-1", liveDb);
   assert.deepEqual(meta?.breadcrumbs, []);
   assert.equal(meta?.keyphrase, "kitchen remodel budget");

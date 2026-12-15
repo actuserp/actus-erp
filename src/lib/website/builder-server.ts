@@ -7,7 +7,7 @@
 import crypto from "node:crypto";
 import type { ActusDb } from "@/lib/db";
 import { createExperiment } from "@/lib/constraints";
-import { stringifyPuckBody, validatePuckData, type PuckData } from "./puck-data";
+import { applyTemplateBinding, stringifyPuckBody, templateBindingOf, validatePuckData, type PuckData } from "./puck-data";
 import {
   actusStarterPage,
   buildAiDraftPage,
@@ -19,7 +19,9 @@ import {
   type WebsiteActionKind,
   type WebsiteBrandContext,
 } from "./builder";
-import { listSeedRows } from "./store";
+import { getSeedRow, listSeedRows, listSeedRowMetadata } from "./store";
+import { DATABASE_PRESETS, mapDatabaseRecords } from "./builder";
+import { entityTag, isPublicContent, rowBelongsToSite, type SiteRecord } from "./access";
 import { ACTUS_SITE_PAGES, actusSitePageData } from "./actus-site";
 
 export const WEBSITE_BUILDER_DDL = [
@@ -125,6 +127,14 @@ export async function createWebsiteProposal(
 }
 
 // ---- Live block data -------------------------------------------------------
+// F09: public database blocks serialize only declared public fields of
+// published rows belonging to the site business. The server projects
+// and filters before anything reaches the browser: internal columns,
+// draft rows, rows with no visibility value, and foreign-business rows
+// are never serialized. Jobs load only when a JobsList block exists.
+
+const PUBLIC_BLOCK_DBS = new Set(DATABASE_PRESETS.map((preset) => preset.dbKey));
+const INTERNAL_FIELD = /(password|secret|token|hash|routing|account|salary|payroll|private|internal|notes?)/i;
 
 async function entityRows(
   db: ActusDb,
@@ -134,9 +144,9 @@ async function entityRows(
   const table = await listSeedRows(db, dbKey);
   return table.rows
     .filter((row) => {
-      if (!entity || !table.cols.includes("Entity")) return true;
-      const tag = row.get("Entity");
-      return !tag || tag === entity;
+      if (!entity) return false;
+      if (!table.cols.includes("Entity")) return false;
+      return entityTag(row.get("Entity")) === entity;
     })
     .map((row) => {
       const record: DatabaseRecord = { id: row.id };
@@ -145,30 +155,134 @@ async function entityRows(
     });
 }
 
+export type WebsiteBlockDataResult = {
+  jobs: { id: string; title: string; department: string; location: string; status: string; posted: string; description: string }[];
+  records: Record<string, DatabaseRecord[]>;
+  directory: Record<string, { title: string; text: string; href: string }[]>;
+};
+
+
+/**
+ * Resolve a bound page against its template by stable template ID.
+ * Standalone legacy pages return unchanged. A missing or foreign
+ * template leaves the page as stored rather than guessing.
+ */
+export async function resolveBoundTemplate(
+  db: ActusDb,
+  data: PuckData | null,
+  entity?: string | null
+): Promise<PuckData | null> {
+  if (!data) return data;
+  const binding = templateBindingOf(data);
+  if (binding.mode !== "bound" || !binding.templateId) return data;
+  const tpl = await getSeedRow(db, "website:templates", binding.templateId);
+  if (!tpl) return data;
+  if (entity && tpl.get("Entity") && entityTag(tpl.get("Entity")) !== entityTag(entity)) return data;
+  let template: PuckData | null = null;
+  try { template = validatePuckData(JSON.parse(tpl.get("Body"))); } catch { template = null; }
+  if (!template) return data;
+  return applyTemplateBinding(data, template);
+}
+
 export async function loadWebsiteBlockData(
   db: ActusDb,
   data: PuckData,
-  entity: string | null
-): Promise<{ jobs: { id: string; title: string; department: string; location: string; status: string; posted: string; description: string }[]; records: Record<string, DatabaseRecord[]> }> {
-  const jobs = (await entityRows(db, "hr:job-postings", entity)).map((r) => ({
-    id: r.id,
-    title: r.Title ?? r.Job ?? "",
-    department: r.Department ?? "",
-    location: r.Location ?? "",
-    status: r.Status ?? "",
-    posted: r.Posted ?? r["Posted date"] ?? "",
-    description: r.Description ?? "",
-  }));
+  entity: string | null,
+  opts: { site?: SiteRecord | null; audience?: "public" | "editor" } = {}
+): Promise<WebsiteBlockDataResult> {
+  const audience = opts.audience ?? "public";
+  const hasJobsBlock = data.content.some((block) => block.type === "JobsList");
+  const jobs = hasJobsBlock && entity
+    ? (await entityRows(db, "hr:job-postings", entity).catch(() => []))
+        .filter((r) => audience === "editor" || r.Status === "Open")
+        .map((r) => ({
+          id: r.id,
+          title: r.Title ?? r.Job ?? "",
+          department: r.Department ?? "",
+          location: r.Location ?? "",
+          status: r.Status ?? "",
+          posted: r.Posted ?? r["Posted date"] ?? "",
+          description: r.Description ?? "",
+        }))
+    : [];
   const records: Record<string, DatabaseRecord[]> = {};
+  const directory: WebsiteBlockDataResult["directory"] = {};
   for (const block of data.content) {
+    if (block.type === "DirectorySearch" || block.type === "RelatedPages") {
+      const existing = Array.isArray(block.props.items) ? block.props.items : [];
+      if (!existing.length && opts.site) {
+        const meta = await listSeedRowMetadata(db, "website:pages").catch(() => null);
+        directory[String(block.props.id)] = (meta?.rows ?? [])
+          .filter((row) => rowBelongsToSite({ site: row.get("Site"), entity: row.get("Entity") }, opts.site as SiteRecord))
+          .filter((row) => audience === "editor" || isPublicContent({
+            status: row.get("Status"), publishAt: row.get("Publish at"), unpublishAt: row.get("Unpublish at"),
+          }))
+          .map((row) => ({
+            title: row.get("Page"),
+            text: "",
+            href: "/site/" + row.get("Slug").replace(/^\/+/, ""),
+          }))
+          .filter((item) => item.title && item.href !== "/site/");
+      }
+      continue;
+    }
     if (block.type !== "DatabaseSection") continue;
     const preset = databasePreset(String(block.props.preset ?? ""));
     const dbKey = String(block.props.dbKey ?? "") || preset.dbKey;
-    // Only seed-row databases are readable here. A key with no table
-    // reads as empty, never as another business's rows.
-    records[String(block.props.id)] = await entityRows(db, dbKey, entity).catch(() => []);
+    if (!entity || !PUBLIC_BLOCK_DBS.has(dbKey)) {
+      records[String(block.props.id)] = [];
+      continue;
+    }
+    const mapping = {
+      titleField: String(block.props.titleField ?? "") || preset.titleField,
+      subtitleField: String(block.props.subtitleField ?? "") || preset.subtitleField,
+      bodyField: String(block.props.bodyField ?? "") || preset.bodyField,
+      imageField: String(block.props.imageField ?? ""),
+      linkField: String(block.props.linkField ?? ""),
+      publishField: String(block.props.publishField ?? "") || preset.publishField,
+      limit: Number(block.props.limit) || 12,
+    };
+    const declared = [mapping.titleField, mapping.subtitleField, mapping.bodyField, mapping.imageField, mapping.linkField, mapping.publishField]
+      .filter((field) => field && !INTERNAL_FIELD.test(field));
+    const table = await listSeedRows(db, dbKey).catch(() => null);
+    if (!table || (mapping.publishField && !table.cols.includes(mapping.publishField))) {
+      // A named visibility column that does not exist denies rather
+      // than publishing all. Presets with no publish field are
+      // declared public collections (testimonials, FAQs, locations).
+      records[String(block.props.id)] = [];
+      continue;
+    }
+    const rows = table.rows
+      .filter((row) => table.cols.includes("Entity") && entityTag(row.get("Entity")) === entity)
+      .map((row) => {
+        const record: DatabaseRecord = { id: row.id };
+        for (const field of declared) record[field] = row.get(field);
+        return record;
+      });
+    // Server-side publication filter; only mapped public fields remain.
+    const published = mapping.publishField
+      ? mapDatabaseRecords(rows, mapping)
+      : rows
+          .map((row) => ({
+            title: String(row[mapping.titleField] ?? ""),
+            subtitle: mapping.subtitleField ? String(row[mapping.subtitleField] ?? "") : "",
+            body: mapping.bodyField ? String(row[mapping.bodyField] ?? "") : "",
+            image: mapping.imageField ? String(row[mapping.imageField] ?? "") : "",
+            href: "",
+          }))
+          .filter((r) => r.title)
+          .slice(0, mapping.limit);
+    records[String(block.props.id)] = published.map((item, i) => ({
+      id: String(i),
+      [mapping.titleField]: item.title,
+      ...(mapping.subtitleField ? { [mapping.subtitleField]: item.subtitle } : {}),
+      ...(mapping.bodyField ? { [mapping.bodyField]: item.body } : {}),
+      ...(mapping.imageField ? { [mapping.imageField]: item.image } : {}),
+      ...(mapping.linkField ? { [mapping.linkField]: item.href } : {}),
+      ...(mapping.publishField ? { [mapping.publishField]: "Published" } : {}),
+    }));
   }
-  return { jobs, records };
+  return { jobs, records, directory };
 }
 
 // ---- Brand context, permission scoped --------------------------------------

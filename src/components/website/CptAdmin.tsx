@@ -1,5 +1,5 @@
 "use client";
-// Custom post type admin (Dec 15, 2026), WordPress CPT UI + ACF workflow:
+// Custom post type admin (Dec 15, 2026), CPT UI + field-group workflow:
 // create a post type in one screen, per-type post lists, field group
 // editor, and a post editor with named section panels in page order.
 import { useCallback, useEffect, useState } from "react";
@@ -22,7 +22,8 @@ export function CptAdmin() {
   const [seo, setSeo] = useState<Json[]>([]);
   const [activeType, setActiveType] = useState("");
   const [editing, setEditing] = useState<Json | null>(null);
-  const [sectionValues, setSectionValues] = useState<Record<string, { heading: string; text: string }>>({});
+  const [sectionValues, setSectionValues] = useState<Record<string, { heading: string; text: string; name: string; sectionKey: string; blockId: string }>>({});
+  const [revision, setRevision] = useState("");
   const [seoValues, setSeoValues] = useState({ keyphrase: "", seoTitle: "", metaDescription: "", canonicalUrl: "", robots: "index,follow" });
   const [msg, setMsg] = useState("");
   const [device, setDevice] = useState<DeviceId>("desktop");
@@ -75,28 +76,51 @@ export function CptAdmin() {
     void refresh();
   }
 
-  function openPost(page: Json) {
-    setEditing(page);
+  async function openPost(page: Json) {
+    // Keyed load by stable page ID: the list carries metadata only.
+    const detail = await api("/api/website/pages/" + encodeURIComponent(String(page.id)));
+    const full = (detail.page as Json) ?? page;
+    setEditing(full);
+    setRevision(String(full.revision ?? ""));
     const row = seo.find((r) => String(r.id) === String(page.id));
     setSeoValues({
       keyphrase: String(row?.keyphrase ?? ""), seoTitle: String(row?.seoTitle ?? ""),
       metaDescription: String(row?.metaDescription ?? ""), canonicalUrl: "",
       robots: "index,follow",
     });
-    const values: Record<string, { heading: string; text: string }> = {};
+    const values: Record<string, { heading: string; text: string; name: string; sectionKey: string; blockId: string }> = {};
+    const loadedOverrides: Record<string, Record<string, Record<string, string>>> = {};
     let blocks: { type: string; props: Record<string, unknown> }[] = [];
-    try { blocks = (JSON.parse(String(page.Body ?? "{}")) as { content?: typeof blocks }).content ?? []; } catch { blocks = []; }
-    for (const g of typeGroups) {
-      if (String(g.name) === "SEO") continue;
-      const name = String(g.name);
-      const block = blocks.find((b) => String(b.props?.heading ?? "").toLowerCase() === name.toLowerCase())
-        ?? blocks.find((b) => String(b.props?.heading ?? "").toLowerCase().includes(name.toLowerCase().split(" ")[0]));
-      values[name] = {
-        heading: String(block?.props?.heading ?? name),
+    page = full;
+    try { blocks = (JSON.parse(String(page.Body ?? page.body ?? "{}")) as { content?: typeof blocks }).content ?? []; } catch { blocks = []; }
+    // Sections are the page blocks themselves, addressed by stable
+    // section key + block ID. Heading text is display copy only.
+    for (const block of blocks) {
+      const blockId = String(block.props?.id ?? "");
+      if (!blockId) continue;
+      const sectionKey = String(block.props?.sectionKey ?? blockId);
+      const name = String(block.props?.heading ?? block.type);
+      values[blockId] = {
+        name,
+        sectionKey,
+        blockId,
+        heading: String(block.props?.heading ?? ""),
         text: String(block?.props?.text ?? block?.props?.subheading ?? ""),
       };
+      const responsive = block.props?.responsive as Record<string, Record<string, unknown>> | undefined;
+      if (responsive && typeof responsive === "object") {
+        loadedOverrides[blockId] = Object.fromEntries(
+          Object.entries(responsive).map(([deviceId, vals]) => [
+            deviceId,
+            Object.fromEntries(
+              Object.entries(vals ?? {}).map(([k, v]) => [k, v === true ? "yes" : String(v ?? "")])
+            ),
+          ])
+        );
+      }
     }
     setSectionValues(values);
+    setOverrides(loadedOverrides);
   }
 
   async function savePost() {
@@ -104,22 +128,34 @@ export function CptAdmin() {
     const j = await api("/api/website/post-sections", {
       method: "POST",
       body: JSON.stringify({
-        pageId: String(editing.id), scope: overrideScope, postTypeId: String(active?.id ?? ""),
-        sections: Object.entries(sectionValues).map(([name, v]) => ({
-          name, heading: v.heading, text: v.text,
-          responsive: Object.fromEntries(Object.entries(overrides[name] ?? {}).map(([d, vals]) => [d, {
+        pageId: String(editing.id),
+        scope: overrideScope,
+        postTypeId: String(active?.id ?? ""),
+        revision: overrideScope === "post" ? revision : undefined,
+        sections: Object.values(sectionValues).map((v) => ({
+          sectionKey: v.sectionKey,
+          blockId: v.blockId,
+          name: v.name,
+          heading: v.heading,
+          text: v.text,
+          responsive: Object.fromEntries(Object.entries(overrides[v.blockId] ?? {}).map(([d, vals]) => [d, {
             ...(vals.paddingY ? { paddingY: Number(vals.paddingY) } : {}),
             ...(vals.fontSize ? { fontSize: Number(vals.fontSize) } : {}),
             ...(vals.textAlign ? { textAlign: vals.textAlign } : {}),
             ...(vals.columns ? { columns: Number(vals.columns) } : {}),
-            ...(vals.hide === "yes" ? { hide: true } : {}),
-            ...(vals.hideImage === "yes" ? { hideImage: true } : {}),
+            ...(vals.hide === "yes" ? { hide: true } : vals.hide === "no" ? { hide: false } : {}),
+            ...(vals.hideImage === "yes" ? { hideImage: true } : vals.hideImage === "no" ? { hideImage: false } : {}),
           }])),
         })),
-        seo: seoValues,
+        seo: overrideScope === "post" ? seoValues : undefined,
       }),
     });
-    setMsg(j.ok ? `Saved sections for ${String(editing.Page ?? editing.Title ?? editing.id)} (draft status unchanged).` : `Save failed: ${String(j.error ?? "")}`);
+    if (j.ok && typeof j.revision === "string" && overrideScope === "post") setRevision(j.revision);
+    setMsg(j.ok
+      ? overrideScope === "template"
+        ? "Saved template layout. Bound pages keep their own copy."
+        : `Saved sections for ${String(editing.Page ?? editing.Title ?? editing.id)} (draft status unchanged).`
+      : `Save failed: ${String(j.error ?? "")}`);
     void refresh();
   }
 
@@ -186,8 +222,8 @@ export function CptAdmin() {
                     <td>{String(row?.keyphrase ?? "")}</td>
                     <td>{String(p.Updated ?? "")}</td>
                     <td>
-                      <button type="button" onClick={() => openPost(p)}>Edit sections</button>{" "}
-                      <a href={`/website-preview/main/${String(p.Slug ?? "")}`}>Preview</a>
+                      <button type="button" onClick={() => void openPost(p)}>Edit sections</button>{" "}
+                      <a href={`/website-preview/${encodeURIComponent(String(p.Site ?? "main").toLowerCase().replace(/[^a-z0-9]+/g, "-"))}/${String(p.Slug ?? "")}`}>Preview</a>
                     </td>
                   </tr>
                 );
@@ -224,7 +260,7 @@ export function CptAdmin() {
                     textAlign: (o.textAlign as "left" | "center" | "right") || "left",
                   }}>
                     <h2 style={{ fontSize: o.fontSize ? Number(o.fontSize) : 28 }}>{v.heading}</h2>
-                    <p>{v.text || `${name} section`}</p>
+                    <p>{v.text || `${v.name} section`}</p>
                     {o.hideImage === "yes" ? null : <div style={{ background: "#eef0f2", borderRadius: 8, padding: 16 }}>Image</div>}
                   </section>
                 );
@@ -235,18 +271,18 @@ export function CptAdmin() {
             Override scope:{" "}
             <label><input type="radio" checked={overrideScope === "post"} onChange={() => setOverrideScope("post")} /> This post only</label>{" "}
             <label><input type="radio" checked={overrideScope === "template"} onChange={() => setOverrideScope("template")} /> Template (all posts of this type)</label>
-            {overrideScope === "template" ? " Template overrides also write to the single template for this post type." : ""}
+            {overrideScope === "template" ? " Template save changes layout only; this page and its copy stay untouched." : ""}
           </p>
           {Object.entries(sectionValues).map(([name, v]) => (
             <details key={name} open style={{ border: "1px solid #e5e7eb", borderRadius: 8, padding: 12, marginBottom: 10 }}>
-              <summary><strong>{name}</strong></summary>
+              <summary><strong>{v.name}</strong></summary>
               <label>Heading<input style={input} value={v.heading}
                 onChange={(e) => setSectionValues({ ...sectionValues, [name]: { ...v, heading: e.target.value } })} /></label>
               <label>Text<textarea style={input} rows={3} value={v.text}
                 onChange={(e) => setSectionValues({ ...sectionValues, [name]: { ...v, text: e.target.value } })} /></label>
               {device !== "desktop" ? (
                 <fieldset style={{ marginTop: 10 }}>
-                  <legend>{device === "tablet" ? "Tablet" : "Mobile"} overrides for {name}
+                  <legend>{device === "tablet" ? "Tablet" : "Mobile"} overrides for {v.name}
                     {overrides[name]?.[device] && Object.values(overrides[name][device]).some(Boolean) ? " ● override active" : " (inherits desktop)"}
                   </legend>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(140px,1fr))", gap: 10 }}>

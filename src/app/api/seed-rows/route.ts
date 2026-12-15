@@ -160,10 +160,19 @@ export async function POST(request: Request) {
   if (parsed.key === "website:pages" || parsed.key === "website:posts") {
     const slugIdx = cols.findIndex((c) => c[0] === "Slug");
     if (slugIdx >= 0 && String(cells[slugIdx + 1] || "") !== "") {
+      const entityIdx = cols.findIndex((c) => c[0] === "Entity");
+      const siteIdx = cols.findIndex((c) => c[0] === "Site");
+      const myEntity = entityIdx >= 0 ? String(cells[entityIdx + 1] || "Entity 1") : "Entity 1";
+      const mySite = siteIdx >= 0 ? String(cells[siteIdx + 1] || "") : "";
       const taken = new Set(
-        ((await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ?").all(parsed.key)) as { cells: string }[]).map(
-          (r) => String((JSON.parse(r.cells) as unknown[])[slugIdx + 1] || "")
-        )
+        ((await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ?").all(parsed.key)) as { cells: string }[])
+          .map((r) => JSON.parse(r.cells) as unknown[])
+          .filter((c) => {
+            const otherEntity = entityIdx >= 0 ? String(c[entityIdx + 1] || "Entity 1") : "Entity 1";
+            const otherSite = siteIdx >= 0 ? String(c[siteIdx + 1] || "") : "";
+            return otherEntity === myEntity && otherSite === mySite;
+          })
+          .map((c) => String(c[slugIdx + 1] || ""))
       );
       const base = String(cells[slugIdx + 1]);
       let slug = base;

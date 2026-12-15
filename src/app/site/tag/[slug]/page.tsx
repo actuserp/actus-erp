@@ -1,7 +1,8 @@
 // Tag archive: /site/tag/[slug]. Lists the published posts carrying the tag.
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { postsWithTag, tagBySlug } from "@/lib/website/data";
+import { getSite, postsWithTag, tagBySlug } from "@/lib/website/data";
+import { headers } from "next/headers";
 import { PostCard } from "@/lib/website/render-components";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +19,9 @@ export default async function SiteTagPage({ params }: Props) {
   const { slug } = await params;
   const tag = await tagBySlug(slug);
   if (!tag) notFound();
-  const posts = await postsWithTag(slug);
+  const site = await getSite((await headers()).get("host"));
+  if (!site) notFound();
+  const posts = await postsWithTag(slug, site);
   return (
     <>
       <header className="wb-archive-head">

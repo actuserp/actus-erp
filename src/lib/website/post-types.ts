@@ -177,11 +177,14 @@ type SourceRow = { id: string; cells: unknown[]; meta: PostItem["meta"] };
 async function sourceRows(db: ActusDb, postType: PostType): Promise<{ cols: [string, string?][]; rows: SourceRow[] }> {
   const parsed = await parseDbKey(db, postType.dbKey);
   if (!parsed) return { cols: [], rows: [] };
+  // One bounded meta query for the whole source (F38), not one per row.
+  const metaRows = await db
+    .prepare("SELECT row_id, created_at, created_by, updated_at, updated_by FROM record_meta WHERE db_key = ?")
+    .all(postType.dbKey)
+    .catch(() => []) as { row_id: string; created_at: string; created_by: string; updated_at: string; updated_by: string }[];
+  const metaById = new Map(metaRows.map((m) => [m.row_id, m]));
   const metaOf = async (rowId: string): Promise<PostItem["meta"]> => {
-    const m = await db.prepare("SELECT created_at, created_by, updated_at, updated_by FROM record_meta WHERE db_key = ? AND row_id = ?").get(
-      postType.dbKey,
-      rowId
-    ) as { created_at: string; created_by: string; updated_at: string; updated_by: string } | undefined;
+    const m = metaById.get(rowId);
     return m
       ? { createdAt: m.created_at, createdBy: m.created_by, updatedAt: m.updated_at, updatedBy: m.updated_by }
       : { createdAt: "", createdBy: "", updatedAt: "", updatedBy: "" };
@@ -346,12 +349,19 @@ export async function listPostItems(db: ActusDb, postType: PostType, filter: Que
 }
 
 export const PUBLIC_POST_STATUSES = new Set(["Published", "Live", "Open", "Active", "Review", "In progress", "In stock"]);
+/** F09: missing visibility denies. A row with no public status is
+ *  internal until an owner publishes it. */
 export function isPublicPostItem(item: PostItem): boolean {
-  return item.status == null || item.status === "" || PUBLIC_POST_STATUSES.has(item.status);
+  return item.status != null && item.status !== "" && PUBLIC_POST_STATUSES.has(item.status);
 }
-const PRIVATE_FIELD = /(body|content|preview|token|password|secret|design|customcss|entity)/i;
-export function publicPostFields(item: PostItem): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(item.display).filter(([k]) => !PRIVATE_FIELD.test(k)));
+const PRIVATE_FIELD = /(body|content|preview|token|password|secret|design|customcss|entity|site|internal|private|salary|routing|account)/i;
+/** Declared public fields only: when the caller names the public
+ *  field set (field-group columns), everything else is dropped. */
+export function publicPostFields(item: PostItem, allowed?: string[]): Record<string, unknown> {
+  const entries = Object.entries(item.display).filter(([k]) => !PRIVATE_FIELD.test(k));
+  if (!allowed) return Object.fromEntries(entries);
+  const keep = new Set(allowed);
+  return Object.fromEntries(entries.filter(([k]) => keep.has(k)));
 }
 export async function getPostItemBySlug(db: ActusDb, postType: PostType, slug: string): Promise<PostItem | null> {
   const { items } = await listPostItems(db, postType, { limit: 10000 });

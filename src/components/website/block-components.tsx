@@ -15,6 +15,8 @@ import type { PuckComponentData, PuckData } from "@/lib/website/puck-data";
 import {
   designFromRoot,
   mapDatabaseRecords,
+  mergeDesign,
+  resolveDesign,
   safeHref,
   scopeCustomCss,
   type DatabaseRecord,
@@ -35,8 +37,12 @@ export type WebsiteJob = {
 export type WebsiteBlockData = {
   stagingBase?: string;
   jobs: WebsiteJob[];
-  // DatabaseSection records keyed by block id, already entity scoped.
+  // DatabaseSection records keyed by block id, already entity scoped
+  // and projected to declared public fields on the server.
   records: Record<string, DatabaseRecord[]>;
+  // DirectorySearch and RelatedPages items keyed by block id,
+  // resolved on the server from public pages of the site.
+  directory?: Record<string, { title: string; text: string; href: string; image?: string }[]>;
 };
 
 export const WebsiteDataContext = createContext<WebsiteBlockData>({ jobs: [], records: {} });
@@ -255,7 +261,9 @@ function LeadForm({
 
 // ---- Widget showcase blocks (Dec 15, 2026) -------------------------------
 function DirectorySearch({ p, design }: { p: Props; design: WebsiteDesign }) {
-  const items = arr<{ title?: string; text?: string; href?: string }>(p, "items");
+  const data = useContext(WebsiteDataContext);
+  const own = arr<{ title?: string; text?: string; href?: string }>(p, "items");
+  const items = own.length ? own : (data.directory?.[String(p.id ?? "")] ?? []);
   const [q, setQ] = useState("");
   const shown = items.filter((i) => !q || `${i.title} ${i.text}`.toLowerCase().includes(q.toLowerCase()));
   return (
@@ -985,7 +993,8 @@ export function WebsiteBlockView({
         <ol style={{ lineHeight: 1.9 }}>{items.map((i, n) => <li key={n}><a href={safeHref(i.href)} style={{ color: design.colorPrimary }}>{i.label}</a></li>)}</ol></div></nav>);
     }
     case "RelatedPages": {
-      const items = arr<{ title?: string; text?: string; href?: string; image?: string }>(p, "items");
+      const own = arr<{ title?: string; text?: string; href?: string; image?: string }>(p, "items");
+      const items = own.length ? own : (data.directory?.[String(p.id ?? "")] ?? []);
       return wrap(<div style={sectionStyle(p, design)}><div style={inner}><Heading p={p} design={design} />
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
           {items.map((i, n) => <a key={n} href={safeHref(i.href)} style={{ border: "1px solid #e3e6e9", borderRadius: 12, padding: 16, textDecoration: "none", color: design.colorText }}>
@@ -1050,10 +1059,40 @@ const ANIMATION_CSS = `
  * Global header and footer come from the design in root props when
  * the page does not carry its own Header or Footer block.
  */
-export function WebsitePageBlocks({ data, siteName }: { data: PuckData; siteName?: string }) {
-  const rawDesign = designFromRoot(data.root?.props);
-  const isActus = siteName === "Actus ERP" || rawDesign.headerText === "Actus ERP";
-  const design: WebsiteDesign = isActus ? { ...rawDesign, headerText: "Actus ERP", headerLinks: ACTUS_HEADER_LINKS, footerText: ACTUS_FOOTER.text, footerLinks: ACTUS_FOOTER.links, footerColumns: ACTUS_FOOTER.columns, copyright: ACTUS_FOOTER.copyright, socialLinks: ACTUS_FOOTER.socialLinks, footerNewsletter: ACTUS_FOOTER.newsletter, footerContact: ACTUS_FOOTER.contact, aiLink: true } : rawDesign;
+export function WebsitePageBlocks({
+  data,
+  siteName,
+  siteDesign,
+  chrome = true,
+}: {
+  data: PuckData;
+  siteName?: string;
+  /** Design stored once for the site; page root values win over it. */
+  siteDesign?: Record<string, unknown> | null;
+  /** False when the surrounding layout already renders the one
+   *  header, main, and footer (public /site routes). */
+  chrome?: boolean;
+}) {
+  const pageDesign = (data.root?.props?.design ?? {}) as Record<string, unknown>;
+  const isActus = siteName === "Actus ERP" || pageDesign.headerText === "Actus ERP" || siteDesign?.headerText === "Actus ERP";
+  // Actus constants are initial defaults only (Builder PR1): any saved
+  // value, including explicit false and empty, wins over them.
+  const actusDefaults = isActus
+    ? {
+        headerText: "Actus ERP",
+        headerLinks: ACTUS_HEADER_LINKS,
+        footerText: ACTUS_FOOTER.text,
+        footerLinks: ACTUS_FOOTER.links,
+        footerColumns: ACTUS_FOOTER.columns,
+        copyright: ACTUS_FOOTER.copyright,
+        socialLinks: ACTUS_FOOTER.socialLinks,
+        footerNewsletter: ACTUS_FOOTER.newsletter,
+        footerContact: ACTUS_FOOTER.contact,
+        aiLink: true,
+      }
+    : null;
+  const design: WebsiteDesign = resolveDesign(data.root?.props, siteDesign, actusDefaults);
+  void mergeDesign;
   useEffect(() => {
     const scrollToHash = () => {
       const id = window.location.hash.replace(/^#/, "");
@@ -1064,9 +1103,12 @@ export function WebsitePageBlocks({ data, siteName }: { data: PuckData; siteName
     window.addEventListener("hashchange", scrollToHash);
     return () => { window.clearTimeout(t); window.removeEventListener("hashchange", scrollToHash); };
   }, []);
-  const hasHeader = !isActus && data.content.some((b) => b.type === "Header");
-  const hasFooter = !isActus && data.content.some((b) => b.type === "Footer");
-  const content = isActus ? data.content.filter((b) => b.type !== "Header" && b.type !== "Footer") : data.content;
+  // Exactly one header, one main, one footer: page Header and Footer
+  // blocks are layout, not content, so the first of each is hoisted
+  // out of main and duplicates never render.
+  const headerBlock = data.content.find((b) => b.type === "Header");
+  const footerBlock = data.content.find((b) => b.type === "Footer");
+  const content = data.content.filter((b) => b.type !== "Header" && b.type !== "Footer");
   const customCss = scopeCustomCss(design.customCss);
   // Per-device overrides (Dec 15, 2026): block props.responsive
   // { tablet: {...}, mobile: {...} } cascade desktop -> tablet -> mobile.
@@ -1122,25 +1164,48 @@ export function WebsitePageBlocks({ data, siteName }: { data: PuckData; siteName
       {design.announcementText ? (
         <WebsiteBlockView block={{ type: "AnnouncementBar", props: { id: "global-announcement", text: design.announcementText, href: design.announcementHref, label: design.announcementHref ? "Learn more" : "" } }} design={design} />
       ) : null}
-      {!hasHeader && design.headerText ? (
+      {chrome && headerBlock ? (
+        <WebsiteBlockView block={headerBlock} design={design} />
+      ) : chrome && design.headerText ? (
         <WebsiteBlockView
           block={{ type: "Header", props: { id: "global-header", logoText: design.headerText, logoImage: design.logoImage, links: design.headerLinks, sticky: design.stickyHeader !== false } }}
           design={design}
         />
       ) : null}
-      {content.map((b) => (
-        <WebsiteBlockView key={String(b.props.id)} block={b} design={design} />
-      ))}
-      {data.zones
-        ? Object.entries(data.zones).map(([name, blocks]) => (
-            <div key={name} data-zone={name}>
-              {blocks.map((b) => (
-                <WebsiteBlockView key={String(b.props.id)} block={b} design={design} />
-              ))}
-            </div>
-          ))
-        : null}
-      {!hasFooter && (design.footerText || design.footerColumns?.length) ? (
+      {chrome ? (
+        <main>
+          {content.map((b) => (
+            <WebsiteBlockView key={String(b.props.id)} block={b} design={design} />
+          ))}
+          {data.zones
+            ? Object.entries(data.zones).map(([name, blocks]) => (
+                <div key={name} data-zone={name}>
+                  {blocks.map((b) => (
+                    <WebsiteBlockView key={String(b.props.id)} block={b} design={design} />
+                  ))}
+                </div>
+              ))
+            : null}
+        </main>
+      ) : (
+        <>
+          {content.map((b) => (
+            <WebsiteBlockView key={String(b.props.id)} block={b} design={design} />
+          ))}
+          {data.zones
+            ? Object.entries(data.zones).map(([name, blocks]) => (
+                <div key={name} data-zone={name}>
+                  {blocks.map((b) => (
+                    <WebsiteBlockView key={String(b.props.id)} block={b} design={design} />
+                  ))}
+                </div>
+              ))
+            : null}
+        </>
+      )}
+      {chrome && footerBlock ? (
+        <WebsiteBlockView block={footerBlock} design={design} />
+      ) : chrome && (design.footerText || design.footerColumns?.length) ? (
         <WebsiteBlockView
           block={{ type: "Footer", props: { id: "global-footer", businessName: design.headerText, text: design.footerText, links: design.footerLinks, columns: design.footerColumns, copyright: design.copyright, socialLinks: design.socialLinks, newsletter: design.footerNewsletter, contact: design.footerContact, aiLink: design.aiLink !== false } }}
           design={design}

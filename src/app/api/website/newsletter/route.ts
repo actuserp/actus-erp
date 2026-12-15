@@ -8,6 +8,7 @@
 import { websiteDb, insertSeedRow } from "@/lib/website/store";
 import { WEBSITE_DBS, newWfId } from "@/lib/website/types";
 import { jsonResponse } from "@/lib/crm-server";
+import { publicSiteForRequest } from "@/lib/website/access";
 
 export const dynamic = "force-dynamic";
 
@@ -17,9 +18,11 @@ export async function POST(request: Request) {
   const name = String(body.name ?? "").trim() || "Newsletter subscriber";
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return jsonResponse({ error: "valid email required" }, 400);
   const db = await websiteDb();
+  const site = await publicSiteForRequest(db, request);
+  if (!site) return jsonResponse({ error: "site not found" }, 404);
   const id = newWfId("s");
   const today = new Date().toISOString().slice(0, 10);
-  await insertSeedRow(db, WEBSITE_DBS.submissions, [id, "newsletter", name, email, "Newsletter signup", today, "Newsletter", ""], "Ron Burgundy");
+  await insertSeedRow(db, WEBSITE_DBS.submissions, [id, "newsletter", name, email, "Newsletter signup", today, "Newsletter", "", site.entity], "Ron Burgundy");
   // PROVIDER HOOK (see header): subscribe `email` with the connected
   // email provider here once one exists. No provider is connected yet.
   return jsonResponse({ ok: true, submissionId: id });

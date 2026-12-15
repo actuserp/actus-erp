@@ -5179,7 +5179,7 @@ export function initCrmApp(data, session, options) {
           var ct = customTabById(state.customTabId);
           if (ct) return "#/custom/" + ct.id;
         }
-        if (state.websitePageId) return "#/website/editor/" + state.websitePageId;
+        if (state.websitePageId) return "#/website/editor/" + encodeURIComponent(state.websitePageId);
         if (state.mapId) return "#/workflows/process-maps/" + state.mapId;
         if (state.workflowId) return "#/workflows/workflows/" + state.workflowId;
         if (state.module === "crm") return "#/crm/" + (state.sub || state.db);
@@ -5266,7 +5266,13 @@ export function initCrmApp(data, session, options) {
         /* Website editor: #/website/editor/:pageId opens the Puck editor
            for one website:pages row. "editor" is not a sub-page, so this
            runs before the generic sub-page match below. */
-        if (mod === "website" && page === "editor" && parts[2]) { state.websitePageId = parts[2]; state.notFound = null; return true; }
+        if (mod === "website" && page === "editor" && parts[2]) {
+          /* Nested page IDs ride as one encoded segment; legacy
+             slash-bearing IDs join every part after editor/. */
+          var rawId = parts.slice(2).join("/");
+          try { state.websitePageId = decodeURIComponent(rawId); } catch (e) { state.websitePageId = rawId; }
+          state.notFound = null; return true;
+        }
         if (page) {
           var s2 = findSub(mod, page);
           if (s2 && !s2.db) { state.sub = page; state.notFound = null; }
@@ -17719,7 +17725,7 @@ export function initCrmApp(data, session, options) {
           var title = esc(titleText);
           var link = status === "Published" && slug ? '<a href="/site/' + esc(slug) + '" target="_blank" rel="noreferrer">' + title + "</a>" : title;
           return "<tr><td>" + link + "</td><td>" + esc(status) + "</td><td>" + esc(slug) + "</td>" +
-            '<td><a class="btn" href="#/website/editor/' + esc(String(r[0])) + '">Open in editor</a> ' +
+            '<td><a class="btn" href="#/website/editor/' + esc(encodeURIComponent(String(r[0]))) + '">Open in editor</a> ' +
             '<button type="button" class="btn" data-page-delete="' + esc(String(r[0])) + '" data-page-delete-label="' + esc(titleText) + '" aria-label="Delete page ' + esc(titleText) + '">Delete page</button></td></tr>';
         }).join("") || '<tr><td colspan="4">No pages for ' + esc(entityDisplayName(state.activeEntity)) + ' yet. Add one from the Pages table or the website editor.</td></tr>';
         var siteDomain = site ? String(wbCell(sites, site, "Domain") || "") : "";
@@ -23557,7 +23563,7 @@ export function initCrmApp(data, session, options) {
           var status = String(wbCell(sd, r, "Status") || "Draft");
           var hay = (title + " " + slug + " " + status).toLowerCase();
           return '<div class="website-list-row" data-page-search="' + esc(hay) + '"><div><strong>' + esc(title) + '</strong> <span class="website-editor-status">' + esc(status) + '</span><br><span class="website-editor-slug">' + (slug ? "/" + esc(slug) : "No slug yet") + '</span></div>' +
-            '<span style="flex:1"></span><a class="btn btn-primary" href="#/website/editor/' + esc(String(r[0])) + '">Open in editor</a>' +
+            '<span style="flex:1"></span><a class="btn btn-primary" href="#/website/editor/' + esc(encodeURIComponent(String(r[0]))) + '">Open in editor</a>' +
             '<button type="button" class="btn" data-page-delete="' + esc(String(r[0])) + '" data-page-delete-label="' + esc(title) + '" aria-label="Delete page ' + esc(title) + '">Delete page</button></div>';
         }).join("");
         $("pageInner").innerHTML =
@@ -23609,7 +23615,7 @@ export function initCrmApp(data, session, options) {
                   }
                   stampMeta("website:pages", res.id);
                   closeModal();
-                  location.hash = "#/website/editor/" + res.id;
+                  location.hash = "#/website/editor/" + encodeURIComponent(res.id);
                 } else toast("Could not create the page.");
               }).catch(function () { nb.disabled = false; toast("Could not create the page."); });
               return false;

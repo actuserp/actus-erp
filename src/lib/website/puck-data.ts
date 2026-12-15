@@ -83,10 +83,66 @@ export function createEmptyPage(title = "Untitled page"): PuckData {
   return { root: { props: { title } }, content: [], zones: {} };
 }
 
+export type PuckValidation = { data: PuckData | null; errors: string[] };
+
 /**
- * Validate parsed JSON as Puck data. Returns the data with unknown block
- * types dropped (an AI that invents a block must not break the editor),
- * or null when the shape is not a page at all.
+ * Strict validation for saves (Builder PR1): unknown block types,
+ * malformed blocks, and duplicate block IDs are explicit errors, so a
+ * save can refuse instead of silently discarding a block. Read paths
+ * keep using validatePuckData below, which tolerates legacy bodies.
+ */
+export function validatePuckDataStrict(value: unknown): PuckValidation {
+  const errors: string[] = [];
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { data: null, errors: ["body must be Puck JSON: an object with root and content."] };
+  }
+  const v = value as { root?: unknown; content?: unknown; zones?: unknown };
+  if (!v.root || typeof v.root !== "object" || Array.isArray(v.root)) errors.push("Puck JSON needs a root object.");
+  if (!Array.isArray(v.content)) errors.push("Puck JSON needs a content array of blocks.");
+  if (errors.length) return { data: null, errors };
+  const seen = new Set<string>();
+  const check = (items: unknown[], where: string) => {
+    items.forEach((item, i) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        errors.push(`${where}[${i}] is not a block object.`);
+        return;
+      }
+      const it = item as { type?: unknown; props?: unknown };
+      if (typeof it.type !== "string" || !isWebsiteBlockType(it.type)) {
+        errors.push(`${where}[${i}] has unknown block type ${JSON.stringify(it.type ?? null)}.`);
+        return;
+      }
+      const props = it.props && typeof it.props === "object" && !Array.isArray(it.props)
+        ? (it.props as Record<string, unknown>) : null;
+      if (!props) {
+        errors.push(`${where}[${i}] (${it.type}) needs a props object.`);
+        return;
+      }
+      const id = typeof props.id === "string" ? props.id : "";
+      if (!id) errors.push(`${where}[${i}] (${it.type}) needs a stable block id.`);
+      else if (seen.has(id)) errors.push(`duplicate block id ${id}.`);
+      else seen.add(id);
+    });
+  };
+  check(v.content as unknown[], "content");
+  if (v.zones !== undefined) {
+    if (!v.zones || typeof v.zones !== "object" || Array.isArray(v.zones)) {
+      errors.push("Puck JSON zones, when present, must be an object.");
+    } else {
+      for (const [zone, items] of Object.entries(v.zones as Record<string, unknown>)) {
+        if (!Array.isArray(items)) errors.push(`zones.${zone} must be an array of blocks.`);
+        else check(items, `zones.${zone}`);
+      }
+    }
+  }
+  if (errors.length) return { data: null, errors };
+  return { data: validatePuckData(value), errors: [] };
+}
+
+/**
+ * Validate parsed JSON as Puck data for reading. Unknown block types
+ * are dropped on read so a legacy body never breaks the editor; saves
+ * go through validatePuckDataStrict and refuse unknown types instead.
  */
 export function validatePuckData(value: unknown): PuckData | null {
   if (!value || typeof value !== "object") return null;
@@ -198,4 +254,84 @@ export function extractPuckSeoText(data: PuckData | null): PuckSeoText {
   if (data.zones) Object.values(data.zones).forEach((arr) => arr.forEach(walk));
   out.bodyText = out.bodyText.trim();
   return out;
+}
+
+// ---- Page template binding (Builder PR1) -----------------------------
+// A bound page stores its template ID and version plus its own field
+// values in root props, separate from the shared layout. Rendering a
+// bound page merges the template layout with the page values, so a
+// template spacing change reaches every bound page while each page
+// keeps its distinct copy and overrides. Legacy pages with no binding
+// are standalone and render their stored body unchanged.
+
+export type TemplateBinding = {
+  mode: "bound" | "standalone";
+  templateId: string;
+  templateVersion: string;
+  /** Page-owned field values keyed by section key. */
+  fields: Record<string, Record<string, unknown>>;
+};
+
+export function templateBindingOf(data: PuckData): TemplateBinding {
+  const raw = (data.root?.props?.templateBinding ?? {}) as Record<string, unknown>;
+  const templateId = typeof raw.templateId === "string" ? raw.templateId : "";
+  return {
+    mode: raw.mode === "bound" && templateId ? "bound" : "standalone",
+    templateId,
+    templateVersion: typeof raw.templateVersion === "string" ? raw.templateVersion : "",
+    fields:
+      raw.fields && typeof raw.fields === "object" && !Array.isArray(raw.fields)
+        ? (raw.fields as Record<string, Record<string, unknown>>)
+        : {},
+  };
+}
+
+export function withTemplateBinding(data: PuckData, binding: TemplateBinding): PuckData {
+  return {
+    ...data,
+    root: { props: { ...(data.root?.props ?? {}), templateBinding: binding } },
+  };
+}
+
+/** Stable section key for a block: explicit sectionKey, else its ID. */
+export function sectionKeyOf(block: PuckComponentData): string {
+  const key = block.props.sectionKey;
+  return typeof key === "string" && key ? key : String(block.props.id ?? "");
+}
+
+/**
+ * Merge a template layout with a bound page's field values. Layout
+ * props (spacing, responsive overrides, order) come from the
+ * template; copy props the page owns (heading, text, subheading,
+ * items, image) come from the page fields for that section key, then
+ * from the page's own stored block with the same section key.
+ */
+export function applyTemplateBinding(page: PuckData, template: PuckData): PuckData {
+  const binding = templateBindingOf(page);
+  if (binding.mode !== "bound") return page;
+  const pageByKey = new Map(page.content.map((b) => [sectionKeyOf(b), b]));
+  const copyProps = ["heading", "text", "subheading", "items", "image", "alt", "ctaLabel", "ctaHref"];
+  const content = template.content.map((tplBlock) => {
+    const key = sectionKeyOf(tplBlock);
+    const own = pageByKey.get(key);
+    const fields = binding.fields[key] ?? {};
+    const props: Record<string, unknown> = { ...tplBlock.props };
+    for (const prop of copyProps) {
+      if (fields[prop] !== undefined) props[prop] = fields[prop];
+      else if (own && own.props[prop] !== undefined && own.props[prop] !== "") props[prop] = own.props[prop];
+    }
+    // Page-level responsive overrides survive a template update.
+    if (own?.props.responsive !== undefined && fields.responsive === undefined) {
+      props.responsive = own.props.responsive;
+    }
+    if (fields.responsive !== undefined) props.responsive = fields.responsive;
+    props.id = own ? String(own.props.id) : String(tplBlock.props.id);
+    props.sectionKey = key;
+    return { type: tplBlock.type, props: props as PuckComponentData["props"] };
+  });
+  return {
+    root: { props: { ...(template.root?.props ?? {}), ...(page.root?.props ?? {}) } },
+    content,
+    zones: page.zones ?? template.zones ?? {},
+  };
 }

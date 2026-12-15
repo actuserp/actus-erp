@@ -20,8 +20,10 @@ import {
   postTagLabels,
 } from "@/lib/website/data";
 import { BreadcrumbNav, DraftBanner, PuckBlocks } from "@/lib/website/render-components";
-import { loadWebsiteBlockData } from "@/lib/website/builder-server";
+import { loadWebsiteBlockData, resolveBoundTemplate } from "@/lib/website/builder-server";
 import { getSite } from "@/lib/website/data";
+import { headers } from "next/headers";
+import { loadSiteDesign } from "@/lib/website/access";
 import { breadcrumbJsonLd, getMetaFor, getSchemaForTarget } from "@/lib/website/seo";
 import { absolutizeSchemaUrl, seoMetadataFor, siteOrigin } from "../seo-helpers";
 import { ACTUS_SLUG_REDIRECTS } from "@/lib/website/actus-site";
@@ -36,7 +38,7 @@ type Props = {
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { postType } = await params;
   const db = getDb();
-  const found = await findPublishedBySlug(postType);
+  const found = await findPublishedBySlug(postType, await getSite((await headers()).get("host")));
   if (found?.kind === "page") return seoMetadataFor(found.page.id, `/site/${postType}`, { title: found.page.title });
   const pt = await getPostTypeByPathSegment(db, postType);
   if (pt) return { title: pt.label };
@@ -51,7 +53,7 @@ export default async function SiteSegmentPage({ params, searchParams }: Props) {
   if (ACTUS_SLUG_REDIRECTS[postType]) permanentRedirect(`/site/${ACTUS_SLUG_REDIRECTS[postType]}`);
   const sp = await searchParams;
   const db = getDb();
-  const indexPage = await findPublishedBySlug(postType);
+  const indexPage = await findPublishedBySlug(postType, await getSite((await headers()).get("host")));
   const pt = indexPage?.kind === "page" ? null : await getPostTypeByPathSegment(db, postType);
   if (pt) {
     if (!pt.public) notFound();
@@ -60,7 +62,9 @@ export default async function SiteSegmentPage({ params, searchParams }: Props) {
       tag: typeof sp.tag === "string" ? sp.tag : undefined,
       status: undefined,
     };
-    const { html, total } = await renderArchive(db, pt, filter);
+    const site = await getSite((await headers()).get("host"));
+    if (!site) notFound();
+    const { html, total } = await renderArchive(db, pt, filter, site.entity);
     return (
       <>
         <p>
@@ -76,7 +80,7 @@ export default async function SiteSegmentPage({ params, searchParams }: Props) {
   let found = indexPage;
   let isDraft = false;
   if (!found && preview) {
-    const pv = await findBySlugForPreview(postType, preview);
+    const pv = await findBySlugForPreview(postType, preview, await getSite((await headers()).get("host")));
     if (pv) {
       found = pv;
       isDraft = true;
@@ -105,8 +109,8 @@ export default async function SiteSegmentPage({ params, searchParams }: Props) {
 
   if (found.kind === "post") {
     const post = found.post;
-    const data = parsePuckBody(post.body);
-    const blockData = data ? await loadWebsiteBlockData(db, data, (await getSite())?.entity || null) : undefined;
+    const data = await resolveBoundTemplate(db, parsePuckBody(post.body), (await getSite((await headers()).get("host")))?.entity);
+    const blockData = data ? await loadWebsiteBlockData(db, data, (await getSite((await headers()).get("host")))?.entity || null, { site: await getSite((await headers()).get("host")) }) : undefined;
     const category = await postCategory(post);
     const tags = postTagLabels(post);
     return (
@@ -142,21 +146,21 @@ export default async function SiteSegmentPage({ params, searchParams }: Props) {
           // eslint-disable-next-line @next/next/no-img-element
           <img className="wb-featured" src={post.featuredImage} alt="" />
         ) : null}
-        {data ? <PuckBlocks data={data} blockData={blockData} /> : <p className="wb-empty">This post has no content yet.</p>}
+        {data ? <PuckBlocks data={data} blockData={blockData} siteDesign={await loadSiteDesign(db, (await getSite((await headers()).get("host"))) as never).catch(() => null)} chrome={false} /> : <p className="wb-empty">This post has no content yet.</p>}
       </article>
     );
   }
 
   const page = found.page;
-  const data = parsePuckBody(page.body);
-  const blockData = data ? await loadWebsiteBlockData(db, data, (await getSite())?.entity || null) : undefined;
+  const data = await resolveBoundTemplate(db, parsePuckBody(page.body), (await getSite((await headers()).get("host")))?.entity);
+  const blockData = data ? await loadWebsiteBlockData(db, data, (await getSite((await headers()).get("host")))?.entity || null, { site: await getSite((await headers()).get("host")) }) : undefined;
   const hasHero = data?.content.some((b) => b.type === "Hero");
   return (
     <article>
       {seoHead}
       {isDraft ? <DraftBanner /> : null}
       {!hasHero ? <h1>{page.title}</h1> : null}
-      {data ? <PuckBlocks data={data} blockData={blockData} /> : <p className="wb-empty">This page has no content yet.</p>}
+      {data ? <PuckBlocks data={data} blockData={blockData} siteDesign={await loadSiteDesign(db, (await getSite((await headers()).get("host"))) as never).catch(() => null)} chrome={false} /> : <p className="wb-empty">This page has no content yet.</p>}
     </article>
   );
 }

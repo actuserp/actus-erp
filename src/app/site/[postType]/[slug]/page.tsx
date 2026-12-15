@@ -17,8 +17,10 @@ import { breadcrumbJsonLd, getMetaFor, getSchemaForTarget } from "@/lib/website/
 import { BreadcrumbNav, PuckBlocks } from "@/lib/website/render-components";
 import { findPublishedBySlug } from "@/lib/website/data";
 import { parsePuckBody } from "@/lib/website/puck-data";
-import { loadWebsiteBlockData } from "@/lib/website/builder-server";
+import { loadWebsiteBlockData, resolveBoundTemplate } from "@/lib/website/builder-server";
 import { getSite } from "@/lib/website/data";
+import { headers } from "next/headers";
+import { loadSiteDesign } from "@/lib/website/access";
 import { absolutizeSchemaUrl, seoMetadataFor, siteOrigin } from "../../seo-helpers";
 
 export const dynamic = "force-dynamic";
@@ -26,11 +28,11 @@ export const dynamic = "force-dynamic";
 export async function generateMetadata({ params }: { params: Promise<{ postType: string; slug: string }> }) {
   const { postType, slug } = await params;
   const db = getDb();
-  const nested = await findPublishedBySlug(`${postType}/${slug}`);
+  const nested = await findPublishedBySlug(`${postType}/${slug}`, await getSite((await headers()).get("host")));
   if (nested?.kind === "page") return seoMetadataFor(nested.page.id, `/site/${postType}/${slug}`, { title: nested.page.title });
   const pt = await getPostTypeByPathSegment(db, postType);
   if (!pt) return { title: "Not found" };
-  const resolved = await resolveSingleBySlug(db, pt, slug);
+  const resolved = await resolveSingleBySlug(db, pt, slug, (await getSite((await headers()).get("host")))?.entity || null);
   if (!resolved) return { title: "Not found" };
   return seoMetadataFor(resolved.item.id, `/site/${postType}/${slug}`, {
     title: resolved.item.title,
@@ -41,7 +43,7 @@ export async function generateMetadata({ params }: { params: Promise<{ postType:
 export default async function SiteSinglePage({ params }: { params: Promise<{ postType: string; slug: string }> }) {
   const { postType, slug } = await params;
   const db = getDb();
-  const nested = await findPublishedBySlug(`${postType}/${slug}`);
+  const nested = await findPublishedBySlug(`${postType}/${slug}`, await getSite((await headers()).get("host")));
   const pt = nested?.kind === "page" ? null : await getPostTypeByPathSegment(db, postType);
   if (!pt) {
     // Nested page slug wins over a same-prefix post type, so a stored
@@ -49,8 +51,8 @@ export default async function SiteSinglePage({ params }: { params: Promise<{ pos
     const found = nested;
     if (found?.kind !== "page") notFound();
     const page = found.page;
-    const data = parsePuckBody(page.body);
-    const blockData = data ? await loadWebsiteBlockData(db, data, (await getSite())?.entity || null) : undefined;
+    const data = await resolveBoundTemplate(db, parsePuckBody(page.body), (await getSite((await headers()).get("host")))?.entity);
+    const blockData = data ? await loadWebsiteBlockData(db, data, (await getSite((await headers()).get("host")))?.entity || null, { site: await getSite((await headers()).get("host")) }) : undefined;
     const meta = await getMetaFor(page.id, db, `/site/${postType}/${slug}`);
     const base = await siteOrigin();
     const schema = absolutizeSchemaUrl(await getSchemaForTarget(page.id, db, `/site/${postType}/${slug}`), base);
@@ -60,12 +62,12 @@ export default async function SiteSinglePage({ params }: { params: Promise<{ pos
         {schema ? <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(schema) }} /> : null}
         {breadcrumbs ? <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbs) }} /> : null}
         {meta ? <BreadcrumbNav trail={meta.breadcrumbs} homeHref="/site" /> : null}
-        {data ? <PuckBlocks data={data} blockData={blockData} /> : <p className="wb-empty">This page has no content yet.</p>}
+        {data ? <PuckBlocks data={data} blockData={blockData} siteDesign={await loadSiteDesign(db, (await getSite((await headers()).get("host"))) as never).catch(() => null)} chrome={false} /> : <p className="wb-empty">This page has no content yet.</p>}
       </article>
     );
   }
   if (!pt.public) notFound();
-  const resolved = await resolveSingleBySlug(db, pt, slug);
+  const resolved = await resolveSingleBySlug(db, pt, slug, (await getSite((await headers()).get("host")))?.entity || null);
   if (!resolved) notFound();
   const publicPath = `/site/${postType}/${slug}`;
   const meta = await getMetaFor(resolved.item.id, db, publicPath);

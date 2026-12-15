@@ -19,6 +19,8 @@ import { requireWebsiteAdminAuth, websiteErrorResponse } from "@/lib/website";
 import { getSessionUser } from "@/lib/auth";
 import { resolveActingUser } from "@/lib/column-access";
 import { actorName } from "@/lib/audit";
+import { authorizeRow, entityTag, isPublicContent, rowBelongsToSite, loadSites, resolveSite } from "@/lib/website/access";
+import { listSeedRowMetadata, patchSeedCells } from "@/lib/website/store";
 
 export const dynamic = "force-dynamic";
 
@@ -27,14 +29,15 @@ const PUBLISHABLE: Record<string, { statusIdx: number; slugIdx: number; bodyIdx:
   [WEBSITE_DBS.posts]: { statusIdx: 5, slugIdx: 2, bodyIdx: 9 },
 };
 
-const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)*$/;
 
 export async function POST(request: Request) {
   // Publish/unpublish flips a page or post live, so it needs a token with
   // publish permission, or a same-origin request from the admin UI (the
   // record-panel Publish button in crm-app.js calls this with no token).
+  let editor;
   try {
-    await requireWebsiteAdminAuth(getDb(), request, "publish");
+    editor = (await requireWebsiteAdminAuth(getDb(), request, "publish")).editor;
   } catch (err) {
     return websiteErrorResponse(err);
   }
@@ -48,43 +51,41 @@ export async function POST(request: Request) {
     return jsonResponse({ error: "action must be publish or unpublish" }, 400);
   }
   const db = getDb();
-  const row = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?").get(body.dbKey, body.id) as
-    | { cells: string }
-    | undefined;
-  if (!row) return jsonResponse({ error: "row not found" }, 404);
-  const cells = JSON.parse(row.cells) as unknown[];
-  const slug = String(cells[spec.slugIdx] ?? "");
+  let row;
+  try {
+    row = await authorizeRow(db, editor, body.dbKey, body.id);
+  } catch (err) {
+    return websiteErrorResponse(err);
+  }
+  const slug = row.get("Slug").replace(/^\/+/, "");
 
   if (body.action === "publish") {
     if (!slug || !SLUG_RE.test(slug)) {
       return jsonResponse({ error: "set a slug first (lowercase letters, numbers and hyphens only)" }, 400);
     }
-    const parsed = parsePuckBody(String(cells[spec.bodyIdx] ?? ""));
+    const parsed = parsePuckBody(row.get("Body"));
     if (!parsed) {
       return jsonResponse({ error: "the Body is not valid Puck JSON; fix it before publishing" }, 400);
     }
-    // Slug collision: another published page or post already live here.
+    // Slug collision only counts inside the same site and business:
+    // duplicate slugs on other sites stay isolated (F13).
+    const sites = await loadSites(db);
+    const site = resolveSite(sites, { siteId: row.get("Site") })
+      ?? resolveSite(sites, { siteName: row.get("Site"), entity: entityTag(row.get("Entity")) });
     for (const otherKey of [WEBSITE_DBS.pages, WEBSITE_DBS.posts]) {
-      const others = await db
-        .prepare("SELECT id, cells FROM seed_rows WHERE db_key = ?")
-        .all(otherKey) as { id: string; cells: string }[];
-      for (const o of others) {
+      const others = await listSeedRowMetadata(db, otherKey);
+      for (const o of others.rows) {
         if (o.id === body.id && otherKey === body.dbKey) continue;
-        const oc = JSON.parse(o.cells) as unknown[];
-        if (String(oc[2] ?? "") === slug && String(oc[otherKey === WEBSITE_DBS.pages ? 3 : 5] ?? "") === "Published") {
+        if (entityTag(o.get("Entity")) !== entityTag(row.get("Entity"))) continue;
+        if (site && !rowBelongsToSite({ site: o.get("Site"), entity: o.get("Entity") }, site)) continue;
+        if (o.get("Slug").replace(/^\/+/, "") === slug &&
+            isPublicContent({ status: o.get("Status"), publishAt: o.get("Publish at"), unpublishAt: o.get("Unpublish at") })) {
           return jsonResponse({ error: `slug "${slug}" is already live on another published ${otherKey === WEBSITE_DBS.pages ? "page" : "post"}` }, 409);
         }
       }
     }
-    cells[spec.statusIdx] = "Published";
-  } else {
-    cells[spec.statusIdx] = "Draft";
   }
-  await db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = ? AND id = ?").run(
-    JSON.stringify(cells),
-    body.dbKey,
-    body.id
-  );
+  await patchSeedCells(db, body.dbKey, body.id, { Status: body.action === "publish" ? "Published" : "Draft" }, editor.name);
   const actor = actorName(await resolveActingUser(db, await getSessionUser(request), body.actor), body.actor);
   await touchMeta(db, body.dbKey, body.id, actor);
   return jsonResponse({ ok: true, slug, url: "/site/" + slug });

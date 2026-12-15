@@ -7,30 +7,33 @@
 // as JSON-LD.
 import type { Metadata } from "next";
 import { parsePuckBody } from "@/lib/website/puck-data";
-import { findPublishedPage, getSite, listPages, listPublishedPosts } from "@/lib/website/data";
+import { findPublishedPage, getSite, listPages, listPublishedPosts, isPublished } from "@/lib/website/data";
+import { headers } from "next/headers";
+import { loadSiteDesign } from "@/lib/website/access";
 import { PostCard, PuckBlocks } from "@/lib/website/render-components";
 import { getDb } from "@/lib/db";
-import { loadWebsiteBlockData } from "@/lib/website/builder-server";
+import { loadWebsiteBlockData, resolveBoundTemplate } from "@/lib/website/builder-server";
 import { getSchemaForTarget } from "@/lib/website/seo";
 import { absolutizeSchemaUrl, seoMetadataFor, siteOrigin } from "./seo-helpers";
 
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata(): Promise<Metadata> {
-  const site = await getSite();
-  const home = await findPublishedPage("home");
+  const site = await getSite((await headers()).get("host"));
+  const home = site ? await findPublishedPage("home", site) : null;
   if (!home) return { title: site?.name ?? "Main site" };
   return seoMetadataFor(home.id, "/", { title: home.title });
 }
 
 export default async function SiteHomePage() {
-  const site = await getSite();
-  const home = await findPublishedPage("home");
-  const data = home ? parsePuckBody(home.body) : null;
+  const site = await getSite((await headers()).get("host"));
+  const home = site ? await findPublishedPage("home", site) : null;
+  const data = await resolveBoundTemplate(getDb(), home ? parsePuckBody(home.body) : null, site?.entity);
   const hasHero = data?.content.some((b) => b.type === "Hero");
-  const posts = await listPublishedPosts();
-  const pages = (await listPages()).filter((p) => p.status === "Published" && p.slug !== "home");
-  const blockData = data ? await loadWebsiteBlockData(getDb(), data, site?.entity || null) : undefined;
+  const posts = site ? await listPublishedPosts(site) : [];
+  const pages = site ? (await listPages(site)).filter((p) => isPublished(p.status, p.publishAt, p.unpublishAt) && p.slug.replace(/^\//, "") !== "home") : [];
+  const blockData = data && site ? await loadWebsiteBlockData(getDb(), data, site.entity, { site }) : undefined;
+  const siteDesign = site ? await loadSiteDesign(getDb(), site) : null;
   const schema = home ? absolutizeSchemaUrl(await getSchemaForTarget(home.id, undefined, "/"), await siteOrigin()) : null;
 
   return (
@@ -41,7 +44,7 @@ export default async function SiteHomePage() {
       {home && data ? (
         <>
           {!hasHero ? <h1>{home.title}</h1> : null}
-          <PuckBlocks data={data} blockData={blockData} />
+          <PuckBlocks data={data} blockData={blockData} siteName={site?.name} siteDesign={siteDesign} chrome={false} />
         </>
       ) : (
         <>

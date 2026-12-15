@@ -14,7 +14,7 @@ export async function GET(request: Request) {
   return NextResponse.json({
     ok: true,
     client: { company: client.companyName, companyRef: client.companyRef, expires: client.expires },
-    invoices: await portalInvoices(client.companyRef),
-    projects: await portalProjects(client.companyRef),
+    invoices: await portalInvoices(client.companyRef, client.entity),
+    projects: await portalProjects(client.companyRef, client.entity),
   });
 }

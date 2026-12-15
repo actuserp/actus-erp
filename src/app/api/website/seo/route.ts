@@ -30,6 +30,8 @@ import {
   POST_SEO_DB,
   SITEMAP_TYPES,
 } from "@/lib/website/seo";
+import { entityTag, requireWebsiteEditor } from "@/lib/website/access";
+import { getSeedRow } from "@/lib/website/store";
 
 export const dynamic = "force-dynamic";
 
@@ -56,14 +58,25 @@ async function allPostSeo(db: ReturnType<typeof getDb>) {
 
 export async function GET(request: Request) {
   const db = getDb();
-  // REST/MCP shape (E): ?target=<page or post id> -> { seo }.
+  let editor;
+  try {
+    editor = await requireWebsiteEditor(db, request, { scope: "read" });
+  } catch (err) {
+    return websiteErrorResponse(err);
+  }
   const target = new URL(request.url).searchParams.get("target");
   if (target) {
     try {
-      return Response.json({ seo: await getSeo(db, target) });
+      return Response.json({ seo: await getSeo(db, target, editor.entity) });
     } catch (err) {
       return websiteErrorResponse(err);
     }
+  }
+  if (new URL(request.url).searchParams.get("view") === "bulk") {
+    const rows = (await allPostSeo(db))
+      .filter((r) => entityTag(r.entity) === editor.entity)
+      .map((r) => ({ ...r, id: r.targetId }));
+    return jsonResponse({ ok: true, rows });
   }
   const targetId = new URL(request.url).searchParams.get("targetId");
   const settings = await readSeoSettings(db);
@@ -73,8 +86,13 @@ export async function GET(request: Request) {
       settings: { siteName: siteName(settings), siteUrl: settings["site-url"] || "" },
       sitemapTypes: [...SITEMAP_TYPES],
       schemaTypes: Object.fromEntries(SITEMAP_TYPES.map((t) => [t, schemaForType(settings, t)])),
-      postSeo: await allPostSeo(db),
+      postSeo: (await allPostSeo(db)).filter((r) => entityTag(r.entity) === editor.entity),
     });
+  }
+  try {
+    await getSeo(db, targetId, editor.entity);
+  } catch (err) {
+    return websiteErrorResponse(err);
   }
   const meta = await getMetaFor(targetId, db);
   if (!meta) return jsonResponse({ error: "unknown target: " + targetId }, 404);
@@ -98,6 +116,13 @@ export async function POST(request: Request) {
     return jsonResponse({ error: "targetId required" }, 400);
   }
   const db = getDb();
+  let editor;
+  try {
+    editor = await requireWebsiteEditor(db, request, { scope: "seo" });
+    await getSeo(db, body.targetId, editor.entity);
+  } catch (err) {
+    return websiteErrorResponse(err);
+  }
   if (body.analyze) {
     const meta = await getMetaFor(body.targetId, db);
     if (!meta) return jsonResponse({ error: "unknown target: " + body.targetId }, 404);
@@ -108,11 +133,16 @@ export async function POST(request: Request) {
     }, db);
     return jsonResponse({ ok: true, meta, analysis });
   }
-  if (typeof body.entity === "string" && body.entity !== "" && !/^Entity \d+$/.test(body.entity)) {
-    return jsonResponse({ error: "That business is not recognized." }, 400);
+  if (typeof body.entity === "string" && body.entity !== "" && body.entity !== editor.entity) {
+    return jsonResponse({ error: "You do not have access to that business." }, 403);
   }
-  const cornerstone = body.cornerstone === true || body.cornerstone === "Yes" || body.cornerstone === "yes";
   const existing = await readPostSeo(db, body.targetId);
+  if (existing && entityTag(existing.entity) !== editor.entity) {
+    return jsonResponse({ error: "You do not have access to that business." }, 403);
+  }
+  const cornerstone = body.cornerstone === undefined
+    ? (existing?.cornerstone ?? false)
+    : body.cornerstone === true || body.cornerstone === "Yes" || body.cornerstone === "yes";
   const breadcrumbs = body.breadcrumbs === false || body.breadcrumbs === "No" || body.breadcrumbs === "no" ? false : (body.breadcrumbs ?? existing?.breadcrumbs ?? true);
   const cells: unknown[] = [
     existing ? existing.id : "wd-seo-" + body.targetId,
@@ -127,7 +157,7 @@ export async function POST(request: Request) {
     // Entity column (evening sweep Dec 13, 2026): an edit keeps the
     // row's business tag; a new row takes the caller's tag, or stays
     // untagged (Demo-home) when none is sent.
-    existing?.entity || (typeof body.entity === "string" ? body.entity : ""),
+    existing?.entity || editor.entity,
   ];
   await db.exec("BEGIN");
   try {
