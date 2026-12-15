@@ -805,8 +805,8 @@ export function WebsiteBlockView({
     case "Footer": {
       const links = arr<{ label?: string; href?: string }>(p, "links");
       return wrap(
-        <footer style={{ background: "#1a2b3c", color: "#c8d3dd", padding: "40px 24px", fontFamily: design.fontBody }}>
-          <div style={inner}>
+        <footer style={{ background: "#1a2b3c", color: "#c8d3dd", padding: "56px 24px 32px", fontFamily: design.fontBody }}>
+          <div style={{ maxWidth: 1240, margin: "0 auto" }}>
             <p style={{ color: "#fff", fontWeight: 700, fontSize: 18, margin: "0 0 4px", fontFamily: design.fontHeading }}>
               {str(p, "businessName")}
             </p>
@@ -822,16 +822,19 @@ export function WebsiteBlockView({
               </nav>
             ) : null}
             {arr<{ title?: string; links?: { label?: string; href?: string }[] }>(p, "columns").length ? (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 20, marginTop: 20 }}>
-                {arr<{ title?: string; links?: { label?: string; href?: string }[] }>(p, "columns").map((col, i) => (
-                  <div key={i}>
-                    <strong style={{ color: "#fff" }}>{col.title}</strong>
-                    <ul style={{ listStyle: "none", margin: "8px 0 0", padding: 0, lineHeight: 1.9 }}>
-                      {(col.links ?? []).map((l, j) => <li key={j}><a href={safeHref(l.href)} style={{ color: "#c8d3dd" }}>{l.label}</a></li>)}
-                    </ul>
-                  </div>
-                ))}
-              </div>
+              <>
+                <style>{`.ws-mega-footer{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:28px;margin-top:28px}.ws-mega-footer summary{color:#fff;font-weight:700;list-style:none;cursor:pointer;padding:6px 0}.ws-mega-footer summary::-webkit-details-marker{display:none}.ws-mega-footer ul{list-style:none;margin:6px 0 0;padding:0;line-height:1.75;font-size:14px}.ws-mega-footer a{color:#c8d3dd;text-decoration:none}.ws-mega-footer a:hover{color:#fff;text-decoration:underline}@media(max-width:1024px){.ws-mega-footer{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:640px){.ws-mega-footer{grid-template-columns:1fr;gap:4px}.ws-mega-footer details{border-top:1px solid #33475c}.ws-mega-footer summary{min-height:44px;display:flex;align-items:center;justify-content:space-between}.ws-mega-footer summary:after{content:"+";font-size:20px}.ws-mega-footer details[open] summary:after{content:"−"}}`}</style>
+                <nav aria-label="Footer" className="ws-mega-footer">
+                  {arr<{ title?: string; links?: { label?: string; href?: string }[] }>(p, "columns").map((col, i) => (
+                    <details key={i} open>
+                      <summary>{col.title}</summary>
+                      <ul>
+                        {(col.links ?? []).map((l, j) => <li key={j}><a href={safeHref(l.href)}>{l.label}</a></li>)}
+                      </ul>
+                    </details>
+                  ))}
+                </nav>
+              </>
             ) : null}
             {arr<{ label?: string; href?: string }>(p, "socialLinks").length ? (
               <nav aria-label="Social links" style={{ display: "flex", gap: 14, marginTop: 16, flexWrap: "wrap" }}>

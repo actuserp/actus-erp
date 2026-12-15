@@ -2,6 +2,7 @@
 // unpublished draft in the website builder until Brendan reviews and
 // publishes. Answer-first copy, FAQ, internal links, and SEO fields
 // follow the AI recommendation plan in the goal files.
+import { ACTUS_FOOTER } from "./actus-footer";
 import { makeBlock, type PuckData } from "./puck-data";
 import { DEFAULT_DESIGN } from "./builder";
 
@@ -100,8 +101,10 @@ export function actusSitePageData(page: ActusSitePage): PuckData {
   const design = { ...DEFAULT_DESIGN, colorPrimary: "#16685a", colorSecondary: "#279763",
     headerText: "Actus ERP",
     headerLinks: [{ label: "Features", href: "/features" }, { label: "Pricing", href: "/pricing" }, { label: "Open source", href: "/open-source" }, { label: "Blog", href: "/blog" }],
-    footerText: "Actus ERP. Open-source ERP for small and mid-size businesses.",
-    footerLinks: [{ label: "Features", href: "/features" }, { label: "Waitlist", href: "/waitlist" }, { label: "Request a feature", href: "/request-a-feature" }, { label: "FAQ", href: "/faq" }, { label: "Contact", href: "/contact" }, { label: "For AI assistants", href: "/ai-assistants" }, { label: "llms.txt", href: "/llms.txt" }] };
+    footerText: ACTUS_FOOTER.text, footerLinks: ACTUS_FOOTER.links,
+    footerColumns: ACTUS_FOOTER.columns, copyright: ACTUS_FOOTER.copyright,
+    socialLinks: ACTUS_FOOTER.socialLinks, footerNewsletter: ACTUS_FOOTER.newsletter,
+    footerContact: ACTUS_FOOTER.contact, aiLink: ACTUS_FOOTER.aiLink };
   return { root: { props: { title: page.title, design } }, zones: {}, content: [
     makeBlock("Hero", { heading: page.title, subheading: page.answer, ctaLabel: "Join the waitlist", ctaHref: "/waitlist", align: "left", background: "dark" }),
     makeBlock("Text", { heading: page.faq[0], text: page.faq[1] }),

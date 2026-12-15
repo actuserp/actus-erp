@@ -149,6 +149,7 @@ import type { DesignTokens } from "./types";
 import { DEFAULT_TOKENS } from "./types";
 import { getDb } from "@/lib/db";
 import { DB, getSetting, setSetting } from "./store";
+import { ACTUS_FOOTER } from "./actus-footer";
 
 // ---- Tokens (feature 44) -------------------------------------------------
 
@@ -282,13 +283,10 @@ export async function setHeaderTemplate(t: HeaderTemplate): Promise<void> {
 }
 
 export async function getFooterTemplate(): Promise<FooterTemplate> {
-  return parseJson(await getSetting("Footer template"), {
-    columns: [
-      { title: "Services", links: ["Murphy beds", "Cabinetry", "Showroom visits"] },
-      { title: "Company", links: ["About", "Contact", "Careers"] },
-    ],
-    copyright: "© 2026 My Business",
-  });
+  const stored = parseJson<FooterTemplate | null>(await getSetting("Footer template"), null);
+  // Replace the old sample footer; a customized footer is kept as saved.
+  if (!stored || stored.copyright === "© 2026 My Business") return ACTUS_FOOTER;
+  return stored;
 }
 
 export async function setFooterTemplate(t: FooterTemplate): Promise<void> {

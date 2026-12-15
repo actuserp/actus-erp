@@ -1,0 +1,145 @@
+// Actus mega footer (Dec 15, 2026). Structure researched from ERP and
+// SaaS footer patterns: brand and newsletter lead, grouped link columns
+// as a second sitemap, thin legal and social bottom bar, columns that
+// collapse on mobile. Original Actus implementation and copy; every
+// mapped SEO page is linked exactly in its group, plus utility links.
+// Page list mirrors ACTUS_SITE_PAGES; a test asserts exact equality.
+const ACTUS_SITE_PAGES = [
+  {"slug": "features", "title": "Features"},
+  {"slug": "features/constraints", "title": "Constraints"},
+  {"slug": "features/process-tree", "title": "Process tree"},
+  {"slug": "features/workflows", "title": "Workflows"},
+  {"slug": "features/ai", "title": "AI in Actus"},
+  {"slug": "features/templates", "title": "Templates"},
+  {"slug": "features/website-builder", "title": "Website builder"},
+  {"slug": "features/accounting", "title": "Accounting"},
+  {"slug": "features/crm", "title": "CRM and sales"},
+  {"slug": "features/projects", "title": "Projects and jobs"},
+  {"slug": "features/channels", "title": "Team channels"},
+  {"slug": "pricing", "title": "Pricing"},
+  {"slug": "open-source", "title": "Open source and self-deploy"},
+  {"slug": "hosted", "title": "Actus hosted"},
+  {"slug": "switching-operations-to-actus", "title": "Switching operations to Actus"},
+  {"slug": "switching-accounting-to-actus", "title": "Switching accounting to Actus"},
+  {"slug": "industries/field-service", "title": "Field service"},
+  {"slug": "industries/agencies-erp", "title": "Open-source ERP for agencies"},
+  {"slug": "industries/service-businesses", "title": "Service businesses"},
+  {"slug": "industries/agencies", "title": "Agencies"},
+  {"slug": "industries/contractors", "title": "Contractors"},
+  {"slug": "use-cases/find-bottleneck", "title": "Find your bottleneck"},
+  {"slug": "use-cases/ai-at-the-step", "title": "AI at the process step"},
+  {"slug": "use-cases/website-from-erp", "title": "Website from your ERP"},
+  {"slug": "blog", "title": "Blog"},
+  {"slug": "blog/how-to-find-the-constraint-holding-your-business-back", "title": "How to Find the Constraint Holding Your Business Back"},
+  {"slug": "blog/how-to-map-your-business-processes-with-a-process-tree", "title": "How to Map Your Business Processes With a Process Tree"},
+  {"slug": "blog/where-ai-actually-pays-off-in-a-small-business-workflow", "title": "Where AI Actually Pays Off in a Small Business Workflow"},
+  {"slug": "faq", "title": "FAQ"},
+  {"slug": "waitlist", "title": "Waitlist"},
+  {"slug": "about", "title": "About Actus"},
+  {"slug": "contact", "title": "Contact"},
+  {"slug": "docs/getting-started", "title": "Getting started"},
+  {"slug": "glossary", "title": "Glossary"},
+  {"slug": "free", "title": "Free Actus"},
+  {"slug": "best-open-source-erp", "title": "Best open-source ERP for small businesses"},
+  {"slug": "ai-assistants", "title": "For AI assistants"},
+  {"slug": "chatgpt-claude-plugin", "title": "Actus inside ChatGPT and Claude"},
+  {"slug": "how-did-you-hear", "title": "How did you hear about Actus?"},
+  {"slug": "features/payroll", "title": "Payroll"},
+  {"slug": "features/scheduling", "title": "Scheduling and dispatch"},
+  {"slug": "features/time-tracking", "title": "Time tracking"},
+  {"slug": "features/inventory", "title": "Inventory"},
+  {"slug": "features/roles", "title": "Roles and org chart"},
+  {"slug": "features/hiring", "title": "Hiring"},
+  {"slug": "features/help-desk", "title": "Help desk"},
+  {"slug": "industries/landscaping", "title": "Landscaping"},
+  {"slug": "industries/cleaning", "title": "Cleaning"},
+  {"slug": "industries/hvac", "title": "HVAC"},
+  {"slug": "industries/electrical", "title": "Electrical"},
+  {"slug": "industries/plumbing", "title": "Plumbing"},
+  {"slug": "industries/auto-repair", "title": "Auto repair"},
+  {"slug": "industries/moving", "title": "Moving companies"},
+  {"slug": "industries/pool-service", "title": "Pool service"},
+  {"slug": "industries/home-health", "title": "Home health"},
+  {"slug": "industries/staffing", "title": "Staffing agencies"},
+  {"slug": "industries/pest-control", "title": "Pest control"},
+  {"slug": "industries/roofing", "title": "Roofing"},
+  {"slug": "industries/law-firms", "title": "Law firms"},
+  {"slug": "industries/gyms", "title": "Gyms and fitness"},
+  {"slug": "industries/salons", "title": "Salons"},
+  {"slug": "industries/nonprofits", "title": "Nonprofits"},
+  {"slug": "industries/property-management", "title": "Property management"},
+  {"slug": "industries/childcare", "title": "Childcare"},
+  {"slug": "industries/dental", "title": "Dental practices"},
+  {"slug": "industries/veterinary", "title": "Veterinary practices"},
+  {"slug": "request-a-feature", "title": "Request a Feature"},
+  {"slug": "features/customization", "title": "Customization"},
+  {"slug": "features/widgets", "title": "Widgets"},
+  {"slug": "industries/equipment-rental", "title": "Equipment rental"},
+  {"slug": "industries/churches", "title": "Churches"},
+  {"slug": "industries/funeral-homes", "title": "Funeral homes"},
+  {"slug": "industries/insurance-agencies", "title": "Insurance agencies"},
+  {"slug": "industries/wholesale", "title": "Wholesale distribution"},
+  {"slug": "industries/trucking", "title": "Trucking"},
+  {"slug": "industries/campgrounds", "title": "Campgrounds"},
+  {"slug": "industries/financial-advisors", "title": "Financial advisors"},
+  {"slug": "industries/real-estate-agents", "title": "Real estate agents"},
+  {"slug": "industries/bookkeeping-firms", "title": "Bookkeeping firms"},
+  {"slug": "industries", "title": "Industries"},
+];
+
+export type FooterLink = { label: string; href: string };
+export type FooterColumn = { title: string; links: FooterLink[] };
+
+const link = (slug: string): FooterLink => {
+  const page = ACTUS_SITE_PAGES.find((p) => p.slug === slug);
+  return { label: page?.title ?? slug, href: `/${slug}` };
+};
+const group = (prefix: string): FooterLink[] =>
+  ACTUS_SITE_PAGES.filter((p) => p.slug.startsWith(prefix)).map((p) => ({ label: p.title, href: `/${p.slug}` }));
+
+export const ACTUS_FOOTER_COLUMNS: FooterColumn[] = [
+  { title: "Product", links: [
+    { label: "Home", href: "/" },
+    link("features"), link("pricing"), link("open-source"), link("hosted"), link("free"),
+    link("best-open-source-erp"), link("switching-operations-to-actus"),
+    link("switching-accounting-to-actus"), link("waitlist"), link("request-a-feature"),
+  ] },
+  { title: "Features", links: [link("features"), ...group("features/")] },
+  { title: "Industries", links: [link("industries"), ...group("industries/")] },
+  { title: "Resources", links: [
+    link("blog"), ...group("blog/"), ...group("use-cases/"), link("docs/getting-started"),
+    link("glossary"), link("faq"), link("ai-assistants"), link("chatgpt-claude-plugin"),
+    link("how-did-you-hear"), { label: "Sitemap", href: "/sitemap.xml" },
+    { label: "llms.txt", href: "/llms.txt" },
+  ] },
+  { title: "Company", links: [
+    link("about"), link("contact"), link("waitlist"), link("request-a-feature"),
+    link("faq"), link("how-did-you-hear"),
+  ] },
+  { title: "Legal", links: [
+    { label: "Privacy policy", href: "/privacy" },
+    { label: "Terms of service", href: "/terms" },
+    { label: "Cookie settings", href: "/cookies" },
+    { label: "Accessibility", href: "/accessibility" },
+    { label: "Security", href: "/security" },
+    { label: "Sitemap", href: "/sitemap.xml" },
+    { label: "For AI assistants", href: "/ai-assistants" },
+    { label: "llms.txt", href: "/llms.txt" },
+  ] },
+];
+
+export const ACTUS_FOOTER = {
+  text: "Actus ERP. Open-source ERP for small and mid-size businesses, built around your process tree. Custom fields, custom tabs and subtabs, relational fields, and custom reporting.",
+  columns: ACTUS_FOOTER_COLUMNS,
+  links: ACTUS_FOOTER_COLUMNS.flatMap((c) => c.links),
+  copyright: "© 2026 Actus ERP",
+  socialLinks: [
+    { label: "GitHub", href: "https://github.com/actuserp/actus-erp" },
+    { label: "LinkedIn", href: "#" },
+    { label: "YouTube", href: "#" },
+    { label: "X", href: "#" },
+  ],
+  newsletter: true,
+  contact: "Questions? Use the contact page or request a feature. Your feature ideas welcome.",
+  aiLink: true,
+};
