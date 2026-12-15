@@ -697,7 +697,7 @@ export async function checkLinks(): Promise<LinkCheck[]> {
 // ---- robots.txt (feature 47) ----------------------------------------------
 
 export async function getRobotsTxt(): Promise<string> {
-  return await getSetting("robots.txt") || "User-agent: *\nAllow: /\n";
+  return await getSetting("robots.txt") || "User-agent: *\nAllow: /\n\nUser-agent: OAI-SearchBot\nAllow: /\n\nUser-agent: Claude-SearchBot\nAllow: /\n\nUser-agent: PerplexityBot\nAllow: /\n\nSitemap: /sitemap.xml\n";
 }
 
 // ---- Page speed score (feature 48) ----------------------------------------

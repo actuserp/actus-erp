@@ -20,6 +20,7 @@ import {
   type WebsiteBrandContext,
 } from "./builder";
 import { listSeedRows } from "./store";
+import { ACTUS_SITE_PAGES, actusSitePageData } from "./actus-site";
 
 export const WEBSITE_BUILDER_DDL = [
   `CREATE TABLE IF NOT EXISTS website_proposals (
@@ -429,4 +430,44 @@ export async function decideWebsiteProposal(
     )
     .run(pageId, experimentId, input.actor, now, input.id);
   return { ...proposal, status: "approved", pageId, experimentId };
+}
+
+/** Full Actus site as unpublished drafts, once per business. Existing
+ * slugs are never overwritten, so Brendan edits survive re-runs. SEO
+ * rows are inserted only when missing. */
+export async function ensureActusSiteDrafts(db: ActusDb, input: { entity: string; actor: string }) {
+  const table = await listSeedRows(db, "website:pages");
+  const mine = new Set(table.rows.filter((r) => (r.get("Entity") || "Entity 1") === input.entity).map((r) => r.get("Slug")));
+  let created = 0;
+  for (const page of ACTUS_SITE_PAGES) {
+    if (mine.has(page.slug)) continue;
+    // createDraftPage suffixes taken slugs; insert directly for exact slug
+    const pageId = `wb-actus-${page.slug}`;
+    if (table.rows.some((r) => r.id === pageId)) continue;
+    const cells: unknown[] = [pageId];
+    for (const col of table.cols) {
+      cells.push(col === "Page" ? page.title : col === "Slug" ? page.slug : col === "Status" ? "Draft"
+        : col === "Body" ? stringifyPuckBody(actusSitePageData(page)) : col === "Site" ? "Actus ERP"
+        : col === "Entity" ? input.entity : col === "Type" ? "Page"
+        : col === "Updated" ? new Date().toISOString().slice(0, 10) : "");
+    }
+    const max = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = 'website:pages'").get()) as { m: number };
+    await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES ('website:pages', ?, ?, ?)").run(pageId, JSON.stringify(cells), max.m + 1);
+    created += 1;
+    // SEO row, insert only when missing
+    try {
+      const seo = await listSeedRows(db, "website:post-seo");
+      if (!seo.rows.some((r) => r.get("Target") === pageId)) {
+        const sc: unknown[] = [`wd-seo-actus-${page.slug}`];
+        for (const col of seo.cols) sc.push(col === "Target" ? pageId : col === "Focus keyphrase" ? page.keyword
+          : col === "SEO title" ? `${page.title} | Actus ERP` : col === "Meta description" ? page.answer.slice(0, 155)
+          : col === "Canonical URL" ? `/${page.slug}` : col === "Robots" ? "index, follow"
+          : col === "Cornerstone" ? (page.cornerstone ? "Yes" : "No") : col === "Breadcrumbs" ? "Yes"
+          : col === "Entity" ? input.entity : "");
+        const sm = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = 'website:post-seo'").get()) as { m: number };
+        await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES ('website:post-seo', ?, ?, ?)").run(String(sc[0]), JSON.stringify(sc), sm.m + 1);
+      }
+    } catch { /* SEO table optional on old installs */ }
+  }
+  return { created, total: ACTUS_SITE_PAGES.length };
 }
