@@ -100,8 +100,8 @@ export default async function StagingPreviewPage({
         Staging preview. Not published. Site: {site.name} · Page: /{bareStagingSlug(page.slug)}
       </div>
       {data ? (
-        <WebsiteDataProvider data={blockData}>
-          <WebsitePageBlocks data={data} />
+        <WebsiteDataProvider data={{ ...blockData, stagingBase: `/website-preview/${siteSlug}` }}>
+          <WebsitePageBlocks data={data} siteName={site.name} />
         </WebsiteDataProvider>
       ) : (
         <main style={{ fontFamily: "system-ui", padding: "2rem" }}>

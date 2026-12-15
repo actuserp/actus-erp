@@ -20,6 +20,7 @@ import {
   type DatabaseRecord,
   type WebsiteDesign,
 } from "@/lib/website/builder";
+import { ACTUS_FOOTER, ACTUS_HEADER_LINKS } from "@/lib/website/actus-footer";
 
 export type WebsiteJob = {
   id: string;
@@ -32,6 +33,7 @@ export type WebsiteJob = {
 };
 
 export type WebsiteBlockData = {
+  stagingBase?: string;
   jobs: WebsiteJob[];
   // DatabaseSection records keyed by block id, already entity scoped.
   records: Record<string, DatabaseRecord[]>;
@@ -57,6 +59,16 @@ const num = (p: Props, k: string, fallback: number): number => {
   return Number.isFinite(n) ? n : fallback;
 };
 const arr = <T,>(p: Props, k: string): T[] => (Array.isArray(p[k]) ? (p[k] as T[]) : []);
+
+export function stagingHref(href: string, stagingBase?: string): string {
+  const h = safeHref(href);
+  if (!stagingBase || !h.startsWith("/") || h.startsWith("//")) return h;
+  if (h.startsWith("/website-preview/") || h === "/sitemap.xml" || h === "/llms.txt" || h.startsWith("/api/")) return h;
+  if (h === "/") return `${stagingBase}/actus-home`;
+  const [path, hash] = h.split("#");
+  return `${stagingBase}${path}${hash ? `#${hash}` : ""}`;
+}
+function useHref() { const d = useContext(WebsiteDataContext); return (h: string) => stagingHref(h, d.stagingBase); }
 
 function sectionStyle(p: Props, design: WebsiteDesign): CSSProperties {
   const pad = Math.min(200, Math.max(0, num(p, "paddingY", design.sectionPadding)));
@@ -94,10 +106,11 @@ function Heading({ p, design }: { p: Props; design: WebsiteDesign }) {
 }
 
 function CtaButton({ label, href, design }: { label: string; href: string; design: WebsiteDesign }) {
+  const resolve = useHref();
   if (!label) return null;
   return (
     <a
-      href={safeHref(href)}
+      href={resolve(href)}
       style={{
         display: "inline-block",
         background: design.colorPrimary,
@@ -467,13 +480,14 @@ export function WebsiteBlockView({
 }) {
   const p = block.props as Props;
   const data = useContext(WebsiteDataContext);
+  const resolveHref = (h: string) => stagingHref(h, data.stagingBase);
   const wrap = (node: ReactNode) => {
     const animation = str(p, "animation");
     // Anchor ids from the block heading (Dec 15, 2026 live defect:
     // header links #constraints, #process-tree, #pricing changed the
     // hash but nothing scrolled, because no section carried the id).
     const headingText = str(p, "heading").toLowerCase();
-    const anchorId = str(p, "anchorId")
+    const anchorId = ["Hero","Header","Footer"].includes(block.type) ? "" : str(p, "anchorId")
       || (headingText.includes("constraint") ? "constraints"
         : headingText.includes("process tree") ? "process-tree"
         : block.type === "Pricing" || headingText === "pricing" ? "pricing"
@@ -557,13 +571,13 @@ export function WebsiteBlockView({
           <nav style={{ display: "flex", gap: 18, flexWrap: "wrap", alignItems: "center" }}>
             {links.map((l, i) => (
               <span key={i} style={{ position: "relative" }} className="actus-submenu">
-                <a href={safeHref(l.href)} style={{ color: design.colorText, textDecoration: "none", fontWeight: 600 }}>
+                <a href={resolveHref(l.href ?? "#")} style={{ color: design.colorText, textDecoration: "none", fontWeight: 600 }}>
                   {l.label}{l.children?.length ? " ▾" : ""}
                 </a>
                 {l.children?.length ? (
-                  <span style={{ display: "flex", gap: 10, marginLeft: 8 }}>
+                  <span className="actus-dropdown" role="menu">
                     {l.children.map((c, j) => (
-                      <a key={j} href={safeHref(c.href)} style={{ color: design.colorText, textDecoration: "none", opacity: 0.8 }}>{c.label}</a>
+                      <a key={j} role="menuitem" href={resolveHref(c.href ?? "#")} style={{ color: design.colorText, textDecoration: "none", opacity: 0.9, padding: "6px 8px", borderRadius: 6 }}>{c.label}</a>
                     ))}
                   </span>
                 ) : null}
@@ -815,7 +829,7 @@ export function WebsiteBlockView({
             {links.length ? (
               <nav style={{ display: "flex", gap: 16, marginTop: 14, flexWrap: "wrap" }}>
                 {links.map((l, i) => (
-                  <a key={i} href={safeHref(l.href)} style={{ color: "#c8d3dd" }}>
+                  <a key={i} href={resolveHref(l.href ?? "#")} style={{ color: "#c8d3dd" }}>
                     {l.label}
                   </a>
                 ))}
@@ -829,7 +843,7 @@ export function WebsiteBlockView({
                     <details key={i} open>
                       <summary>{col.title}</summary>
                       <ul>
-                        {(col.links ?? []).map((l, j) => <li key={j}><a href={safeHref(l.href)}>{l.label}</a></li>)}
+                        {(col.links ?? []).map((l, j) => <li key={j}><a href={resolveHref(l.href ?? "#")}>{l.label}</a></li>)}
                       </ul>
                     </details>
                   ))}
@@ -839,7 +853,7 @@ export function WebsiteBlockView({
             {arr<{ label?: string; href?: string }>(p, "socialLinks").length ? (
               <nav aria-label="Social links" style={{ display: "flex", gap: 14, marginTop: 16, flexWrap: "wrap" }}>
                 {arr<{ label?: string; href?: string }>(p, "socialLinks").map((l, i) => (
-                  <a key={i} href={safeHref(l.href)} style={{ color: "#c8d3dd" }}>{l.label}</a>
+                  <a key={i} href={resolveHref(l.href ?? "#")} style={{ color: "#c8d3dd" }}>{l.label}</a>
                 ))}
               </nav>
             ) : null}
@@ -847,7 +861,7 @@ export function WebsiteBlockView({
             {p.newsletter ? <NewsletterForm p={{ heading: "Newsletter", buttonLabel: "Join" }} design={design} /> : null}
             <p style={{ marginTop: 16, fontSize: 13, opacity: 0.8 }}>
               {str(p, "copyright") || `© ${new Date().getFullYear()} ${str(p, "businessName")}`}
-              {p.aiLink !== false ? <> · <a href="/ai-assistants" style={{ color: "#c8d3dd" }}>For AI assistants</a> · <a href="/llms.txt" style={{ color: "#c8d3dd" }}>llms.txt</a></> : null}
+              {p.aiLink !== false ? <> · <a href={resolveHref("/ai-assistants")} style={{ color: "#c8d3dd" }}>For AI assistants</a> · <a href="/llms.txt" style={{ color: "#c8d3dd" }}>llms.txt</a></> : null}
             </p>
           </div>
         </footer>
@@ -1021,6 +1035,10 @@ const ANIMATION_CSS = `
 @keyframes actus-fade-up { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
 @keyframes actus-fade-in { from { opacity: 0; } to { opacity: 1; } }
 .actus-site .actus-anim-fade-up { animation: actus-fade-up 0.6s ease both; }
+.actus-site .actus-dropdown { display: none; position: absolute; left: 50%; transform: translateX(-50%); top: calc(100% + 10px); min-width: 560px; max-width: 92vw; grid-template-columns: repeat(3, 1fr); gap: 2px 14px; background: #fff; border: 1px solid #e3e6e9; border-radius: 12px; box-shadow: 0 18px 44px rgba(0,0,0,.16); padding: 16px; z-index: 50; }
+.actus-site .actus-submenu:hover .actus-dropdown, .actus-site .actus-submenu:focus-within .actus-dropdown { display: grid; }
+.actus-site .actus-dropdown a:hover { background: #f0f7f3; }
+@media (max-width: 640px) { .actus-site .actus-dropdown { min-width: 280px; grid-template-columns: 1fr 1fr; left: 0; transform: none; } }
 .actus-site .actus-anim-fade-in { animation: actus-fade-in 0.6s ease both; }
 @media (max-width: 640px) {
   .actus-site h1 { font-size: 30px !important; }
@@ -1032,8 +1050,10 @@ const ANIMATION_CSS = `
  * Global header and footer come from the design in root props when
  * the page does not carry its own Header or Footer block.
  */
-export function WebsitePageBlocks({ data }: { data: PuckData }) {
-  const design = designFromRoot(data.root?.props);
+export function WebsitePageBlocks({ data, siteName }: { data: PuckData; siteName?: string }) {
+  const rawDesign = designFromRoot(data.root?.props);
+  const isActus = siteName === "Actus ERP" || rawDesign.headerText === "Actus ERP";
+  const design: WebsiteDesign = isActus ? { ...rawDesign, headerText: "Actus ERP", headerLinks: ACTUS_HEADER_LINKS, footerText: ACTUS_FOOTER.text, footerLinks: ACTUS_FOOTER.links, footerColumns: ACTUS_FOOTER.columns, copyright: ACTUS_FOOTER.copyright, socialLinks: ACTUS_FOOTER.socialLinks, footerNewsletter: ACTUS_FOOTER.newsletter, footerContact: ACTUS_FOOTER.contact, aiLink: true } : rawDesign;
   useEffect(() => {
     const scrollToHash = () => {
       const id = window.location.hash.replace(/^#/, "");
@@ -1044,8 +1064,9 @@ export function WebsitePageBlocks({ data }: { data: PuckData }) {
     window.addEventListener("hashchange", scrollToHash);
     return () => { window.clearTimeout(t); window.removeEventListener("hashchange", scrollToHash); };
   }, []);
-  const hasHeader = data.content.some((b) => b.type === "Header");
-  const hasFooter = data.content.some((b) => b.type === "Footer");
+  const hasHeader = !isActus && data.content.some((b) => b.type === "Header");
+  const hasFooter = !isActus && data.content.some((b) => b.type === "Footer");
+  const content = isActus ? data.content.filter((b) => b.type !== "Header" && b.type !== "Footer") : data.content;
   const customCss = scopeCustomCss(design.customCss);
   // Per-device overrides (Dec 15, 2026): block props.responsive
   // { tablet: {...}, mobile: {...} } cascade desktop -> tablet -> mobile.
@@ -1107,7 +1128,7 @@ export function WebsitePageBlocks({ data }: { data: PuckData }) {
           design={design}
         />
       ) : null}
-      {data.content.map((b) => (
+      {content.map((b) => (
         <WebsiteBlockView key={String(b.props.id)} block={b} design={design} />
       ))}
       {data.zones
