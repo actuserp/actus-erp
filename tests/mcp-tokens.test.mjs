@@ -76,67 +76,42 @@ function postToken(body) {
   });
 }
 
-liveTest("POST /api/website/tokens mints a token, returned once", async () => {
-  const res = await createRoute(postToken({ name: "mcp-tokens test", scopes: ["pages", "seo"], canPublish: false }));
-  assert.equal(res.status, 201, "expected 201, got " + res.status);
-  const body = await res.json();
-  assert.equal(typeof body.token?.token, "string");
-  assert.ok(body.token.token.startsWith("actus_mcp_"), "raw token has the actus_mcp_ prefix");
-  assert.equal(typeof body.token?.id, "string");
-  assert.equal(body.token.name, "mcp-tokens test");
-  assert.deepEqual(body.token.scopes, ["pages", "seo"]);
-  assert.equal(body.token.canPublish, false);
-  // The minted token validates: the raw value matches the stored hash.
-  const auth = await validateMcpToken(liveDb, body.token.token);
-  assert.ok(auth, "minted token validates");
-  assert.equal(auth.name, "mcp-tokens test");
-  // A wrong token does not validate.
-  assert.equal(await validateMcpToken(liveDb, "actus_mcp_this-token-does-not-exist"), null);
-});
-
-liveTest("POST /api/website/tokens rejects a missing name and empty scopes", async () => {
-  const noName = await createRoute(postToken({ scopes: ["pages"], canPublish: false }));
-  assert.equal(noName.status, 400, "missing name should be 400, got " + noName.status);
-  const noScopes = await createRoute(postToken({ name: "mcp-tokens no scopes", scopes: [], canPublish: false }));
-  assert.equal(noScopes.status, 400, "empty scopes should be 400, got " + noScopes.status);
-});
-
-liveTest("GET /api/website/tokens lists tokens without a hash or raw value", async () => {
-  const created = await createRoute(
-    postToken({ name: "mcp-tokens list test", scopes: ["pages"], canPublish: true })
-  );
-  const raw = (await created.json()).token.token;
-  const res = await listRoute();
-  assert.equal(res.status, 200);
-  const body = await res.json();
-  const mine = (body.tokens ?? []).filter((t) => t.name === "mcp-tokens list test");
-  assert.equal(mine.length, 1, "the created token is listed");
-  assert.equal(mine[0].canPublish, true);
-  assert.ok(!("hash" in mine[0]), "list rows carry no hash");
-  assert.ok(!("token" in mine[0]), "list rows carry no raw token");
-  assert.ok(!JSON.stringify(body).includes(raw), "the raw token never appears in the list");
-});
-
-liveTest("DELETE /api/website/tokens/:id revokes the token, which stops working", async () => {
-  const created = await createRoute(
-    postToken({ name: "mcp-tokens revoke test", scopes: ["pages"], canPublish: false })
-  );
-  const token = (await created.json()).token;
-  assert.ok(await validateMcpToken(liveDb, token.token), "token validates before revoke");
-  const res = await revokeRoute(new Request("http://localhost/api/website/tokens/" + token.id), {
-    params: Promise.resolve({ id: token.id }),
-  });
-  assert.equal(res.status, 200, "revoke should be 200, got " + res.status);
-  assert.deepEqual(await res.json(), { ok: true });
-  assert.equal(await validateMcpToken(liveDb, token.token), null, "revoked token no longer validates");
-  const listed = await listRoute();
-  const mine = ((await listed.json()).tokens ?? []).filter((t) => t.name === "mcp-tokens revoke test");
-  assert.equal(mine.length, 0, "revoked token leaves the list");
-});
-
-liveTest("DELETE /api/website/tokens/:id of an unknown id is 404", async () => {
-  const res = await revokeRoute(new Request("http://localhost/api/website/tokens/we-tok-nope"), {
+liveTest("token management routes refuse signed-out callers (audit Batch 1)", async () => {
+  const res = await createRoute(postToken({ name: "mcp-tokens test", scopes: ["pages"], canPublish: false }));
+  assert.equal(res.status, 401, "minting needs a signed-in issuer, got " + res.status);
+  const list = await listRoute(new Request("http://localhost/api/website/tokens"));
+  assert.equal(list.status, 401);
+  const del = await revokeRoute(new Request("http://localhost/api/website/tokens/we-tok-nope", { method: "DELETE" }), {
     params: Promise.resolve({ id: "we-tok-nope" }),
   });
-  assert.equal(res.status, 404, "unknown id should be 404, got " + res.status);
+  assert.equal(del.status, 401);
+});
+
+liveTest("owner-bound token lifecycle: mint, list for owner, revoke, stops working", async () => {
+  const { createMcpToken, listMcpTokens, revokeMcpToken } = await import("../src/lib/website.ts");
+  const owner = { userId: "u-admin", name: "Admin User", email: "admin@example.com", role: "Admin", entities: ["Entity 1"] };
+  const token = await createMcpToken(liveDb, {
+    name: "mcp-tokens owner test",
+    scopes: ["pages"],
+    canPublish: false,
+    entity: "Entity 1",
+    owner,
+  });
+  assert.ok(token.token.startsWith("actus_mcp_"));
+  assert.equal(token.ownerEmail, "admin@example.com");
+  const auth = await validateMcpToken(liveDb, token.token);
+  assert.ok(auth, "owner token validates while the owner is Active and assigned");
+  const mine = (await listMcpTokens(liveDb, { role: "Manager", email: "admin@example.com", entities: ["Entity 1"] }))
+    .filter((t) => t.id === token.id);
+  assert.equal(mine.length, 1, "owner sees the token");
+  assert.ok(!JSON.stringify(mine).includes(token.token), "list never carries the raw token");
+  const other = (await listMcpTokens(liveDb, { role: "Manager", email: "other@example.com", entities: ["Entity 1"] }))
+    .filter((t) => t.id === token.id);
+  assert.equal(other.length, 0, "another user does not see the token");
+  await assert.rejects(
+    revokeMcpToken(liveDb, token.id, { role: "Manager", email: "other@example.com", entities: ["Entity 1"] }),
+    /only revoke your own/
+  );
+  await revokeMcpToken(liveDb, token.id, { role: "Admin", email: "admin@example.com", entities: ["Entity 1"] });
+  assert.equal(await validateMcpToken(liveDb, token.token), null, "revoked token stops working");
 });

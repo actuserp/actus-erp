@@ -38,6 +38,7 @@ import {
 } from "@/lib/accounting";
 import type { CoaRow, EntryRow, LineRow } from "@/lib/accounting";
 import { collectEntrySources, repairBooks, synthesizeMissingEntries, type RepairEntity } from "@/lib/journal-repair";
+import { isResponse, requireBusinessSession } from "@/lib/route-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -48,10 +49,15 @@ async function rows(db: ReturnType<typeof getDb>, key: string): Promise<unknown[
 }
 
 export async function GET(req: Request) {
-  const db = getDb();
   const url = new URL(req.url);
+  // Audit Batch 1: reports are one business's books. The handler, not
+  // middleware alone, proves an Active profile assigned to that
+  // business; a cross-business request is 403, never a fallback.
+  const gate = await requireBusinessSession(req, url.searchParams.get("entity"));
+  if (isResponse(gate)) return gate;
+  const db = getDb();
   const period = url.searchParams.get("period") || "2026-12";
-  const entity = url.searchParams.get("entity") || DEFAULT_ENTITY;
+  const entity = gate.entity;
   const coa = (await rows(db, "accounting:chart-of-accounts")) as unknown as CoaRow[];
   const entries = (await rows(db, "accounting:journal-entries")) as unknown as EntryRow[];
   const lines = (await rows(db, "accounting:journal-lines")) as unknown as LineRow[];
@@ -106,7 +112,15 @@ export async function GET(req: Request) {
     return tag === entity;
   });
   const entityBankNames = new Set(entityBankAccounts.map((b) => b[1]));
-  const entityBankTx = bankTx.filter((b) => entityBankNames.has(b[3]));
+  // Join on business AND account: two businesses can both have a
+  // "Business checking" account, and a name-only join leaked the
+  // other business's transactions into this report. The transaction
+  // Entity cell (index 9, blank means the default entity) must match
+  // as well as the account name.
+  const entityBankTx = bankTx.filter((b) => {
+    const tag = b[9] == null || b[9] === "" ? DEFAULT_ENTITY : String(b[9]);
+    return tag === entity && entityBankNames.has(b[3]);
+  });
   // Per-bank-account chart mapping (Batch 2): the CoA account id saved
   // for each bank account in custom_values (col "coaAccount"), chosen
   // in the reconciliation view. Falls back to the entity's Business
@@ -127,8 +141,12 @@ export async function GET(req: Request) {
   }
   const cashId = coaForEntity(repairedCoa, entity).find((c) => c[2] === "1000")?.[0] || "";
   const bankMappings: Record<string, string> = {};
+  const entityCoaIds = new Set(entityCoa.map((c) => c[0]));
   for (const b of entityBankAccounts) {
-    bankMappings[String(b[0])] = savedMapping.get(String(b[0])) || cashId;
+    const saved = savedMapping.get(String(b[0]));
+    // A saved mapping that points at another business's chart account
+    // is ignored: the join stays inside this business.
+    bankMappings[String(b[0])] = saved && entityCoaIds.has(saved) ? saved : cashId;
   }
   return jsonResponse({
     period,

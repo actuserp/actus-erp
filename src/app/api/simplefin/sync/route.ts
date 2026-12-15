@@ -9,6 +9,8 @@ import {
 } from "@/lib/simplefin";
 import { getAccessUrl, getConnection, pullsRemainingToday, recordSync } from "@/lib/simplefin-store";
 import { feedTxnJson, suggestFeedCategory, type FeedRule, type FeedTxnRow } from "@/lib/bank-feed";
+import { authJson } from "@/lib/auth";
+import { isResponse, requireBusinessSession } from "@/lib/route-auth";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -28,7 +30,12 @@ export async function POST(request: Request) {
     endDate?: unknown;
     force?: unknown;
   } | null;
-  const entity = body && typeof body.entity === "string" && body.entity.trim() ? body.entity.trim() : "Entity 1";
+  const gate = await requireBusinessSession(request, body && typeof body.entity === "string" ? body.entity : null);
+  if (isResponse(gate)) return gate;
+  if (gate.session.role === "Viewer" || gate.session.role === "Contractor") {
+    return authJson({ error: "Your role can read bank feeds. Ask an Admin, Manager, or Staff teammate to sync." }, 403);
+  }
+  const entity = gate.entity;
   const db = getDb();
   const conn = await getConnection(entity, db);
   if (!conn) return jsonResponse({ error: "SimpleFIN is not connected yet. Paste a token from the Bridge first." }, 400);
@@ -69,21 +76,21 @@ export async function POST(request: Request) {
     .all()) as { id: string; keyword: string; account_id: string; position: number }[];
   const rules: FeedRule[] = ruleRows.map((r) => ({ id: r.id, keyword: r.keyword, accountId: r.account_id, position: r.position }));
   const history = (await db
-    .prepare("SELECT payee, account_id FROM bank_feed_txns WHERE status = 'Accepted' AND account_id IS NOT NULL")
-    .all()) as { payee: string; account_id: string }[];
+    .prepare("SELECT payee, account_id FROM bank_feed_txns WHERE status = 'Accepted' AND account_id IS NOT NULL AND (entity = ? OR entity IS NULL)")
+    .all(entity)) as { payee: string; account_id: string }[];
   const today = localToday();
   const stamp = Date.now();
   const created: Record<string, unknown>[] = [];
   let skipped = 0;
   let pending = 0;
   const insert = db.prepare(
-    "INSERT INTO bank_feed_txns (id, bank_account, date, payee, description, amount, status, suggested_account, suggested_confidence, suggested_rule_id, suggested_source, account_id, matched_entry, matched_kind, dismissed_match, created_at, source_id, source) VALUES (?, ?, ?, ?, ?, ?, 'Inbox', ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, 'simplefin')"
+    "INSERT INTO bank_feed_txns (id, bank_account, date, payee, description, amount, status, suggested_account, suggested_confidence, suggested_rule_id, suggested_source, account_id, matched_entry, matched_kind, dismissed_match, created_at, source_id, source, entity) VALUES (?, ?, ?, ?, ?, ?, 'Inbox', ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, 'simplefin', ?)"
   );
   await db.exec("BEGIN");
   try {
     for (const txn of mapped) {
       if (!txn.date || !txn.sourceId) { skipped++; continue; }
-      const already = (await db.prepare("SELECT id FROM bank_feed_txns WHERE source_id = ?").get(txn.sourceId)) as { id: string } | undefined;
+      const already = (await db.prepare("SELECT id FROM bank_feed_txns WHERE source_id = ? AND (entity = ? OR entity IS NULL)").get(txn.sourceId, entity)) as { id: string } | undefined;
       if (already) { skipped++; continue; }
       if (txn.pending) pending++;
       const description = txn.pending ? txn.description + " (pending)" : txn.description;
@@ -106,7 +113,8 @@ export async function POST(request: Request) {
         suggestion ? suggestion.ruleId : null,
         suggestion ? suggestion.source : null,
         today,
-        txn.sourceId
+        txn.sourceId,
+        entity
       );
       created.push(
         feedTxnJson({

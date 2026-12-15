@@ -11,6 +11,7 @@ import { displayValue, getDbRows, loadSavedSearches, runSavedSearch, type DbCol 
 import type { ActusDb } from "./db";
 import { canViewColumn, listColumnAccess, type Caller } from "./column-access";
 import { normalizeEntityTag } from "./company-access";
+import { SECRET_DB_KEYS, redactSecretText } from "./integration-secrets";
 
 /** Who a read runs for: one business, plus field permissions when a user is known. */
 export type ReadScope = {
@@ -44,7 +45,7 @@ function readJsonFile<T>(name: string, fallback: T): T {
 
 async function displayRow(db: ActusDb, cols: DbCol[], values: Record<string, unknown>): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  for (const c of cols) out[c.id] = await displayValue(db, values[c.id]);
+  for (const c of cols) out[c.id] = redactSecretText(await displayValue(db, values[c.id]));
   return out;
 }
 
@@ -140,6 +141,8 @@ export async function listDatabases(db: ActusDb, scope?: ReadScope): Promise<Mcp
     sub_key: string;
   }[];
   for (const s of seedRows) {
+    // Secret settings never reach AI or MCP reads (audit Batch 1).
+    if (SECRET_DB_KEYS.has(s.key)) continue;
     let count = await db.prepare("SELECT COUNT(*) AS c FROM seed_rows WHERE db_key = ?").get(s.key) as { c: number };
     if (scope?.entity) {
       const data = await getDbRows(db, s.key);
@@ -155,6 +158,7 @@ export async function listDatabases(db: ActusDb, scope?: ReadScope): Promise<Mcp
 }
 
 export async function getRecord(db: ActusDb, dbKey: string, id: string, scope?: ReadScope): Promise<{ dbKey: string; id: string; columns: DbCol[]; values: Record<string, string> }> {
+  if (SECRET_DB_KEYS.has(dbKey)) throw new Error("unknown database: " + dbKey);
   const raw = await getDbRows(db, dbKey);
   if (!raw) throw new Error("unknown database: " + dbKey);
   const data = await scopedRows(db, dbKey, raw, scope);
@@ -170,6 +174,7 @@ export async function listRecords(
   offset: number,
   scope?: ReadScope
 ): Promise<{ dbKey: string; columns: DbCol[]; rows: McpRow[]; total: number; limit: number; offset: number }> {
+  if (SECRET_DB_KEYS.has(dbKey)) throw new Error("unknown database: " + dbKey);
   const raw = await getDbRows(db, dbKey);
   if (!raw) throw new Error("unknown database: " + dbKey);
   const data = await scopedRows(db, dbKey, raw, scope);
@@ -192,7 +197,9 @@ export async function searchRecords(
   scope?: ReadScope
 ): Promise<{ query: string; matches: { dbKey: string; id: string; matchedColumns: string[]; values: Record<string, string> }[] }> {
   const needle = query.toLowerCase();
-  const keys = dbKey ? [dbKey] : (await listDatabases(db, scope)).map((d) => d.key);
+  const keys = (dbKey ? [dbKey] : (await listDatabases(db, scope)).map((d) => d.key)).filter(
+    (k) => !SECRET_DB_KEYS.has(k)
+  );
   const matches: { dbKey: string; id: string; matchedColumns: string[]; values: Record<string, string> }[] = [];
   for (const key of keys) {
     const raw = await getDbRows(db, key);
@@ -227,6 +234,7 @@ export async function runSavedSearchById(db: ActusDb, idOrName: string, scope?: 
     const rules = (await listColumnAccess(db))[search.def.dbKey] || {};
     hidden = Object.keys(rules).filter((colId) => !canViewColumn(rules[colId], caller));
   }
+  if (SECRET_DB_KEYS.has(search.def.dbKey)) throw new Error("unknown saved search: " + idOrName);
   const result = await runSavedSearch(db, search.def, undefined, hidden, scope?.entity ?? null);
   if (!result) throw new Error("saved search points at an unknown database: " + search.def.dbKey);
   // Read-only: unlike the REST run-report route, this does NOT stamp the

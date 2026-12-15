@@ -13,13 +13,15 @@ import {
 import { logProposalAccepted } from "@/lib/audit";
 import { loadProposal, proposalAcceptanceHash, setQuoteStatus } from "@/lib/proposals";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+import crypto from "node:crypto";
+import { recordUploadEntitlement } from "@/lib/upload-entitlements";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 // Sign an envelope: the signer types or draws a signature, Actus draws
 // it onto the PDF at each placed field (signature, initials, date, text),
-// saves the signed PDF to Supabase Storage (object `signed-<id>.pdf`,
+// saves the signed PDF to Supabase Storage (object `signed-<id>-<random>.pdf`,
 // stored as the envelope's signed_file_name), marks the envelope Signed,
 // and writes the audit trail with a SHA-256 hash of the signed file.
 // A signed envelope cannot be signed again.
@@ -147,7 +149,7 @@ export async function POST(request: Request) {
   } catch (err) {
     return jsonResponse({ error: "The PDF could not be signed: " + (err instanceof Error ? err.message : "unknown error") }, 500);
   }
-  const signedFileName = "signed-" + envelope.id + ".pdf";
+  const signedFileName = "signed-" + envelope.id + "-" + crypto.randomUUID() + ".pdf";
   try {
     await uploadToStorage(signedFileName, Buffer.from(signedBytes), "application/pdf");
   } catch (err) {
@@ -162,6 +164,12 @@ export async function POST(request: Request) {
       500
     );
   }
+  await recordUploadEntitlement(db, {
+    name: signedFileName,
+    entity: envelope.entity,
+    ownerEmail: envelope.signerEmail ?? "",
+    kind: "esign-signed",
+  });
   const now = new Date().toISOString();
   await setEnvelopeStatus(
     envelope.id,
@@ -177,7 +185,7 @@ export async function POST(request: Request) {
     status: "Signed",
     signedAt: now,
     signedFileName,
-    signedUrl: "/api/uploads/" + signedFileName,
+    signedUrl: "/api/uploads/" + signedFileName + "?signer=" + encodeURIComponent(body.token.trim()),
     contentHash: contentHash(Buffer.from(signedBytes)),
   });
 }

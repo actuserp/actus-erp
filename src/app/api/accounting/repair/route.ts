@@ -39,6 +39,8 @@ import {
   type RepairEntity,
 } from "@/lib/journal-repair";
 import { insertSeedRow } from "@/lib/automation/store";
+import { authJson } from "@/lib/auth";
+import { isResponse, requireBusinessSession } from "@/lib/route-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -48,7 +50,16 @@ async function rows(db: ReturnType<typeof getDb>, key: string): Promise<unknown[
   ).map((r) => JSON.parse(r.cells) as unknown[]);
 }
 
-export async function POST() {
+export async function POST(request: Request) {
+  // Audit Batch 1: persisting a repair rewrites books, so it is
+  // Admin-only and scoped to a business the Admin is assigned to.
+  const body = (await request.json().catch(() => null)) as { entity?: unknown } | null;
+  const gate = await requireBusinessSession(
+    request,
+    body && typeof body.entity === "string" ? body.entity : null,
+    ["Admin"]
+  );
+  if (isResponse(gate)) return gate;
   const db = getDb();
   const coa = (await rows(db, "accounting:chart-of-accounts")) as unknown as CoaRow[];
   const entries = (await rows(db, "accounting:journal-entries")) as unknown as EntryRow[];
@@ -139,6 +150,11 @@ export async function POST() {
   const chartRowsToInsert = homeEntity
     ? repairedCoa.filter((c) => String(c[5] || "") === homeEntity && !storedCoaIds.has(c[0]))
     : [];
+  // The repair re-homes stranded books to homeEntity; an Admin who is
+  // not assigned to that business may not persist it.
+  if (homeEntity && !gate.session.entities.includes(homeEntity)) {
+    return authJson({ error: "You do not have access to that business." }, 403);
+  }
   await db.exec("BEGIN");
   try {
     for (const e of missing) {

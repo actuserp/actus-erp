@@ -75,6 +75,7 @@ import { ensureUsersEmailColumn, getEntityAccess } from "./auth";
 import { extendMultiEntityAccess, listVerticalDemos, loadVerticalDemo, nextEntity } from "./demo-loader";
 import { copyChartOfAccountsForEntity, seedDataDir } from "./seed";
 import { describeSettings } from "./stripe";
+import { integrationSecretStatus, migrateLegacyIntegrationSecrets, setIntegrationSecret } from "./integration-secrets";
 import { ensureStarterWorkspace } from "./workspace-tabs";
 
 export const ONBOARDING_USER = "Demo Admin"; // Seeded admin, same default as the demo loader.
@@ -1217,7 +1218,8 @@ export async function getIntegrationsStatus(db: ActusDb): Promise<{ stripe: bool
   // /ai section (ai_api_keys), which is where the key actually lives on
   // the live install. The recap previously checked only the first, so
   // it said "Not connected" with a key saved.
-  let groq = (await read("meetings:transcription-settings", "Groq API key")) !== "";
+  await migrateLegacyIntegrationSecrets(db);
+  let groq = (await integrationSecretStatus(db, { entity: "Entity 1", provider: "groq", name: "api-key" })).saved;
   if (!groq) {
     try {
       const row = (await db.prepare("SELECT 1 AS one FROM ai_api_keys WHERE provider = 'groq' LIMIT 1").get()) as
@@ -1264,16 +1266,17 @@ export async function saveIntegrations(
       await set("integrations:stripe-settings", "Publishable key", keys.stripePublishable.trim());
       stripeSaved = true;
     }
+    // Secrets go to the encrypted store, never a settings cell.
     if (keys.stripeSecret) {
-      await set("integrations:stripe-settings", "Secret key", keys.stripeSecret.trim());
+      await setIntegrationSecret(db, { entity: "Entity 1", provider: "stripe", name: "secret-key" }, keys.stripeSecret, "onboarding");
       stripeSaved = true;
     }
     if (keys.stripeWebhook) {
-      await set("integrations:stripe-settings", "Webhook secret", keys.stripeWebhook.trim());
+      await setIntegrationSecret(db, { entity: "Entity 1", provider: "stripe", name: "webhook-secret" }, keys.stripeWebhook, "onboarding");
       stripeSaved = true;
     }
     if (keys.groqKey) {
-      await set("meetings:transcription-settings", "Groq API key", keys.groqKey.trim());
+      await setIntegrationSecret(db, { entity: "Entity 1", provider: "groq", name: "api-key" }, keys.groqKey, "onboarding");
       groqSaved = true;
     }
     await db.exec("COMMIT");

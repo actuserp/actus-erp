@@ -45,6 +45,7 @@ import path from "node:path";
 import { insertMeta, localToday, touchMeta } from "./crm-server";
 import { uploadToStorageUnique } from "./uploads";
 import { withPreservedEntityCell } from "./website/admin";
+import { redactSecretText } from "./integration-secrets";
 import type { ActusDb } from "./db";
 
 
@@ -134,7 +135,12 @@ export type McpTokenDisplay = {
   scopes: WebsiteScope[];
   canPublish: boolean;
   created: string;
+  entity: string;
+  ownerName: string;
+  ownerEmail: string;
 };
+
+export type McpTokenOwner = { userId: string; name: string; email: string; role: string; entities: string[] };
 
 export type AiChangeLogEntry = {
   id: string;
@@ -159,7 +165,7 @@ export function websiteErrorResponse(err: unknown): Response {
   if (err instanceof WebsiteHttpError) {
     return Response.json({ error: err.message }, { status: err.status });
   }
-  console.error("[website]", err instanceof Error ? err.message : String(err));
+  console.error("[website]", redactSecretText(err instanceof Error ? err.message : String(err)));
   return Response.json({ error: "internal error" }, { status: 500 });
 }
 
@@ -736,16 +742,50 @@ function tokenRowToDisplay(row: SeedRow): McpTokenDisplay {
     scopes: parseScopes(String(row.cells[2] ?? "")),
     canPublish: String(row.cells[3] ?? "") === "Yes",
     created: String(row.cells[4] ?? ""),
+    entity: String(row.cells[6] ?? "Entity 1") || "Entity 1",
+    ownerEmail: String(row.cells[7] ?? ""),
+    ownerName: String(row.cells[8] ?? ""),
   };
 }
 
-export async function listMcpTokens(db: ActusDb): Promise<McpTokenDisplay[]> {
-  return (await readSeedRows(db, WEBSITE_TOKEN_DB)).map(tokenRowToDisplay);
+/** Grant rule (audit Batch 1): an issuer may only grant what their own
+ *  role holds, for a business they are assigned to. Publish and social
+ *  are Admin grants; a Manager may mint draft-only website tokens;
+ *  every other role mints nothing. */
+export function assertMcpGrant(owner: McpTokenOwner, entity: string, scopes: string[], canPublish: boolean): void {
+  if (!owner.entities.includes(entity)) {
+    throw new WebsiteHttpError(403, "You do not have access to that business.");
+  }
+  if (owner.role !== "Admin" && owner.role !== "Manager") {
+    throw new WebsiteHttpError(403, "Only an Admin or Manager can create MCP tokens.");
+  }
+  if (canPublish && owner.role !== "Admin") {
+    throw new WebsiteHttpError(403, "Only an Admin can grant publish permission.");
+  }
+  if (scopes.includes("social") && owner.role !== "Admin") {
+    throw new WebsiteHttpError(403, "Only an Admin can grant the social scope.");
+  }
+}
+
+export async function listMcpTokens(
+  db: ActusDb,
+  viewer?: { role: string; email: string; entities: string[] }
+): Promise<McpTokenDisplay[]> {
+  const all = (await readSeedRows(db, WEBSITE_TOKEN_DB)).map(tokenRowToDisplay);
+  if (!viewer) return all;
+  // Admins see their businesses' tokens; anyone else sees only tokens
+  // they own. Legacy ownerless tokens show to Admins so they can be
+  // revoked and reissued under an owner.
+  return all.filter((t) =>
+    viewer.role === "Admin"
+      ? viewer.entities.includes(t.entity)
+      : t.ownerEmail !== "" && t.ownerEmail === viewer.email && viewer.entities.includes(t.entity)
+  );
 }
 
 export async function createMcpToken(
   db: ActusDb,
-  input: { name: string; scopes: string[]; canPublish: boolean; entity?: string }
+  input: { name: string; scopes: string[]; canPublish: boolean; entity?: string; owner?: McpTokenOwner }
 ): Promise<McpTokenDisplay & { token: string }> {
   const name = typeof input.name === "string" ? input.name.trim() : "";
   if (!name) throw new WebsiteHttpError(400, "name is required, e.g. Claude Desktop.");
@@ -753,6 +793,8 @@ export async function createMcpToken(
     (WEBSITE_SCOPES as readonly string[]).includes(s)
   );
   if (scopes.length === 0) throw new WebsiteHttpError(400, "pick at least one scope: read, pages, posts, media, seo, social.");
+  const entity = typeof input.entity === "string" && input.entity ? input.entity : "Entity 1";
+  if (input.owner) assertMcpGrant(input.owner, entity, scopes, input.canPublish === true);
   const raw = generateRawToken();
   const token: McpTokenDisplay & { token: string } = {
     id: newId("we-tok-"),
@@ -760,6 +802,9 @@ export async function createMcpToken(
     scopes,
     canPublish: input.canPublish === true,
     created: localToday(),
+    entity,
+    ownerEmail: input.owner?.email ?? "",
+    ownerName: input.owner?.name ?? "",
     token: raw,
   };
   await withTx(db, async () => {
@@ -770,16 +815,59 @@ export async function createMcpToken(
       token.canPublish ? "Yes" : "No",
       token.created,
       hashToken(raw),
-      typeof input.entity === "string" && input.entity ? input.entity : "Entity 1",
+      entity,
+      token.ownerEmail,
+      token.ownerName,
+      input.owner?.userId ?? "",
     ]);
   });
   return token;
 }
 
-export async function revokeMcpToken(db: ActusDb, id: string): Promise<void> {
+export async function revokeMcpToken(
+  db: ActusDb,
+  id: string,
+  actor?: { role: string; email: string; entities: string[] }
+): Promise<void> {
   const row = (await readSeedRows(db, WEBSITE_TOKEN_DB)).find((r) => r.id === id);
   if (!row) throw new WebsiteHttpError(404, "no token " + id + ".");
+  if (actor) {
+    const display = tokenRowToDisplay(row);
+    const own = display.ownerEmail !== "" && display.ownerEmail === actor.email;
+    const admin = actor.role === "Admin" && actor.entities.includes(display.entity);
+    if (!own && !admin) throw new WebsiteHttpError(403, "You can only revoke your own tokens.");
+  }
   await withTx(db, async () => await deleteSeedRow(db, WEBSITE_TOKEN_DB, id));
+}
+
+/** A token dies with its owner's access: deactivated, unassigned from
+ *  the business, or demoted below the grant all stop validation.
+ *  Legacy ownerless tokens (minted before Batch 1) still validate so
+ *  an upgrade does not break a working connection; Admins see them
+ *  in the list and can revoke and reissue under an owner. */
+async function tokenOwnerStillAuthorized(db: ActusDb, display: McpTokenDisplay): Promise<boolean> {
+  if (!display.ownerEmail && !display.ownerName) return true;
+  try {
+    const users = await readSeedRows(db, "users:users");
+    const owner = users.find((r) => {
+      const cells = r.cells.map((c) => String(c ?? ""));
+      return cells.includes(display.ownerEmail) || (display.ownerName !== "" && cells[1] === display.ownerName);
+    });
+    if (!owner) return false;
+    const role = String(owner.cells[2] ?? "");
+    const status = String(owner.cells[4] ?? "");
+    if (status !== "Active") return false;
+    if (display.canPublish && role !== "Admin") return false;
+    if (display.scopes.includes("social") && role !== "Admin") return false;
+    if (role !== "Admin" && role !== "Manager") return false;
+    const accessRows = await readSeedRows(db, "users:entity-access");
+    const access = accessRows.find((r) => String(r.cells[1] ?? "") === String(owner.cells[1] ?? ""));
+    if (!access) return display.entity === "Entity 1";
+    const entities = String(access.cells[2] ?? "").split(",").map((e) => e.trim()).filter(Boolean);
+    return entities.includes(display.entity);
+  } catch {
+    return false;
+  }
 }
 
 // Validate a raw Bearer token against the stored hashes. Returns the auth
@@ -792,7 +880,8 @@ export async function validateMcpToken(db: ActusDb, raw: string | null | undefin
     const have = Buffer.from(String(row.cells[5] ?? ""), "utf8");
     if (have.length === want.length && timingSafeEqual(have, want)) {
       const display = tokenRowToDisplay(row);
-      return { tokenId: display.id, name: display.name, scopes: display.scopes, canPublish: display.canPublish, entity: String(row.cells[6] ?? "") };
+      if (!(await tokenOwnerStillAuthorized(db, display))) return null;
+      return { tokenId: display.id, name: display.name, scopes: display.scopes, canPublish: display.canPublish, entity: display.entity };
     }
   }
   return null;

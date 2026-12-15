@@ -21,6 +21,7 @@ import type { ActusDb } from "./db";
 import { insertMeta, localToday } from "./crm-server";
 import { recordImportHistory, snapshotDatabase } from "./import-history";
 import { logCsvImported } from "./audit";
+import { scrubSecretSeedRows, redactSecretText } from "./integration-secrets";
 
 // Check a cell value against its column type, returning an error message
 // or null when the value fits. Clearing a cell (empty, null, undefined)
@@ -315,8 +316,10 @@ export async function applyImportPreview(
       const rowId = prefix + String(maxNum + imported + 1);
       const cells = [...row.cells];
       cells[0] = rowId;
+      // Audit Batch 1: an import never plants a plaintext secret cell.
+      scrubSecretSeedRows(dbKey, [cells as unknown[]]);
       await insert.run(dbKey, rowId, JSON.stringify(cells), maxPos.m + 1 + imported);
-      for (const cv of row.customs) await insertCustom.run(dbKey, cv.colId, rowId, JSON.stringify(cv.value));
+      for (const cv of row.customs) await insertCustom.run(dbKey, cv.colId, rowId, JSON.stringify(typeof cv.value === "string" ? redactSecretText(cv.value) : cv.value));
       await insertMeta(db, dbKey, rowId, today, actor);
       imported += 1;
     }

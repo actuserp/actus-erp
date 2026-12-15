@@ -12,6 +12,7 @@
 //     no network, no surprise.
 
 import { getDb } from "@/lib/db";
+import { getIntegrationSecret, migrateLegacyIntegrationSecrets } from "@/lib/integration-secrets";
 import {
   createEmptyPage,
   makeBlock,
@@ -37,12 +38,8 @@ export interface WebsiteAiResult {
 export async function readGroqKey(): Promise<string | null> {
   try {
     const db = getDb();
-    const row = await db
-      .prepare("SELECT cells FROM seed_rows WHERE db_key = 'meetings:transcription-settings' AND id = 'ts5'")
-      .get() as { cells: string } | undefined;
-    if (!row) return null;
-    const cells = JSON.parse(row.cells) as unknown[];
-    const key = typeof cells[2] === "string" ? cells[2].trim() : "";
+    await migrateLegacyIntegrationSecrets(db);
+    const key = await getIntegrationSecret(db, { entity: "Entity 1", provider: "groq", name: "api-key" });
     return key || null;
   } catch {
     return null;
@@ -400,14 +397,21 @@ export async function refineWebsitePage(data: PuckData, instruction: string): Pr
 // available. Nothing is ever faked: translate (63) refuses rather than
 // inventing a translation.
 
-import { getSetting } from "./store";
 
 export async function groqKey(): Promise<string> {
-  return process.env.GROQ_API_KEY?.trim() || (await getSetting("Groq API key")).trim();
+  if (process.env.GROQ_API_KEY?.trim()) return process.env.GROQ_API_KEY.trim();
+  // Encrypted store only (audit Batch 1); getSetting would read the
+  // legacy plain cell, which migration blanks.
+  const db = getDb();
+  await migrateLegacyIntegrationSecrets(db);
+  return getIntegrationSecret(db, { entity: "Entity 1", provider: "groq", name: "api-key" });
 }
 
 export async function imageKey(): Promise<string> {
-  return process.env.AI_IMAGE_API_KEY?.trim() || (await getSetting("AI image API key")).trim();
+  if (process.env.AI_IMAGE_API_KEY?.trim()) return process.env.AI_IMAGE_API_KEY.trim();
+  const db = getDb();
+  await migrateLegacyIntegrationSecrets(db);
+  return getIntegrationSecret(db, { entity: "Entity 1", provider: "ai-image", name: "api-key" });
 }
 
 type GroqMessage = { role: "system" | "user"; content: string };

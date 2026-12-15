@@ -32,6 +32,7 @@
 
 import type { ActusDb } from "./db";
 import { insertMeta, localToday } from "./crm-server";
+import { redactSecretText } from "./integration-secrets";
 
 export const AUDIT_DB_KEY = "users:audit-trail";
 export const AUDIT_ACTOR = "Ron Burgundy";
@@ -110,6 +111,15 @@ export async function logAudit(db: ActusDb, entry: AuditEntry): Promise<string |
       | undefined;
     if (!has) return null;
     const actor = entry.actor || AUDIT_ACTOR;
+    // Secrets never land in the trail (audit Batch 1): every text
+    // field passes the redactor before it is stored.
+    entry = {
+      ...entry,
+      title: redactSecretText(entry.title ?? ""),
+      detail: entry.detail ? redactSecretText(entry.detail) : entry.detail,
+      before: entry.before ? redactSecretText(entry.before) : entry.before,
+      after: entry.after ? redactSecretText(entry.after) : entry.after,
+    };
     const title = entry.title ? '"' + entry.title + '"' : "record " + entry.rowId;
     const entity = entry.entity ? " · " + entry.entity : "";
     let change: string;

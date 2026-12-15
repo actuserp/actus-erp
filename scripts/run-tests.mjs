@@ -64,6 +64,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyMigrations, createScratchDb, findLivePostgres, scratchDbUrl } from "../tests/test-db.mjs";
+import { redactDatabaseUrls } from "./redact-database-url.mjs";
 
 // TypeScript sources use extensionless relative imports; the test
 // resolve hook maps those to .ts files so seedDatabase can be
@@ -84,11 +85,27 @@ function step(name) {
 // Rejects with the exit code on failure.
 function runCmd(cmd, args, opts = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { stdio: "inherit", ...opts });
+    // Pipe child output through the redactor: a failing child can
+    // print a database URL with its password (audit Batch 1).
+    const child = spawn(cmd, args, { ...opts, stdio: ["inherit", "pipe", "pipe"] });
+    const forward = (stream, write) => {
+      let buffer = "";
+      stream.on("data", (chunk) => {
+        buffer += chunk.toString();
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) write(redactDatabaseUrls(line) + "\n");
+      });
+      stream.on("end", () => {
+        if (buffer) write(redactDatabaseUrls(buffer));
+      });
+    };
+    forward(child.stdout, (t) => process.stdout.write(t));
+    forward(child.stderr, (t) => process.stderr.write(t));
     child.on("error", reject);
     child.on("exit", (code) => {
       if (code === 0) resolve();
-      else reject(new Error(`${cmd} ${args.join(" ")} exited with code ${code}`));
+      else reject(new Error(redactDatabaseUrls(`${cmd} ${args.join(" ")} exited with code ${code}`)));
     });
   });
 }
@@ -105,7 +122,7 @@ async function runOrFail(label, fn) {
     await fn();
   } catch (err) {
     failed = true;
-    console.error(`\nFAILED: ${label}: ${err.message}`);
+    console.error(`\nFAILED: ${label}: ${redactDatabaseUrls(err.message)}`);
   }
 }
 
@@ -187,7 +204,7 @@ function printLogTail(logPath, lines = 40) {
   try {
     const all = fs.readFileSync(logPath, "utf8").trimEnd().split("\n");
     console.error(`--- server log (${logPath}), last ${lines} lines ---`);
-    console.error(all.slice(-lines).join("\n"));
+    console.error(redactDatabaseUrls(all.slice(-lines).join("\n")));
   } catch {
     // No log to show.
   }
@@ -203,7 +220,7 @@ if (process.env.ACTUS_REQUIRE_POSTGRES === "1") {
   try {
     await runNode(path.join(root, "scripts", "require-postgres.mjs"));
   } catch (err) {
-    console.error(`\nnpm test: FAILED — ${err.message}`);
+    console.error(`\nnpm test: FAILED — ${redactDatabaseUrls(err.message)}`);
     process.exit(1);
   }
 }
@@ -326,12 +343,12 @@ try {
   }
 } catch (err) {
   failed = true;
-  console.error(`\nFAILED: scratch MCP stage: ${err.message}`);
+  console.error(`\nFAILED: scratch MCP stage: ${redactDatabaseUrls(err.message)}`);
 } finally {
   await stopServer(server);
   if (scratchDb && scratchAdmin) {
     if (failed) {
-      console.error(`\nScratch database kept for inspection: ${scratchDb} on ${scratchAdminUrl}`);
+      console.error(`\nScratch database kept for inspection: ${scratchDb} on ${redactDatabaseUrls(scratchAdminUrl)}`);
     } else {
       await scratchAdmin.query(`DROP DATABASE IF EXISTS "${scratchDb}"`).catch(() => {});
     }

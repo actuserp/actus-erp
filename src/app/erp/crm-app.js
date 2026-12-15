@@ -911,7 +911,7 @@ export function initCrmApp(data, session, options) {
             var file = el.files && el.files[0];
             if (!file) return;
             var fd = new FormData();
-            fd.append("file", file);
+            fd.append("file", file); fd.append("entity", state.activeEntity);
             toast("Uploading " + file.name + "…");
             fetch("/api/uploads", { method: "POST", body: fd }).then(function (res) { return res.json(); }).then(function (json) {
               if (!json || !json.ok || !json.url) { toast("Upload failed."); return; }
@@ -2161,7 +2161,7 @@ export function initCrmApp(data, session, options) {
               if (!signerName || !signerEmail) { toast("Add the recipient name and email first."); return; }
               var expiryDays = $("esignExpiry") ? Number($("esignExpiry").value) : 14;
               var fd = new FormData();
-              fd.append("file", f);
+              fd.append("file", f); fd.append("entity", state.activeEntity);
               fetch("/api/uploads", { method: "POST", body: fd }).then(function (r) { return r.json(); }).then(function (up) {
                 if (!up || !up.ok || !up.url) { toast((up && up.error) || "Could not upload that PDF."); return null; }
                 var fileName = String(up.url).replace(/^\/api\/uploads\//, "");
@@ -10841,10 +10841,13 @@ export function initCrmApp(data, session, options) {
         var row = mtSettingsRow(id);
         return row ? String(row[2] || "") : "";
       }
+      function secretStatus(name) {
+        return (state.integrationSecrets && state.integrationSecrets[name]) || { saved: false, last4: "" };
+      }
       function mtSaveSetting(id, value) {
         var row = mtSettingsRow(id);
         if (!row) return;
-        row[2] = value;
+        row[2] = id === "ts5" ? "" : value;
         api.saveSeedCell(MT_SETTINGS, id, 1, value);
       }
       /* Configured means transcription can actually run: a Groq key is set,
@@ -10853,7 +10856,7 @@ export function initCrmApp(data, session, options) {
          not bundle, so it is never configured on its own yet. */
       function mtConfigured() {
         var mode = mtSetting("ts1");
-        var key = mtSetting("ts5");
+        var key = secretStatus("groq").saved;
         var modelReady = mtSetting("ts4").indexOf("– downloaded") !== -1;
         if (mode === "Groq only") return !!key;
         if (mode === "Local only") return false;
@@ -10861,7 +10864,7 @@ export function initCrmApp(data, session, options) {
       }
       function mtStatusLine() {
         var mode = mtSetting("ts1");
-        var key = mtSetting("ts5");
+        var key = secretStatus("groq").saved;
         var model = mtSetting("ts2");
         var modelFile = mtSetting("ts4");
         if (mode === "Groq only") return key ? "Transcription ready: Groq only." : "Transcription not set up: add your Groq API key.";
@@ -10890,9 +10893,8 @@ export function initCrmApp(data, session, options) {
       function mtTranscribeRow(row) {
         var audioIdx = mtColIdx("Audio"), textIdx = mtColIdx("Transcript"), statusIdx = mtColIdx("Status");
         var audio = row[audioIdx + 1];
-        var key = mtSetting("ts5");
         if (!audio) { toast("That meeting has no audio to transcribe."); return; }
-        if (!key) { toast("Add your Groq API key in Transcription settings first."); return; }
+        if (!secretStatus("groq").saved) { toast("Add your Groq API key in Transcription settings first."); return; }
         var statusEl = document.querySelector("[data-mt-status]");
         if (statusEl) statusEl.textContent = "Transcribing “" + cellText(row[1]) + "”…";
         toast("Transcribing…");
@@ -10902,16 +10904,13 @@ export function initCrmApp(data, session, options) {
         }).then(function (blob) {
           var fd = new FormData();
           fd.append("file", blob, "meeting.webm");
-          fd.append("model", "whisper-large-v3-turbo");
-          fd.append("response_format", "json");
-          return fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+          return fetch("/api/transcription?entity=" + encodeURIComponent(state.activeEntity), {
             method: "POST",
-            headers: { Authorization: "Bearer " + key },
             body: fd
           });
         }).then(function (res) {
           return res.json().then(function (json) {
-            if (!res.ok) throw new Error((json && json.error && json.error.message) || ("Groq returned " + res.status + "."));
+            if (!res.ok) throw new Error((json && json.error) || ("Transcription returned " + res.status + "."));
             return json;
           });
         }).then(function (json) {
@@ -10931,7 +10930,7 @@ export function initCrmApp(data, session, options) {
       }
       function mtSaveRecording(blob, title) {
         var fd = new FormData();
-        fd.append("file", blob, (title || "meeting") + ".webm");
+        fd.append("file", blob, (title || "meeting") + ".webm"); fd.append("entity", state.activeEntity);
         toast("Uploading recording…");
         fetch("/api/uploads", { method: "POST", body: fd }).then(function (res) { return res.json(); }).then(function (json) {
           if (!json || !json.ok || !json.url) { toast("Upload failed."); return; }
@@ -11077,7 +11076,7 @@ export function initCrmApp(data, session, options) {
           var nameEl = $("socialImageName");
           if (nameEl) nameEl.textContent = "Uploading…";
           var fd = new FormData();
-          fd.append("file", file);
+          fd.append("file", file); fd.append("entity", state.activeEntity);
           fetch("/api/uploads", { method: "POST", body: fd }).then(function (res) { return res.json(); }).then(function (json) {
             if (!json || !json.ok || !json.url) { if (nameEl) nameEl.textContent = "Upload failed."; toast("Image upload failed."); return; }
             SOCIAL_DRAFT.uploadedUrl = json.url;
@@ -11502,7 +11501,7 @@ export function initCrmApp(data, session, options) {
         var model = mtSetting("ts2") || "Small";
         var engine = mtSetting("ts3") || "Not installed";
         var modelFile = mtSetting("ts4") || "Not downloaded";
-        var key = mtSetting("ts5") || "";
+        var groqSaved = secretStatus("groq");
         var modeOpts = ["Automatic local-first", "Local only", "Groq only"].map(function (o) {
           return '<option value="' + esc(o) + '"' + (o === mode ? " selected" : "") + ">" + esc(o) + "</option>";
         }).join("");
@@ -11520,8 +11519,8 @@ export function initCrmApp(data, session, options) {
           '<span class="toggle-state">' + esc(engine) + "</span></div>" +
           '<div class="setting-row"><div class="setting-label"><div class="setting-name">Local model file</div><div class="setting-applies">' + esc(modelFile) + '</div></div>' +
           '<button type="button" class="btn" id="tsDownload">Download model</button></div>' +
-          '<div class="setting-row"><div class="setting-label"><div class="setting-name">Groq API key</div><div class="setting-applies">Saved on this computer only, sent to Groq only when transcribing</div></div>' +
-          '<input id="tsKey" type="password" value="' + esc(key) + '" placeholder="gsk_…" autocomplete="off" aria-label="Groq API key" style="min-width:220px"></div>' +
+          '<div class="setting-row"><div class="setting-label"><div class="setting-name">Groq API key</div><div class="setting-applies">' + (groqSaved.saved ? "Saved, ending " + esc(groqSaved.last4) + ". Paste a new key to replace it." : "Not set yet.") + ' Kept in the encrypted secret store, used on the server only.</div></div>' +
+          '<input id="tsKey" type="password" value="" placeholder="gsk_…" autocomplete="off" aria-label="Groq API key" style="min-width:220px"></div>' +
           "</div>" +
           '<div class="meetings-actions" style="margin-top:14px"><button type="button" class="btn btn-primary" id="tsSaveKey">Save key</button>' +
           '<button type="button" class="btn" id="tsTestKey">Test key</button></div>' +
@@ -11531,19 +11530,27 @@ export function initCrmApp(data, session, options) {
         $("tsMode").addEventListener("change", function () { mtSaveSetting("ts1", $("tsMode").value); toast("Setting saved."); renderPage(); });
         $("tsModel").addEventListener("change", function () { mtSaveSetting("ts2", $("tsModel").value); mtSaveSetting("ts4", "Not downloaded"); toast("Setting saved."); renderPage(); });
         $("tsSaveKey").addEventListener("click", function () {
-          mtSaveSetting("ts5", $("tsKey").value.trim());
+          var v = $("tsKey").value.trim();
+          if (!v) { toast("Enter a Groq API key first."); return; }
+          mtSaveSetting("ts5", v);
+          $("tsKey").value = "";
+          if (!state.integrationSecrets) state.integrationSecrets = {};
+          state.integrationSecrets.groq = { saved: true, last4: v.slice(-4) };
           $("tsNote").textContent = "Groq API key saved on this computer.";
           toast("Groq API key saved.");
         });
         $("tsTestKey").addEventListener("click", function () {
           var k = $("tsKey").value.trim();
-          if (!k) { toast("Enter a Groq API key first."); return; }
+          if (!k && !secretStatus("groq").saved) { toast("Enter a Groq API key first."); return; }
           $("tsNote").textContent = "Testing key…";
-          fetch("https://api.groq.com/openai/v1/models", { headers: { Authorization: "Bearer " + k } })
+          var testFetch = k
+            ? fetch("https://api.groq.com/openai/v1/models", { headers: { Authorization: "Bearer " + k } })
+            : fetch("/api/transcription?test=1&entity=" + encodeURIComponent(state.activeEntity), { method: "POST" });
+          testFetch
             .then(function (res) { return res.json().then(function (j) { return { ok: res.ok, j: j }; }); })
             .then(function (r) {
               if (r.ok) { $("tsNote").textContent = "Key works. Groq is ready for transcription."; toast("Groq key works."); }
-              else { $("tsNote").textContent = "Groq did not accept that key: " + ((r.j && r.j.error && r.j.error.message) || "check the key and try again."); toast("Groq did not accept that key."); }
+              else { $("tsNote").textContent = "Groq did not accept that key: " + ((r.j && r.j.error && (r.j.error.message || r.j.error)) || "check the key and try again."); toast("Groq did not accept that key."); }
             })
             .catch(function () { $("tsNote").textContent = "Could not reach Groq. Check your connection and try again."; toast("Could not reach Groq."); });
         });
@@ -11608,7 +11615,11 @@ export function initCrmApp(data, session, options) {
       function stSaveSetting(id, value) {
         var row = stSettingsRow(id);
         if (!row) return;
-        row[2] = value;
+        row[2] = (id === "st3" || id === "st4") ? "" : value;
+        if (id === "st3" || id === "st4") {
+          if (!state.integrationSecrets) state.integrationSecrets = {};
+          state.integrationSecrets[id === "st3" ? "stripeSecret" : "stripeWebhook"] = { saved: true, last4: String(value).slice(-4) };
+        }
         api.saveSeedCell(ST_SETTINGS, id, 1, value);
       }
       function stMaskKey(key) {
@@ -11625,18 +11636,24 @@ export function initCrmApp(data, session, options) {
       }
       function stStatusLine() {
         var mode = stSetting("st1") || "test";
-        var sec = stSetting("st3");
-        if (!sec) return "Not configured: add a secret key to take Stripe payments.";
-        var km = stKeyMode(sec);
-        if (km && km !== mode) return "Not configured: the secret key is a " + km + " key but the mode is " + mode + ". Switch the mode, or paste the key for this mode.";
+        if (!secretStatus("stripeSecret").saved) return "Not configured: add a secret key to take Stripe payments.";
         if (mode === "live") return "Live mode ready: Stripe can charge real cards.";
         return "Test mode ready: Stripe can take test payments.";
       }
       function stKeyRow(id, label, applies, placeholder) {
+        var statusName = id === "st3" ? "stripeSecret" : id === "st4" ? "stripeWebhook" : null;
         var saved = stSetting(id);
-        var savedLine = saved
-          ? '<div class="result-note" id="st-saved-' + id + '">Saved: <strong>' + esc(stMaskKey(saved)) + '</strong></div>'
-          : '<div class="result-note" id="st-saved-' + id + '">Not set yet.</div>';
+        var savedLine;
+        if (statusName) {
+          var st = secretStatus(statusName);
+          savedLine = st.saved
+            ? '<div class="result-note" id="st-saved-' + id + '">Saved in the encrypted secret store, ending <strong>' + esc(st.last4) + '</strong></div>'
+            : '<div class="result-note" id="st-saved-' + id + '">Not set yet.</div>';
+        } else {
+          savedLine = saved
+            ? '<div class="result-note" id="st-saved-' + id + '">Saved: <strong>' + esc(stMaskKey(saved)) + '</strong></div>'
+            : '<div class="result-note" id="st-saved-' + id + '">Not set yet.</div>';
+        }
         return '<div class="setting-row"><div class="setting-label"><div class="setting-name">' + esc(label) + '</div><div class="setting-applies">' + esc(applies) + '</div>' + savedLine + '</div>' +
           '<span><input id="st-' + id + '" type="password" value="" placeholder="' + esc(placeholder) + '" autocomplete="off" aria-label="' + esc(label) + '" style="min-width:260px"> ' +
           '<button type="button" class="btn" data-show-key="st-' + id + '">Show</button></span></div>';
@@ -21437,7 +21454,7 @@ export function initCrmApp(data, session, options) {
             var file = el.files && el.files[0];
             if (!file) return;
             var fd = new FormData();
-            fd.append("file", file);
+            fd.append("file", file); fd.append("entity", state.activeEntity);
             toast("Uploading " + file.name + "…");
             fetch("/api/uploads", { method: "POST", body: fd }).then(function (res) { return res.json(); }).then(function (json) {
               if (!json || !json.ok || !json.url) { toast("Upload failed."); return; }

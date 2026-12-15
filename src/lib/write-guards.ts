@@ -9,6 +9,7 @@
 import type { ActusDb } from "./db";
 import { CompanyAccessError, normalizeEntityTag, rowEntityTag, seedRowVisible } from "./company-access";
 import { assertPeriodOpen } from "./period-close";
+import { secretCellSpec } from "./integration-secrets";
 
 export async function seedCols(db: ActusDb, dbKey: string): Promise<[string, string?][] | null> {
   const row = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(dbKey)) as
@@ -63,6 +64,20 @@ export async function guardSeedRowWrite(
       if (dbKey === "users:entities" && (beforeTag !== afterTag || !entities.includes(afterTag || ""))) {
         throw new CompanyAccessError();
       }
+    }
+  }
+  // Integration secrets never land in a settings cell (audit Batch
+  // 1). The cell route diverts an Admin's secret write into the
+  // encrypted store and blanks the cell before this guard runs, so a
+  // non-blank secret cell here is a generic write trying to plant
+  // plaintext and is refused.
+  if (after) {
+    const spec = secretCellSpec(dbKey, String(after[0] ?? ""), after);
+    if (spec && String(after[spec.valueIndex] ?? "").trim() !== "") {
+      const err = new CompanyAccessError(
+        "That setting is a secret and is stored encrypted. Save it from its settings page instead."
+      );
+      throw err;
     }
   }
   if (dbKey === "accounting:journal-entries") {

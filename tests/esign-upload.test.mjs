@@ -210,11 +210,18 @@ async function fixturePdf() {
 }
 
 async function upload(fileName, bytes, type = "application/pdf") {
-  const route = await import("../src/app/api/uploads/route.ts");
-  const fd = new FormData();
-  fd.append("file", new File([bytes], fileName, { type }));
-  const res = await route.POST(new Request("http://localhost/api/uploads", { method: "POST", body: fd }));
-  return { status: res.status, json: await res.json() };
+  // Audit Batch 1: the upload route needs a signed-in profile, so the
+  // fixture stores through the same storage layer the route uses,
+  // under the private name shape the route mints.
+  const { uploadToStorage } = await import("../src/lib/uploads.ts");
+  const safe = fileName.replace(/[^a-zA-Z0-9._-]+/g, "_");
+  const name = "private-" + crypto.randomUUID() + "-" + safe;
+  try {
+    await uploadToStorage(name, bytes, type);
+    return { status: 200, json: { ok: true, url: "/api/uploads/" + name } };
+  } catch (err) {
+    return { status: 500, json: { error: err.message } };
+  }
 }
 
 test("upload then send: fixture PDF stores, link is created, status reads Sent", async () => {
@@ -348,6 +355,12 @@ test("a missing upload and a storage failure both surface a clear error", async 
   const up = await upload("agreement.pdf", await fixturePdf());
   assert.equal(up.status, 500);
   assert.match(up.json.error, /bucket is unavailable/);
+  // And the route itself refuses a signed-out upload outright.
+  const route = await import("../src/app/api/uploads/route.ts");
+  const fd = new FormData();
+  fd.append("file", new File([await fixturePdf()], "agreement.pdf", { type: "application/pdf" }));
+  const res = await route.POST(new Request("http://localhost/api/uploads", { method: "POST", body: fd }));
+  assert.equal(res.status, 401);
   // The panel shows that server reason instead of a generic toast.
   const crm = fs.readFileSync(path.join(root, "src/app/erp/crm-app.js"), "utf8");
   assert.match(crm, /toast\(\(up && up\.error\) \|\| "Could not upload that PDF\."\)/);
