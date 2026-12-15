@@ -3902,7 +3902,7 @@ export function initCrmApp(data, session, options) {
           hideResults();
           if (r.kind === "health") { window.location.href = "/health"; return; }
           if (r.kind === "experiments") { window.location.href = "/constraints#experiments"; return; }
-          if (r.kind === "widgets") { window.location.href = "/widgets"; return; }
+          if (r.kind === "widgets") { window.location.href = "/widgets?entity=" + encodeURIComponent(state.activeEntity); return; }
           if (r.kind === "templates") { window.location.href = "/templates"; return; }
           if (r.kind === "website-templates") { window.location.href = "/website-admin#starter-templates"; return; }
           if (r.kind === "backup" || r.kind === "recovery") { window.location.href = "/backup" + (r.kind === "recovery" ? "#recovery-rehearsal" : ""); return; }
@@ -8093,7 +8093,7 @@ export function initCrmApp(data, session, options) {
         var addTabBtn = $("railAddTabBtn");
         if (addTabBtn) addTabBtn.addEventListener("click", function () { addTabFlow("", state.activeEntity); });
         var addWidgetBtn = $("railAddWidgetBtn");
-        if (addWidgetBtn) addWidgetBtn.addEventListener("click", function () { window.location.href = "/widgets"; });
+        if (addWidgetBtn) addWidgetBtn.addEventListener("click", function () { window.location.href = "/widgets?entity=" + encodeURIComponent(state.activeEntity); });
         bindCustomTabDrag($("moduleNav"), "");
         renderSideBottom();
         renderSubSidebar();
