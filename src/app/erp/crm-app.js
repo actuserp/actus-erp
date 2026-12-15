@@ -46,7 +46,8 @@ export function initCrmApp(data, session, options) {
         visibility: { label: "Visibility settings", page: "settings" },
         onboarding: { label: "Company setup", module: "reporting", sub: "my-day" },
         waitlist: { label: "Waitlist", module: "marketing", sub: "content-calendar" },
-        templates: { label: "Templates", module: "databases", sub: "all-databases" }
+        templates: { label: "Templates", module: "databases", sub: "all-databases" },
+        widgets: { label: "Widget Library", module: "databases", sub: "all-databases" }
       };
       /* STANDALONE VISIBILITY (Dec 10, 2026, Constraints; Dec 11,
          2026, Batch 3, all six governed pages): whether the signed-in
@@ -3804,6 +3805,7 @@ export function initCrmApp(data, session, options) {
             out.push({ kind: "health", title: "System health and doctor", dbLabel: "Health checks, migrations, repair preview. Admin page" });
           }
           var standaloneEntries = [
+            { kind: "widgets", title: "Widget Library", terms: ["widget", "widgets", "plugin", "plugins", "add widget", "podcast widget", "widget library"], dbLabel: "Install widget sub-tabs, build one with AI" },
             { kind: "templates", title: "Templates", terms: ["template", "templates", "starter template", "service template", "export template", "import template"], dbLabel: "Install, export, and import business templates" },
             { kind: "website-templates", title: "Website starter templates", terms: ["website template", "starter site", "plumber template", "consultant template", "landscaper template"], dbLabel: "Plumber, consultant, and landscaper starter sites in Website admin" },
             { kind: "period-close", title: "Period close", terms: ["period close", "close period", "lock period"], dbLabel: "Lock a date range in Accounting" },
@@ -3900,6 +3902,7 @@ export function initCrmApp(data, session, options) {
           hideResults();
           if (r.kind === "health") { window.location.href = "/health"; return; }
           if (r.kind === "experiments") { window.location.href = "/constraints#experiments"; return; }
+          if (r.kind === "widgets") { window.location.href = "/widgets"; return; }
           if (r.kind === "templates") { window.location.href = "/templates"; return; }
           if (r.kind === "website-templates") { window.location.href = "/website-admin#starter-templates"; return; }
           if (r.kind === "backup" || r.kind === "recovery") { window.location.href = "/backup" + (r.kind === "recovery" ? "#recovery-rehearsal" : ""); return; }
@@ -8076,10 +8079,13 @@ export function initCrmApp(data, session, options) {
         }).join("");
         if (canChangeTabs()) {
           railHtml += '<button type="button" class="side-item side-add-tab" id="railAddTabBtn" title="Add a tab" aria-label="Add a tab"><span class="ic">' + smallIcon("plus") + '</span><span class="lbl">Add tab</span></button>';
+          railHtml += '<button type="button" class="side-item side-add-widget" id="railAddWidgetBtn" title="Add a widget from the Widget Library" aria-label="Add widget"><span class="ic">' + smallIcon("grid") + '</span><span class="lbl">Add widget</span></button>';
         }
         $("moduleNav").innerHTML = railHtml;
         var addTabBtn = $("railAddTabBtn");
         if (addTabBtn) addTabBtn.addEventListener("click", function () { addTabFlow("", state.activeEntity); });
+        var addWidgetBtn = $("railAddWidgetBtn");
+        if (addWidgetBtn) addWidgetBtn.addEventListener("click", function () { window.location.href = "/widgets"; });
         bindCustomTabDrag($("moduleNav"), "");
         renderSideBottom();
         renderSubSidebar();
