@@ -45,10 +45,15 @@ export function isUnchangedActusStarterBody(body: unknown): boolean {
     // Dec 15, 2026 competitor copy rule: the SEO starter shipped with
     // a branded sentence. That exact seeded body, with the sentence
     // swapped to current copy, is still unchanged and refreshable.
-    const swapped = body.replace(
-      "A practical QuickBooks alternative with accounting and payroll in the same system as jobs, quotes, and invoices.",
-      "Accounting and payroll in the same system as jobs, quotes, and invoices."
-    );
+    const swapped = body
+      .replace(
+        "A practical QuickBooks alternative with accounting and payroll in the same system as jobs, quotes, and invoices.",
+        "Accounting and payroll in the same system as jobs, quotes, and invoices."
+      )
+      .replace(
+        "Tabs, databases, workflows, and dashboards installed in one step, recorded per business.",
+        "Custom fields, custom tabs and subtabs, relational fields, and custom reporting installed in one step, recorded per business."
+      );
     return swapped !== body
       && canonical(JSON.parse(swapped)) === canonical(JSON.parse(actusSeoStarterBody()));
   } catch {

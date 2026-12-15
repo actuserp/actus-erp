@@ -525,7 +525,7 @@ export function actusStarterPage(): PuckData {
         heading: "Field service and agency templates",
         subheading: "Start from a working setup for your trade or agency, then shape it. Accounting and payroll in the same system as jobs, quotes, and invoices.",
         items: [
-          { title: "Business templates", text: "Tabs, databases, workflows, and dashboards installed in one step, recorded per business." },
+          { title: "Business templates", text: "Custom fields, custom tabs and subtabs, relational fields, and custom reporting installed in one step, recorded per business." },
           { title: "Website builder", text: "Pages built from structured blocks, published to your site, with forms that create CRM leads." },
           { title: "Database sections", text: "Services, team, jobs, projects, and reviews on the site stay in step with the records behind them." },
         ],

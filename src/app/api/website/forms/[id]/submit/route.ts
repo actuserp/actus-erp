@@ -71,7 +71,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   const name = values.name ?? values["full name"] ?? "Website visitor";
   const email = emailField ? values[emailField.id] ?? "" : "";
   const messageParts = shown
-    .filter((f) => f.type === "textarea" || (f.type === "select" && values[f.id]))
+    .filter((f) => (f.type === "textarea" || f.type === "select" || (f.type === "text" && f.id !== "name")) && values[f.id])
     .map((f) => `${f.label}: ${values[f.id] ?? ""}`);
   if (uploadUrls.length) messageParts.push(`Files: ${uploadUrls.join(", ")}`);
   const message = messageParts.join(" | ").slice(0, 500);

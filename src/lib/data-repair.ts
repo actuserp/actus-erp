@@ -1968,7 +1968,7 @@ export function planSweepRepair(
           // Removed page (best-of listicle, Dec 15, 2026 correction):
           // delete only the unchanged seeded draft and its exact SEO
           // row. An edited copy is preserved with a warning.
-          if (bodyHash(body) !== legacy.hash) {
+          if (!legacy.hashes.includes(bodyHash(body))) {
             plan.websiteWarnings.push(`Warning: Actus draft "${String(cells[1] || slug)}" (${slug}) has your edits. Best-of pages are off the Actus site, so delete or rewrite it yourself; preserved untouched.`);
             continue;
           }
@@ -1990,7 +1990,7 @@ export function planSweepRepair(
         }
         const page = ACTUS_SITE_PAGES.find((pg) => pg.slug === legacy.newSlug);
         if (!page) continue;
-        if (bodyHash(body) !== legacy.hash) {
+        if (!legacy.hashes.includes(bodyHash(body))) {
           if (slug !== legacy.newSlug || competitor.test(String(body)) || competitor.test(String(cells[1] || "")))
             plan.websiteWarnings.push(`Warning: Actus draft "${String(cells[1] || slug)}" (${slug}) has your edits and still names a competitor or uses a branded slug. Preserved untouched; rename and edit it yourself to follow the competitor copy rule.`);
           continue;
@@ -2021,9 +2021,9 @@ export function planSweepRepair(
             const seoTitleIdx = colIdx(seoTable, "SEO title");
             const metaIdx = colIdx(seoTable, "Meta description");
             const canonIdx = colIdx(seoTable, "Canonical URL");
-            const exact = (kwIdx < 0 || String(seoCells[kwIdx + 1] || "") === legacy.keyword)
-              && (seoTitleIdx < 0 || String(seoCells[seoTitleIdx + 1] || "") === `${legacy.title} | Actus ERP`)
-              && (metaIdx < 0 || String(seoCells[metaIdx + 1] || "") === legacy.meta)
+            const exact = (kwIdx < 0 || [legacy.keyword, legacy.altKeyword].includes(String(seoCells[kwIdx + 1] || "")))
+              && (seoTitleIdx < 0 || [`${legacy.title} | Actus ERP`, `${legacy.altTitle} | Actus ERP`].includes(String(seoCells[seoTitleIdx + 1] || "")))
+              && (metaIdx < 0 || [legacy.meta, legacy.altMeta].includes(String(seoCells[metaIdx + 1] || "")))
               && (canonIdx < 0 || String(seoCells[canonIdx + 1] || "") === `/${slug}`);
             if (!exact) break;
             const seoChanged = (kwIdx >= 0 && String(seoCells[kwIdx + 1] || "") !== page.keyword)
@@ -2075,6 +2075,25 @@ export function planSweepRepair(
       if (inserted > 0) {
         plan.websitePagesRescoped += inserted;
         plan.websiteRepairItems.push(`${inserted} Actus website draft page(s) are inserted for ${legalByTagAll.get(actusTagAll) || actusTagAll}`);
+      }
+      const formsTable = tables.get("website:forms");
+      if (formsTable && !formsTable.rows.has("wf-feature-request")) {
+        const fields = JSON.stringify({ fields: [
+          { id: "name", label: "Your name", type: "text", required: true },
+          { id: "email", label: "Email", type: "email", required: true },
+          { id: "businessType", label: "Business type", type: "text", required: true },
+          { id: "problem", label: "Problem", type: "textarea", required: true },
+          { id: "workaround", label: "Current workaround", type: "textarea", required: true },
+          { id: "frequency", label: "How often does this happen?", type: "select", options: ["Daily", "Weekly", "Monthly", "A few times a year"], required: true },
+        ] });
+        const cells: unknown[] = ["wf-feature-request"];
+        for (const c of formsTable.cols) cells.push(
+          c[0] === "Form" ? "Feature request" : c[0] === "Type" ? "Feature request"
+          : c[0] === "Fields" ? fields : c[0] === "Entity" ? actusTagAll : "");
+        plan.inserts.push({ dbKey: "website:forms", id: "wf-feature-request", cells });
+        formsTable.rows.set("wf-feature-request", cells);
+        plan.websitePagesRescoped += 1;
+        plan.websiteRepairItems.push(`Feature request form is inserted for ${legalByTagAll.get(actusTagAll) || actusTagAll} (submissions create CRM records)`);
       }
     }
   }

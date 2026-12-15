@@ -121,7 +121,7 @@ function LeadForm({
 }: {
   p: Props;
   design: WebsiteDesign;
-  kind: "contact" | "quote" | "booking";
+  kind: "contact" | "quote" | "booking" | "feature";
 }) {
   const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
   const [error, setError] = useState("");
@@ -174,12 +174,24 @@ function LeadForm({
     <form onSubmit={submit} style={{ display: "grid", gap: 12, maxWidth: 520 }}>
       <input required name="name" placeholder="Your name" aria-label="Your name" style={inputStyle} />
       <input required type="email" name="email" placeholder="Email" aria-label="Email" style={inputStyle} />
+      {kind === "feature" ? (
+        <>
+          <input required name="businessType" placeholder="Business type (trade and team size)" aria-label="Business type" style={inputStyle} />
+          <textarea required name="problem" placeholder="The problem: where does work wait or break?" aria-label="Problem" rows={3} style={inputStyle} />
+          <textarea required name="workaround" placeholder="Current workaround" aria-label="Current workaround" rows={3} style={inputStyle} />
+          <select required name="frequency" aria-label="How often does this happen?" style={inputStyle} defaultValue="">
+            <option value="" disabled>How often does this happen?</option>
+            <option>Daily</option><option>Weekly</option><option>Monthly</option><option>A few times a year</option>
+          </select>
+        </>
+      ) : null}
       {kind === "booking" ? (
         <>
           <input required type="date" name="date" aria-label="Preferred date" style={inputStyle} />
           <input type="time" name="time" aria-label="Preferred time" style={inputStyle} />
         </>
       ) : null}
+      {kind !== "feature" ? (
       <textarea
         required={kind !== "booking"}
         name="message"
@@ -188,6 +200,7 @@ function LeadForm({
         rows={4}
         style={inputStyle}
       />
+      ) : null}
       {service ? <input type="hidden" name="service" value={service} /> : null}
       {/* Honeypot: people never see or fill this. The backend rejects it. */}
       <input
@@ -395,10 +408,19 @@ export function WebsiteBlockView({
   const data = useContext(WebsiteDataContext);
   const wrap = (node: ReactNode) => {
     const animation = str(p, "animation");
+    // Anchor ids from the block heading (Dec 15, 2026 live defect:
+    // header links #constraints, #process-tree, #pricing changed the
+    // hash but nothing scrolled, because no section carried the id).
+    const headingText = str(p, "heading").toLowerCase();
+    const anchorId = str(p, "anchorId")
+      || (headingText.includes("constraint") ? "constraints"
+        : headingText.includes("process tree") ? "process-tree"
+        : block.type === "Pricing" || headingText === "pricing" ? "pricing"
+        : headingText.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""));
     const cls = animation && animation !== "none" ? `actus-anim-${animation}` : undefined;
     const video = str(p, "backgroundVideo");
     return (
-      <div className={cls} style={{ position: "relative" }} data-block-type={block.type} data-block-id={String(p.id ?? "")}>
+      <div className={cls} id={anchorId || undefined} style={{ position: "relative", scrollMarginTop: 84 }} data-block-type={block.type} data-block-id={String(p.id ?? "")}>
         {video && /^(https?:\/\/|\/)/.test(video) ? (
           <video
             src={video}
@@ -591,7 +613,7 @@ export function WebsiteBlockView({
         <div style={sectionStyle(p, design)} id="contact">
           <div style={inner}>
             <Heading p={{ heading: str(p, "heading"), subheading: str(p, "subheading") || str(p, "text") }} design={design} />
-            <LeadForm p={p} design={design} kind="contact" />
+            <LeadForm p={p} design={design} kind={str(p, "formKind") === "feature" ? "feature" : "contact"} />
           </div>
         </div>
       );
@@ -852,6 +874,16 @@ const ANIMATION_CSS = `
  */
 export function WebsitePageBlocks({ data }: { data: PuckData }) {
   const design = designFromRoot(data.root?.props);
+  useEffect(() => {
+    const scrollToHash = () => {
+      const id = window.location.hash.replace(/^#/, "");
+      if (!id) return;
+      document.getElementById(decodeURIComponent(id))?.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+    const t = window.setTimeout(scrollToHash, 60);
+    window.addEventListener("hashchange", scrollToHash);
+    return () => { window.clearTimeout(t); window.removeEventListener("hashchange", scrollToHash); };
+  }, []);
   const hasHeader = data.content.some((b) => b.type === "Header");
   const hasFooter = data.content.some((b) => b.type === "Footer");
   const customCss = scopeCustomCss(design.customCss);

@@ -118,8 +118,23 @@
   min-width: 0;
 }
 
+/* Post settings overlay the canvas edge instead of taking a grid
+   column: shrinking the canvas made Puck auto-zoom drop to 11% on
+   narrow screens (Dec 15, 2026 live defect). Canvas width, and
+   therefore zoom, stays identical across Post and Block tabs. */
+.website-editor-main {
+  position: relative;
+}
 .website-editor-main.post-tab {
-  grid-template-columns: minmax(0, 1fr) 300px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.website-editor-main.post-tab .website-editor-post {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: min(300px, 92vw);
+  z-index: 30;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
 }
 
 .website-editor-post {
@@ -280,8 +295,8 @@
     --puck-user-left-side-bar-width: 220px;
     --puck-user-right-side-bar-width: 264px;
   }
-  .website-editor-main.post-tab {
-    grid-template-columns: minmax(0, 1fr) 264px;
+  .website-editor-main.post-tab .website-editor-post {
+    width: min(264px, 92vw);
   }
 }
 
@@ -290,8 +305,8 @@
     --puck-user-left-side-bar-width: 200px;
     --puck-user-right-side-bar-width: 240px;
   }
-  .website-editor-main.post-tab {
-    grid-template-columns: minmax(0, 1fr) 240px;
+  .website-editor-main.post-tab .website-editor-post {
+    width: min(240px, 92vw);
   }
 }
 

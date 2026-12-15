@@ -8,7 +8,7 @@
 // One dynamic segment only: Next.js forbids /site/[slug] and
 // /site/[postType] side by side, so both live here.
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
+import { notFound, permanentRedirect } from "next/navigation";
 import { getDb } from "@/lib/db";
 import { getPostTypeByPathSegment } from "@/lib/website/post-types";
 import { renderArchive } from "@/lib/website/render";
@@ -24,6 +24,7 @@ import { loadWebsiteBlockData } from "@/lib/website/builder-server";
 import { getSite } from "@/lib/website/data";
 import { breadcrumbJsonLd, getMetaFor, getSchemaForTarget } from "@/lib/website/seo";
 import { absolutizeSchemaUrl, seoMetadataFor, siteOrigin } from "../seo-helpers";
+import { ACTUS_SLUG_REDIRECTS } from "@/lib/website/actus-site";
 
 export const dynamic = "force-dynamic";
 
@@ -49,6 +50,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function SiteSegmentPage({ params, searchParams }: Props) {
   const { postType } = await params;
+  if (ACTUS_SLUG_REDIRECTS[postType]) permanentRedirect(`/site/${ACTUS_SLUG_REDIRECTS[postType]}`);
   const sp = await searchParams;
   const db = getDb();
   const pt = await getPostTypeByPathSegment(db, postType);

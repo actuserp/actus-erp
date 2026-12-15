@@ -14,7 +14,11 @@ import { getDb } from "@/lib/db";
 import { getPostTypeByPathSegment } from "@/lib/website/post-types";
 import { resolveSingleBySlug } from "@/lib/website/render";
 import { breadcrumbJsonLd, getMetaFor, getSchemaForTarget } from "@/lib/website/seo";
-import { BreadcrumbNav } from "@/lib/website/render-components";
+import { BreadcrumbNav, PuckBlocks } from "@/lib/website/render-components";
+import { findPublishedBySlug } from "@/lib/website/data";
+import { parsePuckBody } from "@/lib/website/puck-data";
+import { loadWebsiteBlockData } from "@/lib/website/builder-server";
+import { getSite } from "@/lib/website/data";
 import { absolutizeSchemaUrl, seoMetadataFor, siteOrigin } from "../../seo-helpers";
 
 export const dynamic = "force-dynamic";
@@ -23,7 +27,11 @@ export async function generateMetadata({ params }: { params: Promise<{ postType:
   const { postType, slug } = await params;
   const db = getDb();
   const pt = await getPostTypeByPathSegment(db, postType);
-  if (!pt) return { title: "Not found" };
+  if (!pt) {
+    const found = await findPublishedBySlug(`${postType}/${slug}`);
+    if (found?.kind === "page") return seoMetadataFor(found.page.id, `/site/${postType}/${slug}`, { title: found.page.title });
+    return { title: "Not found" };
+  }
   const resolved = await resolveSingleBySlug(db, pt, slug);
   if (!resolved) return { title: "Not found" };
   return seoMetadataFor(resolved.item.id, `/site/${postType}/${slug}`, {
@@ -36,7 +44,28 @@ export default async function SiteSinglePage({ params }: { params: Promise<{ pos
   const { postType, slug } = await params;
   const db = getDb();
   const pt = await getPostTypeByPathSegment(db, postType);
-  if (!pt || !pt.public) notFound();
+  if (!pt) {
+    // Nested page slug (Dec 15, 2026 URL structure): /site/features/crm
+    // is the published page whose stored slug is "features/crm".
+    const found = await findPublishedBySlug(`${postType}/${slug}`);
+    if (found?.kind !== "page") notFound();
+    const page = found.page;
+    const data = parsePuckBody(page.body);
+    const blockData = data ? await loadWebsiteBlockData(db, data, (await getSite())?.entity || null) : undefined;
+    const meta = await getMetaFor(page.id, db, `/site/${postType}/${slug}`);
+    const base = await siteOrigin();
+    const schema = absolutizeSchemaUrl(await getSchemaForTarget(page.id, db, `/site/${postType}/${slug}`), base);
+    const breadcrumbs = meta ? breadcrumbJsonLd(meta, base) : null;
+    return (
+      <article>
+        {schema ? <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(schema) }} /> : null}
+        {breadcrumbs ? <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbs) }} /> : null}
+        {meta ? <BreadcrumbNav trail={meta.breadcrumbs} homeHref="/site" /> : null}
+        {data ? <PuckBlocks data={data} blockData={blockData} /> : <p className="wb-empty">This page has no content yet.</p>}
+      </article>
+    );
+  }
+  if (!pt.public) notFound();
   const resolved = await resolveSingleBySlug(db, pt, slug);
   if (!resolved) notFound();
   const publicPath = `/site/${postType}/${slug}`;

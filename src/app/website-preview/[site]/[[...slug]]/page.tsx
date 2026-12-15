@@ -9,7 +9,7 @@
 // normalized before comparing, which is the Dec 15, 2026 fix for
 // the Actus draft staging 404. Gated pages ask for a portal token.
 // The search slug logs the query and lists matching pages and posts.
-import { notFound } from "next/navigation";
+import { notFound, permanentRedirect } from "next/navigation";
 import { getDb } from "@/lib/db";
 import { getSessionUserFromHeaders } from "@/lib/auth";
 import { listPages, listPosts, listSites, getPuck } from "@/lib/website/store";
@@ -19,6 +19,7 @@ import { validatePuckData } from "@/lib/website/puck-data";
 import { loadWebsiteBlockData } from "@/lib/website/builder-server";
 import { WebsiteDataProvider, WebsitePageBlocks } from "@/components/website/block-components";
 import { bareStagingSlug, resolveStagingPage, sessionOwnsSite, stagingSlugify } from "@/lib/website/staging";
+import { ACTUS_SLUG_REDIRECTS } from "@/lib/website/actus-site";
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +36,7 @@ export default async function StagingPreviewPage({
   const site = (await listSites()).find((s) => stagingSlugify(s.name) === bareStagingSlug(siteSlug));
   if (!site) notFound();
   const path = bareStagingSlug((slug ?? []).join("/"));
+  if (ACTUS_SLUG_REDIRECTS[path]) permanentRedirect(`/website-preview/${siteSlug}/${ACTUS_SLUG_REDIRECTS[path]}`);
 
   // The signed-in owner check: session business access must include
   // the site owner tag. The page tag is checked too when present.
