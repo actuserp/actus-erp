@@ -289,7 +289,8 @@ test("source: the payroll page detects the bad data and offers the repair", () =
 test("source: the data-repair route is admin-only and supports a dry run", () => {
   const src = fs.readFileSync(path.join(root, "src", "app", "api", "data-repair", "route.ts"), "utf8");
   assert.ok(src.includes('session.role !== "Admin"'), "the route is not admin-only");
-  assert.ok(src.includes("dryRun: body.preview === true"), "the route has no preview mode");
+  assert.ok(src.includes("dryRun: true"), "the route has no preview mode");
+  assert.ok(src.includes("previewToken"), "the route is not preview-bound");
   assert.ok(src.includes("applyDataRepair"), "the route does not call applyDataRepair");
 });
 

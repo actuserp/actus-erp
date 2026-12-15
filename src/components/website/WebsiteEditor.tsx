@@ -23,6 +23,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Puck, usePuck, type Data, type PuckAction } from "@measured/puck";
 import "@measured/puck/puck.css";
 import { puckConfig, WEBSITE_VIEWPORTS, type WebsiteJob } from "./puck-config";
+import { useConfirm } from "@/components/ConfirmModal";
 import { WebsiteDataProvider, type WebsiteBlockData } from "./block-components";
 import { diffPuckData } from "@/lib/website/builder";
 import PostSeoPanel from "./PostSeoPanel";
@@ -110,6 +111,7 @@ function DispatchCapture({ onDispatch }: { onDispatch: (d: (a: PuckAction) => vo
 }
 
 export default function WebsiteEditor(props: WebsiteEditorProps) {
+  const { confirm, confirmModal } = useConfirm();
   const [initialData] = useState<PuckData>(
     () => parsePuckBody(props.initialBody) || createEmptyPage(props.pageTitle)
   );
@@ -207,7 +209,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
   );
 
   const handleDelete = useCallback(async () => {
-    if (!window.confirm(`Delete website page "${title}"? This removes the page and cannot be undone.`)) return;
+    if (!(await confirm({ title: `Delete website page "${title}"?`, body: "This removes the page and cannot be undone.", confirmLabel: "Delete page", danger: true }))) return;
     try {
       const res = await fetch("/api/seed-rows/delete", {
         method: "POST",
@@ -221,7 +223,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
     } catch (err) {
       setSaveNote(err instanceof Error ? err.message : "Delete failed.");
     }
-  }, [props.pageId, title]);
+  }, [props.pageId, title, confirm]);
 
   const handlePublish = useCallback(
     async (data: Data) => {
@@ -338,6 +340,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
 
   return (
     <div className="website-editor">
+      {confirmModal}
       <div className="website-editor-bar">
         <a className="website-editor-back" href="#/website/wb-pages">
           ← Pages

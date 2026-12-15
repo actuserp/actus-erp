@@ -21,6 +21,7 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import StandaloneShell from "@/components/StandaloneShell";
+import { useConfirm } from "@/components/ConfirmModal";
 
 type Skill = {
   id: string;
@@ -118,6 +119,7 @@ function errorText(body: unknown, fallback: string): string {
 }
 
 export default function AiPage() {
+  const { confirm, confirmModal } = useConfirm();
   const [tab, setTab] = useState<TabId>("skills");
   const [skills, setSkills] = useState<Skill[]>([]);
   const [keys, setKeys] = useState<ApiKeyPublic[]>([]);
@@ -231,7 +233,7 @@ export default function AiPage() {
   }
 
   async function deleteSkill(id: string, name: string) {
-    if (!window.confirm(`Delete the skill "${name}"? Tasks linked to it will lose the link.`)) return;
+    if (!(await confirm({ title: `Delete the skill "${name}"?`, body: "Tasks linked to it will lose the link.", confirmLabel: "Delete skill", danger: true }))) return;
     const res = await fetch(`/api/ai/skills/${id}`, { method: "DELETE" });
     const body = (await res.json().catch(() => null)) as { error?: string };
     if (!res.ok) {
@@ -324,7 +326,7 @@ export default function AiPage() {
   }
 
   async function deleteKey(id: string, label: string) {
-    if (!window.confirm(`Remove the API key "${label}"? Tasks and settings that used it will fall back to empty.`)) return;
+    if (!(await confirm({ title: `Remove the API key "${label}"?`, body: "Tasks and settings that used it will fall back to empty.", confirmLabel: "Remove key", danger: true }))) return;
     const res = await fetch(`/api/ai/keys/${id}`, { method: "DELETE" });
     const body = (await res.json().catch(() => null)) as { error?: string };
     if (!res.ok) {
@@ -385,6 +387,7 @@ export default function AiPage() {
 
   return (
     <StandaloneShell active="ai">
+    {confirmModal}
     <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
       <h1>AI</h1>
       <p>

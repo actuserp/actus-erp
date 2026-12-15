@@ -317,7 +317,7 @@ function pageCells(p: WebsitePage, entity = ""): unknown[] {
   // Updated, Site, Publish at, Unpublish at, Author, Category,
   // Type, Entity. The Entity cell is the owning business; leaving
   // it blank stranded MCP-created pages in Entity 1.
-  return [p.id, p.title, p.slug, p.status, JSON.stringify(p.body), "", p.template, p.updated, "", "", "", "", "Page", entity];
+  return [p.id, p.title, p.slug, p.status, JSON.stringify(p.body), "", p.template, p.updated, "", "", "", "", "", "Page", entity];
 }
 
 export async function listPages(db: ActusDb, entity?: string | null): Promise<WebsitePage[]> {
@@ -417,7 +417,7 @@ function postFromRow(row: SeedRow): WebsitePost {
 }
 
 function postCells(p: WebsitePost, entity = ""): unknown[] {
-  return [p.id, p.title, p.slug, "", "", p.status, p.category, "", "", JSON.stringify(p.body), "", p.published, "", "", "", entity];
+  return [p.id, p.title, p.slug, "", "", p.status, p.category, "", "", JSON.stringify(p.body), "", p.published, "", "", "", "", entity];
 }
 
 export async function listPosts(db: ActusDb, entity?: string | null): Promise<WebsitePost[]> {

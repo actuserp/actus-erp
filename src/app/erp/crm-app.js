@@ -5172,6 +5172,19 @@ export function initCrmApp(data, session) {
         var parts = raw.split("/");
         /* Utility pages have no module: #/account, #/settings, #/help,
            #/whats-new. */
+        /* Shared shell deep links (Dec 15, 2026): Add a tab and
+           Add or hide tabs from a standalone page sidebar. */
+        if (parts[0] === "add-tab") {
+          state.page = null; state.notFound = null;
+          window.__actusPendingAddTab = true;
+          return true;
+        }
+        if (parts[0] === "account" && parts[1] === "customization") {
+          try { localStorage.setItem("actus-account-tab", "customization"); } catch (e) {}
+          if (typeof ACCOUNT_TAB !== "undefined") ACCOUNT_TAB = "customization";
+          state.page = "account"; state.mapId = null; state.workflowId = null; state.websitePageId = null; state.notFound = null;
+          return true;
+        }
         if (UTILITY_PAGES[parts[0]] && !parts[1]) {
           state.page = parts[0]; state.mapId = null; state.workflowId = null; state.websitePageId = null; state.notFound = null;
           return true;
@@ -16918,11 +16931,30 @@ export function initCrmApp(data, session) {
         if (fin) fin.addEventListener("click", function () { payrollFinalize(); });
         var prb = $("payRepairBtn");
         if (prb) prb.addEventListener("click", function () {
+          /* Preview-bound repair (Dec 15, 2026): preview first, name
+             every item in the in-app modal, run with the preview
+             token so nothing unpreviewed can apply. */
           prb.disabled = true;
-          fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).then(function (res) { return res.json(); }).then(function (json) {
-            toast(json && json.summary ? json.summary : "Nothing to repair.");
-            window.location.reload();
-          }).catch(function () { toast("Could not repair the payroll data."); prb.disabled = false; });
+          fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preview: true }) })
+            .then(function (res) { return res.json(); })
+            .then(function (preview) {
+              prb.disabled = false;
+              if (!preview || !preview.items || !preview.items.length) { toast("Nothing to repair."); return; }
+              openModal("Run doctor repair for these " + preview.items.length + " item(s)?",
+                "Exactly these previewed items will run.",
+                "<ul>" + preview.items.map(function (i) { return "<li>" + esc(i) + "</li>"; }).join("") + "</ul>",
+                "Run repair", function () {
+                  fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preview: false, previewToken: preview.previewToken }) })
+                    .then(function (res) { return res.json(); })
+                    .then(function (json) {
+                      toast(json && json.summary ? json.summary : (json && json.error) || "Nothing to repair.");
+                      if (json && json.ok) window.location.reload();
+                    })
+                    .catch(function () { toast("Could not repair the payroll data."); });
+                  closeModal();
+                });
+            })
+            .catch(function () { toast("Could not preview the payroll repair."); prb.disabled = false; });
         });
         var dl = $("prDownload");
         if (dl) dl.addEventListener("click", function () {
@@ -24724,10 +24756,18 @@ export function initCrmApp(data, session) {
         pageNavFromHash = true;
         renderPage();
         pageNavFromHash = false;
+        if (window.__actusPendingAddTab) {
+          window.__actusPendingAddTab = false;
+          if (canChangeTabs()) addTabFlow("", state.activeEntity);
+        }
       });
 
       stateFromHash();
       renderPage();
+      if (window.__actusPendingAddTab) {
+        window.__actusPendingAddTab = false;
+        if (canChangeTabs()) addTabFlow("", state.activeEntity);
+      }
       renderTopSearch(); /* GLOBAL SEARCH (Dec 8, 2026): the top-bar input; rendered once, at boot */
       refreshChannels().then(chSchedulePoll).catch(chSchedulePoll); /* TEAM CHANNELS: unread badge, realtime ping, polling fallback */
       /* FLOW AUTOMATION: the time-based tick no longer runs on page load
