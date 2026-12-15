@@ -44,6 +44,7 @@ import { actusSeoStarterBody, isUnchangedActusStarterBody } from "./website/actu
 import fs from "node:fs";
 import path from "node:path";
 import { ACTUS_SITE_PAGES, actusSitePageData } from "./website/actus-site";
+import { ACTUS_FOOTER } from "./website/actus-footer";
 import { LEGACY_ACTUS_DRAFTS } from "./website/actus-site-legacy";
 import { ACTUS_POST_TYPES, SEO_SECTION_FIELDS, sectionFields, templateBody } from "./website/actus-post-types";
 import { createHash } from "node:crypto";
@@ -2046,6 +2047,51 @@ export function planSweepRepair(
       }
       if (refreshed.length)
         plan.websiteRepairItems.push(`${refreshed.length} unchanged Actus draft(s) refresh to current copy and business-type SEO targets (${refreshed.join(", ")})`);
+    }
+  }
+
+  // Actus mega footer (Dec 15, 2026): drafts still carrying the old
+  // seeded footer get the full grouped footer in their design. Page
+  // content edits are preserved; only footer design fields change, and
+  // a footer the owner already customized is left alone.
+  {
+    const pagesTable = tables.get("website:pages");
+    if (actusTagAll && pagesTable) {
+      const entityIdx = colIdx(pagesTable, "Entity");
+      const bodyIdx = colIdx(pagesTable, "Body");
+      const slugIdx = colIdx(pagesTable, "Slug");
+      const mapped = new Set([...ACTUS_SITE_PAGES.map((pg) => pg.slug), "actus-home"]);
+      let footers = 0;
+      for (const [id, cells] of [...pagesTable.rows.entries()]) {
+        if (entityIdx >= 0 && String(cells[entityIdx + 1] || "") !== actusTagAll) continue;
+        if (bodyIdx < 0) continue;
+        if (slugIdx >= 0 && !mapped.has(String(cells[slugIdx + 1] || ""))) continue;
+        let body: Record<string, unknown>;
+        try { body = JSON.parse(String(cells[bodyIdx + 1] || "")) as Record<string, unknown>; } catch { continue; }
+        const root = (body.root ?? {}) as Record<string, unknown>;
+        const props = (root.props ?? {}) as Record<string, unknown>;
+        const design = (props.design ?? {}) as Record<string, unknown>;
+        if (design.headerText !== "Actus ERP") continue;
+        if (Array.isArray(design.footerColumns) && design.footerColumns.length >= 6) continue;
+        design.footerText = ACTUS_FOOTER.text;
+        design.footerLinks = ACTUS_FOOTER.links;
+        design.footerColumns = ACTUS_FOOTER.columns;
+        design.copyright = ACTUS_FOOTER.copyright;
+        design.socialLinks = ACTUS_FOOTER.socialLinks;
+        design.footerNewsletter = ACTUS_FOOTER.newsletter;
+        design.footerContact = ACTUS_FOOTER.contact;
+        design.aiLink = ACTUS_FOOTER.aiLink;
+        props.design = design; root.props = props; body.root = root;
+        const next = touch("website:pages", id);
+        if (!next) continue;
+        next[bodyIdx + 1] = JSON.stringify(body);
+        pagesTable.rows.set(id, next);
+        footers += 1;
+      }
+      if (footers > 0) {
+        plan.websitePagesRescoped += footers;
+        plan.websiteRepairItems.push(`Actus mega footer with Product, Features, Industries, Resources, Company, and Legal columns is added to ${footers} Actus draft page(s)`);
+      }
     }
   }
 

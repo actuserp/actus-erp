@@ -5,6 +5,7 @@
 // with the device toggle. Saving applies site-wide across post types.
 import { useCallback, useEffect, useState } from "react";
 import { DeviceToggle, type DeviceId } from "./DeviceToggle";
+import { ACTUS_FOOTER } from "@/lib/website/actus-footer";
 
 type Link = { label: string; href: string; children?: Link[] };
 type Column = { title: string; links: Link[] };
@@ -35,16 +36,13 @@ export function HeaderFooterEditor() {
     { label: "Industries", href: "/industries" },
     { label: "Pricing", href: "/pricing" },
   ]);
-  const [columns, setColumns] = useState<Column[]>([
-    { title: "Product", links: [{ label: "Features", href: "/features" }, { label: "Widgets", href: "/features/widgets" }, { label: "Pricing", href: "/pricing" }] },
-    { title: "Company", links: [{ label: "About", href: "/about" }, { label: "Contact", href: "/contact" }, { label: "Request a feature", href: "/request-a-feature" }] },
-  ]);
-  const [copyright, setCopyright] = useState("© 2026 Actus ERP");
-  const [social, setSocial] = useState<Link[]>([{ label: "GitHub", href: "https://github.com/actuserp/actus-erp" }]);
+  const [columns, setColumns] = useState<Column[]>(ACTUS_FOOTER.columns);
+  const [copyright, setCopyright] = useState(ACTUS_FOOTER.copyright);
+  const [social, setSocial] = useState<Link[]>(ACTUS_FOOTER.socialLinks);
   const [newsletter, setNewsletter] = useState(true);
-  const [contact, setContact] = useState("");
+  const [contact, setContact] = useState(ACTUS_FOOTER.contact);
   const [aiLink, setAiLink] = useState(true);
-  const [footerText, setFooterText] = useState("Built in the open, one process at a time.");
+  const [footerText, setFooterText] = useState(ACTUS_FOOTER.text);
 
   const load = useCallback(async () => {
     try {
@@ -156,7 +154,7 @@ export function HeaderFooterEditor() {
           <footer style={{ background: "#1a2b3c", color: "#c8d3dd", padding: "40px 24px" }}>
             <strong style={{ color: "#fff", fontSize: 18 }}>{logoText}</strong>
             <p>{footerText}</p>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 20 }}>
+            <div style={{ display: "grid", gridTemplateColumns: device === "mobile" ? "1fr" : "repeat(auto-fit, minmax(150px, 1fr))", gap: 20 }}>
               {columns.map((col, i) => (
                 <div key={i}><strong style={{ color: "#fff" }}>{col.title}</strong>
                   <ul style={{ listStyle: "none", margin: "8px 0 0", padding: 0, lineHeight: 1.9 }}>

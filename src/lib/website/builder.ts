@@ -76,7 +76,7 @@ export function safeHref(value: unknown, fallback = "#"): string {
   return v && SAFE_HREF.test(v) && !/["'<>\s]/.test(v) ? v : fallback;
 }
 
-function safeLinks(value: unknown): { label: string; href: string; children?: { label: string; href: string }[] }[] {
+function safeLinks(value: unknown, cap = 12): { label: string; href: string; children?: { label: string; href: string }[] }[] {
   if (!Array.isArray(value)) return [];
   return value
     .filter((l): l is Record<string, unknown> => !!l && typeof l === "object")
@@ -88,7 +88,7 @@ function safeLinks(value: unknown): { label: string; href: string; children?: { 
         : undefined,
     }))
     .filter((l) => l.label)
-    .slice(0, 12);
+    .slice(0, cap);
 }
 
 /** Read the design stored in root props, with safe values throughout. */
@@ -110,7 +110,7 @@ export function designFromRoot(rootProps: Record<string, unknown> | undefined): 
     headerText: String(raw.headerText ?? "").slice(0, 120),
     headerLinks: safeLinks(raw.headerLinks),
     footerText: String(raw.footerText ?? "").slice(0, 240),
-    footerLinks: safeLinks(raw.footerLinks),
+    footerLinks: safeLinks(raw.footerLinks, 128),
     customCss: typeof raw.customCss === "string" ? raw.customCss.slice(0, 8000) : "",
     logoImage: typeof raw.logoImage === "string" && /^(https?:\/\/|\/|data:image\/)/.test(raw.logoImage) ? raw.logoImage.slice(0, 500) : "",
     stickyHeader: raw.stickyHeader !== false,
@@ -122,7 +122,7 @@ export function designFromRoot(rootProps: Record<string, unknown> | undefined): 
     footerColumns: Array.isArray(raw.footerColumns)
       ? raw.footerColumns.slice(0, 6).map((c) => {
           const col = (c ?? {}) as Record<string, unknown>;
-          return { title: String(col.title ?? "").slice(0, 80), links: safeLinks(col.links) };
+          return { title: String(col.title ?? "").slice(0, 80), links: safeLinks(col.links, 64) };
         })
       : [],
     copyright: String(raw.copyright ?? "").slice(0, 240),
