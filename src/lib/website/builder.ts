@@ -469,7 +469,7 @@ export function actusStarterPage(): PuckData {
   const data: PuckData = {
     root: {
       props: {
-        title: "Actus ERP",
+        title: "Actus ERP: open source ERP for small business",
         design: {
           ...DEFAULT_DESIGN,
           colorPrimary: "#1d4ed8",
@@ -487,8 +487,8 @@ export function actusStarterPage(): PuckData {
     },
     content: [
       block("Hero", {
-        heading: "Run the whole business from one process tree.",
-        subheading: "Actus maps how work flows, finds the constraint holding growth back, and keeps CRM, sales, projects, accounting, and your website in one place.",
+        heading: "Open source ERP for small business, run from one process tree.",
+        subheading: "Actus is field service software for small business and service business management for agencies. Process mapping shows how work flows, the constraint view finds what holds growth back, and open source CRM, sales, projects, open source accounting, payroll for small business, and your website live in one business dashboard.",
         ctaLabel: "Join the waitlist",
         ctaHref: "/",
         align: "left",
@@ -504,7 +504,7 @@ export function actusStarterPage(): PuckData {
         ],
       }),
       block("Features", {
-        heading: "The process tree is the home view",
+        heading: "Process mapping: the process tree is the home view",
         subheading: "Demand, supply, and operations processes sit on one tree. Steps belong to roles, and each workflow carries its owner, tools, and handoffs.",
         items: [
           { title: "Map the work", text: "Draw each process once. The tree shows how a lead becomes a delivered, paid job." },
@@ -513,7 +513,7 @@ export function actusStarterPage(): PuckData {
         ],
       }),
       block("Features", {
-        heading: "Workflows and AI, inside the ERP",
+        heading: "AI implementation, inside the ERP",
         subheading: "Connect the AI provider you already pay for. Skills live in Actus as data, linked to the workflow tasks that use them.",
         items: [
           { title: "Any provider", text: "ChatGPT, Claude, Groq, and Flo connect with your own API keys, encrypted per business." },
@@ -522,8 +522,8 @@ export function actusStarterPage(): PuckData {
         ],
       }),
       block("Features", {
-        heading: "Templates for local service businesses",
-        subheading: "Start from a working setup for your trade, then shape it. Website templates for plumbers, consultants, and landscapers open in the same visual editor as this page.",
+        heading: "Field service and agency templates",
+        subheading: "Start from a working setup for your trade or agency, then shape it. A practical QuickBooks alternative with accounting and payroll in the same system as jobs, quotes, and invoices.",
         items: [
           { title: "Business templates", text: "Tabs, databases, workflows, and dashboards installed in one step, recorded per business." },
           { title: "Website builder", text: "Pages built from structured blocks, published to your site, with forms that create CRM leads." },
@@ -532,7 +532,7 @@ export function actusStarterPage(): PuckData {
       }),
       block("Pricing", {
         heading: "Pricing",
-        subheading: "Monthly only. Download Actus free and host it yourself, or let us host it for you.",
+        subheading: "Monthly only. Download the open source ERP free and host it yourself, or let us host it for you. Built with a business process improvement consultant view of how small and mid-size businesses actually run.",
         plans: [
           { name: "Founders", price: "$0", period: "self-hosted", features: ["Free download", "Deploy on your own Vercel and Supabase", "Your data stays in your accounts"], highlighted: false },
           { name: "Hosted Small Business", price: "$500", period: "per month", features: ["Actus hosted for you", "Updates handled", "Email support"], highlighted: true },

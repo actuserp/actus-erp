@@ -233,7 +233,7 @@ test("every constraint action drafts structured blocks for approval", () => {
 test("Actus starter draft carries the settled pricing and waitlist CTA", () => {
   const data = builder.actusStarterPage();
   const text = JSON.stringify(data);
-  for (const needle of ["Founders", "$0", "Hosted Small Business", "$500", "Hosted Medium", "$1,499", "Enterprise", "From $5,999", "Join the waitlist", "constraint", "process tree", "Templates"]) {
+  for (const needle of ["Founders", "$0", "Hosted Small Business", "$500", "Hosted Medium", "$1,499", "Enterprise", "From $5,999", "Join the waitlist", "constraint", "process tree", "templates"]) {
     assert.match(text, new RegExp(needle.replace(/[$,]/g, "\\$&")), needle);
   }
   assert.doesNotMatch(text, /—|–/);

@@ -40,6 +40,7 @@
 import type { ActusDb } from "./db";
 import { localToday } from "./crm-server";
 import { bpicSeededPage, isUnchangedBpicSeedBody } from "./website/bpic-pages";
+import { actusSeoStarterBody, isUnchangedActusStarterBody } from "./website/actus-seo";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -1766,6 +1767,23 @@ export function planSweepRepair(
         const plannedInsert = plan.inserts.some((i) => i.dbKey === dbKey && i.id === id);
         const correctiveTouched = correctiveUpdates.has(dbKey + "|" + id);
         if (dbKey === "website:pages" && knownOwner === bpicTag) refreshBpicContent(id, cells);
+        // Actus draft SEO refresh (Dec 15, 2026 keyword research):
+        // only when the draft body is still the unchanged starter.
+        if (dbKey === "website:pages" && id === "wb-actus-home") {
+          const bodyIdx = colIdx(table, "Body");
+          if (bodyIdx >= 0 && isUnchangedActusStarterBody(String(cells[bodyIdx + 1] || ""))) {
+            const target = touch("website:pages", id);
+            if (target) {
+              while (target.length <= bodyIdx + 1) target.push("");
+              target[bodyIdx + 1] = actusSeoStarterBody();
+              table.rows.set(id, target);
+              plan.websitePagesRescoped += 1;
+              plan.websiteRepairItems.push(
+                'Website page "Actus ERP home" content is refreshed with SEO keyword language'
+              );
+            }
+          }
+        }
         if (current === owner) {
           // A known page the corrective pass just restored or
           // re-tagged is still named in the preview, as an insert
