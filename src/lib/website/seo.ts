@@ -136,6 +136,41 @@ async function readSeedRows(db: ActusDb, dbKey: string): Promise<unknown[][]> {
   }
 }
 
+/** Column labels for one seeded database, [] when unknown. */
+async function readSeedCols(db: ActusDb, dbKey: string): Promise<string[]> {
+  try {
+    const row = await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(dbKey) as { cols: string } | undefined;
+    if (!row) return [];
+    return (JSON.parse(row.cols) as [string, string?][]).map((c) => String(c[0] ?? ""));
+  } catch { return []; }
+}
+
+/** The business that owns the public site: the Entity tag on the SEO
+ *  settings rows, else a live website:sites row, else Entity 1 (the
+ *  public Demo install). Sitemap and robots scope to this owner. */
+export async function siteOwnerEntity(db?: ActusDb): Promise<string> {
+  const conn = db ?? getDb();
+  const settingsCols = await readSeedCols(conn, SEO_SETTINGS_DB);
+  const settingsEntityIdx = settingsCols.indexOf("Entity");
+  if (settingsEntityIdx >= 0) {
+    for (const row of await readSeedRows(conn, SEO_SETTINGS_DB)) {
+      const tag = String(row[settingsEntityIdx + 1] ?? "").trim();
+      if (tag) return tag;
+    }
+  }
+  const siteCols = await readSeedCols(conn, "website:sites");
+  const siteEntityIdx = siteCols.indexOf("Entity");
+  const siteStatusIdx = siteCols.indexOf("Status");
+  if (siteEntityIdx >= 0) {
+    for (const row of await readSeedRows(conn, "website:sites")) {
+      const status = siteStatusIdx >= 0 ? String(row[siteStatusIdx + 1] ?? "") : "";
+      const tag = String(row[siteEntityIdx + 1] ?? "").trim();
+      if (tag && /live|published|active/i.test(status)) return tag;
+    }
+  }
+  return "Entity 1";
+}
+
 /** All website:seo-settings rows as { settingKey: value }, e.g.
  *  { "sitemap-pages": "On" }. The key comes from the row id
  *  ("wd-seo-sitemap-pages"), not the human-readable Setting label
@@ -387,21 +422,33 @@ export async function listSitemapUrls(baseUrl: string, type?: SitemapType, db?: 
   const settings = await readSeoSettings(conn);
   const base = baseUrl.replace(/\/$/, "");
   const types = type ? [type] : ([...SITEMAP_TYPES] as SitemapType[]);
+  const owner = await siteOwnerEntity(conn);
   const out: SitemapEntry[] = [];
   for (const t of types) {
     if (!sitemapEnabled(settings, t)) continue;
     const src = SITEMAP_SOURCES[t];
     if (!src.dbKey) continue; // source lands with builder B's content model
-    const rows = await readSeedRows(conn, src.dbKey);
+    // Pages also read the builder's own published pages; every source
+    // is scoped to the site owner business, published rows only.
+    const sources = t === "pages"
+      ? [src, { dbKey: "website:pages", statusCol: 2, status: "Published", pathPrefix: "" }]
+      : [src];
+    for (const source of sources) {
+    const cols = await readSeedCols(conn, source.dbKey as string);
+    const entityIdx = cols.indexOf("Entity");
+    const rows = await readSeedRows(conn, source.dbKey as string);
     for (const row of rows) {
+      if (entityIdx >= 0 && String(row[entityIdx + 1] ?? "").trim() !== owner) continue;
       // Only the published status for the type counts (Live pages, Open
       // jobs, In progress projects, Active team members, Review
       // testimonials). A statusCol of -1 means "no status column": every
       // row is listed (products).
-      if (src.statusCol >= 0 && String(row[src.statusCol + 1] ?? "") !== src.status) continue;
-      const url = publicUrlFor(src.dbKey, row);
+      if (source.statusCol >= 0 && String(row[source.statusCol + 1] ?? "") !== source.status) continue;
+      const url = publicUrlFor(source.dbKey as string, row);
       if (!url) continue;
-      out.push({ type: t, loc: base + url, lastmod: rowLastmod(row) });
+      if (!out.some((e) => e.loc === base + url))
+        out.push({ type: t, loc: base + url, lastmod: rowLastmod(row) });
+    }
     }
   }
   return out;
@@ -696,8 +743,19 @@ export async function checkLinks(): Promise<LinkCheck[]> {
 
 // ---- robots.txt (feature 47) ----------------------------------------------
 
-export async function getRobotsTxt(): Promise<string> {
-  return await getSetting("robots.txt") || "User-agent: *\nAllow: /\n\nUser-agent: OAI-SearchBot\nAllow: /\n\nUser-agent: Claude-SearchBot\nAllow: /\n\nUser-agent: PerplexityBot\nAllow: /\n\nSitemap: /sitemap.xml\n";
+export async function getRobotsTxt(baseUrl = "", db?: ActusDb): Promise<string> {
+  const base = baseUrl.replace(/\/$/, "");
+  const sitemapLine = `Sitemap: ${base}/sitemap.xml`;
+  const stored = db
+    ? String((await readSeedRows(db, SEO_SETTINGS_DB)).find((r) => String(r[1] ?? "") === "robots.txt")?.[2] ?? "")
+    : await getSetting("robots.txt");
+  if (!stored)
+    return `User-agent: *\nAllow: /\n\nUser-agent: OAI-SearchBot\nAllow: /\n\nUser-agent: Claude-SearchBot\nAllow: /\n\nUser-agent: PerplexityBot\nAllow: /\n\n${sitemapLine}\n`;
+  // Stored text wins, but the Sitemap line is always present and
+  // absolute when the serving origin is known.
+  const lines = stored.split("\n").filter((l) => !/^\s*Sitemap:/i.test(l));
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  return lines.join("\n") + "\n\n" + sitemapLine + "\n";
 }
 
 // ---- Page speed score (feature 48) ----------------------------------------

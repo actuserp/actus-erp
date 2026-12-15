@@ -9,7 +9,8 @@ import { stringifyPuckBody } from "./puck-data";
 
 export const ACTUS_SEO_KEYWORDS = [
   { term: "erp small business", volume: 2400 },
-  { term: "quickbooks alternative", volume: 3600 },
+  { term: "erp software for small business", volume: 2400 },
+  { term: "free accounting software for small business", volume: 4400 },
   { term: "open source crm", volume: 1900, november: 2900 },
   { term: "payroll small business", volume: 3600 },
   { term: "business dashboard", volume: 1000 },
@@ -40,7 +41,16 @@ function canonical(value: unknown): string {
 export function isUnchangedActusStarterBody(body: unknown): boolean {
   if (typeof body !== "string" || !body.trim()) return false;
   try {
-    return canonical(JSON.parse(body)) === canonical(JSON.parse(OLD_ACTUS_STARTER_BODY));
+    if (canonical(JSON.parse(body)) === canonical(JSON.parse(OLD_ACTUS_STARTER_BODY))) return true;
+    // Dec 15, 2026 competitor copy rule: the SEO starter shipped with
+    // a branded sentence. That exact seeded body, with the sentence
+    // swapped to current copy, is still unchanged and refreshable.
+    const swapped = body.replace(
+      "A practical QuickBooks alternative with accounting and payroll in the same system as jobs, quotes, and invoices.",
+      "Accounting and payroll in the same system as jobs, quotes, and invoices."
+    );
+    return swapped !== body
+      && canonical(JSON.parse(swapped)) === canonical(JSON.parse(actusSeoStarterBody()));
   } catch {
     return false;
   }

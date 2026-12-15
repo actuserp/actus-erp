@@ -523,7 +523,7 @@ export function actusStarterPage(): PuckData {
       }),
       block("Features", {
         heading: "Field service and agency templates",
-        subheading: "Start from a working setup for your trade or agency, then shape it. A practical QuickBooks alternative with accounting and payroll in the same system as jobs, quotes, and invoices.",
+        subheading: "Start from a working setup for your trade or agency, then shape it. Accounting and payroll in the same system as jobs, quotes, and invoices.",
         items: [
           { title: "Business templates", text: "Tabs, databases, workflows, and dashboards installed in one step, recorded per business." },
           { title: "Website builder", text: "Pages built from structured blocks, published to your site, with forms that create CRM leads." },
