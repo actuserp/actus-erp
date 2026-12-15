@@ -89,7 +89,10 @@ liveTest("token management routes refuse signed-out callers (audit Batch 1)", as
 
 liveTest("owner-bound token lifecycle: mint, list for owner, revoke, stops working", async () => {
   const { createMcpToken, listMcpTokens, revokeMcpToken } = await import("../src/lib/website.ts");
-  const owner = { userId: "u-admin", name: "Admin User", email: "admin@example.com", role: "Admin", entities: ["Entity 1"] };
+  // The owner must be a real seeded user: validation re-checks that the
+  // owner is still Active and assigned (audit Batch 1), so a made-up
+  // owner correctly fails. Demo Admin is the seeded Admin for Entity 1.
+  const owner = { userId: "u1", name: "Demo Admin", email: "demo.admin@actusdemo.example", role: "Admin", entities: ["Entity 1"] };
   const token = await createMcpToken(liveDb, {
     name: "mcp-tokens owner test",
     scopes: ["pages"],
@@ -98,10 +101,10 @@ liveTest("owner-bound token lifecycle: mint, list for owner, revoke, stops worki
     owner,
   });
   assert.ok(token.token.startsWith("actus_mcp_"));
-  assert.equal(token.ownerEmail, "admin@example.com");
+  assert.equal(token.ownerEmail, "demo.admin@actusdemo.example");
   const auth = await validateMcpToken(liveDb, token.token);
   assert.ok(auth, "owner token validates while the owner is Active and assigned");
-  const mine = (await listMcpTokens(liveDb, { role: "Manager", email: "admin@example.com", entities: ["Entity 1"] }))
+  const mine = (await listMcpTokens(liveDb, { role: "Manager", email: "demo.admin@actusdemo.example", entities: ["Entity 1"] }))
     .filter((t) => t.id === token.id);
   assert.equal(mine.length, 1, "owner sees the token");
   assert.ok(!JSON.stringify(mine).includes(token.token), "list never carries the raw token");
@@ -112,6 +115,6 @@ liveTest("owner-bound token lifecycle: mint, list for owner, revoke, stops worki
     revokeMcpToken(liveDb, token.id, { role: "Manager", email: "other@example.com", entities: ["Entity 1"] }),
     /only revoke your own/
   );
-  await revokeMcpToken(liveDb, token.id, { role: "Admin", email: "admin@example.com", entities: ["Entity 1"] });
+  await revokeMcpToken(liveDb, token.id, { role: "Admin", email: "demo.admin@actusdemo.example", entities: ["Entity 1"] });
   assert.equal(await validateMcpToken(liveDb, token.token), null, "revoked token stops working");
 });
