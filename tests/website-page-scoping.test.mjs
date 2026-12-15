@@ -45,7 +45,7 @@ function liveTables() {
   tables.set("website:sites", {
     cols: SITE_COLS,
     rows: new Map([
-      ["site-consulting", ["site-consulting", "Consulting site", "Entity 2", "", "Draft", ""]],
+      ["site-consulting", ["site-consulting", "Consulting site", "Entity 6", "", "Draft", ""]],
       ["wb-site-actus", ["wb-site-actus", "Actus ERP", "Entity 8", "", "Draft", ""]],
       ["wg1", ["wg1", "Main site", "Entity 8", "", "Published", ""]],
     ]),
@@ -53,8 +53,9 @@ function liveTables() {
   tables.set("website:pages", {
     cols: PAGE_COLS,
     rows: new Map([
-      // Template import left the Entity cell blank.
-      ["p-home", pageRow("p-home", "Home", "home", "Published", "Consulting site", "")],
+      // Dec 15, 2026 live shape: Home scoped to Actus ERP while
+      // its Consulting site belongs to BPIC, invisible everywhere.
+      ["p-home", pageRow("p-home", "Home", "home", "Published", "Consulting site", "Entity 6")],
       // The corrective pass mis-homed this one into Demo.
       ["p-contact", pageRow("p-contact", "Contact", "contact", "Draft", "Consulting site", "Entity 8")],
       ["p-test", pageRow("p-test", "TEST Page", "test-page", "Draft", "Consulting site", "")],
@@ -84,7 +85,10 @@ test("repair re-homes stranded pages to their owning business only", () => {
   const tables = liveTables();
   const plan = planSweepRepair(tables, new Map());
   applyPlan(tables, plan);
-  assert.equal(entityOf(tables, "website:pages", "p-home"), "Entity 2");
+  assert.equal(entityOf(tables, "website:pages", "p-home"), "Entity 2", "BPIC Home lands in BPIC");
+  assert.equal(entityOf(tables, "website:sites", "site-consulting"), "Entity 2", "Consulting site lands in BPIC");
+  assert.ok(plan.websiteRepairItems.some((i) => i.includes('"Home"') && i.includes("Business Process Improvement Consultant")), "preview names Home moving to BPIC");
+  assert.ok(plan.websiteRepairItems.some((i) => i.includes('"Contact"') && i.includes("Business Process Improvement Consultant")), "preview names Contact moving to BPIC");
   assert.equal(entityOf(tables, "website:pages", "p-contact"), "Entity 2");
   assert.equal(entityOf(tables, "website:pages", "p-test"), "Entity 2", "TEST Page is findable and deletable in its business");
   assert.equal(entityOf(tables, "website:pages", "wb-actus-home"), "Entity 6", "Actus draft opens in the Actus ERP business");

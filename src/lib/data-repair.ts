@@ -1625,12 +1625,16 @@ export function planSweepRepair(
         const name = String(cells[1] || "");
         const current = entityIdx >= 0 ? String(cells[entityIdx + 1] || "") : "";
         let owner = validTag(current);
+        // Known sites have known owners even when the row carries a
+        // valid but wrong tag: the Dec 15, 2026 live repair moved
+        // the Actus site and draft, while BPIC Home and Contact sat
+        // scoped to another business than their Consulting site and
+        // showed in no business at all.
         if (name === "Actus ERP" && actusTag) owner = actusTag;
-        else if (!owner && name === "Consulting site" && entityTags.includes("Entity 2")) owner = "Entity 2";
+        else if (name === "Consulting site" && entityTags.includes("Entity 2")) owner = "Entity 2";
         else if (!owner) owner = demoOwner;
         if (name && owner) siteOwner.set(name, owner);
-        const stranded = !validTag(current);
-        if (entityIdx >= 0 && owner && current !== owner && (stranded || (name === "Actus ERP" && actusTag))) {
+        if (entityIdx >= 0 && owner && current !== owner) {
           rescope("website:sites", id, entityIdx, owner, `Website site "${name || id}"`);
         }
       }
@@ -1646,19 +1650,18 @@ export function planSweepRepair(
         const siteName = siteIdx >= 0 ? String(cells[siteIdx + 1] || "") : "";
         const isActusDraft = id === "wb-actus-home" || siteName === "Actus ERP";
         let owner = siteOwner.get(siteName) || "";
+        if (!owner && siteName === "Consulting site" && entityTags.includes("Entity 2")) owner = "Entity 2";
         if (isActusDraft && actusTag) owner = actusTag;
         if (!owner && !validTag(current)) owner = demoOwner;
         if (!owner || current === owner) continue;
-        const stranded = !validTag(current);
-        // The corrective pass above homes every blank or Entity 1
-        // website row into Demo, including Consulting and Actus
-        // pages. Those two sites are never Demo sites when their
-        // owner is another business, so a Demo tag there is the
-        // mis-homing, not a choice.
-        const misHomedDemo =
-          demoOwner !== "" && current === demoOwner && owner !== demoOwner &&
-          (siteName === "Consulting site" || siteName === "Actus ERP" || isActusDraft);
-        if (!stranded && !misHomedDemo && !(isActusDraft && actusTag)) continue;
+        // A page belongs to the business that owns its site. Any
+        // other tag, blank, deleted, Demo, or another live
+        // business, leaves it invisible in every business (the
+        // editor, dashboard, and Pages table all scope by the
+        // page tag while the site lists under its owner), so the
+        // Doctor preview names it and repair re-homes it. No row
+        // is deleted; only the Entity cell changes.
+        if (!siteOwner.has(siteName) && siteName !== "Consulting site" && !isActusDraft && validTag(current)) continue;
         rescope(dbKey, id, entityIdx, owner, `${dbKey === "website:posts" ? "Website post" : "Website page"} "${String(cells[1] || id)}"`);
       }
     }

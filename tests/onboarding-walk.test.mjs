@@ -235,9 +235,11 @@ test("migration 0016 is idempotent and backs up with the install", () => {
 });
 
 test("sidebar: Company setup and Waitlist are signed-in entries", () => {
-  const shell = read("src/components/StandaloneShell.tsx");
-  assert.ok(shell.includes('label: "Company setup", href: "/onboarding"'));
-  assert.ok(shell.includes('label: "Waitlist", href: "/waitlist"'));
+  const crm = read("src/app/erp/crm-app.js");
+  assert.ok(crm.includes('onboarding: { label: "Company setup"'));
+  assert.ok(crm.includes('waitlist: { label: "Waitlist"'));
+  assert.ok(crm.includes('window.location.href = "/onboarding"'));
+  assert.ok(crm.includes('window.location.href = "/waitlist"'));
 });
 
 // --- Copy rules on new-user surfaces ---------------------------------------

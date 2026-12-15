@@ -18,7 +18,7 @@ import {
 } from "./map-router";
 import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 
-export function initCrmApp(data, session) {
+export function initCrmApp(data, session, options) {
       "use strict";
       /* AUTH (login preview): the session comes from the React gate in
          CrmApp.tsx, which checks GET /api/auth/session before the app
@@ -29,6 +29,25 @@ export function initCrmApp(data, session) {
          yet): the old localStorage/first-Admin fallback below still
          applies, so the app stays usable in that case. */
       var AUTH_SESSION = session || null;
+      /* EXTERNAL PAGE (Dec 15, 2026): a standalone route (/health,
+         /backup, /constraints, /ai, /onboarding, /audit, /usage,
+         /settings/visibility, /waitlist, /templates) inside this
+         exact shell. renderPage renders only the shell pieces and
+         leaves #pageInner to the route's React content. Sidebar
+         navigation leaves for /erp; the content area only changes. */
+      var EXTERNAL_PAGE = (options && options.externalPage) || null;
+      var EXTERNAL_CONTEXT = {
+        ai: { label: "AI", module: "reporting", sub: "ai-assistant" },
+        constraints: { label: "Constraints", module: "reporting", sub: "constraint-finder" },
+        usage: { label: "Usage", module: "reporting", sub: "my-day" },
+        backup: { label: "Backups", module: "databases", sub: "backup-and-retention" },
+        audit: { label: "Audit log", module: "users", sub: "audit-trail" },
+        health: { label: "System health and doctor", module: "reporting", sub: "my-day" },
+        visibility: { label: "Visibility settings", page: "settings" },
+        onboarding: { label: "Company setup", module: "reporting", sub: "my-day" },
+        waitlist: { label: "Waitlist", module: "marketing", sub: "content-calendar" },
+        templates: { label: "Templates", module: "databases", sub: "all-databases" }
+      };
       /* STANDALONE VISIBILITY (Dec 10, 2026, Constraints; Dec 11,
          2026, Batch 3, all six governed pages): whether the signed-in
          user may see each standalone page. Fetched once from
@@ -3687,6 +3706,7 @@ export function initCrmApp(data, session) {
                stays on its overview (Website in Demo), instead of the
                render guard dumping the user on CRM Deals. */
             if (state.module && !state.customTabId) state.hiddenModuleKey = state.module;
+            if (EXTERNAL_PAGE) { window.location.reload(); return; }
             renderPage();
             var cur = entityList().filter(function (e) { return e.tag === state.activeEntity; })[0];
             toast("Now working in " + (cur ? cur.legalName : entityDisplayName(state.activeEntity)) + ". New records default to it.");
@@ -3883,10 +3903,18 @@ export function initCrmApp(data, session) {
           if (r.kind === "templates") { window.location.href = "/templates"; return; }
           if (r.kind === "website-templates") { window.location.href = "/website-admin#starter-templates"; return; }
           if (r.kind === "backup" || r.kind === "recovery") { window.location.href = "/backup" + (r.kind === "recovery" ? "#recovery-rehearsal" : ""); return; }
-          if (r.kind === "period-close") { location.hash = "#/accounting/journal-entries"; toast("Period close lives at the top of Journal entries."); return; }
-          if (r.kind === "payroll-gate") { location.hash = "#/hr/payroll"; toast("The payroll bank gate lives at the top of Payroll."); return; }
+          if (r.kind === "period-close") { if (EXTERNAL_PAGE) { window.location.href = "/erp#/accounting/journal-entries"; return; } location.hash = "#/accounting/journal-entries"; toast("Period close lives at the top of Journal entries."); return; }
+          if (r.kind === "payroll-gate") { if (EXTERNAL_PAGE) { window.location.href = "/erp#/hr/payroll"; return; } location.hash = "#/hr/payroll"; toast("The payroll bank gate lives at the top of Payroll."); return; }
           if (r.kind === "setup") { window.location.href = "/onboarding"; return; }
           else if (r.kind === "waitlist") { window.location.href = "/waitlist"; return; }
+          else if (EXTERNAL_PAGE && (r.kind === "channel" || r.kind === "crm" || r.kind === "custom" || r.kind === "page" || !r.kind)) {
+            if (r.kind === "custom") window.location.href = "/erp#/custom/" + r.id;
+            else if (r.kind === "page" && r.db) window.location.href = "/erp#/crm/" + r.db;
+            else if (r.kind === "page") window.location.href = "/erp#/" + r.module + "/" + r.key;
+            else if (r.module && r.key) window.location.href = "/erp#/" + r.module + "/" + r.key;
+            else window.location.href = "/erp";
+            return;
+          }
           else if (r.kind === "channel") openChannelsPage(r.id);
           else if (r.kind === "crm") openRecordIn(r.db, r.id);
           else if (r.kind === "custom") openCustomTab(r.id);
@@ -7877,6 +7905,12 @@ export function initCrmApp(data, session) {
         var m = moduleById(state.module);
         var sep = '<span class="sep" aria-hidden="true">/</span>';
         var home = '<button type="button" class="crumb-link" data-crumb="home" title="Go to the Actus home page">Actus</button>';
+        if (EXTERNAL_PAGE && EXTERNAL_CONTEXT[EXTERNAL_PAGE]) {
+          var ext = EXTERNAL_CONTEXT[EXTERNAL_PAGE];
+          $("crumb").innerHTML = home + sep +
+            '<button type="button" class="crumb-link current" data-crumb="current" aria-current="page" title="Back to the ' + esc(ext.label) + ' page">' + esc(ext.label) + "</button>";
+          return;
+        }
         if (state.page) {
           var up = UTILITY_PAGES[state.page];
           $("crumb").innerHTML = home + sep +
@@ -7983,6 +8017,17 @@ export function initCrmApp(data, session) {
       }
       function renderPage() {
         refreshToday();
+        if (EXTERNAL_PAGE) {
+          var ctx = EXTERNAL_CONTEXT[EXTERNAL_PAGE] || {};
+          state.page = ctx.page || null;
+          if (ctx.module) { state.module = ctx.module; state.selected = ctx.module; state.sub = ctx.sub || null; }
+          state.customTabId = null; state.mapId = null; state.workflowId = null; state.websitePageId = null; state.notFound = null;
+          renderCrumb();
+          renderEntitySwitcher();
+          renderSidebar();
+          renderPreviewBanner();
+          return;
+        }
         if (typeof clearStaleChannelPane === "function") clearStaleChannelPane();
         /* A workspace page (BPIC, Research, MBP) opens in its home
            entity: see ensureWorkspaceEntity above. A utility page
@@ -15418,11 +15463,13 @@ export function initCrmApp(data, session) {
         if (document.activeElement && rail.contains(document.activeElement)) document.activeElement.blur();
       }
       function openUtilityPage(page) {
+        if (EXTERNAL_PAGE) { window.location.href = "/erp#/" + page; return; }
         state.notFound = null; state.mapId = null; state.workflowId = null; state.websitePageId = null; state.customTabId = null; state.page = page;
         closeSidebarMobile(); renderPage();
         snapRailCollapsed();
       }
       function goToSub(moduleId, key) {
+        if (EXTERNAL_PAGE) { window.location.href = "/erp#/" + moduleId + "/" + key; return; }
         state.notFound = null; state.page = null; state.customTabId = null; PROPS_OPEN = {};
         state.module = moduleId; state.selected = moduleId; state.sub = key; state.mapId = null; state.workflowId = null; state.websitePageId = null;
         state.query = ""; state.groupFilter = "all";
@@ -22046,6 +22093,37 @@ export function initCrmApp(data, session) {
       }
 
       /* ================= Global events ================= */
+      /* External page: sidebar navigation leaves for the ERP at the
+         same hash route. Capture phase, before the in-app handlers
+         mutate state under the standalone content. The account
+         button and business switcher stay in place. */
+      document.addEventListener("click", function (e) {
+        if (!EXTERNAL_PAGE) return;
+        var t = e.target;
+        if (!t.closest || t.closest("#entitySwitcher") || t.closest("#sideAccountBtn") || t.closest("#popover")) return;
+        var href = null;
+        var ct = t.closest("[data-custom-tab]");
+        var mod = t.closest("[data-module]");
+        var sub = t.closest("[data-sub]");
+        var db = t.closest("[data-db]");
+        var side = t.closest("[data-side]");
+        var crumb = t.closest("[data-crumb]");
+        if (t.closest("#railAddTabBtn")) href = "/erp#/add-tab";
+        else if (t.closest("#subAddTabBtn") || t.closest("#subCustomizeBtn")) href = "/erp#/account/customization";
+        else if (ct) href = "/erp#/custom/" + ct.getAttribute("data-custom-tab");
+        else if (mod) href = "/erp#/" + mod.getAttribute("data-module");
+        else if (sub) { var pp = sub.getAttribute("data-sub").split(":"); href = "/erp#/" + pp[0] + "/" + pp[1]; }
+        else if (db) href = "/erp#/crm/" + db.getAttribute("data-db");
+        else if (side) {
+          var k = side.getAttribute("data-side");
+          if (k === "library") href = "/erp#/workflows/sop-library-and-knowledge-base";
+          else if (k === "meetings") href = "/erp#/meetings/meetings";
+          else if (k === "mytasks") href = "/erp#/reporting/my-day";
+          else if (k === "customize") href = "/erp#/account/customization";
+        } else if (crumb && crumb.getAttribute("data-crumb") === "home") href = "/erp#/reporting/my-day";
+        else if (crumb && crumb.getAttribute("data-crumb") === "module") href = "/erp#/" + (crumb.getAttribute("data-crumb-module") || "");
+        if (href) { e.preventDefault(); e.stopPropagation(); window.location.href = href; }
+      }, true);
       $("moduleNav").addEventListener("click", function (e) {
         var ctb = e.target.closest("[data-custom-tab]");
         if (ctb) { openCustomTab(ctb.getAttribute("data-custom-tab")); return; }
@@ -24731,6 +24809,7 @@ export function initCrmApp(data, session) {
       }
 
       window.addEventListener("hashchange", function () {
+        if (EXTERNAL_PAGE) return;
         if (suppressHashChange) { suppressHashChange = false; return; }
         /* A toast belongs to the page that raised it: navigating away
            dismisses it instead of letting it linger over the next
@@ -24762,7 +24841,7 @@ export function initCrmApp(data, session) {
         }
       });
 
-      stateFromHash();
+      if (!EXTERNAL_PAGE) stateFromHash();
       renderPage();
       if (window.__actusPendingAddTab) {
         window.__actusPendingAddTab = false;
