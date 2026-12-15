@@ -62,7 +62,7 @@ export type ColumnAccessInput = {
 };
 
 /** The caller an access check runs as, or null when unidentified. */
-export type Caller = { name: string; role: string; userId?: string; entities?: string[]; defaultEntity?: string } | null;
+export type Caller = { name: string; role: string; userId?: string; email?: string; entities?: string[]; defaultEntity?: string } | null;
 
 /** A Supabase session user, as getSessionUser returns it. */
 export type SessionLike = { name: string; role: string; userId: string; entities?: string[]; defaultEntity?: string } | null;
@@ -285,6 +285,7 @@ export async function resolveActingUser(
   if (session) {
     return {
       name: session.name,
+      ...((session as { email?: string }).email ? { email: (session as { email?: string }).email } : {}),
       role: session.role,
       userId: session.userId,
       ...(session.entities ? { entities: session.entities } : {}),

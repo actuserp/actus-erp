@@ -240,7 +240,7 @@ export function validateManifest(input: unknown): { ok: true; manifest: WidgetMa
     permissions: [...new Set(permissions)] as WidgetPermission[],
     parentKey: String(m.parentKey ?? "").trim().slice(0, 40),
     blocks,
-    aiPrompt: m.aiPrompt !== undefined ? String(m.aiPrompt).slice(0, 1000) : undefined,
+    ...(m.aiPrompt !== undefined ? { aiPrompt: String(m.aiPrompt).slice(0, 1000) } : {}),
   };
   if (UNSAFE_RE.test(JSON.stringify(manifest))) {
     errors.push("The package contains code-like content. Widgets are declarative only: no scripts, no HTML, no handlers.");
@@ -253,6 +253,7 @@ function canonical(value: unknown): string {
   if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
   if (value && typeof value === "object") {
     return "{" + Object.keys(value as Record<string, unknown>).sort()
+      .filter((k) => (value as Record<string, unknown>)[k] !== undefined)
       .map((k) => JSON.stringify(k) + ":" + canonical((value as Record<string, unknown>)[k]))
       .join(",") + "}";
   }
@@ -632,7 +633,7 @@ export async function listWidgetLibrary(db: ActusDb, entity = ""): Promise<Widge
         screenshots: r.screenshots_json ? JSON.parse(r.screenshots_json) as string[] : [],
         createdBy: r.created_by || "", createdAt: r.created_at || "",
       };
-      const existing = out.findIndex((p) => p.manifest.slug === manifest.slug && p.tier === tier);
+      const existing = out.findIndex((p) => p.manifest.slug === manifest.slug && p.tier === tier && (p.status === "approved" || p.status === "private") === (status === "approved" || status === "private"));
       if (existing >= 0) {
         if (compareVersions(manifest.version, out[existing].manifest.version) >= 0) out[existing] = pkg;
       } else out.push(pkg);
@@ -671,7 +672,7 @@ export async function installWidget(
 ): Promise<{ install: WidgetInstall; manifest: WidgetManifest }> {
   if (!(await tablesExist(db))) throw new Error("Widget tables are not migrated yet. Run the doctor, then try again.");
   const library = await listWidgetLibrary(db, input.entity);
-  const pkg = library.find((p) => p.manifest.slug === input.slug && (p.status === "approved" || p.status === "private"));
+  const pkg = library.find((p) => p.manifest.slug === input.slug && p.status === "private") || library.find((p) => p.manifest.slug === input.slug && p.status === "approved");
   if (!pkg) throw new Error("That widget is not in the library.");
   if (pkg.status !== "approved" && pkg.status !== "private") throw new Error("That widget is still waiting for review. Approve it before installing.");
   if (!verifyManifestSignature(pkg.manifest, pkg.signature)) throw new Error("That widget package failed signature verification.");
@@ -692,7 +693,7 @@ export async function installWidget(
     label: pkg.manifest.name,
     icon: pkg.manifest.icon,
     target: "",
-    config: { blocks: [{ type: "heading", text: pkg.manifest.name }, { type: "text", text: "Widget tab. Open the Widget Library to manage it, or open this tab in the ERP to use the widget." }] },
+    config: { blocks: [] },
     actor: input.actor,
   });
   // Stamp the tab config with the widget identity through a direct
@@ -700,7 +701,7 @@ export async function installWidget(
   try {
     const row = (await db.prepare("SELECT config FROM workspace_tabs WHERE id = ?").get(tab.id)) as { config: string } | undefined;
     const config = row ? JSON.parse(row.config || "{}") : {};
-    config.widget = { slug: pkg.manifest.slug, version: pkg.manifest.version, scope: input.scope };
+    config.widget = { slug: pkg.manifest.slug, version: pkg.manifest.version, scope: input.scope, ownerEmail: input.scope === "user" ? input.ownerEmail : "" };
     await db.prepare("UPDATE workspace_tabs SET config = ? WHERE id = ?").run(JSON.stringify(config), tab.id);
   } catch {
     // The install row is the record; the tab stamp is a convenience.
@@ -761,8 +762,8 @@ export async function uninstallWidget(
     try { await deleteWorkspaceTab(db, entity, row.tab_id, actor); } catch { /* already gone */ }
   }
   if (options.deleteData) {
-    await db.prepare("DELETE FROM widget_data WHERE entity = ? AND slug = ? AND (scope = ? OR ? = 'business')")
-      .run(entity, slug, scope, scope);
+    await db.prepare("DELETE FROM widget_data WHERE entity = ? AND slug = ? AND scope = ? AND owner_email = ?")
+      .run(entity, slug, scope, scope === "user" ? ownerEmail : "");
   }
   await db.prepare("DELETE FROM widget_installs WHERE id = ?").run(row.id);
   try {
@@ -781,7 +782,7 @@ export async function updateWidget(
   db: ActusDb, entity: string, slug: string, scope: string, ownerEmail: string, actor: string
 ): Promise<WidgetInstall> {
   const library = await listWidgetLibrary(db, entity);
-  const pkg = library.find((p) => p.manifest.slug === slug && (p.status === "approved" || p.status === "private"));
+  const pkg = library.find((p) => p.manifest.slug === slug && p.status === "private") || library.find((p) => p.manifest.slug === slug && p.status === "approved");
   if (!pkg) throw new Error("That widget is not in the library.");
   const row = (await db
     .prepare("SELECT id, entity, slug, version, scope, owner_email, enabled, tab_id, installed_by, installed_at, updated_at FROM widget_installs WHERE entity = ? AND slug = ? AND scope = ? AND owner_email = ?")
@@ -820,9 +821,16 @@ export async function submitWidgetPackage(
   const tier = options.tier || "community";
   const status = options.status || "pending-review";
   const screenshots = (options.screenshots || []).filter((u) => /^https:\/\//i.test(u)).slice(0, 6);
+  const prior = (await db.prepare("SELECT status, tier, owner_entity, created_by FROM widget_packages WHERE slug = ? AND version = ? AND tier = ? AND owner_entity = ?").get(manifest.slug, manifest.version, tier, options.ownerEntity || "")) as { status: string; tier: string; owner_entity: string; created_by: string } | undefined;
+  if (prior && (prior.status === "approved" || prior.status === "private") && !(tier === "private" && prior.owner_entity === (options.ownerEntity || ""))) {
+    throw new Error("That slug and version already belongs to an approved or private package. Bump the version.");
+  }
+  if (prior && prior.created_by && prior.created_by !== actor && tier !== "private") {
+    throw new Error("That slug and version was submitted by someone else. Bump the version.");
+  }
   await db.prepare(
     "INSERT INTO widget_packages (slug, version, manifest, signature, status, created_by, created_at, tier, source_url, owner_entity, checks_json, screenshots_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
-      "ON CONFLICT (slug, version) DO UPDATE SET manifest = EXCLUDED.manifest, signature = EXCLUDED.signature, status = EXCLUDED.status, tier = EXCLUDED.tier, source_url = EXCLUDED.source_url, owner_entity = EXCLUDED.owner_entity, checks_json = EXCLUDED.checks_json, screenshots_json = EXCLUDED.screenshots_json"
+      "ON CONFLICT (slug, version, tier, owner_entity) DO UPDATE SET manifest = EXCLUDED.manifest, signature = EXCLUDED.signature, status = EXCLUDED.status, source_url = EXCLUDED.source_url, checks_json = EXCLUDED.checks_json, screenshots_json = EXCLUDED.screenshots_json"
   ).run(manifest.slug, manifest.version, JSON.stringify(manifest), signature, status, actor, now,
     tier, (options.sourceUrl || "").slice(0, 500), options.ownerEntity || "",
     JSON.stringify(checks), JSON.stringify(screenshots));
@@ -859,7 +867,7 @@ export async function reviewWidgetPackage(
   }
   const status = options.requestChanges ? "changes-requested" : approve ? "approved" : "rejected";
   const tier = approve && options.core ? "core" : "community";
-  await db.prepare("UPDATE widget_packages SET status = ?, tier = ?, review_note = ? WHERE slug = ? AND version = ?")
+  await db.prepare("UPDATE widget_packages SET status = ?, tier = ?, review_note = ? WHERE slug = ? AND version = ? AND tier IN ('community', 'core') AND owner_entity = ''")
     .run(status, tier, (options.note || "").slice(0, 1000), slug, version);
   try {
     await logAuditEvent(db, {

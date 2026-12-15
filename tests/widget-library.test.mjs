@@ -141,3 +141,25 @@ test("API enforces session, business scope, manage role, and permissions", () =>
   }
   assert.match(route, /widgetMay/);
 });
+
+test("Codex ten: signature survives save, private bridge, isolation, runtime", () => {
+  const checked = widgets.validateManifest({ ...widgets.BUILTIN_WIDGETS[4], slug: "roundtrip-widget" });
+  assert.equal(checked.ok, true);
+  const saved = JSON.parse(JSON.stringify(checked.manifest));
+  assert.equal(widgets.verifyManifestSignature(saved, widgets.signManifest(checked.manifest)), true);
+  assert.match(route, /status === "private"\) \|\| library\.find/);
+  assert.match(route, /if \(flat\.some\(\(c\) => c === entity\)\)/);
+  assert.ok(!route.includes("session.entities.includes(c)"));
+  const lib = fs.readFileSync(path.join(root, "src/lib/widgets.ts"), "utf8");
+  assert.match(lib, /ON CONFLICT \(slug, version, tier, owner_entity\)/);
+  assert.match(lib, /DELETE FROM widget_data WHERE entity = \? AND slug = \? AND scope = \? AND owner_email = \?/);
+  assert.match(lib, /ownerEmail: input\.scope === "user"/);
+  assert.ok(!lib.includes("Widget tab. Open the Widget Library"));
+  assert.match(app, /\/widgets\?embed=/);
+  assert.match(page, /q\.get\("embed"\)/);
+  const blocks = fs.readFileSync(path.join(root, "src/components/website/block-components.tsx"), "utf8");
+  assert.match(blocks, /if \(h === "\/"\) return stagingBase;/);
+  assert.match(blocks, /actus-dropdown::before/);
+  const mig26 = fs.readFileSync(path.join(root, "supabase/migrations/0026_widget_package_scope.sql"), "utf8");
+  assert.match(mig26, /PRIMARY KEY \(slug, version, tier, owner_entity\)/);
+});

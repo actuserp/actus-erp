@@ -387,9 +387,12 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
   // workspace and every other entity in the full workspace.
   const allWorkspaceTabs = await listWorkspaceTabs(db);
   const allWorkspaceModes = await listWorkspaceModes(db);
-  const workspaceTabs = caller?.entities
-    ? allWorkspaceTabs.filter((t) => caller.entities!.includes(t.entity))
-    : allWorkspaceTabs;
+  const workspaceTabs = allWorkspaceTabs.filter((t) => {
+    if (caller?.entities && !caller.entities.includes(t.entity)) return false;
+    const w = (t.config as { widget?: { scope?: string; ownerEmail?: string } }).widget;
+    if (w?.scope === "user") return !!caller && (w.ownerEmail === caller.email || w.ownerEmail === caller.name);
+    return true;
+  });
   const workspaceModes = caller?.entities
     ? Object.fromEntries(Object.entries(allWorkspaceModes).filter(([tag]) => caller.entities!.includes(tag)))
     : allWorkspaceModes;

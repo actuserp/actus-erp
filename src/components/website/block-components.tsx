@@ -64,7 +64,7 @@ export function stagingHref(href: string, stagingBase?: string): string {
   const h = safeHref(href);
   if (!stagingBase || !h.startsWith("/") || h.startsWith("//")) return h;
   if (h.startsWith("/website-preview/") || h === "/sitemap.xml" || h === "/llms.txt" || h.startsWith("/api/")) return h;
-  if (h === "/") return `${stagingBase}/actus-home`;
+  if (h === "/") return stagingBase;
   const [path, hash] = h.split("#");
   return `${stagingBase}${path}${hash ? `#${hash}` : ""}`;
 }
@@ -1036,7 +1036,7 @@ const ANIMATION_CSS = `
 @keyframes actus-fade-in { from { opacity: 0; } to { opacity: 1; } }
 .actus-site .actus-anim-fade-up { animation: actus-fade-up 0.6s ease both; }
 .actus-site .actus-dropdown { display: none; position: absolute; left: 50%; transform: translateX(-50%); top: calc(100% + 10px); min-width: 560px; max-width: 92vw; grid-template-columns: repeat(3, 1fr); gap: 2px 14px; background: #fff; border: 1px solid #e3e6e9; border-radius: 12px; box-shadow: 0 18px 44px rgba(0,0,0,.16); padding: 16px; z-index: 50; }
-.actus-site .actus-submenu:hover .actus-dropdown, .actus-site .actus-submenu:focus-within .actus-dropdown { display: grid; }
+.actus-site .actus-submenu:hover .actus-dropdown, .actus-site .actus-submenu:focus-within .actus-dropdown { display: grid; } .actus-site .actus-dropdown::before { content: ""; position: absolute; left: 0; right: 0; top: -12px; height: 12px; }
 .actus-site .actus-dropdown a:hover { background: #f0f7f3; }
 @media (max-width: 640px) { .actus-site .actus-dropdown { min-width: 280px; grid-template-columns: 1fr 1fr; left: 0; transform: none; } }
 .actus-site .actus-anim-fade-in { animation: actus-fade-in 0.6s ease both; }
