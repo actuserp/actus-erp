@@ -7363,6 +7363,424 @@ export function initCrmApp(data, session, options) {
         $("mTabDuplicateBtn").addEventListener("click", function () { duplicateCustomTab(tab); });
         bindTabColorBtns($("modalBody"), tab);
       }
+      /* ================= Tab right-click menu (Dec 15, 2026) =================
+         Notion-style context menu on main tabs, sub-tabs, custom
+         tabs, and pages. Right click no longer falls through to the
+         Chrome menu on sidebar items. Favorites live in the second
+         sidebar. Available offline caches the page in this browser
+         through the Cache API and says when it was cached; turning
+         it off removes the cache entry. Locked custom tabs keep
+         rename, duplicate, move, turn into, and trash disabled. */
+      function tabMenuStore(key) {
+        try { return JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch (e) { return {}; }
+      }
+      function tabMenuSave(key, value) {
+        try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
+      }
+      function tabFavKey() { return "actus-tab-favorites:" + state.activeEntity + ":" + currentUserName(); }
+      function tabOfflineKey() { return "actus-tab-offline:" + state.activeEntity + ":" + currentUserName(); }
+      function tabLabelKey() { return "actus-tab-labels:" + state.activeEntity + ":" + currentUserName(); }
+      function tabLabelOverride(key, fallback) {
+        var labels = tabMenuStore(tabLabelKey());
+        return labels[key] || fallback;
+      }
+      function tabDescriptorFromElement(el) {
+        if (!el || !el.closest) return null;
+        var ct = el.closest("[data-custom-tab]");
+        if (ct && !ct.classList.contains("toggle")) {
+          var tab = customTabById(ct.getAttribute("data-custom-tab"));
+          if (tab) return { kind: "custom", key: "custom:" + tab.id, id: tab.id, tab: tab, label: tab.label, icon: tab.icon, href: "/erp#/custom/" + tab.id };
+        }
+        var db = el.closest("[data-db]");
+        if (db) {
+          var dbId = db.getAttribute("data-db");
+          var dbLabel = tabLabelOverride("crm:" + dbId, (DBS[dbId] && DBS[dbId].label) || dbId);
+          return { kind: "db", key: "crm:" + dbId, id: dbId, module: "crm", label: dbLabel, icon: "table", href: "/erp#/crm/" + dbId, target: "crm:" + dbId };
+        }
+        var sub = el.closest("[data-sub]");
+        if (sub) {
+          var parts = sub.getAttribute("data-sub").split(":");
+          var subLabel = tabLabelOverride(parts[0] + ":" + parts[1], sub.getAttribute("aria-label") || parts[1]);
+          return { kind: "sub", key: parts[0] + ":" + parts[1], id: parts[1], module: parts[0], label: subLabel, icon: "doc", href: "/erp#/" + parts[0] + "/" + parts[1], target: parts[0] + ":" + parts[1] };
+        }
+        var mod = el.closest("[data-module]");
+        if (mod) {
+          var m = moduleById(mod.getAttribute("data-module"));
+          if (m) return { kind: "module", key: "module:" + m.id, id: m.id, module: m.id, label: tabLabelOverride("module:" + m.id, m.label), icon: m.icon, href: "/erp#/" + m.id };
+        }
+        var side = el.closest("[data-side]");
+        if (side && side.getAttribute("data-side") !== "account") {
+          var sideKey = side.getAttribute("data-side");
+          var sideHref = sideKey === "library" ? "/erp#/workflows/sop-library-and-knowledge-base"
+            : sideKey === "meetings" ? "/erp#/meetings/meetings"
+            : sideKey === "mytasks" ? "/erp#/reporting/my-day" : "/erp#/account/customization";
+          return { kind: "side", key: "side:" + sideKey, id: sideKey, label: side.getAttribute("aria-label") || sideKey, icon: "doc", href: sideHref };
+        }
+        return null;
+      }
+      function currentTabDescriptor() {
+        if (state.customTabId) {
+          var tab = customTabById(state.customTabId);
+          if (tab) return { kind: "custom", key: "custom:" + tab.id, id: tab.id, tab: tab, label: tab.label, icon: tab.icon, href: "/erp#/custom/" + tab.id };
+        }
+        if (state.module === "crm" && state.db && !state.sub) {
+          return { kind: "db", key: "crm:" + state.db, id: state.db, module: "crm", label: (DBS[state.db] && DBS[state.db].label) || state.db, icon: "table", href: "/erp#/crm/" + state.db, target: "crm:" + state.db };
+        }
+        if (state.module && state.sub) {
+          return { kind: "sub", key: state.module + ":" + state.sub, id: state.sub, module: state.module, label: state.sub, icon: "doc", href: "/erp#/" + state.module + "/" + state.sub, target: state.module + ":" + state.sub };
+        }
+        if (state.module) {
+          var m = moduleById(state.module);
+          if (m) return { kind: "module", key: "module:" + m.id, id: m.id, module: m.id, label: m.label, icon: m.icon, href: "/erp#/" + m.id };
+        }
+        return null;
+      }
+      function tabIsFavorite(desc) {
+        if (desc.tab) return !!(desc.tab.config && desc.tab.config.favorite);
+        return !!tabMenuStore(tabFavKey())[desc.key];
+      }
+      function tabOfflineInfo(desc) {
+        if (desc.tab && desc.tab.config && desc.tab.config.offline) {
+          return { on: true, at: desc.tab.config.offlineAt || "" };
+        }
+        var stored = tabMenuStore(tabOfflineKey())[desc.key];
+        return stored ? { on: true, at: stored.at || "" } : { on: false, at: "" };
+      }
+      function saveCustomTabConfig(tab, config) {
+        tab.config = Object.assign({}, tab.config || {}, config);
+        Object.keys(config).forEach(function (k) { if (!config[k]) delete tab.config[k]; });
+        return api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, config: config });
+      }
+      function toggleTabFavorite(desc) {
+        var on = !tabIsFavorite(desc);
+        if (desc.tab) {
+          saveCustomTabConfig(desc.tab, { favorite: on });
+        } else {
+          var favs = tabMenuStore(tabFavKey());
+          if (on) favs[desc.key] = { key: desc.key, label: desc.label, href: desc.href, icon: desc.icon };
+          else delete favs[desc.key];
+          tabMenuSave(tabFavKey(), favs);
+        }
+        renderPage();
+        toast(on ? "Added to Favorites: " + desc.label + "." : "Removed from Favorites: " + desc.label + ".");
+      }
+      function toggleTabOffline(desc) {
+        var info = tabOfflineInfo(desc);
+        var on = !info.on;
+        var at = on ? new Date().toISOString() : "";
+        var url = new URL(desc.href, window.location.origin).href;
+        function finish() {
+          if (desc.tab) saveCustomTabConfig(desc.tab, { offline: on, offlineAt: at });
+          var stored = tabMenuStore(tabOfflineKey());
+          if (on) stored[desc.key] = { label: desc.label, href: desc.href, at: at };
+          else delete stored[desc.key];
+          tabMenuSave(tabOfflineKey(), stored);
+          renderPage();
+          toast(on ? "Available offline in this browser: " + desc.label + "." : "Offline copy removed: " + desc.label + ".");
+        }
+        if (window.caches) {
+          caches.open("actus-offline-pages").then(function (cache) {
+            return on ? cache.add(url) : cache.delete(url);
+          }).then(finish).catch(function () {
+            toast("This browser could not cache that page for offline use.");
+          });
+        } else if (on) {
+          toast("This browser does not support offline page caching.");
+        } else finish();
+      }
+      function favoritesHtml() {
+        var items = [];
+        WORKSPACE_TABS.filter(function (t) {
+          return t.entity === state.activeEntity && t.visible && t.config && t.config.favorite;
+        }).forEach(function (t) {
+          items.push({ label: t.label, href: "/erp#/custom/" + t.id, icon: t.icon });
+        });
+        var favs = tabMenuStore(tabFavKey());
+        Object.keys(favs).forEach(function (k) { items.push(favs[k]); });
+        if (!items.length) return "";
+        return '<div class="sub-section">Favorites</div>' + items.map(function (f) {
+          return '<button type="button" class="side-item" data-fav-href="' + esc(f.href) + '" title="' + esc(f.label) + '" aria-label="Favorite: ' + esc(f.label) + '">' +
+            '<span class="ic">' + smallIcon(f.icon || "star") + '</span><span class="lbl">' + esc(f.label) + "</span></button>";
+        }).join("");
+      }
+      function tabLinkTarget(desc) {
+        if (desc.target) return desc.target;
+        if (desc.kind === "module") {
+          var subs = SUBPAGES[desc.id] || [];
+          var first = subs[0];
+          if (first) return first.db ? "crm:" + first.db : desc.id + ":" + (first.key || slugify(first.label || ""));
+          return desc.id + ":overview";
+        }
+        return "";
+      }
+      function createLinkTab(desc, parentKey, label, config) {
+        var target = tabLinkTarget(desc);
+        if (!target) { toast("That page cannot be placed as a tab yet."); return; }
+        api.workspaceTab({
+          action: "create", entity: state.activeEntity, parentKey: parentKey || "",
+          kind: "link", label: label || desc.label, icon: desc.icon || "table",
+          target: target, config: config || {}
+        }).then(function (res) {
+          if (!res || !res.ok || !res.tab) { toast((res && res.error) || "Could not create that tab."); return; }
+          WORKSPACE_TABS.push(res.tab);
+          renderPage();
+          toast("Tab created: " + res.tab.label + ".");
+          openCustomTab(res.tab.id);
+        });
+      }
+      function duplicateTabDesc(desc) {
+        if (desc.tab) {
+          if (desc.tab.config && desc.tab.config.locked) { toast("This tab is locked. Unlock it at the top of the tab first."); return; }
+          duplicateCustomTab(desc.tab);
+          return;
+        }
+        createLinkTab(desc, desc.kind === "module" ? "" : (desc.module || ""), desc.label + " copy");
+      }
+      function renameTabDesc(desc) {
+        if (desc.tab && desc.tab.config && desc.tab.config.locked) { toast("This tab is locked. Unlock it at the top of the tab first."); return; }
+        openModal("Rename tab", "The new name shows in the sidebar right away.",
+          '<div class="m-field"><label for="mCtxRename">Tab name</label><input id="mCtxRename" type="text" value="' + esc(desc.label) + '"></div>',
+          "Rename", function () {
+            var name = $("mCtxRename").value.trim();
+            if (!name) { toast("Give the tab a name first."); return false; }
+            if (desc.tab) saveTabRename(desc.tab, name);
+            else {
+              var labels = tabMenuStore(tabLabelKey());
+              labels[desc.key] = name;
+              tabMenuSave(tabLabelKey(), labels);
+              renderPage();
+              toast("Tab renamed: " + name + ".");
+            }
+            closeModal();
+          });
+      }
+      function moveTabDesc(desc) {
+        if (desc.tab && desc.tab.config && desc.tab.config.locked) { toast("This tab is locked. Unlock it at the top of the tab first."); return; }
+        var options = '<option value="">Top level</option>' + MODULES.filter(moduleVisible).map(function (m) {
+          return '<option value="' + esc(m.id) + '">' + esc(m.label) + "</option>";
+        }).join("") + customTabsFor("").filter(function (t) {
+          return !desc.tab || (t.id !== desc.tab.id && customTabDescendants(desc.tab).every(function (d) { return d.id !== t.id; }));
+        }).map(function (t) {
+          return '<option value="' + esc(t.id) + '">' + esc(t.label) + "</option>";
+        }).join("");
+        openModal("Move to", "Pick where \"" + desc.label + "\" should live in " + entityDisplayName(state.activeEntity) + ".",
+          '<div class="m-field"><label for="mCtxMove">Destination</label><select id="mCtxMove">' + options + "</select></div>",
+          "Move", function () {
+            var parentKey = $("mCtxMove").value;
+            closeModal();
+            if (desc.tab) {
+              api.workspaceTab({ action: "update", entity: state.activeEntity, id: desc.tab.id, parentKey: parentKey }).then(function (res) {
+                if (!res || !res.ok || !res.tab) { toast((res && res.error) || "Could not move that tab."); return; }
+                desc.tab.parentKey = res.tab.parentKey;
+                desc.tab.position = res.tab.position;
+                renderPage();
+                toast("Tab moved: " + desc.label + ".");
+              });
+            } else {
+              createLinkTab(desc, parentKey, desc.label);
+              setSidebarTabVisible(desc.key, false);
+            }
+          });
+      }
+      function trashTabDesc(desc) {
+        if (desc.tab) { deleteCustomTabFlow(desc.tab); return; }
+        setSidebarTabVisible(desc.key, false);
+        toast("Moved to Trash: " + desc.label + ". Restore it in Add or hide tabs.");
+      }
+      function turnIntoTabDesc(desc, kind) {
+        if (desc.tab && desc.tab.config && desc.tab.config.locked) { toast("This tab is locked. Unlock it at the top of the tab first."); return; }
+        var viewKinds = { board: "board", calendar: "calendar", chart: "chart", map: "map" };
+        if (desc.tab) {
+          if (kind === "page") {
+            api.workspaceTab({ action: "configure", entity: state.activeEntity, id: desc.tab.id, kind: "page", config: { blocks: [{ type: "heading", text: desc.label }, { type: "text", text: "" }] } }).then(function (res) {
+              if (!res || !res.ok) { toast((res && res.error) || "Could not turn that tab into a page."); return; }
+              desc.tab.kind = "page"; desc.tab.target = "";
+              renderPage(); openCustomTab(desc.tab.id);
+              toast("Turned into a page: " + desc.label + ".");
+            });
+            return;
+          }
+          if (kind === "database" && desc.tab.kind !== "database") {
+            api.workspaceTab({ action: "configure", entity: state.activeEntity, id: desc.tab.id, kind: "database" }).then(function (res) {
+              if (!res || !res.ok || !res.tab) { toast((res && res.error) || "Could not turn that tab into a database."); return; }
+              desc.tab.kind = "database"; desc.tab.target = res.tab.target;
+              if (!SEED[desc.tab.target]) {
+                SEED[desc.tab.target] = { cols: [["Title"], ["Status", "chip"], ["Due", "date"], ["Place", "place"], ["Entity", "chip"]], rows: [] };
+                VIEW_STORE[desc.tab.target] = tabTemplateViews(SEED[desc.tab.target].cols);
+              }
+              ACTIVE_VIEW[desc.tab.target] = "v-table";
+              renderPage(); openCustomTab(desc.tab.id);
+              toast("Turned into a database: " + desc.label + ".");
+            });
+            return;
+          }
+          var view = viewKinds[kind] || "table";
+          saveCustomTabConfig(desc.tab, { defaultView: view }).then(function () {
+            if (desc.tab.target) {
+              var views = ensureViews(desc.tab.target);
+              var match = views.filter(function (v) { return v.type === view; })[0];
+              if (match) { ACTIVE_VIEW[desc.tab.target] = match.id; api.setActiveView(desc.tab.target, match.id); }
+            }
+            renderPage(); openCustomTab(desc.tab.id);
+            toast("Turned into a " + kind + " view: " + desc.label + ".");
+          });
+          return;
+        }
+        if (kind === "page") {
+          api.workspaceTab({
+            action: "create", entity: state.activeEntity, parentKey: desc.module || "",
+            kind: "page", label: desc.label, icon: "doc", target: "",
+            config: { blocks: [{ type: "heading", text: desc.label }, { type: "text", text: "" }] }
+          }).then(function (res) {
+            if (!res || !res.ok || !res.tab) { toast("Could not create that page tab."); return; }
+            WORKSPACE_TABS.push(res.tab); renderPage(); openCustomTab(res.tab.id);
+          });
+          return;
+        }
+        createLinkTab(desc, desc.module || "", desc.label, { defaultView: viewKinds[kind] || "table" });
+      }
+      function openSidePeek(desc) {
+        closeSidePeek();
+        var peek = document.createElement("div");
+        peek.id = "sidePeek";
+        peek.className = "side-peek";
+        peek.innerHTML =
+          '<div class="side-peek-head"><strong>' + esc(desc.label) + '</strong>' +
+          '<button type="button" class="btn" id="sidePeekClose" aria-label="Close side peek">Close</button></div>' +
+          '<iframe title="Side peek: ' + esc(desc.label) + '" src="' + esc(desc.href) + '"></iframe>';
+        document.body.appendChild(peek);
+        $("sidePeekClose").addEventListener("click", closeSidePeek);
+        $("sidePeekClose").focus();
+      }
+      function closeSidePeek() {
+        var peek = $("sidePeek");
+        if (peek) peek.remove();
+      }
+      var tabContextMenuEl = null;
+      function closeTabContextMenu() {
+        if (tabContextMenuEl) { tabContextMenuEl.remove(); tabContextMenuEl = null; }
+      }
+      function openTabContextMenu(desc, x, y) {
+        closeTabContextMenu();
+        var locked = !!(desc.tab && desc.tab.config && desc.tab.config.locked);
+        var fav = tabIsFavorite(desc);
+        var offline = tabOfflineInfo(desc);
+        var edited = desc.tab
+          ? "Last edited by " + (desc.tab.createdBy || currentUserName()) +
+            (desc.tab.updatedAt ? " · " + new Date(desc.tab.updatedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "")
+          : "Built-in page · maintained by Actus";
+        function item(action, label, shortcut, disabled, danger) {
+          return '<button type="button" class="ctx-item' + (danger ? " ctx-danger" : "") + '" data-ctx="' + action + '"' +
+            (disabled ? " disabled" : "") + '><span>' + label + "</span>" +
+            (shortcut ? '<span class="ctx-shortcut">' + shortcut + "</span>" : "") + "</button>";
+        }
+        var menu = document.createElement("div");
+        menu.className = "tab-context-menu";
+        menu.setAttribute("role", "menu");
+        menu.setAttribute("aria-label", "Tab menu for " + desc.label);
+        menu.innerHTML =
+          '<div class="ctx-head"><span class="ic">' + smallIcon(desc.icon || "doc") + '</span><span class="ctx-title">' + esc(desc.label) + "</span>" +
+          (locked ? '<span class="ctx-locked">Locked</span>' : "") + "</div>" +
+          item("favorite", fav ? "Remove from Favorites" : "Add to Favorites") +
+          '<button type="button" class="ctx-item" data-ctx="offline" aria-pressed="' + (offline.on ? "true" : "false") + '"><span>Available offline</span><span class="ctx-toggle' + (offline.on ? " on" : "") + '" aria-hidden="true"></span></button>' +
+          (offline.on ? '<div class="ctx-note">Cached in this browser' + (offline.at ? " · " + esc(new Date(offline.at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })) : "") + "</div>" : "") +
+          '<div class="ctx-sep"></div>' +
+          item("copy", "Copy link") +
+          item("duplicate", "Duplicate", "Ctrl+D", locked) +
+          item("rename", "Rename", "Ctrl+Shift+R", locked) +
+          item("move", "Move to", "Ctrl+Shift+P", locked) +
+          item("trash", "Move to Trash", "", locked, true) +
+          '<div class="ctx-sep"></div>' +
+          '<button type="button" class="ctx-item" data-ctx="turn" aria-haspopup="true" aria-expanded="false"' + (locked ? " disabled" : "") + '><span>Turn into</span><span class="ctx-shortcut">›</span></button>' +
+          '<div class="ctx-submenu" hidden>' +
+            item("turn-database", "Database") +
+            item("turn-board", "Board") +
+            item("turn-calendar", "Calendar") +
+            item("turn-chart", "Chart") +
+            item("turn-map", "Map") +
+            item("turn-page", "Page") +
+          "</div>" +
+          '<div class="ctx-sep"></div>' +
+          item("open-tab", "Open in new tab") +
+          item("open-window", "Open in new window") +
+          item("open-peek", "Open in side peek") +
+          '<div class="ctx-sep"></div>' +
+          '<div class="ctx-note">' + esc(edited) + "</div>";
+        document.body.appendChild(menu);
+        tabContextMenuEl = menu;
+        var rect = menu.getBoundingClientRect();
+        menu.style.left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8)) + "px";
+        menu.style.top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8)) + "px";
+        var first = menu.querySelector(".ctx-item:not(:disabled)");
+        if (first) first.focus();
+        menu.addEventListener("click", function (e) {
+          var btn = e.target.closest("[data-ctx]");
+          if (!btn || btn.disabled) return;
+          var action = btn.getAttribute("data-ctx");
+          if (action === "turn") {
+            var sub = menu.querySelector(".ctx-submenu");
+            sub.hidden = !sub.hidden;
+            btn.setAttribute("aria-expanded", sub.hidden ? "false" : "true");
+            var rect2 = menu.getBoundingClientRect();
+            menu.style.top = Math.max(8, Math.min(y, window.innerHeight - rect2.height - 8)) + "px";
+            return;
+          }
+          closeTabContextMenu();
+          if (action === "favorite") toggleTabFavorite(desc);
+          else if (action === "offline") toggleTabOffline(desc);
+          else if (action === "copy") {
+            var url = new URL(desc.href, window.location.origin).href;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(url).then(function () { toast("Link copied: " + desc.label + "."); });
+            } else toast(url);
+          }
+          else if (action === "duplicate") duplicateTabDesc(desc);
+          else if (action === "rename") renameTabDesc(desc);
+          else if (action === "move") moveTabDesc(desc);
+          else if (action === "trash") trashTabDesc(desc);
+          else if (action.indexOf("turn-") === 0) turnIntoTabDesc(desc, action.slice(5));
+          else if (action === "open-tab") window.open(desc.href, "_blank", "noopener");
+          else if (action === "open-window") window.open(desc.href, "_blank", "noopener,width=1100,height=800");
+          else if (action === "open-peek") openSidePeek(desc);
+        });
+        menu.addEventListener("keydown", function (e) {
+          var items = Array.prototype.slice.call(menu.querySelectorAll(".ctx-item:not(:disabled)")).filter(function (b) {
+            return b.offsetParent !== null;
+          });
+          var idx = items.indexOf(document.activeElement);
+          if (e.key === "ArrowDown") { e.preventDefault(); (items[idx + 1] || items[0]).focus(); }
+          else if (e.key === "ArrowUp") { e.preventDefault(); (items[idx - 1] || items[items.length - 1]).focus(); }
+          else if (e.key === "Home") { e.preventDefault(); items[0].focus(); }
+          else if (e.key === "End") { e.preventDefault(); items[items.length - 1].focus(); }
+        });
+      }
+      document.addEventListener("contextmenu", function (e) {
+        var desc = tabDescriptorFromElement(e.target);
+        if (!desc) return;
+        e.preventDefault();
+        openTabContextMenu(desc, e.clientX, e.clientY);
+      });
+      document.addEventListener("click", function (e) {
+        if (tabContextMenuEl && !tabContextMenuEl.contains(e.target)) closeTabContextMenu();
+        var fav = e.target.closest && e.target.closest("[data-fav-href]");
+        if (fav) {
+          var href = fav.getAttribute("data-fav-href");
+          if (EXTERNAL_PAGE) window.location.href = href;
+          else window.location.hash = href.replace("/erp", "");
+        }
+      });
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") { closeTabContextMenu(); closeSidePeek(); return; }
+        var tag = (document.activeElement && document.activeElement.tagName) || "";
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (document.activeElement && document.activeElement.isContentEditable)) return;
+        if (!(e.ctrlKey || e.metaKey)) return;
+        var key = String(e.key || "").toLowerCase();
+        var desc = currentTabDescriptor();
+        if (!desc) return;
+        if (key === "d" && !e.shiftKey) { e.preventDefault(); duplicateTabDesc(desc); }
+        else if (key === "r" && e.shiftKey) { e.preventDefault(); renameTabDesc(desc); }
+        else if (key === "p" && e.shiftKey) { e.preventDefault(); moveTabDesc(desc); }
+      });
       function customTabDescendants(tab) {
         var out = [];
         var queue = [tab.id];
@@ -7629,7 +8047,7 @@ export function initCrmApp(data, session, options) {
               ? '<span class="ch-unread" aria-label="' + CH.unreadTotal + ' unread channel messages">' + CH.unreadTotal + "</span>"
               : "";
             return '<button type="button" class="side-item' + (isActive ? " active" : "") + '" data-module="' + m.id + '" title="' + esc(m.label) + '" aria-label="' + esc(m.label) + '" aria-pressed="' + (isActive ? "true" : "false") + '">' +
-              '<span class="ic">' + smallIcon(m.icon) + '</span><span class="lbl">' + esc(m.label) + "</span>" + chBadge + "</button>";
+              '<span class="ic">' + smallIcon(m.icon) + '</span><span class="lbl">' + esc(tabLabelOverride("module:" + m.id, m.label)) + "</span>" + chBadge + "</button>";
           }
           var t = it.tab;
           var isActiveTab = state.selected === t.id || state.customTabId === t.id;
@@ -7843,10 +8261,10 @@ export function initCrmApp(data, session, options) {
              state.db with state.sub null, not from a sub-page slug. */
           var attrs = s.db ? ' data-db="' + s.db + '"' : ' data-sub="' + s.module + ":" + s.key + '"';
           return '<button type="button" class="side-item' + (active ? " active" : "") + '"' + attrs + ' title="' + esc(s.label) + '" aria-label="' + esc(s.label) + '">' +
-            '<span class="ic">' + smallIcon(s.icon) + '</span><span class="lbl">' + esc(s.label) + '</span>' +
+            '<span class="ic">' + smallIcon(s.icon) + '</span><span class="lbl">' + esc(tabLabelOverride(s.module + ":" + (s.db || s.key), s.label)) + '</span>' +
             (s.count == null ? "" : '<span class="count">' + s.count + "</span>") + "</button>";
         }
-        var items = (group === "channels" ? chSidebarHtml() : "") + sections.map(function (sec) {
+        var items = favoritesHtml() + (group === "channels" ? chSidebarHtml() : "") + sections.map(function (sec) {
           return (sec.title ? '<div class="sub-section">' + esc(sec.title) + "</div>" : "") + sec.items.map(itemHtml).join("");
         }).join("");
         /* Custom sub-tabs under this tab, in dragged order. The

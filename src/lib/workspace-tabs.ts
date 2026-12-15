@@ -62,6 +62,8 @@ export type WorkspaceTab = {
   config: Record<string, unknown>;
   position: number;
   visible: boolean;
+  createdBy?: string;
+  updatedAt?: string;
 };
 
 /** Rail modules in the starter workspace, in rail order. */
@@ -178,6 +180,8 @@ type TabRecord = {
   config: string;
   position: number;
   visible: number;
+  created_by?: string;
+  updated_at?: string | Date;
 };
 
 function rowToTab(r: TabRecord): WorkspaceTab {
@@ -201,6 +205,8 @@ function rowToTab(r: TabRecord): WorkspaceTab {
     config,
     position: Number(r.position) || 0,
     visible: r.visible !== 0,
+    createdBy: r.created_by || "",
+    updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : "",
   };
 }
 
@@ -209,7 +215,7 @@ export async function listWorkspaceTabs(db: ActusDb): Promise<WorkspaceTab[]> {
   if (!(await tablesExist(db))) return [];
   const rows = (await db
     .prepare(
-      "SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible FROM workspace_tabs ORDER BY entity ASC, parent_key ASC, position ASC, label ASC"
+      "SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by, updated_at FROM workspace_tabs ORDER BY entity ASC, parent_key ASC, position ASC, label ASC"
     )
     .all()) as TabRecord[];
   return rows.map(rowToTab);
@@ -352,16 +358,17 @@ export function cleanTabColor(value: unknown): string {
 function cleanConfig(kind: WorkspaceTabKind, config: Record<string, unknown>): Record<string, unknown> {
   const color = cleanTabColor(config.color);
   const locked = config.locked === true;
-  if (kind === "page") {
-    const out: Record<string, unknown> = { blocks: cleanPageBlocks(config.blocks) };
-    if (config.setup === true) out.setup = true;
-    if (color) out.color = color;
-    if (locked) out.locked = true;
-    return out;
-  }
-  const out: Record<string, unknown> = {};
+  const out: Record<string, unknown> =
+    kind === "page" ? { blocks: cleanPageBlocks(config.blocks) } : {};
+  if (kind === "page" && config.setup === true) out.setup = true;
   if (color) out.color = color;
   if (locked) out.locked = true;
+  if (config.favorite === true) out.favorite = true;
+  if (config.offline === true) out.offline = true;
+  if (typeof config.offlineAt === "string" && config.offlineAt) out.offlineAt = config.offlineAt.slice(0, 40);
+  if (["table", "board", "calendar", "chart", "map"].includes(String(config.defaultView))) {
+    out.defaultView = String(config.defaultView);
+  }
   return out;
 }
 
@@ -539,7 +546,7 @@ export async function createWorkspaceTab(db: ActusDb, input: CreateTabInput): Pr
     const position = parentKey === "" ? Math.max(900000, rawPosition) : rawPosition;
     await db
       .prepare(
-        "INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)"
+        "INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by, updated_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)"
       )
       .run(id, entity, parentKey, input.kind, label, icon, target, JSON.stringify(config), position, input.actor);
     await db.exec("COMMIT");
@@ -587,7 +594,7 @@ export async function restoreKeptDatabaseTab(
   const key = dbKey.trim();
   if (!/^[a-z0-9-]+:[a-z0-9-]+$/.test(key)) throw new Error("That database is not recognized.");
   const existing = (await db
-    .prepare("SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible FROM workspace_tabs WHERE entity = ? AND target = ? ORDER BY position LIMIT 1")
+    .prepare("SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by, updated_at FROM workspace_tabs WHERE entity = ? AND target = ? ORDER BY position LIMIT 1")
     .get(entity, key)) as TabRecord | undefined;
   if (existing) return rowToTab(existing);
   const found = (await db
@@ -602,7 +609,7 @@ export async function restoreKeptDatabaseTab(
   const position = Math.max(900000, Number(maxPos.m) + 1);
   await db
     .prepare(
-      "INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by) VALUES (?, ?, '', 'database', ?, 'table', ?, '{}', ?, 1, ?)"
+      "INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by, updated_at, created_by) VALUES (?, ?, '', 'database', ?, 'table', ?, '{}', ?, 1, ?)"
     )
     .run(id, entity, clean, key, position, actor);
   await db.prepare("DELETE FROM meta WHERE key = ?").run("deleted-db:" + key);
@@ -630,6 +637,7 @@ export type UpdateTabInput = {
   visible?: boolean;
   position?: number;
   config?: Record<string, unknown>;
+  parentKey?: string;
 };
 
 /** Rename, re-icon, hide, show, or save page blocks on one tab. */
@@ -642,14 +650,14 @@ export async function updateWorkspaceTab(
 ): Promise<WorkspaceTab> {
   const row = (await db
     .prepare(
-      "SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible FROM workspace_tabs WHERE id = ? AND entity = ?"
+      "SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by, updated_at FROM workspace_tabs WHERE id = ? AND entity = ?"
     )
     .get(id, entity)) as TabRecord | undefined;
   if (!row) throw new Error("That tab does not exist in this entity.");
   const tab = rowToTab(row);
   if (tabIsLocked(tab)) {
     const unlocking = patch.config !== undefined && patch.config.locked === false &&
-      patch.label === undefined && patch.icon === undefined && patch.visible === undefined && patch.position === undefined;
+      patch.label === undefined && patch.icon === undefined && patch.visible === undefined && patch.position === undefined && patch.parentKey === undefined;
     if (!unlocking) throw new Error(LOCKED_MSG);
   }
   if (patch.label !== undefined) tab.label = cleanLabel(patch.label);
@@ -657,6 +665,32 @@ export async function updateWorkspaceTab(
   if (patch.visible !== undefined) tab.visible = patch.visible === true;
   if (patch.position !== undefined && Number.isFinite(patch.position)) {
     tab.position = Math.max(-1000000, Math.min(1000000, Math.round(patch.position)));
+  }
+  if (patch.parentKey !== undefined) {
+    const parentKey = patch.parentKey.trim();
+    if (parentKey === id) throw new Error("A tab cannot move under itself.");
+    if (parentKey && !(BUILTIN_PARENTS as readonly string[]).includes(parentKey)) {
+      const parent = (await db
+        .prepare("SELECT id, parent_key FROM workspace_tabs WHERE id = ? AND entity = ?")
+        .get(parentKey, entity)) as { id: string; parent_key: string } | undefined;
+      if (!parent) throw new Error("That destination tab does not exist in this entity.");
+      // Walk ancestors so a tab cannot move under its own descendant.
+      let cursor = parent.parent_key || "";
+      const seen = new Set<string>();
+      while (cursor && !seen.has(cursor)) {
+        if (cursor === id) throw new Error("A tab cannot move under its own sub-tab.");
+        seen.add(cursor);
+        const up = (await db
+          .prepare("SELECT parent_key FROM workspace_tabs WHERE id = ? AND entity = ?")
+          .get(cursor, entity)) as { parent_key: string } | undefined;
+        cursor = up?.parent_key || "";
+      }
+    }
+    tab.parentKey = parentKey;
+    const max = (await db
+      .prepare("SELECT COALESCE(MAX(position), -1) AS m FROM workspace_tabs WHERE entity = ? AND parent_key = ?")
+      .get(entity, parentKey)) as { m: number };
+    tab.position = parentKey === "" ? Math.max(900000, Number(max.m) + 1) : Number(max.m) + 1;
   }
   if (patch.config !== undefined) {
     tab.config = cleanConfig(tab.kind, { ...tab.config, ...patch.config });
@@ -744,7 +778,7 @@ export async function duplicateWorkspaceTab(
   const created: WorkspaceTab[] = [];
   async function copyOne(sourceId: string, parentKey: string, isRoot: boolean): Promise<WorkspaceTab> {
     const row = (await db
-      .prepare("SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible FROM workspace_tabs WHERE id = ? AND entity = ?")
+      .prepare("SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by, updated_at FROM workspace_tabs WHERE id = ? AND entity = ?")
       .get(sourceId, entity)) as TabRecord | undefined;
     if (!row) throw new Error("That tab does not exist in this entity.");
     const src = rowToTab(row);
@@ -775,7 +809,7 @@ export async function duplicateWorkspaceTab(
       const config = cleanConfig(copyKind, src.config);
       // Audit Dec 14: duplicating a locked tab keeps the lock on the copy.
       await db
-        .prepare("INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)")
+        .prepare("INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by, updated_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)")
         .run(newId, entity, parentKey, copyKind, label, src.icon, copyKind === "page" ? "" : target, JSON.stringify(config), position, actor);
       await db.exec("COMMIT");
       const tab: WorkspaceTab = { id: newId, entity, parentKey, kind: copyKind, label, icon: src.icon, target: copyKind === "page" ? "" : target, config, position, visible: true };
@@ -830,7 +864,7 @@ export async function deleteWorkspaceTab(
 }> {
   const row = (await db
     .prepare(
-      "SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible FROM workspace_tabs WHERE id = ? AND entity = ?"
+      "SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by, updated_at FROM workspace_tabs WHERE id = ? AND entity = ?"
     )
     .get(id, entity)) as TabRecord | undefined;
   if (!row) throw new Error("That tab does not exist in this entity.");
@@ -845,7 +879,7 @@ export async function deleteWorkspaceTab(
     const parent = queue.shift() as string;
     const children = (await db
       .prepare(
-        "SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible FROM workspace_tabs WHERE parent_key = ? AND entity = ?"
+        "SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by, updated_at FROM workspace_tabs WHERE parent_key = ? AND entity = ?"
       )
       .all(parent, entity)) as TabRecord[];
     for (const child of children) {
@@ -950,7 +984,7 @@ export async function configureWorkspaceTab(
 ): Promise<WorkspaceTab> {
   const row = (await db
     .prepare(
-      "SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible FROM workspace_tabs WHERE id = ? AND entity = ?"
+      "SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by, updated_at FROM workspace_tabs WHERE id = ? AND entity = ?"
     )
     .get(id, entity)) as TabRecord | undefined;
   if (!row) throw new Error("That tab does not exist in this entity.");

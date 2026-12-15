@@ -830,6 +830,25 @@
       .popover .pop-title { font-size: 11.5px; font-weight: 700; color: var(--text-soft); padding: 4px 10px 6px; text-transform: uppercase; letter-spacing: 0.04em; }
       .popover .pop-sep { border-top: 1px solid var(--line); margin: 5px 4px; }
       .popover button.pop-danger { color: var(--danger); }
+      .tab-context-menu { position: fixed; z-index: 90; width: 280px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow-y: auto; background: var(--panel-bg); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: var(--shadow); padding: 6px; }
+      .tab-context-menu .ctx-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px 10px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+      .tab-context-menu .ctx-title { font-weight: 700; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .tab-context-menu .ctx-locked { margin-left: auto; font-size: 11px; color: var(--text-faint); }
+      .tab-context-menu button.ctx-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; text-align: left; padding: 8px 10px; border: 0; border-radius: 7px; background: transparent; color: inherit; font-size: 13.5px; min-height: 36px; cursor: pointer; }
+      .tab-context-menu button.ctx-item:hover, .tab-context-menu button.ctx-item:focus-visible { background: var(--card-hover); outline: none; }
+      .tab-context-menu button.ctx-item:disabled { opacity: .45; cursor: default; }
+      .tab-context-menu .ctx-danger { color: var(--danger); }
+      .tab-context-menu .ctx-shortcut { color: var(--text-faint); font-size: 12px; white-space: nowrap; }
+      .tab-context-menu .ctx-sep { border-top: 1px solid var(--line); margin: 5px 4px; }
+      .tab-context-menu .ctx-note { font-size: 12px; color: var(--text-faint); padding: 4px 10px 6px; }
+      .tab-context-menu .ctx-submenu { margin: 2px 0 2px 14px; border-left: 1px solid var(--line); padding-left: 6px; }
+      .tab-context-menu .ctx-toggle { width: 34px; height: 20px; border-radius: 999px; background: var(--chip-bg); border: 1px solid var(--line-strong); position: relative; flex: 0 0 auto; }
+      .tab-context-menu .ctx-toggle::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--panel-bg); box-shadow: var(--shadow); transition: left .15s ease; }
+      .tab-context-menu .ctx-toggle.on { background: var(--accent); }
+      .tab-context-menu .ctx-toggle.on::after { left: 16px; }
+      .side-peek { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 94vw); z-index: 85; background: var(--panel-bg); border-left: 1px solid var(--line-strong); box-shadow: var(--shadow); display: flex; flex-direction: column; }
+      .side-peek-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+      .side-peek iframe { flex: 1; width: 100%; border: 0; background: #fff; }
       .modal-scrim { position: fixed; inset: 0; background: rgba(20,19,15,.38); z-index: 80; display: none; align-items: flex-start; justify-content: center; padding: 8vh 14px 14px; }
       .modal-scrim.open { display: flex; }
       .modal-card { background: var(--panel-bg); border-radius: 12px; box-shadow: var(--shadow); width: min(440px, 100%); padding: 20px; max-height: 82dvh; overflow-y: auto; }
