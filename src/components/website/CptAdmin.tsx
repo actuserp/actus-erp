@@ -84,8 +84,17 @@ export function CptAdmin() {
       robots: "index,follow",
     });
     const values: Record<string, { heading: string; text: string }> = {};
+    let blocks: { type: string; props: Record<string, unknown> }[] = [];
+    try { blocks = (JSON.parse(String(page.Body ?? "{}")) as { content?: typeof blocks }).content ?? []; } catch { blocks = []; }
     for (const g of typeGroups) {
-      if (String(g.name) !== "SEO") values[String(g.name)] = { heading: String(g.name), text: "" };
+      if (String(g.name) === "SEO") continue;
+      const name = String(g.name);
+      const block = blocks.find((b) => String(b.props?.heading ?? "").toLowerCase() === name.toLowerCase())
+        ?? blocks.find((b) => String(b.props?.heading ?? "").toLowerCase().includes(name.toLowerCase().split(" ")[0]));
+      values[name] = {
+        heading: String(block?.props?.heading ?? name),
+        text: String(block?.props?.text ?? block?.props?.subheading ?? ""),
+      };
     }
     setSectionValues(values);
   }

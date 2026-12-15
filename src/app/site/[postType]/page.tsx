@@ -36,12 +36,10 @@ type Props = {
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { postType } = await params;
   const db = getDb();
+  const found = await findPublishedBySlug(postType);
+  if (found?.kind === "page") return seoMetadataFor(found.page.id, `/site/${postType}`, { title: found.page.title });
   const pt = await getPostTypeByPathSegment(db, postType);
   if (pt) return { title: pt.label };
-  const found = await findPublishedBySlug(postType);
-  if (found?.kind === "page") {
-    return seoMetadataFor(found.page.id, `/site/${postType}`, { title: found.page.title });
-  }
   if (found?.kind === "post") {
     return seoMetadataFor(found.post.id, `/site/${postType}`, { title: found.post.title });
   }
@@ -53,13 +51,14 @@ export default async function SiteSegmentPage({ params, searchParams }: Props) {
   if (ACTUS_SLUG_REDIRECTS[postType]) permanentRedirect(`/site/${ACTUS_SLUG_REDIRECTS[postType]}`);
   const sp = await searchParams;
   const db = getDb();
-  const pt = await getPostTypeByPathSegment(db, postType);
+  const indexPage = await findPublishedBySlug(postType);
+  const pt = indexPage?.kind === "page" ? null : await getPostTypeByPathSegment(db, postType);
   if (pt) {
     if (!pt.public) notFound();
     const filter = {
       category: typeof sp.category === "string" ? sp.category : undefined,
       tag: typeof sp.tag === "string" ? sp.tag : undefined,
-      status: typeof sp.status === "string" ? sp.status : undefined,
+      status: undefined,
     };
     const { html, total } = await renderArchive(db, pt, filter);
     return (
@@ -74,7 +73,7 @@ export default async function SiteSegmentPage({ params, searchParams }: Props) {
 
   // Fallback: published page or post by slug.
   const preview = typeof sp.preview === "string" ? sp.preview : undefined;
-  let found = await findPublishedBySlug(postType);
+  let found = indexPage;
   let isDraft = false;
   if (!found && preview) {
     const pv = await findBySlugForPreview(postType, preview);

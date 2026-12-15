@@ -38,7 +38,9 @@ const fakeDb = {
 test("sitemap lists site owner published pages only", async () => {
   assert.equal(await seo.siteOwnerEntity(fakeDb), "Entity 6");
   const urls = await seo.listSitemapUrls("https://actus.example.com", "pages", fakeDb);
-  assert.deepEqual(urls.map((u) => u.loc).sort(), ["https://actus.example.com/", "https://actus.example.com/site/features"]);
+  assert.deepEqual(urls.map((u) => u.loc).sort(), ["https://actus.example.com/"]);
+  const features = await seo.listSitemapUrls("https://actus.example.com", "features", fakeDb);
+  assert.deepEqual(features.map((u) => u.loc), ["https://actus.example.com/site/features"]);
 });
 test("robots.txt always carries absolute Sitemap line", async () => {
   const txt = await seo.getRobotsTxt("https://actus.example.com", fakeDb);

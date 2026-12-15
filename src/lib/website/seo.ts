@@ -461,8 +461,9 @@ export async function listSitemapUrls(baseUrl: string, type?: SitemapType, db?: 
       if (source.statusCol >= 0 && String(row[source.statusCol + 1] ?? "") !== source.status) continue;
       const url = publicUrlFor(source.dbKey as string, row);
       if (!url) continue;
-      if (source.pathPrefix && !(url === source.pathPrefix || url.startsWith(source.pathPrefix + "/"))) continue;
-      if (t === "pages" && source.dbKey === "website:pages" && /^\/(features|industries|blog|use-cases|docs)(\/|$)/.test(url)) continue;
+      const bareUrl = url.replace(/^\/site(?=\/|$)/, "") || "/";
+      if (source.pathPrefix && !(bareUrl === source.pathPrefix || bareUrl.startsWith(source.pathPrefix + "/"))) continue;
+      if (t === "pages" && source.dbKey === "website:pages" && /^\/(features|industries|blog|use-cases|docs)(\/|$)/.test(bareUrl)) continue;
       if (!out.some((e) => e.loc === base + url))
         out.push({ type: t, loc: base + url, lastmod: rowLastmod(row) });
     }

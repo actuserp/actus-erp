@@ -27,6 +27,7 @@ import {
   getPostItemBySlug,
   getPostType,
   listingFacets,
+  isPublicPostItem,
   listPostItems,
   loadFieldGroups,
   loadTemplates,
@@ -82,7 +83,10 @@ export async function listingHtml(db: ActusDb, postType: PostType, props: Record
     status: typeof props.status === "string" ? props.status : undefined,
     limit: typeof props.perPage === "number" ? props.perPage : 10,
   };
-  const { items, total } = await listPostItems(db, postType, filter);
+  const listed = await listPostItems(db, postType, { ...filter, status: undefined, limit: 10000, offset: 0 });
+  const publicItems = listed.items.filter(isPublicPostItem);
+  const items = publicItems.slice(filter.offset ?? 0, (filter.offset ?? 0) + (filter.limit ?? publicItems.length));
+  const total = publicItems.length;
   const cards = items.map(itemCardHtml).join("\n");
   const empty = `<p class="wc-empty">No ${esc(postType.label.toLowerCase())} found.</p>`;
   if (skin === "list") {
@@ -291,7 +295,8 @@ export async function renderArchive(
 ): Promise<{ html: string; templateId: string | null; total: number }> {
   const templates = await loadTemplates(db);
   const tpl = templates.find((t) => t.kind === "archive" && t.postTypeId === postType.id);
-  const { total } = await listPostItems(db, postType, filter);
+  const listed = await listPostItems(db, postType, { ...filter, status: undefined, limit: 10000, offset: 0 });
+  const total = listed.items.filter(isPublicPostItem).length;
   const puck = tpl ? tpl.puck : defaultArchiveTemplate(postType);
   const html = await renderPuckToHtml(db, puck, { postType, listingCount: total });
   return { html, templateId: tpl ? tpl.id : null, total };
@@ -303,7 +308,7 @@ export async function resolveSingleBySlug(
   slug: string
 ): Promise<{ item: PostItem; html: string; jsonLd: Record<string, unknown> | null; templateId: string | null } | null> {
   const item = await getPostItemBySlug(db, postType, slug);
-  if (!item) return null;
+  if (!item || !isPublicPostItem(item)) return null;
   const rendered = await renderSingle(db, postType, item);
   return { item, ...rendered };
 }

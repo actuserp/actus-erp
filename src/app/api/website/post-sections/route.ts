@@ -28,8 +28,8 @@ export async function POST(request: Request) {
       ?? content.find((b) => String(b.props?.heading ?? "").toLowerCase().includes(section.name.toLowerCase().split(" ")[0]));
     if (block) {
       if (section.responsive) block.props.responsive = section.responsive;
-      if (section.heading) block.props.heading = section.heading;
-      if (section.text !== undefined) {
+      if (section.heading?.trim()) block.props.heading = section.heading;
+      if (section.text !== undefined && section.text.trim() !== "") {
         if (block.type === "Hero") block.props.subheading = section.text;
         else if (block.type === "Features") block.props.subheading = section.text;
         else block.props.text = section.text;

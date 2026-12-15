@@ -249,10 +249,13 @@ export async function buildPostItem(
     }
     display[slugifyLabel(c.label)] = display[c.col_id];
   }
-  const slug = slugify(title) || row.id;
-  const url = postType.slugPattern.includes(":slug")
-    ? postType.slugPattern.replace(":slug", slug)
-    : postType.slugPattern.replace(/\/?$/, "") + "/" + slug;
+  const storedSlug = String(fields.slug ?? fields.path ?? "").replace(/^\/+|\/+$/g, "");
+  const slug = (storedSlug ? storedSlug.split("/").pop() : slugify(title)) || row.id;
+  const url = storedSlug.includes("/")
+    ? "/" + storedSlug
+    : postType.slugPattern.includes(":slug")
+      ? postType.slugPattern.replace(":slug", slug)
+      : postType.slugPattern.replace(/\/?$/, "") + "/" + slug;
   return {
     id: row.id,
     dbKey: postType.dbKey,
@@ -342,9 +345,18 @@ export async function listPostItems(db: ActusDb, postType: PostType, filter: Que
   return { items: items.slice(offset, offset + limit), total };
 }
 
+export const PUBLIC_POST_STATUSES = new Set(["Published", "Live", "Open", "Active", "Review", "In progress", "In stock"]);
+export function isPublicPostItem(item: PostItem): boolean {
+  return item.status == null || item.status === "" || PUBLIC_POST_STATUSES.has(item.status);
+}
+const PRIVATE_FIELD = /(body|content|preview|token|password|secret|design|customcss|entity)/i;
+export function publicPostFields(item: PostItem): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(item.display).filter(([k]) => !PRIVATE_FIELD.test(k)));
+}
 export async function getPostItemBySlug(db: ActusDb, postType: PostType, slug: string): Promise<PostItem | null> {
   const { items } = await listPostItems(db, postType, { limit: 10000 });
-  return items.find((i) => i.slug === slug || i.id === slug) ?? null;
+  const want = slug.replace(/^\/+|\/+$/g, "");
+  return items.find((i) => i.slug === want || i.id === want || String(i.fields.slug ?? "").replace(/^\/+|\/+$/g, "") === want || String(i.fields.path ?? "").replace(/^\/+|\/+$/g, "") === want) ?? null;
 }
 
 export async function getPostItemById(db: ActusDb, postType: PostType, id: string): Promise<PostItem | null> {
