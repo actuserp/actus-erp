@@ -41,6 +41,8 @@ import type { ActusDb } from "./db";
 import { localToday } from "./crm-server";
 import fs from "node:fs";
 import path from "node:path";
+import { ACTUS_SITE_PAGES, actusSitePageData } from "./website/actus-site";
+import { stringifyPuckBody } from "./website/puck-data";
 
 export const PAYROLL_DB = "hr:payroll";
 export const PAY_STUBS_DB = "hr:pay-stubs";
@@ -1872,6 +1874,37 @@ export function planSweepRepair(
           plan.websitePagesRescoped += 1;
           plan.websiteRepairItems.push(`Actus ERP website site is inserted for ${legalByTag.get(owner) || owner}`);
         }
+      }
+    }
+  }
+
+  // Actus marketing site drafts (Dec 15, 2026 goal): when an Actus ERP
+  // business exists, missing mapped pages insert as unpublished drafts
+  // on the Actus ERP site, named in preview. Existing slugs untouched.
+  {
+    const pagesTable = tables.get("website:pages");
+    if (actusTagAll && pagesTable) {
+      const entityIdx = colIdx(pagesTable, "Entity");
+      const slugIdx = colIdx(pagesTable, "Slug");
+      const mine = new Set([...pagesTable.rows.values()]
+        .filter((c) => entityIdx < 0 || String(c[entityIdx + 1] || "") === actusTagAll)
+        .map((c) => slugIdx >= 0 ? String(c[slugIdx + 1] || "") : ""));
+      let inserted = 0;
+      for (const page of ACTUS_SITE_PAGES) {
+        const id = `wb-actus-${page.slug}`;
+        if (mine.has(page.slug) || pagesTable.rows.has(id)) continue;
+        const cells: unknown[] = [id];
+        for (const c of pagesTable.cols) cells.push(
+          c[0] === "Page" ? page.title : c[0] === "Slug" ? page.slug : c[0] === "Status" ? "Draft"
+          : c[0] === "Body" ? stringifyPuckBody(actusSitePageData(page)) : c[0] === "Site" ? "Actus ERP"
+          : c[0] === "Entity" ? actusTagAll : c[0] === "Type" ? "Page" : "");
+        plan.inserts.push({ dbKey: "website:pages", id, cells });
+        pagesTable.rows.set(id, cells);
+        inserted += 1;
+      }
+      if (inserted > 0) {
+        plan.websitePagesRescoped += inserted;
+        plan.websiteRepairItems.push(`${inserted} Actus website draft page(s) are inserted for ${legalByTagAll.get(actusTagAll) || actusTagAll}`);
       }
     }
   }

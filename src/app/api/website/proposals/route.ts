@@ -7,7 +7,7 @@ import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
 import { analyzeConstraints, resolveConstraintEntity } from "@/lib/constraints";
 import {
-  ensureActusStarterDraft,
+  ensureActusStarterDraft, ensureActusSiteDrafts,
   decideWebsiteProposal,
   listWebsiteProposals,
   proposeAiDraft,
@@ -86,6 +86,10 @@ export async function POST(request: Request) {
       // the existing draft instead of a suffixed copy.
       const page = await ensureActusStarterDraft(db, { entity, actor });
       return authJson({ page });
+    }
+    if (action === "actus-site") {
+      const site = await ensureActusSiteDrafts(db, { entity, actor });
+      return authJson({ site });
     }
     if (action === "decide") {
       const id = String(body.id ?? "");
