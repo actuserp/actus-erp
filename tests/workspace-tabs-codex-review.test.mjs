@@ -60,8 +60,8 @@ function fakeDb() {
           else if (sql.startsWith("INSERT INTO views")) {
             views.push({ dbKey: a[0], id: a[1], name: a[2], type: a[3], groupBy: a[4], dateBy: a[5], addressBy: a[6] });
           } else if (sql.startsWith("UPDATE workspace_tabs SET label")) {
-            const row = tabs.get(a[5]);
-            Object.assign(row, { label: a[0], icon: a[1], visible: a[2], config: a[3], position: a[4] });
+            const row = tabs.get(a[6]);
+            Object.assign(row, { label: a[0], icon: a[1], visible: a[2], config: a[3], position: a[4], parent_key: a[5] });
           } else if (sql.startsWith("UPDATE workspace_tabs")) {
             const row = tabs.get(a[5]);
             if (row) Object.assign(row, { kind: a[0], label: a[1], icon: a[2], target: a[3], config: a[4] });

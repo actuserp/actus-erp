@@ -1,17 +1,34 @@
-/* Website editor shell (V1). Puck brings its own CSS; this file only
-   styles the Actus toolbar, AI box, and versions panel above it. */
+/* Website editor shell, WordPress backend layout (Dec 15, 2026).
+   Brendan screenshots: too many scrollbars on a small screen.
+   One page scroll only. Left components drawer collapsible, center
+   canvas fluid with no horizontal scrollbar, right settings single
+   panel with Post / Block tabs, sticky top bar with Save, bottom
+   meta boxes collapsible. Thin overlay scrollbars only inside the
+   two side panels, where a long field list makes one unavoidable.
+   No nested triple scroll: the canvas box no longer has a fixed
+   height or its own overflow. */
 
 .website-editor {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+  max-width: 100%;
 }
 
+/* Sticky top bar: title, panel toggles, Post / Block tabs, Save. */
 .website-editor-bar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
+  padding: 8px 10px;
+  background: var(--panel-bg, #fff);
+  border: 1px solid #e3e6e9;
+  border-radius: 10px;
 }
 
 .website-editor-back {
@@ -21,8 +38,12 @@
 }
 
 .website-editor-title {
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 700;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .website-editor-status {
@@ -38,6 +59,27 @@
   color: #5a6068;
 }
 
+.website-editor-tabs {
+  display: inline-flex;
+  border: 1px solid #c9ced4;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.website-editor-tabs button {
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  background: #fff;
+  border: 0;
+  cursor: pointer;
+}
+
+.website-editor-tabs button[aria-selected="true"] {
+  background: #16685a;
+  color: #fff;
+}
+
 .website-editor-ai {
   display: flex;
   align-items: center;
@@ -47,7 +89,7 @@
 
 .website-editor-ai input[type="text"] {
   flex: 1;
-  min-width: 240px;
+  min-width: 200px;
   padding: 8px 10px;
   border: 1px solid #c9ced4;
   border-radius: 8px;
@@ -67,27 +109,164 @@
   color: #5a6068;
 }
 
-.website-editor-versions {
+/* Main row: canvas plus optional Post settings column. */
+.website-editor-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  min-width: 0;
+}
+
+.website-editor-main.post-tab {
+  grid-template-columns: minmax(0, 1fr) 300px;
+}
+
+.website-editor-post {
+  position: sticky;
+  top: 64px;
   border: 1px solid #e3e6e9;
   border-radius: 10px;
-  padding: 12px 16px;
-  background: #f8f9fa;
+  background: #fff;
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+  max-height: calc(100vh - 84px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 0, 0, 0.25) transparent;
 }
 
-.website-editor-versions h3 {
-  margin: 0 0 8px;
-  font-size: 15px;
-}
-
-.website-editor-versions ul {
-  list-style: none;
+.website-editor-post h3 {
   margin: 0;
+  font-size: 14px;
+}
+
+.website-editor-post section {
+  border-top: 1px solid #eef0f2;
+  padding-top: 10px;
+  display: grid;
+  gap: 6px;
+  font-size: 13.5px;
+}
+
+.website-editor-post details summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+/* Canvas: fluid, page scroll only, no horizontal scrollbar. */
+.website-editor-canvas {
+  --puck-user-left-side-bar-width: 248px;
+  --puck-user-right-side-bar-width: 300px;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid #e3e6e9;
+  border-radius: 10px;
+  overflow: visible;
+  background: #fff;
+}
+
+.website-editor-canvas > div {
+  height: auto;
+  min-width: 0;
+}
+
+/* Puck layout: side panels sticky with one thin scrollbar each,
+   canvas column fluid and never horizontally scrollable. */
+.website-editor-canvas [class*="_PuckLayout_"] {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.website-editor-canvas [class*="_PuckLayout-inner"] {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.website-editor-canvas [class*="_Sidebar_"] {
+  position: sticky;
+  top: 64px;
+  max-height: calc(100vh - 84px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 0, 0, 0.25) transparent;
+}
+
+.website-editor-canvas [class*="_Sidebar_"]::-webkit-scrollbar,
+.website-editor-post::-webkit-scrollbar {
+  width: 6px;
+}
+
+.website-editor-canvas [class*="_Sidebar_"]::-webkit-scrollbar-thumb,
+.website-editor-post::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.22);
+  border-radius: 999px;
+}
+
+.website-editor-canvas [class*="_Sidebar_"]::-webkit-scrollbar-track,
+.website-editor-post::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.website-editor-canvas [class*="_PuckCanvas_"] {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-y: visible;
+}
+
+.website-editor-canvas [class*="_PuckCanvas-inner"] {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.website-editor-canvas iframe {
+  max-width: 100%;
+}
+
+/* Panel toggles hide a side panel and give the canvas the room. */
+.website-editor.hide-left .website-editor-canvas [class*="_Sidebar--left"] {
+  display: none;
+}
+
+.website-editor.hide-right .website-editor-canvas [class*="_Sidebar--right"],
+.website-editor-main.post-tab .website-editor-canvas [class*="_Sidebar--right"] {
+  display: none;
+}
+
+/* Bottom meta boxes, WordPress style: collapsible, full width. */
+.website-editor-meta {
+  display: grid;
+  gap: 10px;
+}
+
+.website-editor-meta details {
+  border: 1px solid #e3e6e9;
+  border-radius: 10px;
+  background: #f8f9fa;
+  padding: 10px 16px;
+}
+
+.website-editor-meta summary {
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 14.5px;
+  padding: 4px 0;
+}
+
+.website-editor-meta ul {
+  list-style: none;
+  margin: 8px 0 0;
   padding: 0;
   display: grid;
   gap: 6px;
 }
 
-.website-editor-versions li {
+.website-editor-meta li {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -95,20 +274,66 @@
   flex-wrap: wrap;
 }
 
-.website-editor-canvas {
-  /* Puck lays out its own panels inside this box; give it room to breathe
-     below the Actus topbar instead of fighting the page scroll. The
-     sidebars default to 256px each in Puck; 232px each buys the frame
-     ~48px more room for the 1280px desktop viewport. */
-  --puck-user-left-side-bar-width: 232px;
-  --puck-user-right-side-bar-width: 232px;
-  height: calc(100vh - 260px);
-  min-height: 560px;
-  border: 1px solid #e3e6e9;
-  border-radius: 10px;
-  overflow: hidden;
+/* Responsive breakpoints. */
+@media (max-width: 1280px) {
+  .website-editor-canvas {
+    --puck-user-left-side-bar-width: 220px;
+    --puck-user-right-side-bar-width: 264px;
+  }
+  .website-editor-main.post-tab {
+    grid-template-columns: minmax(0, 1fr) 264px;
+  }
 }
 
-.website-editor-canvas > div {
-  height: 100%;
+@media (max-width: 1024px) {
+  .website-editor-canvas {
+    --puck-user-left-side-bar-width: 200px;
+    --puck-user-right-side-bar-width: 240px;
+  }
+  .website-editor-main.post-tab {
+    grid-template-columns: minmax(0, 1fr) 240px;
+  }
+}
+
+@media (max-width: 860px) {
+  /* Small screen: settings stack below the canvas, components
+     drawer overlays instead of squeezing the canvas. */
+  .website-editor-main.post-tab {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .website-editor-post {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+  .website-editor-canvas {
+    position: relative;
+    --puck-user-right-side-bar-width: 100%;
+  }
+  .website-editor-canvas [class*="_Sidebar--left"] {
+    position: absolute;
+    left: 0;
+    top: 48px;
+    bottom: 0;
+    z-index: 30;
+    width: 248px;
+    max-height: none;
+    background: #fff;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+  }
+  .website-editor-bar {
+    top: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .website-editor-title {
+    font-size: 15px;
+  }
+  .website-editor-ai input[type="text"] {
+    min-width: 140px;
+  }
+  .website-editor-meta details {
+    padding: 8px 12px;
+  }
 }

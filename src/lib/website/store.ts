@@ -227,6 +227,7 @@ export async function listPages(): Promise<PageRow[]> {
     status: String(r.Status ?? ""),
     type: String(r.Type ?? ""),
     updated: String(r.Updated ?? ""),
+    entity: String(r.Entity ?? ""),
   }));
 }
 

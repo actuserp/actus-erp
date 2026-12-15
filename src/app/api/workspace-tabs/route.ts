@@ -130,6 +130,7 @@ export async function POST(request: Request) {
           icon: typeof body.icon === "string" ? body.icon : undefined,
           visible: typeof body.visible === "boolean" ? body.visible : undefined,
           position: typeof body.position === "number" ? body.position : undefined,
+          parentKey: typeof body.parentKey === "string" ? body.parentKey : undefined,
           config:
             body.config && typeof body.config === "object" && !Array.isArray(body.config)
               ? (body.config as Record<string, unknown>)

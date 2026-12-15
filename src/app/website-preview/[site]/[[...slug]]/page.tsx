@@ -1,21 +1,27 @@
 // Staging preview: /website-preview/[site]/[slug...]
-// Renders the draft through the same shared block library as the
-// editor and the public site. Gated pages ask for a portal token.
+// Renders through the same shared block library as the editor and
+// the public site. Published pages render for anyone. Draft and
+// other unpublished pages render only for a signed-in user whose
+// business access includes the owning business; everyone else gets
+// a plain 404 with no page content, title, or existence signal.
+// Page slugs are stored without a leading slash ("actus-home"),
+// while the URL path carries one ("/actus-home"); both sides are
+// normalized before comparing, which is the Dec 15, 2026 fix for
+// the Actus draft staging 404. Gated pages ask for a portal token.
 // The search slug logs the query and lists matching pages and posts.
 import { notFound } from "next/navigation";
 import { getDb } from "@/lib/db";
+import { getSessionUserFromHeaders } from "@/lib/auth";
 import { listPages, listPosts, listSites, getPuck } from "@/lib/website/store";
 import { isPageGated } from "@/lib/website/portal";
 import { logSearch, trackEvent } from "@/lib/website/analytics";
 import { validatePuckData } from "@/lib/website/puck-data";
 import { loadWebsiteBlockData } from "@/lib/website/builder-server";
 import { WebsiteDataProvider, WebsitePageBlocks } from "@/components/website/block-components";
+import { bareStagingSlug, resolveStagingPage, sessionOwnsSite, stagingSlugify } from "@/lib/website/staging";
 
 export const dynamic = "force-dynamic";
 
-function slugify(name: string): string {
-  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-}
 
 export default async function StagingPreviewPage({
   params,
@@ -26,15 +32,25 @@ export default async function StagingPreviewPage({
 }) {
   const { site: siteSlug, slug } = await params;
   const sp = await searchParams;
-  const site = (await listSites()).find((s) => slugify(s.name) === siteSlug);
+  const site = (await listSites()).find((s) => stagingSlugify(s.name) === bareStagingSlug(siteSlug));
   if (!site) notFound();
-  const path = "/" + (slug ?? []).join("/");
+  const path = bareStagingSlug((slug ?? []).join("/"));
 
-  if (path === "/search") {
+  // The signed-in owner check: session business access must include
+  // the site owner tag. The page tag is checked too when present.
+  const session = await getSessionUserFromHeaders();
+  const ownsSite = sessionOwnsSite(site, session?.entities ?? null);
+
+  if (path === "search") {
     const q = (sp.q ?? "").trim();
     const needle = q.toLowerCase();
-    const pages = (await listPages()).filter((p) => p.site === site.name && (!needle || p.title.toLowerCase().includes(needle)));
-    const posts = (await listPosts()).filter((p) => p.site === site.name && (!needle || p.title.toLowerCase().includes(needle)));
+    const visible = (status: string) => status === "Published" || ownsSite;
+    const pages = (await listPages()).filter(
+      (p) => p.site === site.name && visible(p.status) && (!needle || p.title.toLowerCase().includes(needle))
+    );
+    const posts = (await listPosts()).filter(
+      (p) => p.site === site.name && visible(p.status) && (!needle || p.title.toLowerCase().includes(needle))
+    );
     if (q) await logSearch(q, pages.length + posts.length, site.name);
     return (
       <main style={{ fontFamily: "system-ui", padding: "2rem" }}>
@@ -47,10 +63,10 @@ export default async function StagingPreviewPage({
             <p>{pages.length + posts.length} result(s) for {q}</p>
             <ul>
               {pages.map((p) => (
-                <li key={p.id}><a href={`/website-preview/${siteSlug}${p.slug}`}>{p.title}</a> (Page)</li>
+                <li key={p.id}><a href={`/website-preview/${siteSlug}/${bareStagingSlug(p.slug)}`}>{p.title}</a> (Page)</li>
               ))}
               {posts.map((p) => (
-                <li key={p.id}><a href={`/website-preview/${siteSlug}${p.slug}`}>{p.title}</a> (Post)</li>
+                <li key={p.id}><a href={`/website-preview/${siteSlug}/${bareStagingSlug(p.slug)}`}>{p.title}</a> (Post)</li>
               ))}
             </ul>
           </>
@@ -59,8 +75,9 @@ export default async function StagingPreviewPage({
     );
   }
 
-  const page = (await listPages()).find((p) => p.site === site.name && p.slug === path);
-  if (!page) notFound();
+  const resolved = resolveStagingPage([site], await listPages(), siteSlug, slug, session?.entities ?? null);
+  if (!resolved) notFound();
+  const page = resolved.page;
   if ((await isPageGated(page.id)) && !sp.token) {
     return (
       <main style={{ fontFamily: "system-ui", padding: "2rem" }}>
@@ -78,7 +95,7 @@ export default async function StagingPreviewPage({
   return (
     <div>
       <div style={{ background: "#fef3c7", color: "#92400e", padding: "0.4rem 1rem", textAlign: "center", fontSize: "0.85rem", fontFamily: "system-ui" }}>
-        Staging preview. Not published. Site: {site.name} · Page: {page.slug}
+        Staging preview. Not published. Site: {site.name} · Page: /{bareStagingSlug(page.slug)}
       </div>
       {data ? (
         <WebsiteDataProvider data={blockData}>

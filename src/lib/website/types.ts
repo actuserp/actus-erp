@@ -268,6 +268,7 @@ export interface PageRow {
   author?: string;
   category?: string;
   content?: PageContent;
+  entity?: string;
 }
 
 export interface PostRow {

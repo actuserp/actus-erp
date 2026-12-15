@@ -123,14 +123,14 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
   const [aiMode, setAiMode] = useState<"generate" | "refine">("refine");
   const [aiNote, setAiNote] = useState("");
   const [saveNote, setSaveNote] = useState("");
-  const [showVersions, setShowVersions] = useState(false);
-  const [showBlocks, setShowBlocks] = useState(false);
   const [blockTypes, setBlockTypes] = useState<string[]>(() => initialData.content.map((c) => c.type));
-  const [showSeo, setShowSeo] = useState(false);
-  const [showDiff, setShowDiff] = useState(false);
   const [blockData, setBlockData] = useState<WebsiteBlockData>({ jobs: props.jobs, records: {} });
   const [proposals, setProposals] = useState<{ id: string; kind: string; title: string; detail: string; status: string }[]>([]);
-  const [showProposals, setShowProposals] = useState(false);
+  // WordPress backend layout (Dec 15, 2026): panel toggles and
+  // Post / Block settings tabs in the sticky top bar.
+  const [showLeft, setShowLeft] = useState(true);
+  const [showRight, setShowRight] = useState(true);
+  const [settingsTab, setSettingsTab] = useState<"post" | "block">("block");
   const [seoText, setSeoText] = useState<PuckSeoText>({ bodyText: "", headings: [], images: [] });
   const dataRef = useRef<PuckData>(initialData);
   const dispatchRef = useRef<((a: PuckAction) => void) | null>(null);
@@ -268,7 +268,6 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
           const ids = new Set(fresh.map((f) => f.id));
           return [...fresh, ...prev.filter((x) => !ids.has(x.id))];
         });
-        setShowProposals(true);
         setSaveNote(
           action === "decide"
             ? "Decision saved. Approved proposals create an unpublished draft."
@@ -339,7 +338,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
   );
 
   return (
-    <div className="website-editor">
+    <div className={`website-editor${showLeft ? "" : " hide-left"}${showRight ? "" : " hide-right"}`}>
       {confirmModal}
       <div className="website-editor-bar">
         <a className="website-editor-back" href="#/website/wb-pages">
@@ -349,30 +348,20 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
         <span className="website-editor-status">{status}</span>
         <span className="website-editor-slug">/{props.pageSlug}</span>
         <span style={{ flex: 1 }} />
-        <button
-          type="button"
-          className="btn"
-          onClick={() => {
-            // Fresh snapshot of the live page text each time the panel
-            // opens, so the SEO check scores what is on the canvas now.
-            if (!showSeo) setSeoText(extractPuckSeoText(dataRef.current));
-            setShowSeo((s) => !s);
-          }}
-        >
-          SEO
+        <button type="button" className="btn" aria-pressed={showLeft} onClick={() => setShowLeft((v) => !v)}>
+          {showLeft ? "Hide components" : "Show components"}
         </button>
-        <button type="button" className="btn" onClick={() => setShowBlocks((s) => !s)}>
-          Blocks ({blockTypes.length})
+        <button type="button" className="btn" aria-pressed={showRight} onClick={() => setShowRight((v) => !v)}>
+          {showRight ? "Hide settings" : "Show settings"}
         </button>
-        <button type="button" className="btn" onClick={() => setShowVersions((s) => !s)}>
-          Versions ({versions.length})
-        </button>
-        <button type="button" className="btn" onClick={() => setShowDiff((s) => !s)}>
-          Visual diff
-        </button>
-        <button type="button" className="btn" onClick={() => setShowProposals((s) => !s)}>
-          Proposals ({proposals.filter((x) => x.status === "pending").length})
-        </button>
+        <span className="website-editor-tabs" role="tablist" aria-label="Settings">
+          <button type="button" role="tab" aria-selected={settingsTab === "post"} onClick={() => { setSettingsTab("post"); setSeoText(extractPuckSeoText(dataRef.current)); }}>
+            Post
+          </button>
+          <button type="button" role="tab" aria-selected={settingsTab === "block"} onClick={() => setSettingsTab("block")}>
+            Block
+          </button>
+        </span>
         <a className="btn" href={`/website-preview/${props.siteSlug || "main-site"}/${props.pageSlug}`} target="_blank" rel="noreferrer">
           Staging preview
         </a>
@@ -413,15 +402,57 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
         <span className="website-editor-note">{aiNote || saveNote}</span>
       </div>
 
-      {showSeo ? (
-        <div className="website-editor-versions" data-testid="website-editor-seo">
-          <PostSeoPanel targetId={props.pageId} bodyText={seoText.bodyText} headings={seoText.headings} images={seoText.images} />
-        </div>
-      ) : null}
+      <div className={`website-editor-main${settingsTab === "post" && showRight ? " post-tab" : ""}`}>
+      <div className="website-editor-canvas">
+        <WebsiteDataProvider data={blockData}>
+          <Puck
+            config={puckConfig}
+            data={initialData as unknown as Data}
+            onChange={(data) => {
+              dataRef.current = data as unknown as PuckData;
+              setBlockTypes(dataRef.current.content.map((c) => c.type));
+              const nextTitle = puckTitle(dataRef.current);
+              if (nextTitle && nextTitle !== title) setTitle(nextTitle);
+            }}
+            onPublish={handlePublish}
+            headerTitle={title}
+            headerPath={`/website/${props.pageSlug}`}
+            viewports={WEBSITE_VIEWPORTS}
+            renderHeaderActions={() => <DispatchCapture onDispatch={onDispatch} />}
+          />
+        </WebsiteDataProvider>
+      </div>
+        {settingsTab === "post" && showRight ? (
+          <aside className="website-editor-post" aria-label="Post settings">
+            <h3>Post</h3>
+            <section>
+              <strong>Status</strong>
+              <span>{status}</span>
+              <strong>Slug</strong>
+              <span>/{props.pageSlug}</span>
+              <strong>Blocks</strong>
+              <span>{blockTypes.length}</span>
+            </section>
+            <details>
+              <summary>SEO</summary>
+              <PostSeoPanel targetId={props.pageId} bodyText={seoText.bodyText} headings={seoText.headings} images={seoText.images} />
+            </details>
+            <details>
+              <summary>Versions ({versions.length})</summary>
+              <span className="website-editor-note">Restore from the Versions meta box below the canvas.</span>
+            </details>
+          </aside>
+        ) : null}
+      </div>
 
-      {showBlocks ? (
-        <div className="website-editor-versions" data-testid="website-editor-blocks">
-          <h3>Blocks in order</h3>
+      <div className="website-editor-meta">
+        <details data-testid="website-editor-seo">
+          <summary>SEO</summary>
+          <PostSeoPanel targetId={props.pageId} bodyText={seoText.bodyText} headings={seoText.headings} images={seoText.images} />
+        </details>
+
+        <details className="website-editor-meta-box" data-testid="website-editor-blocks">
+          <summary>Blocks in order ({blockTypes.length})</summary>
           {blockTypes.length === 0 ? (
             <p>No blocks yet. Add one from the editor panel.</p>
           ) : (
@@ -446,12 +477,10 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
             </ul>
           )}
           <p className="website-editor-note">Moving a block is undoable. Save to keep the new order.</p>
-        </div>
-      ) : null}
+        </details>
 
-      {showVersions ? (
-        <div className="website-editor-versions">
-          <h3>Versions</h3>
+        <details className="website-editor-meta-box">
+          <summary>Versions ({versions.length})</summary>
           {versions.length === 0 ? (
             <p>No versions yet. Saving creates one.</p>
           ) : (
@@ -480,12 +509,10 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
           <p className="website-editor-note">
             Every AI change and manual save creates a version. Restoring is one click and is itself undoable.
           </p>
-        </div>
-      ) : null}
+        </details>
 
-      {showDiff ? (
-        <div className="website-editor-versions" data-testid="website-editor-diff">
-          <h3>Visual diff against the last saved version</h3>
+        <details className="website-editor-meta-box" data-testid="website-editor-diff">
+          <summary>Visual diff against the last saved version</summary>
           {versions.length === 0 ? (
             <p>No saved version yet. Save once, then edits show here.</p>
           ) : (
@@ -516,12 +543,10 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
               );
             })()
           )}
-        </div>
-      ) : null}
+        </details>
 
-      {showProposals ? (
-        <div className="website-editor-versions" data-testid="website-editor-proposals">
-          <h3>Approval queue</h3>
+        <details className="website-editor-meta-box" data-testid="website-editor-proposals">
+          <summary>Approval queue ({proposals.filter((x) => x.status === "pending").length} pending)</summary>
           <p className="website-editor-note">
             AI drafts, conversion ideas, and constraint website actions wait here. Approval creates an
             unpublished draft. Publishing stays your call in the editor.
@@ -562,27 +587,8 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
               ))}
             </ul>
           )}
-        </div>
-      ) : null}
+        </details>
 
-      <div className="website-editor-canvas">
-        <WebsiteDataProvider data={blockData}>
-          <Puck
-            config={puckConfig}
-            data={initialData as unknown as Data}
-            onChange={(data) => {
-              dataRef.current = data as unknown as PuckData;
-              setBlockTypes(dataRef.current.content.map((c) => c.type));
-              const nextTitle = puckTitle(dataRef.current);
-              if (nextTitle && nextTitle !== title) setTitle(nextTitle);
-            }}
-            onPublish={handlePublish}
-            headerTitle={title}
-            headerPath={`/website/${props.pageSlug}`}
-            viewports={WEBSITE_VIEWPORTS}
-            renderHeaderActions={() => <DispatchCapture onDispatch={onDispatch} />}
-          />
-        </WebsiteDataProvider>
       </div>
     </div>
   );

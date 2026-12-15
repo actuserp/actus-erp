@@ -39,6 +39,8 @@
 // same rows, so they cannot drift apart).
 import type { ActusDb } from "./db";
 import { localToday } from "./crm-server";
+import { bpicSeededPage, isUnchangedBpicSeedBody } from "./website/bpic-pages";
+import { actusSeoStarterBody, isUnchangedActusStarterBody } from "./website/actus-seo";
 import fs from "node:fs";
 import path from "node:path";
 import { ACTUS_SITE_PAGES, actusSitePageData } from "./website/actus-site";
@@ -1681,6 +1683,32 @@ export function planSweepRepair(
           : `${label || id} moves to ${ownerName}`
       );
     };
+    // BPIC seeded content refresh (Dec 15, 2026 live content):
+    // Home, Careers, Services, and Contact landed in BPIC carrying
+    // Murphy bed and My Business sample copy. Refresh Body to BPIC
+    // diagnostic copy only when it is still the unchanged seeded
+    // sample, named in the preview. A user edit skips the page.
+    const refreshBpicContent = (id: string, cells: unknown[]) => {
+      if (!bpicPageMappingActive) return;
+      const table = tables.get("website:pages");
+      if (!table) return;
+      const bodyIdx = colIdx(table, "Body");
+      if (bodyIdx < 0) return;
+      const seeded = bpicSeededPage(id, String(cells[1] || ""), String(cells[2] || ""));
+      if (!seeded) return;
+      const currentBody = String(cells[bodyIdx + 1] || "");
+      if (!isUnchangedBpicSeedBody(seeded, currentBody)) return;
+      const planned = plan.inserts.find((i) => i.dbKey === "website:pages" && i.id === id);
+      const target = planned ? planned.cells : touch("website:pages", id);
+      if (!target) return;
+      while (target.length <= bodyIdx + 1) target.push("");
+      target[bodyIdx + 1] = seeded.newBody;
+      tables.get("website:pages")?.rows.set(id, target);
+      plan.websitePagesRescoped += 1;
+      plan.websiteRepairItems.push(
+        `Website page "${seeded.title}" content is refreshed for ${legalByTag.get(bpicTag) || bpicTag}`
+      );
+    };
     // Site owners first: the site row's own tag when it names a real
     // business, the Actus ERP business for the Actus site, the
     // consultant template's business for the Consulting site, and
@@ -1740,6 +1768,24 @@ export function planSweepRepair(
         const label = `${dbKey === "website:posts" ? "Website post" : "Website page"} "${String(cells[1] || id)}"`;
         const plannedInsert = plan.inserts.some((i) => i.dbKey === dbKey && i.id === id);
         const correctiveTouched = correctiveUpdates.has(dbKey + "|" + id);
+        if (dbKey === "website:pages" && knownOwner === bpicTag) refreshBpicContent(id, cells);
+        // Actus draft SEO refresh (Dec 15, 2026 keyword research):
+        // only when the draft body is still the unchanged starter.
+        if (dbKey === "website:pages" && id === "wb-actus-home") {
+          const bodyIdx = colIdx(table, "Body");
+          if (bodyIdx >= 0 && isUnchangedActusStarterBody(String(cells[bodyIdx + 1] || ""))) {
+            const target = touch("website:pages", id);
+            if (target) {
+              while (target.length <= bodyIdx + 1) target.push("");
+              target[bodyIdx + 1] = actusSeoStarterBody();
+              table.rows.set(id, target);
+              plan.websitePagesRescoped += 1;
+              plan.websiteRepairItems.push(
+                'Website page "Actus ERP home" content is refreshed with SEO keyword language'
+              );
+            }
+          }
+        }
         if (current === owner) {
           // A known page the corrective pass just restored or
           // re-tagged is still named in the preview, as an insert
@@ -1811,6 +1857,12 @@ export function planSweepRepair(
           cells[entityIdx + 1] = bpicTag;
           if (siteIdx >= 0) cells[siteIdx + 1] = "Consulting site";
           if (statusIdx >= 0) cells[statusIdx + 1] = "Draft";
+          const seededContact = bpicSeededPage("wb-page-contact", "Contact", "contact");
+          const bodyIdx = colIdx(pagesTable, "Body");
+          if (seededContact && bodyIdx >= 0) {
+            while (cells.length <= bodyIdx + 1) cells.push("");
+            cells[bodyIdx + 1] = seededContact.newBody;
+          }
           plan.inserts.push({ dbKey: "website:pages", id: "wb-page-contact", cells });
           pagesTable.rows.set("wb-page-contact", cells);
           plan.websitePagesRescoped += 1;
