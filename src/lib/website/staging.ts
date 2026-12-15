@@ -36,7 +36,8 @@ export function resolveStagingPage<S extends StagingSite, P extends StagingPage>
   const site = sites.find((s) => stagingSlugify(s.name) === bareStagingSlug(siteSlug));
   if (!site) return null;
   const path = bareStagingSlug((slugParts ?? []).join("/"));
-  const page = pages.find((p) => p.site === site.name && bareStagingSlug(p.slug) === path);
+  const page = pages.find((p) => p.site === site.name && bareStagingSlug(p.slug) === path)
+    ?? (path === "" ? pages.find((p) => p.site === site.name && ["actus-home", "home", ""].includes(bareStagingSlug(p.slug))) : undefined);
   if (!page) return null;
   if (page.status !== "Published") {
     const owns =

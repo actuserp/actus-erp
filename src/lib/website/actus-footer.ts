@@ -143,3 +143,12 @@ export const ACTUS_FOOTER = {
   contact: "Questions? Use the contact page or request a feature. Your feature ideas welcome.",
   aiLink: true,
 };
+
+export const ACTUS_HEADER_LINKS = [
+  { label: "Features", href: "/features", children: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("features/")).map((x) => ({ label: x.title, href: `/${x.slug}` })) },
+  { label: "Industries", href: "/industries", children: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("industries/")).slice(0, 12).map((x) => ({ label: x.title, href: `/${x.slug}` })) },
+  { label: "Pricing", href: "/pricing" },
+  { label: "Open source", href: "/open-source" },
+  { label: "Blog", href: "/blog" },
+  { label: "Request a Feature", href: "/request-a-feature" },
+];

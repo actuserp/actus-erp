@@ -2,7 +2,7 @@
 // unpublished draft in the website builder until Brendan reviews and
 // publishes. Answer-first copy, FAQ, internal links, and SEO fields
 // follow the AI recommendation plan in the goal files.
-import { ACTUS_FOOTER } from "./actus-footer";
+import { ACTUS_FOOTER, ACTUS_HEADER_LINKS } from "./actus-footer";
 import { makeBlock, type PuckData } from "./puck-data";
 import { DEFAULT_DESIGN } from "./builder";
 
@@ -100,7 +100,7 @@ P("industries","Industries","field service software for small business","commerc
 export function actusSitePageData(page: ActusSitePage): PuckData {
   const design = { ...DEFAULT_DESIGN, colorPrimary: "#16685a", colorSecondary: "#279763",
     headerText: "Actus ERP",
-    headerLinks: [{ label: "Features", href: "/features" }, { label: "Pricing", href: "/pricing" }, { label: "Open source", href: "/open-source" }, { label: "Blog", href: "/blog" }],
+    headerLinks: ACTUS_HEADER_LINKS,
     footerText: ACTUS_FOOTER.text, footerLinks: ACTUS_FOOTER.links,
     footerColumns: ACTUS_FOOTER.columns, copyright: ACTUS_FOOTER.copyright,
     socialLinks: ACTUS_FOOTER.socialLinks, footerNewsletter: ACTUS_FOOTER.newsletter,
