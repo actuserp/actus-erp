@@ -768,6 +768,60 @@ export function planSweepRepair(
 
   plan.demoTag = demoTag;
 
+  // Website owner tags resolved by legal name first (Dec 15, 2026
+  // Doctor preview mismatch): the live preview named Home, Careers,
+  // Services, and Murphy bed plans moving to Demo, with no Contact
+  // at all and BPIC Pages reading 0. Root cause: those pages carry
+  // Site "Main site" or blank (the seed-value fixes renamed the
+  // Consulting site to Main site on seeded rows), so site ownership
+  // fell through to the Demo owner of the Main site, and the
+  // Consulting site only routed to a hardcoded Entity 2. The known
+  // seeded BPIC pages are authoritative over the ambiguous Main
+  // site label when the Consulting site exists on the install, or
+  // on the exact private shape (BPIC, Murphy Bed Plans, Actus ERP,
+  // and an orphan Demo all present by legal name). A public
+  // Demo-only install never matches, so its pages stay in Demo.
+  const legalByTagAll = new Map<string, string>();
+  if (entitiesTable) {
+    const tagIdx = colIdx(entitiesTable, "Entity");
+    const legalIdx = colIdx(entitiesTable, "Legal name");
+    for (const cells of entitiesTable.rows.values()) {
+      const tag = String(cells[tagIdx + 1] || "");
+      if (tag) legalByTagAll.set(tag, String(cells[legalIdx + 1] || ""));
+    }
+  }
+  const tagByLegal = (legal: string, fallback: string): string => {
+    for (const [tag, name] of legalByTagAll) if (name === legal) return tag;
+    return entityTags.includes(fallback) ? fallback : "";
+  };
+  const bpicTag = tagByLegal("Business Process Improvement Consultant", "Entity 2");
+  const murphyTag = tagByLegal("Murphy Bed Plans", "Entity 5");
+  const actusTagAll = (() => {
+    for (const [tag, name] of legalByTagAll) if (name === "Actus ERP") return tag;
+    return "";
+  })();
+  const normSlug = (v: unknown) => String(v || "").trim().toLowerCase().replace(/^\//, "");
+  const BPIC_PAGE_IDS = new Set(["wa-1", "wa-2", "wb-page-services", "wb-page-contact"]);
+  const BPIC_PAGE_TITLE_SLUGS = new Set(["home|home", "careers|careers", "services|services", "contact|contact"]);
+  const isKnownBpicPage = (cells: unknown[]): boolean =>
+    BPIC_PAGE_IDS.has(String(cells[0] || "")) ||
+    BPIC_PAGE_TITLE_SLUGS.has(`${String(cells[1] || "").trim().toLowerCase()}|${normSlug(cells[2])}`);
+  const isMurphyPlansPage = (cells: unknown[]): boolean =>
+    /murphy bed plans/i.test(String(cells[1] || "")) || normSlug(cells[2]) === "murphy-bed-plans";
+  const consultingSitePresent = (() => {
+    const sites = tables.get("website:sites");
+    if (sites && [...sites.rows.values()].some((c) => String(c[1] || "") === "Consulting site")) return true;
+    for (const dbKey of ["website:pages", "website:posts"]) {
+      const table = tables.get(dbKey);
+      if (!table) continue;
+      const siteIdx = colIdx(table, "Site");
+      if (siteIdx >= 0 && [...table.rows.values()].some((c) => String(c[siteIdx + 1] || "") === "Consulting site")) return true;
+    }
+    return false;
+  })();
+  const bpicPageMappingActive =
+    !!bpicTag && (consultingSitePresent || (!!murphyTag && !!actusTagAll && orphanDemo));
+
   // Stranded sweep test notes (Dec 13, 2026). TEST Alpha and TEST
   // Beta were created in Research notes while working in Demo, but a
   // racing entity save left them with a blank or Entity 1 tag, so no
@@ -849,9 +903,16 @@ export function planSweepRepair(
     // that business, not Demo, when it exists on this install. The
     // seeded Murphy-bed pages showed under every business.
     const retagTarget = (dbKey: string, cells: unknown[]): string => {
-      if (dbKey.startsWith("website:") && entityTags.includes("Entity 5") && /murphy/i.test(JSON.stringify(cells))) {
+      // Known BPIC pages restore into BPIC, never Demo or Murphy,
+      // even though the seeded Home body names Murphy beds.
+      if (dbKey === "website:pages" && bpicPageMappingActive && isKnownBpicPage(cells)) return bpicTag;
+      if (dbKey === "website:pages" && murphyTag && isMurphyPlansPage(cells)) {
         plan.websiteMurphyRetagged += 1;
-        return "Entity 5";
+        return murphyTag;
+      }
+      if (dbKey.startsWith("website:") && murphyTag && /murphy/i.test(JSON.stringify(cells))) {
+        plan.websiteMurphyRetagged += 1;
+        return murphyTag;
       }
       return demoTag;
     };
@@ -1581,18 +1642,8 @@ export function planSweepRepair(
   // scoped to a real business is left alone, Murphy Bed Plans
   // pages included. Idempotent: once scoped, nothing moves again.
   {
-    const legalByTag = new Map<string, string>();
-    let actusTag = "";
-    if (entitiesTable) {
-      const tagIdx = colIdx(entitiesTable, "Entity");
-      const legalIdx = colIdx(entitiesTable, "Legal name");
-      for (const cells of entitiesTable.rows.values()) {
-        const tag = String(cells[tagIdx + 1] || "");
-        const legal = String(cells[legalIdx + 1] || "");
-        if (tag) legalByTag.set(tag, legal);
-        if (legal === "Actus ERP") actusTag = tag;
-      }
-    }
+    const legalByTag = legalByTagAll;
+    const actusTag = actusTagAll;
     const demoOwner = demoTag || (entityTags.includes("Entity 1") ? "Entity 1" : entityTags[0] || "");
     const validTag = (v: unknown) => {
       const tag = String(v || "").trim();
@@ -1602,16 +1653,31 @@ export function planSweepRepair(
     // insert must be fixed in its insert cells: an UPDATE against a
     // row that does not exist yet would silently do nothing and the
     // insert would land with the old tag.
-    const rescope = (dbKey: string, id: string, entityIdx: number, owner: string, label?: string) => {
+    const rescope = (
+      dbKey: string,
+      id: string,
+      entityIdx: number,
+      owner: string,
+      label?: string,
+      opts?: { siteIdx?: number; siteName?: string; inserted?: boolean }
+    ) => {
       const planned = plan.inserts.find((i) => i.dbKey === dbKey && i.id === id);
       const cells = planned ? planned.cells : touch(dbKey, id);
       if (!cells) return;
       while (cells.length <= entityIdx + 1) cells.push("");
       cells[entityIdx + 1] = owner;
+      if (opts?.siteName && opts.siteIdx !== undefined && opts.siteIdx >= 0) {
+        while (cells.length <= opts.siteIdx + 1) cells.push("");
+        cells[opts.siteIdx + 1] = opts.siteName;
+      }
       tables.get(dbKey)?.rows.set(id, cells);
       plan.websitePagesRescoped += 1;
       const ownerName = legalByTag.get(owner) || owner;
-      plan.websiteRepairItems.push(`${label || id} moves to ${ownerName}`);
+      plan.websiteRepairItems.push(
+        opts?.inserted || planned
+          ? `${label || id} is inserted for ${ownerName}`
+          : `${label || id} moves to ${ownerName}`
+      );
     };
     // Site owners first: the site row's own tag when it names a real
     // business, the Actus ERP business for the Actus site, the
@@ -1631,7 +1697,7 @@ export function planSweepRepair(
         // scoped to another business than their Consulting site and
         // showed in no business at all.
         if (name === "Actus ERP" && actusTag) owner = actusTag;
-        else if (name === "Consulting site" && entityTags.includes("Entity 2")) owner = "Entity 2";
+        else if (name === "Consulting site" && bpicTag) owner = bpicTag;
         else if (!owner) owner = demoOwner;
         if (name && owner) siteOwner.set(name, owner);
         if (entityIdx >= 0 && owner && current !== owner) {
@@ -1645,15 +1711,56 @@ export function planSweepRepair(
       const entityIdx = colIdx(table, "Entity");
       const siteIdx = colIdx(table, "Site");
       if (entityIdx < 0) continue;
-      for (const [id, cells] of table.rows) {
+      for (const [id, cells] of [...table.rows]) {
         const current = String(cells[entityIdx + 1] || "");
         const siteName = siteIdx >= 0 ? String(cells[siteIdx + 1] || "") : "";
         const isActusDraft = id === "wb-actus-home" || siteName === "Actus ERP";
-        let owner = siteOwner.get(siteName) || "";
-        if (!owner && siteName === "Consulting site" && entityTags.includes("Entity 2")) owner = "Entity 2";
+        // Known seeded pages are authoritative over the ambiguous
+        // Main site label: Home, Contact, Careers, and Services
+        // belong to BPIC, and the Murphy bed plans page belongs to
+        // Murphy Bed Plans, whatever Site cell or Entity tag the
+        // earlier repairs left on them.
+        const knownOwner =
+          dbKey !== "website:pages"
+            ? ""
+            : isActusDraft && actusTag
+              ? actusTag
+              : bpicPageMappingActive && isKnownBpicPage(cells)
+                ? bpicTag
+                : murphyTag && isMurphyPlansPage(cells)
+                  ? murphyTag
+                  : "";
+        let owner = knownOwner || siteOwner.get(siteName) || "";
+        if (!owner && siteName === "Consulting site" && bpicTag) owner = bpicTag;
         if (isActusDraft && actusTag) owner = actusTag;
         if (!owner && !validTag(current)) owner = demoOwner;
-        if (!owner || current === owner) continue;
+        if (!owner) continue;
+        const label = `${dbKey === "website:posts" ? "Website post" : "Website page"} "${String(cells[1] || id)}"`;
+        const plannedInsert = plan.inserts.some((i) => i.dbKey === dbKey && i.id === id);
+        const correctiveTouched = correctiveUpdates.has(dbKey + "|" + id);
+        if (current === owner) {
+          // A known page the corrective pass just restored or
+          // re-tagged is still named in the preview, as an insert
+          // or a move, so the Doctor list matches what repair
+          // will do. A page already correct before this plan is
+          // silent, which keeps the second preview empty.
+          if (knownOwner && (plannedInsert || correctiveTouched)) {
+            rescope(dbKey, id, entityIdx, owner, label, {
+              siteIdx,
+              siteName: owner === bpicTag && bpicPageMappingActive ? "Consulting site" : undefined,
+              inserted: plannedInsert,
+            });
+          } else if (
+            knownOwner &&
+            owner === bpicTag &&
+            bpicPageMappingActive &&
+            siteIdx >= 0 &&
+            siteName !== "Consulting site"
+          ) {
+            rescope(dbKey, id, entityIdx, owner, label, { siteIdx, siteName: "Consulting site" });
+          }
+          continue;
+        }
         // A page belongs to the business that owns its site. Any
         // other tag, blank, deleted, Demo, or another live
         // business, leaves it invisible in every business (the
@@ -1661,8 +1768,70 @@ export function planSweepRepair(
         // page tag while the site lists under its owner), so the
         // Doctor preview names it and repair re-homes it. No row
         // is deleted; only the Entity cell changes.
-        if (!siteOwner.has(siteName) && siteName !== "Consulting site" && !isActusDraft && validTag(current)) continue;
-        rescope(dbKey, id, entityIdx, owner, `${dbKey === "website:posts" ? "Website post" : "Website page"} "${String(cells[1] || id)}"`);
+        if (!knownOwner && !siteOwner.has(siteName) && siteName !== "Consulting site" && !isActusDraft && validTag(current)) continue;
+        rescope(dbKey, id, entityIdx, owner, label, {
+          siteIdx,
+          siteName: knownOwner && owner === bpicTag && bpicPageMappingActive ? "Consulting site" : undefined,
+        });
+      }
+    }
+    // Missing BPIC Contact page (Dec 15, 2026 live preview named
+    // no Contact at all): when the row is absent entirely, restore
+    // the seeded Contact content as a draft in BPIC on the
+    // Consulting site, named in the preview as an insert. The
+    // corrective pass usually restores it first and the loop above
+    // names that insert; this covers plans without the bundle.
+    // A missing Consulting site row is inserted the same way so
+    // the BPIC pages have a site to list under. Both are
+    // idempotent: once present, nothing inserts again.
+    if (bpicPageMappingActive) {
+      const pagesTable = tables.get("website:pages");
+      if (pagesTable) {
+        const entityIdx = colIdx(pagesTable, "Entity");
+        const siteIdx = colIdx(pagesTable, "Site");
+        const statusIdx = colIdx(pagesTable, "Status");
+        const hasContact = [...pagesTable.rows.values()].some(
+          (cells) =>
+            String(cells[0] || "") === "wb-page-contact" ||
+            (String(cells[1] || "").trim().toLowerCase() === "contact" && normSlug(cells[2]) === "contact")
+        );
+        if (!hasContact && entityIdx >= 0) {
+          const seedContact = (bundle?.seed["website:pages"]?.rows ?? []).find(
+            (r) => String(r[0]) === "wb-page-contact"
+          );
+          const cells = seedContact
+            ? seedContact.slice()
+            : pagesTable.cols.map((c) =>
+                c[0] === "Page" ? "Contact" : c[0] === "Slug" ? "contact" : c[0] === "Body" ? "{}" : ""
+              );
+          if (!seedContact) cells.unshift("wb-page-contact");
+          while (cells.length <= Math.max(entityIdx, siteIdx, statusIdx) + 1) cells.push("");
+          cells[entityIdx + 1] = bpicTag;
+          if (siteIdx >= 0) cells[siteIdx + 1] = "Consulting site";
+          if (statusIdx >= 0) cells[statusIdx + 1] = "Draft";
+          plan.inserts.push({ dbKey: "website:pages", id: "wb-page-contact", cells });
+          pagesTable.rows.set("wb-page-contact", cells);
+          plan.websitePagesRescoped += 1;
+          plan.websiteRepairItems.push(
+            `Website page "Contact" is inserted for ${legalByTag.get(bpicTag) || bpicTag}`
+          );
+        }
+      }
+      if (sitesTable && ![...sitesTable.rows.values()].some((c) => String(c[1] || "") === "Consulting site")) {
+        const entityIdx = colIdx(sitesTable, "Entity");
+        if (entityIdx >= 0 && !sitesTable.rows.has("wb-site-consulting")) {
+          const cells: unknown[] = ["wb-site-consulting"];
+          for (const c of sitesTable.cols) {
+            cells.push(c[0] === "Site" ? "Consulting site" : c[0] === "Entity" ? bpicTag : c[0] === "Status" ? "Draft" : "");
+          }
+          plan.inserts.push({ dbKey: "website:sites", id: "wb-site-consulting", cells });
+          sitesTable.rows.set("wb-site-consulting", cells);
+          siteOwner.set("Consulting site", bpicTag);
+          plan.websitePagesRescoped += 1;
+          plan.websiteRepairItems.push(
+            `Website site "Consulting site" is inserted for ${legalByTag.get(bpicTag) || bpicTag}`
+          );
+        }
       }
     }
     // Missing Actus starter draft or site (an install seeded before
