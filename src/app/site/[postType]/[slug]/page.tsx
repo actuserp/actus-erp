@@ -26,12 +26,10 @@ export const dynamic = "force-dynamic";
 export async function generateMetadata({ params }: { params: Promise<{ postType: string; slug: string }> }) {
   const { postType, slug } = await params;
   const db = getDb();
+  const nested = await findPublishedBySlug(`${postType}/${slug}`);
+  if (nested?.kind === "page") return seoMetadataFor(nested.page.id, `/site/${postType}/${slug}`, { title: nested.page.title });
   const pt = await getPostTypeByPathSegment(db, postType);
-  if (!pt) {
-    const found = await findPublishedBySlug(`${postType}/${slug}`);
-    if (found?.kind === "page") return seoMetadataFor(found.page.id, `/site/${postType}/${slug}`, { title: found.page.title });
-    return { title: "Not found" };
-  }
+  if (!pt) return { title: "Not found" };
   const resolved = await resolveSingleBySlug(db, pt, slug);
   if (!resolved) return { title: "Not found" };
   return seoMetadataFor(resolved.item.id, `/site/${postType}/${slug}`, {
@@ -43,11 +41,12 @@ export async function generateMetadata({ params }: { params: Promise<{ postType:
 export default async function SiteSinglePage({ params }: { params: Promise<{ postType: string; slug: string }> }) {
   const { postType, slug } = await params;
   const db = getDb();
-  const pt = await getPostTypeByPathSegment(db, postType);
+  const nested = await findPublishedBySlug(`${postType}/${slug}`);
+  const pt = nested?.kind === "page" ? null : await getPostTypeByPathSegment(db, postType);
   if (!pt) {
-    // Nested page slug (Dec 15, 2026 URL structure): /site/features/crm
-    // is the published page whose stored slug is "features/crm".
-    const found = await findPublishedBySlug(`${postType}/${slug}`);
+    // Nested page slug wins over a same-prefix post type, so a stored
+    // features/crm page renders its own body, never an empty template.
+    const found = nested;
     if (found?.kind !== "page") notFound();
     const page = found.page;
     const data = parsePuckBody(page.body);

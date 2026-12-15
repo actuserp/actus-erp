@@ -2072,7 +2072,18 @@ export function planSweepRepair(
         const props = (root.props ?? {}) as Record<string, unknown>;
         const design = (props.design ?? {}) as Record<string, unknown>;
         if (design.headerText !== "Actus ERP") continue;
-        if (Array.isArray(design.footerColumns) && design.footerColumns.length >= 6) continue;
+        const oldText = "Actus ERP. Open-source ERP for small and mid-size businesses.";
+        const oldLinks = [
+          { label: "Waitlist", href: "/waitlist" }, { label: "FAQ", href: "/faq" },
+          { label: "Contact", href: "/contact" }, { label: "For AI assistants", href: "/ai-assistants" },
+          { label: "llms.txt", href: "/llms.txt" },
+        ];
+        const untouched = design.footerColumns === undefined
+          && (design.footerText === undefined || design.footerText === oldText)
+          && (design.footerLinks === undefined || JSON.stringify(design.footerLinks) === JSON.stringify(oldLinks))
+          && design.copyright === undefined && design.socialLinks === undefined
+          && design.footerNewsletter === undefined && design.footerContact === undefined;
+        if (!untouched) continue;
         design.footerText = ACTUS_FOOTER.text;
         design.footerLinks = ACTUS_FOOTER.links;
         design.footerColumns = ACTUS_FOOTER.columns;
