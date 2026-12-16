@@ -1,8 +1,16 @@
-// Referral program: 20 percent of a referred hosted customer's
-// monthly plan, every month they stay (Dec 16, 2026 decision).
-// Tracking and commission ledger foundation only. No payout rail
-// is wired; commissions accrue as ledger rows for review.
-export const REFERRAL_RATE = 0.2;
+// Referral program foundation (Dec 16, 2026): headline rate is
+// 20 percent of a referred hosted customer's monthly plan, every
+// month they stay. Full terms (payout threshold, attribution
+// window, cash versus credit) are deliberately NOT locked here;
+// they get reviewed about a month before hosted launch, after
+// the 100-day build. Tracking and ledger only, no payout rail.
+export const REFERRAL_CONFIG = {
+  rate: 0.2,
+  payoutThresholdCents: null as number | null,
+  attributionWindowDays: null as number | null,
+  payoutMethod: null as "cash" | "credit" | null,
+};
+export const REFERRAL_RATE = REFERRAL_CONFIG.rate;
 export const HOSTED_PLANS = {
   "small-business": { label: "Small Business", monthlyCents: 50000 },
   medium: { label: "Medium", monthlyCents: 149900 },
@@ -10,9 +18,9 @@ export const HOSTED_PLANS = {
 } as const;
 export type HostedPlan = keyof typeof HOSTED_PLANS;
 
-export function commissionCentsForPlan(plan: HostedPlan, monthlyCents?: number): number {
+export function commissionCentsForPlan(plan: HostedPlan, monthlyCents?: number, rate?: number): number {
   const base = monthlyCents ?? HOSTED_PLANS[plan].monthlyCents;
-  return Math.round(base * REFERRAL_RATE);
+  return Math.round(base * (rate ?? REFERRAL_CONFIG.rate));
 }
 
 /** One accrued ledger row per referral per month while active. */
