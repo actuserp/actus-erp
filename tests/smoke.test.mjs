@@ -243,7 +243,12 @@ function loadMyDayItems(appSrc, SEED, DBS, activeEntity) {
   // and the rest must NOT be parameters: a parameter would shadow the
   // declaration.)
   const body =
+    extractFn(appSrc, "capabilityBusinessTag") +
+    extractFn(appSrc, "bpicBusinessTag") +
+    extractFn(appSrc, "activeBusinessHasBpic") +
     extractFn(appSrc, "entityTagOf") +
+    extractFn(appSrc, "dbEntityHome") +
+    extractFn(appSrc, "demoHomeTag") +
     extractFn(appSrc, "isEntityScopedDb") +
     extractFn(appSrc, "seedRowVisible") +
     extractFn(appSrc, "crmCompanyById") +
@@ -267,6 +272,9 @@ function loadMyDayItems(appSrc, SEED, DBS, activeEntity) {
     "seedRow",
     "findSub",
     "BPIC_DIAG_STAGES",
+    "WORKSPACE_TABS",
+    "entityList",
+    "researchModuleEnabled",
     body
   );
   return factory(
@@ -283,7 +291,10 @@ function loadMyDayItems(appSrc, SEED, DBS, activeEntity) {
     () => null,
     () => null,
     () => null,
-    ["Lead", "Diagnostic booked", "Diagnostic delivered", "Support plan proposed", "Support plan active", "Done"]
+    ["Lead", "Diagnostic booked", "Diagnostic delivered", "Support plan proposed", "Support plan active", "Done"],
+    [],
+    () => (SEED["users:entities"]?.rows || []).map((r) => ({ tag: r[1], legalName: r[2], status: r[8] })),
+    () => true
   );
 }
 
