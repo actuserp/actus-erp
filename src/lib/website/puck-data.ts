@@ -59,6 +59,7 @@ export const WEBSITE_BLOCK_TYPES = [
   "CookieNotice",
   "AnnouncementBar",
   "DashboardCharts",
+  "ProductTour",
 ] as const;
 
 export type WebsiteBlockType = (typeof WEBSITE_BLOCK_TYPES)[number];
@@ -240,7 +241,7 @@ export function extractPuckSeoText(data: PuckData | null): PuckSeoText {
     }
     if (Array.isArray(props.items)) {
       for (const item of props.items as Record<string, unknown>[]) {
-        for (const key of ["title", "text", "quote"]) {
+        for (const key of ["title", "text", "quote", "label", "caption", "heading"]) {
           const value = item[key];
           if (typeof value === "string" && value) out.bodyText += " " + value;
         }

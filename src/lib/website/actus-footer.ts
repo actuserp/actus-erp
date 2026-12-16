@@ -1,9 +1,7 @@
-// Actus mega footer (Dec 15, 2026). Structure researched from ERP and
-// SaaS footer patterns: brand and newsletter lead, grouped link columns
-// as a second sitemap, thin legal and social bottom bar, columns that
-// collapse on mobile. Original Actus implementation and copy; every
-// mapped SEO page is linked exactly in its group, plus utility links.
-// Page list mirrors ACTUS_SITE_PAGES; a test asserts exact equality.
+// Actus footer and header links (Dec 15, 2026). Brand and newsletter
+// lead, grouped important-link columns, thin legal and social bottom
+// bar, columns that collapse on mobile. Original Actus implementation
+// and copy. Page list mirrors ACTUS_SITE_PAGES for link labels.
 const ACTUS_SITE_PAGES = [
   {"slug": "features", "title": "Features"},
   {"slug": "features/constraints", "title": "Constraints"},
@@ -94,27 +92,31 @@ const link = (slug: string): FooterLink => {
   const page = ACTUS_SITE_PAGES.find((p) => p.slug === slug);
   return { label: page?.title ?? slug, href: `/${slug}` };
 };
-const group = (prefix: string): FooterLink[] =>
-  ACTUS_SITE_PAGES.filter((p) => p.slug.startsWith(prefix)).map((p) => ({ label: p.title, href: `/${p.slug}` }));
-
+// Important links only (Dec 15, 2026 owner direction): no column
+// lists every industry or feature, and no href repeats across
+// columns. The full page map stays in ACTUS_SITE_PAGES for the
+// sitemap and internal linking; the footer is a short shortlist.
 export const ACTUS_FOOTER_COLUMNS: FooterColumn[] = [
   { title: "Product", links: [
-    { label: "Home", href: "/" },
-    link("features"), link("pricing"), link("open-source"), link("hosted"), link("free"),
-    link("best-open-source-erp"), link("switching-operations-to-actus"),
-    link("switching-accounting-to-actus"), link("waitlist"), link("request-a-feature"),
+    link("features"), link("pricing"), link("open-source"), link("hosted"),
+    link("best-open-source-erp"), link("waitlist"), link("request-a-feature"),
   ] },
-  { title: "Features", links: [link("features"), ...group("features/")] },
-  { title: "Industries", links: [link("industries"), ...group("industries/")] },
+  { title: "Features", links: [
+    link("features/constraints"), link("features/process-tree"), link("features/crm"),
+    link("features/accounting"), link("features/projects"), link("features/inventory"),
+    link("features/website-builder"), link("features/customization"),
+  ] },
+  { title: "Industries", links: [
+    link("industries"), link("industries/service-businesses"), link("industries/contractors"),
+    link("industries/agencies"), link("industries/field-service"), link("industries/hvac"),
+  ] },
   { title: "Resources", links: [
-    link("blog"), ...group("blog/"), ...group("use-cases/"), link("docs/getting-started"),
-    link("glossary"), link("faq"), link("ai-assistants"), link("chatgpt-claude-plugin"),
-    link("how-did-you-hear"), { label: "Sitemap", href: "/sitemap.xml" },
+    link("blog"), link("docs/getting-started"), link("glossary"), link("faq"),
+    { label: "Sitemap", href: "/sitemap.xml" },
     { label: "llms.txt", href: "/llms.txt" },
   ] },
   { title: "Company", links: [
-    link("about"), link("contact"), link("waitlist"), link("request-a-feature"),
-    link("faq"), link("how-did-you-hear"),
+    link("about"), link("contact"), link("how-did-you-hear"),
   ] },
   { title: "Legal", links: [
     { label: "Privacy policy", href: "/privacy" },
@@ -122,9 +124,6 @@ export const ACTUS_FOOTER_COLUMNS: FooterColumn[] = [
     { label: "Cookie settings", href: "/cookies" },
     { label: "Accessibility", href: "/accessibility" },
     { label: "Security", href: "/security" },
-    { label: "Sitemap", href: "/sitemap.xml" },
-    { label: "For AI assistants", href: "/ai-assistants" },
-    { label: "llms.txt", href: "/llms.txt" },
   ] },
 ];
 
@@ -144,9 +143,24 @@ export const ACTUS_FOOTER = {
   aiLink: true,
 };
 
+// Header menu groups carry the important destinations only; the
+// Features and Industries archives list the full set.
+const headerGroup = (slugs: string[]) =>
+  slugs.map((slug) => {
+    const page = ACTUS_SITE_PAGES.find((p) => p.slug === slug);
+    return { label: page?.title ?? slug, href: `/${slug}` };
+  });
+
 export const ACTUS_HEADER_LINKS = [
-  { label: "Features", href: "/features", children: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("features/")).map((x) => ({ label: x.title, href: `/${x.slug}` })) },
-  { label: "Industries", href: "/industries", children: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("industries/")).slice(0, 12).map((x) => ({ label: x.title, href: `/${x.slug}` })) },
+  { label: "Features", href: "/features", children: headerGroup([
+    "features/constraints", "features/process-tree", "features/crm", "features/accounting",
+    "features/projects", "features/inventory", "features/scheduling", "features/website-builder",
+    "features/customization", "features/ai",
+  ]) },
+  { label: "Industries", href: "/industries", children: headerGroup([
+    "industries/service-businesses", "industries/contractors", "industries/agencies",
+    "industries/field-service", "industries/hvac", "industries/landscaping",
+  ]) },
   { label: "Pricing", href: "/pricing" },
   { label: "Open source", href: "/open-source" },
   { label: "Blog", href: "/blog" },

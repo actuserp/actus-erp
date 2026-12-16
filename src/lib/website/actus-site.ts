@@ -5,6 +5,7 @@
 import { ACTUS_FOOTER, ACTUS_HEADER_LINKS } from "./actus-footer";
 import { makeBlock, type PuckData } from "./puck-data";
 import { DEFAULT_DESIGN } from "./builder";
+import { ACTUS_TOUR_ITEMS } from "./product-tour";
 
 export type ActusSitePage = {
   slug: string; title: string; keyword: string; intent: string;
@@ -98,9 +99,13 @@ P("industries","Industries","field service software for small business","commerc
 ];
 
 export function actusSitePageData(page: ActusSitePage): PuckData {
-  const design = { ...DEFAULT_DESIGN, colorPrimary: "#16685a", colorSecondary: "#279763",
-    headerText: "Actus ERP",
+  const design = { ...DEFAULT_DESIGN,
+    fontHeading: '"Public Sans", Arial, sans-serif', fontBody: '"Public Sans", Arial, sans-serif',
+    colorPrimary: "#096646", colorSecondary: "#279763", colorText: "#1c2420",
+    headerText: "Actus ERP", logoImage: "/actus-logo.svg",
     headerLinks: ACTUS_HEADER_LINKS,
+    headerCtaLabel: "Join the waitlist", headerCtaHref: "/waitlist",
+    sourceLinkLabel: "Source", sourceLinkHref: "https://github.com/actuserp/actus-erp",
     footerText: ACTUS_FOOTER.text, footerLinks: ACTUS_FOOTER.links,
     footerColumns: ACTUS_FOOTER.columns, copyright: ACTUS_FOOTER.copyright,
     socialLinks: ACTUS_FOOTER.socialLinks, footerNewsletter: ACTUS_FOOTER.newsletter,
@@ -119,6 +124,24 @@ export function actusSitePageData(page: ActusSitePage): PuckData {
       items: page.links.map((slug) => ({ title: slug.replace(/-/g, " "), text: `Read more at /${slug}.` })) }),
 
 
+    ...(page.slug === "features/crm"
+      ? [
+          makeBlock("ProductTour", {
+            id: "crm-tour",
+            heading: "CRM and sales screens",
+            subheading: "Deals by stage, then the orders those deals become.",
+            initialItemId: "crm",
+            enableZoom: true,
+            items: ACTUS_TOUR_ITEMS.filter((item) => item.id === "crm" || item.id === "orders"),
+          }),
+        ]
+      : []),
+    ...(page.slug === "features"
+      ? [
+          makeBlock("DirectorySearch", { heading: "Find a feature", items: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("features/")).map((x) => ({ title: x.title, text: x.keyword, href: `/${x.slug}` })) }),
+          makeBlock("RelatedPages", { heading: "All features", items: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("features/")).map((x) => ({ title: x.title, text: x.answer, href: `/${x.slug}` })) }),
+        ]
+      : []),
     ...(page.slug === "industries"
       ? [
           makeBlock("DirectorySearch", { heading: "Find your industry", items: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("industries/")).map((x) => ({ title: x.title, text: x.keyword, href: `/${x.slug}` })) }),

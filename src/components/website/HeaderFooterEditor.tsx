@@ -30,6 +30,8 @@ export function HeaderFooterEditor() {
   const [announcementHref, setAnnouncementHref] = useState("");
   const [ctaLabel, setCtaLabel] = useState("Join the waitlist");
   const [ctaHref, setCtaHref] = useState("/waitlist");
+  const [sourceLabel, setSourceLabel] = useState("Source");
+  const [sourceHref, setSourceHref] = useState("https://github.com/actuserp/actus-erp");
   const [phone, setPhone] = useState("");
   const [menu, setMenu] = useState<Link[]>([
     { label: "Features", href: "/features", children: [{ label: "CRM", href: "/features/crm" }, { label: "Customization", href: "/features/customization" }] },
@@ -60,6 +62,10 @@ export function HeaderFooterEditor() {
       if (Array.isArray(design.headerLinks) && design.headerLinks.length) setMenu(design.headerLinks as Link[]);
       if (Array.isArray(design.footerColumns)) setColumns(design.footerColumns as Column[]);
       if (typeof design.footerText === "string") setFooterText(design.footerText);
+      if (typeof design.headerCtaLabel === "string") setCtaLabel(design.headerCtaLabel);
+      if (typeof design.headerCtaHref === "string") setCtaHref(design.headerCtaHref);
+      if (typeof design.sourceLinkLabel === "string") setSourceLabel(design.sourceLinkLabel);
+      if (typeof design.sourceLinkHref === "string") setSourceHref(design.sourceLinkHref);
       if (typeof design.copyright === "string") setCopyright(design.copyright);
       if (Array.isArray(design.socialLinks)) setSocial(design.socialLinks as Link[]);
       if (typeof design.footerNewsletter === "boolean") setNewsletter(design.footerNewsletter);
@@ -97,6 +103,7 @@ export function HeaderFooterEditor() {
       headerText: logoText, logoImage, stickyHeader: sticky,
       announcementText: announcement, announcementHref,
       headerCtaLabel: ctaLabel, headerCtaHref: ctaHref, headerPhone: phone,
+      sourceLinkLabel: sourceLabel, sourceLinkHref: sourceHref,
       headerLinks: menu, footerText, footerColumns: columns,
       footerLinks: columns.flatMap((c) => c.links), copyright,
       socialLinks: social, footerNewsletter: newsletter, footerContact: contact, aiLink,
@@ -159,6 +166,7 @@ export function HeaderFooterEditor() {
                   {l.children?.map((c, j) => <a key={j} href={c.href} style={{ marginLeft: 8, color: "#1a1d21", opacity: 0.8, textDecoration: "none" }}>{c.label}</a>)}
                 </span>
               ))}
+              {sourceLabel && sourceHref ? <a href={sourceHref} target="_blank" rel="noreferrer" style={{ color: "#1a1d21", textDecoration: "none", fontWeight: 600 }}>{sourceLabel}</a> : null}
               {phone ? <a href={`tel:${phone.replace(/[^0-9+]/g, "")}`}>{phone}</a> : null}
               {ctaLabel ? <a href={ctaHref} style={{ background: "#16685a", color: "#fff", padding: "10px 18px", borderRadius: 8, textDecoration: "none", fontWeight: 600 }}>{ctaLabel}</a> : null}
             </nav>
@@ -190,8 +198,10 @@ export function HeaderFooterEditor() {
         <label>Logo image URL<input style={input} value={logoImage} onChange={(e) => setLogoImage(e.target.value)} /></label>
         <label>Announcement<input style={input} value={announcement} onChange={(e) => setAnnouncement(e.target.value)} /></label>
         <label>Announcement link<input style={input} value={announcementHref} onChange={(e) => setAnnouncementHref(e.target.value)} /></label>
-        <label>CTA label<input style={input} value={ctaLabel} onChange={(e) => setCtaLabel(e.target.value)} /></label>
-        <label>CTA link<input style={input} value={ctaHref} onChange={(e) => setCtaHref(e.target.value)} /></label>
+        <label>Waitlist action label<input style={input} value={ctaLabel} onChange={(e) => setCtaLabel(e.target.value)} /></label>
+        <label>Waitlist action link<input style={input} value={ctaHref} onChange={(e) => setCtaHref(e.target.value)} /></label>
+        <label>Source link label<input style={input} value={sourceLabel} onChange={(e) => setSourceLabel(e.target.value)} /></label>
+        <label>Source link URL<input style={input} value={sourceHref} onChange={(e) => setSourceHref(e.target.value)} /></label>
         <label>Phone<input style={input} value={phone} onChange={(e) => setPhone(e.target.value)} /></label>
         <label><input type="checkbox" checked={sticky} onChange={(e) => setSticky(e.target.checked)} /> Sticky header</label>
       </div>

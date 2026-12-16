@@ -7,10 +7,11 @@
 
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Render, type Config, type Data, type Viewports } from "@measured/puck";
 import { WEBSITE_BLOCK_TYPES, type PuckData, type WebsiteBlockType } from "@/lib/website/puck-data";
 import { DEFAULT_DESIGN, designFromRoot } from "@/lib/website/builder";
+import { TOUR_ICONS, makeTourItem, normalizeTourItems, type TourItem } from "@/lib/website/product-tour";
 import {
   WebsiteBlockView,
   WebsiteDataProvider,
@@ -83,6 +84,120 @@ type BlockDef = {
   defaultProps: Record<string, unknown>;
 };
 
+// ProductTour item editor (Builder PR2): drag to reorder, add and
+// remove screens, pick an image from the owned media library, and
+// edit label, icon, heading, caption, alt text, and destination.
+// Item IDs stay stable across reorder and edits.
+function TourItemsEditor({ value, onChange }: { value: unknown; onChange: (items: TourItem[]) => void }) {
+  const items = normalizeTourItems(value);
+  const [media, setMedia] = useState<{ id: string; name: string; url: string; alt: string }[]>([]);
+  const [dragId, setDragId] = useState("");
+  useEffect(() => {
+    let live = true;
+    fetch("/api/website/media")
+      .then((res) => (res.ok ? res.json() : { media: [] }))
+      .then((j: { media?: { id: string; name: string; url: string; alt: string }[] }) => {
+        if (live) setMedia(j.media ?? []);
+      })
+      .catch(() => { /* picker falls back to URL entry */ });
+    return () => { live = false; };
+  }, []);
+  const patch = (id: string, changes: Partial<TourItem>) =>
+    onChange(items.map((item) => (item.id === id ? { ...item, ...changes, id: item.id } : item)));
+  const move = (id: string, dir: -1 | 1) => {
+    const i = items.findIndex((item) => item.id === id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= items.length) return;
+    const next = [...items];
+    [next[i], next[j]] = [next[j], next[i]];
+    onChange(next);
+  };
+  const dropOn = (targetId: string) => {
+    if (!dragId || dragId === targetId) return;
+    const from = items.findIndex((item) => item.id === dragId);
+    const to = items.findIndex((item) => item.id === targetId);
+    if (from < 0 || to < 0) return;
+    const next = [...items];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    onChange(next);
+    setDragId("");
+  };
+  const field = { width: "100%", boxSizing: "border-box" as const, padding: "6px 8px", marginTop: 2 };
+  return (
+    <div>
+      {items.length === 0 ? (
+        <p style={{ fontSize: 13, opacity: 0.8 }}>No screens yet. Add the first image below, then give it a label and caption.</p>
+      ) : null}
+      {items.map((item) => (
+        <div
+          key={item.id}
+          draggable
+          onDragStart={() => setDragId(item.id)}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={() => dropOn(item.id)}
+          style={{ border: "1px solid #d9dfdb", borderRadius: 8, padding: 10, marginBottom: 10, background: "#fff" }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <strong style={{ fontSize: 13, cursor: "grab" }} title="Drag to reorder">⠿ {item.label} <span style={{ opacity: 0.6 }}>({item.id})</span></strong>
+            <span style={{ display: "flex", gap: 4 }}>
+              <button type="button" aria-label={`Move ${item.label} earlier`} onClick={() => move(item.id, -1)}>↑</button>
+              <button type="button" aria-label={`Move ${item.label} later`} onClick={() => move(item.id, 1)}>↓</button>
+              <button type="button" aria-label={`Remove ${item.label}`} onClick={() => onChange(items.filter((x) => x.id !== item.id))}>×</button>
+            </span>
+          </div>
+          {item.src ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={item.src} alt="" style={{ width: "100%", borderRadius: 6, margin: "8px 0" }} />
+          ) : null}
+          <label style={{ fontSize: 12 }}>Label
+            <input style={field} value={item.label} onChange={(e) => patch(item.id, { label: e.target.value })} />
+          </label>
+          <label style={{ fontSize: 12 }}>Icon
+            <select style={field} value={item.icon} onChange={(e) => patch(item.id, { icon: e.target.value })}>
+              {TOUR_ICONS.map((icon) => <option key={icon} value={icon}>{icon}</option>)}
+            </select>
+          </label>
+          <label style={{ fontSize: 12 }}>Image from media library
+            <select
+              style={field}
+              value={item.mediaId}
+              onChange={(e) => {
+                const picked = media.find((m) => m.id === e.target.value);
+                if (picked) patch(item.id, { mediaId: picked.id, src: picked.url, alt: item.alt || picked.alt });
+              }}
+            >
+              <option value="">Choose an image</option>
+              {media.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+            </select>
+          </label>
+          <label style={{ fontSize: 12 }}>Image URL
+            <input style={field} value={item.src} onChange={(e) => patch(item.id, { src: e.target.value })} />
+          </label>
+          <label style={{ fontSize: 12 }}>Alt text
+            <input style={field} value={item.alt} onChange={(e) => patch(item.id, { alt: e.target.value })} />
+          </label>
+          <label style={{ fontSize: 12 }}>Heading
+            <input style={field} value={item.heading} onChange={(e) => patch(item.id, { heading: e.target.value })} />
+          </label>
+          <label style={{ fontSize: 12 }}>Caption
+            <textarea style={field} value={item.caption} onChange={(e) => patch(item.id, { caption: e.target.value })} />
+          </label>
+          <label style={{ fontSize: 12 }}>Destination page ID
+            <input style={field} value={item.pageId} onChange={(e) => patch(item.id, { pageId: e.target.value })} />
+          </label>
+          <label style={{ fontSize: 12 }}>Destination link
+            <input style={field} value={item.href} onChange={(e) => patch(item.id, { href: e.target.value })} />
+          </label>
+        </div>
+      ))}
+      <button type="button" onClick={() => onChange([...items, makeTourItem()])}>
+        Add a screen
+      </button>
+    </div>
+  );
+}
+
 export const BLOCK_DEFS: Record<WebsiteBlockType, BlockDef> = {
   Hero: {
     label: "Hero",
@@ -90,21 +205,34 @@ export const BLOCK_DEFS: Record<WebsiteBlockType, BlockDef> = {
       heading: text("Heading"),
       subheading: area("Subheading"),
       ctaLabel: text("Button label"),
-      ctaHref: text("Button link"),
+      ctaHref: text("Button link (page or URL)"),
+      secondaryLabel: text("Secondary button label"),
+      secondaryHref: text("Secondary link (page or URL)"),
+      secondaryTargetBlockId: text("Secondary target block ID (scrolls to it)"),
+      secondaryStartItemId: text("Secondary start screen ID (product tour)"),
       image: text("Image URL"),
+      alt: text("Image alt text"),
+      mediaPosition: select("Media position", [["Above heading", "top"], ["Beside text", "side"]]),
       align: select("Alignment", [["Left", "left"], ["Center", "center"]]),
+      width: select("Content width", [["Standard", "standard"], ["Wide", "wide"], ["Narrow", "narrow"]]),
+      headingScale: select("Heading size", [["Standard", "standard"], ["Large", "large"], ["Small", "small"]]),
       background: select("Background", [["Dark", "dark"], ["Light", "light"]]),
     },
-    defaultProps: {"heading": "A headline worth reading", "subheading": "One clear sentence about what you do and who it is for.", "ctaLabel": "Get in touch", "ctaHref": "#contact", "image": "", "align": "left", "background": "dark"},
+    defaultProps: {"heading": "A headline worth reading", "subheading": "One clear sentence about what you do and who it is for.", "ctaLabel": "Get in touch", "ctaHref": "#contact", "secondaryLabel": "", "secondaryHref": "", "secondaryTargetBlockId": "", "secondaryStartItemId": "", "image": "", "alt": "", "mediaPosition": "top", "align": "left", "width": "standard", "headingScale": "standard", "background": "dark"},
   },
   Header: {
     label: "Header",
     fields: {
       logoText: text("Logo text"),
-      links: array("Links", { label: text("Label"), href: text("Link") }, { label: "Page", href: "/" }, "label"),
+      logoImage: text("Logo image URL"),
+      links: array("Menu groups", { label: text("Label"), href: text("Link") }, { label: "Page", href: "/" }, "label"),
+      sourceLabel: text("Source link label"),
+      sourceHref: text("Source link URL"),
+      ctaLabel: text("Waitlist action label"),
+      ctaHref: text("Waitlist action link"),
       sticky: radio("Sticky header", "Sticky", "Static"),
     },
-    defaultProps: {"logoText": "Business", "links": [{"label": "Home", "href": "/"}], "sticky": true},
+    defaultProps: {"logoText": "Business", "logoImage": "", "links": [{"label": "Home", "href": "/"}], "sourceLabel": "", "sourceHref": "", "ctaLabel": "", "ctaHref": "", "sticky": true},
   },
   Features: {
     label: "Features",
@@ -351,6 +479,23 @@ export const BLOCK_DEFS: Record<WebsiteBlockType, BlockDef> = {
   CookieNotice: { label: "Cookie notice", fields: { text: area("Notice text") }, defaultProps: { text: "We use cookies to remember your preferences and measure visits." } },
   AnnouncementBar: { label: "Announcement bar", fields: { text: text("Announcement"), label: text("Link label"), href: text("Link URL") }, defaultProps: { text: "Announcement", label: "Learn more", href: "" } },
   DashboardCharts: { label: "Dashboard charts", fields: { heading: text("Heading"), itemsJson: area("Items (JSON)") }, defaultProps: { heading: "Dashboard", items: [] } },
+  ProductTour: {
+    label: "Product tour",
+    fields: {
+      heading: text("Heading"),
+      subheading: area("Subheading"),
+      initialItemId: text("Default screen ID"),
+      enableZoom: radio("Enlarge on click", "Zoom on", "Zoom off"),
+      items: {
+        type: "custom",
+        label: "Screens",
+        render: ({ value, onChange }: { value: unknown; onChange: (v: TourItem[]) => void }) => (
+          <TourItemsEditor value={value} onChange={onChange} />
+        ),
+      },
+    },
+    defaultProps: { heading: "See it at work", subheading: "", initialItemId: "", enableZoom: true, items: [] },
+  },
 };
 
 function componentFor(type: WebsiteBlockType) {

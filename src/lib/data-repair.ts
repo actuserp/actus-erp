@@ -44,7 +44,8 @@ import { actusSeoStarterBody, isUnchangedActusStarterBody } from "./website/actu
 import fs from "node:fs";
 import path from "node:path";
 import { ACTUS_SITE_PAGES, actusSitePageData } from "./website/actus-site";
-import { ACTUS_FOOTER } from "./website/actus-footer";
+import { ACTUS_FOOTER, ACTUS_HEADER_LINKS } from "./website/actus-footer";
+import { ACTUS_MARKETING_MEDIA } from "./website/product-tour";
 import { LEGACY_ACTUS_DRAFTS } from "./website/actus-site-legacy";
 import { ACTUS_POST_TYPES, SEO_SECTION_FIELDS, sectionFields, templateBody } from "./website/actus-post-types";
 import { createHash } from "node:crypto";
@@ -2102,6 +2103,111 @@ export function planSweepRepair(
       if (footers > 0) {
         plan.websitePagesRescoped += footers;
         plan.websiteRepairItems.push(`Actus mega footer with Product, Features, Industries, Resources, Company, and Legal columns is added to ${footers} Actus draft page(s)`);
+      }
+    }
+  }
+
+  // Builder PR2 first slice (Dec 15, 2026): approved product
+  // screenshots and logo become owned media rows, unchanged CRM and
+  // Features archive drafts refresh to the new design, and drafts
+  // still carrying the generated every-page footer or menu trim to
+  // important links only. Owner edits are preserved: a draft whose
+  // body is not the unchanged generated shape is left alone, and
+  // every change is named in the preview before repair runs.
+  {
+    const mediaTable = tables.get("website:media");
+    if (actusTagAll && mediaTable) {
+      const entityIdx = colIdx(mediaTable, "Entity");
+      let mediaInserted = 0;
+      for (const media of ACTUS_MARKETING_MEDIA) {
+        if (mediaTable.rows.has(media.id)) continue;
+        const cells: unknown[] = [media.id];
+        for (const c of mediaTable.cols) cells.push(
+          c[0] === "Name" ? media.name : c[0] === "File" ? media.file
+          : c[0] === "Folder" ? media.folder : c[0] === "Alt text" ? media.alt
+          : c[0] === "Type" ? media.type : c[0] === "URL" ? media.url
+          : c[0] === "Uploaded" ? "2026-12-15"
+          : c[0] === "Entity" ? actusTagAll : "");
+        void entityIdx;
+        plan.inserts.push({ dbKey: "website:media", id: media.id, cells });
+        mediaTable.rows.set(media.id, cells);
+        mediaInserted += 1;
+      }
+      if (mediaInserted > 0) {
+        plan.websitePagesRescoped += mediaInserted;
+        plan.websiteRepairItems.push(`${mediaInserted} Actus product screenshot and logo media row(s) are inserted for ${legalByTagAll.get(actusTagAll) || actusTagAll}`);
+      }
+    }
+    const pagesTable = tables.get("website:pages");
+    if (actusTagAll && pagesTable) {
+      const entityIdx = colIdx(pagesTable, "Entity");
+      const bodyIdx = colIdx(pagesTable, "Body");
+      const slugIdx = colIdx(pagesTable, "Slug");
+      const mapped = new Set([...ACTUS_SITE_PAGES.map((pg) => pg.slug), "actus-home"]);
+      let trimmed = 0;
+      const refreshedSlugs: string[] = [];
+      for (const [id, cells] of [...pagesTable.rows.entries()]) {
+        if (entityIdx >= 0 && String(cells[entityIdx + 1] || "") !== actusTagAll) continue;
+        if (bodyIdx < 0 || slugIdx < 0) continue;
+        const slug = String(cells[slugIdx + 1] || "");
+        if (!mapped.has(slug)) continue;
+        let body: Record<string, unknown>;
+        try { body = JSON.parse(String(cells[bodyIdx + 1] || "")) as Record<string, unknown>; } catch { continue; }
+        const content = Array.isArray(body.content) ? body.content as Record<string, unknown>[] : [];
+        const page = ACTUS_SITE_PAGES.find((pg) => pg.slug === slug);
+        // Unchanged generated CRM / Features archive: generic block
+        // shape with the generated hero and no tour or directory yet.
+        if (page && (slug === "features/crm" || slug === "features")) {
+          const types = content.map((b) => String(b.type ?? ""));
+          const hero = (content[0]?.props ?? {}) as Record<string, unknown>;
+          const generated = types.join(",") === "Hero,Text,Features,Faq,Features,Button"
+            && hero.heading === page.title && hero.ctaHref === "/waitlist";
+          if (generated) {
+            const next = touch("website:pages", id);
+            if (next) {
+              next[bodyIdx + 1] = stringifyPuckBody(actusSitePageData(page));
+              pagesTable.rows.set(id, next);
+              refreshedSlugs.push(slug);
+              continue;
+            }
+          }
+        }
+        const root = (body.root ?? {}) as Record<string, unknown>;
+        const props = (root.props ?? {}) as Record<string, unknown>;
+        const design = (props.design ?? {}) as Record<string, unknown>;
+        if (design.headerText !== "Actus ERP") continue;
+        let changed = false;
+        const columnsJson = JSON.stringify(design.footerColumns ?? "");
+        if (columnsJson.includes("/industries/trucking") || columnsJson.includes("/features/widgets")) {
+          design.footerText = ACTUS_FOOTER.text;
+          design.footerLinks = ACTUS_FOOTER.links;
+          design.footerColumns = ACTUS_FOOTER.columns;
+          design.copyright = ACTUS_FOOTER.copyright;
+          design.socialLinks = ACTUS_FOOTER.socialLinks;
+          design.footerNewsletter = ACTUS_FOOTER.newsletter;
+          design.footerContact = ACTUS_FOOTER.contact;
+          changed = true;
+        }
+        const headerJson = JSON.stringify(design.headerLinks ?? "");
+        if (headerJson.includes("/features/widgets") || headerJson.includes("/industries/landscaping\",\"href\":\"/industries/landscaping\"},{\"label\":\"Cleaning")) {
+          design.headerLinks = ACTUS_HEADER_LINKS;
+          changed = true;
+        }
+        if (!changed) continue;
+        props.design = design; root.props = props; body.root = root;
+        const next = touch("website:pages", id);
+        if (!next) continue;
+        next[bodyIdx + 1] = JSON.stringify(body);
+        pagesTable.rows.set(id, next);
+        trimmed += 1;
+      }
+      if (refreshedSlugs.length) {
+        plan.websitePagesRescoped += refreshedSlugs.length;
+        plan.websiteRepairItems.push(`Unchanged Actus draft(s) refresh to the Builder PR2 design (${refreshedSlugs.join(", ")})`);
+      }
+      if (trimmed > 0) {
+        plan.websitePagesRescoped += trimmed;
+        plan.websiteRepairItems.push(`Actus footer and header menu trim to important links only on ${trimmed} Actus draft page(s), with no duplicate links`);
       }
     }
   }
