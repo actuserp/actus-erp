@@ -36,6 +36,7 @@ import {
 import type { PostItem, PostType, PuckData, QueryFilter, TokenContext } from "./types";
 import { publicPostFields } from "./post-types";
 import { entityTag } from "./access";
+import { normalizeTourItems, resolveInitialTourItem } from "./product-tour";
 import type { ActusDb } from "../db";
 
 
@@ -172,11 +173,53 @@ export async function renderPuckToHtml(
         const sub = String(props.subheading ?? "");
         const cta = String(props.ctaLabel ?? props.ctaText ?? "");
         const href = String(props.ctaHref ?? "");
+        const secondary = String(props.secondaryLabel ?? "");
+        const secondaryHref = String(props.secondaryHref ?? "");
+        const secondaryTarget = String(props.secondaryTargetBlockId ?? "");
+        const image = String(props.image ?? "");
+        const side = props.mediaPosition === "side" && image;
+        const actions =
+          (cta && href ? `<a class="wc-button" href="${esc(href)}">${esc(cta)}</a>` : "") +
+          (secondary && secondaryTarget
+            ? ` <a class="wc-button wc-button-secondary" href="#${esc(secondaryTarget)}">${esc(secondary)}</a>`
+            : secondary && secondaryHref
+              ? ` <a class="wc-button wc-button-secondary" href="${esc(secondaryHref)}">${esc(secondary)}</a>`
+              : "");
+        const copy =
+          (heading ? `<h1>${esc(heading)}</h1>` : "") +
+          (sub ? `<p>${esc(sub)}</p>` : "") +
+          (actions ? `<p>${actions}</p>` : "");
         out.push(
-          `<section class="wc-hero">${heading ? `<h1>${esc(heading)}</h1>` : ""}` +
-            (sub ? `<p>${esc(sub)}</p>` : "") +
-            (cta && href ? `<p><a class="wc-button" href="${esc(href)}">${esc(cta)}</a></p>` : "") +
+          `<section class="wc-hero${props.width === "wide" ? " wc-hero-wide" : ""}${props.headingScale === "large" ? " wc-hero-large" : ""}${props.align === "center" ? " wc-hero-center" : ""}">` +
+            (side
+              ? `<div class="wc-hero-side"><div>${copy}</div><img src="${esc(image)}" alt="${esc(String(props.alt ?? ""))}"></div>`
+              : (image ? `<img src="${esc(image)}" alt="${esc(String(props.alt ?? ""))}">` : "") + copy) +
             `</section>`
+        );
+        break;
+      }
+      case "ProductTour": {
+        const items = normalizeTourItems(props.items);
+        const initial = resolveInitialTourItem(items, props.initialItemId);
+        const heading = String(props.heading ?? "");
+        if (!items.length || !initial) {
+          out.push(
+            `<section class="wc-product-tour">${heading ? `<h2>${esc(heading)}</h2>` : ""}` +
+              `<p class="wc-empty">No product screens yet. Add the first image in the editor.</p></section>`
+          );
+          break;
+        }
+        const tabs = items
+          .map((item) => `<li${item.id === initial.id ? ' aria-current="true"' : ""}>${esc(item.label)}</li>`)
+          .join("");
+        out.push(
+          `<section class="wc-product-tour" id="${esc(String(props.id ?? ""))}">` +
+            (heading ? `<h2>${esc(heading)}</h2>` : "") +
+            `<ul class="wc-tour-tabs">${tabs}</ul>` +
+            `<figure><img src="${esc(initial.src)}" alt="${esc(initial.alt || initial.heading || initial.label)}" loading="eager">` +
+            `<figcaption>${initial.heading ? `<strong>${esc(initial.heading)}. </strong>` : ""}${esc(initial.caption)}` +
+            (initial.href ? ` <a href="${esc(initial.href)}">Explore ${esc(initial.label)}</a>` : "") +
+            `</figcaption></figure></section>`
         );
         break;
       }

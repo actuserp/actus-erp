@@ -10,7 +10,9 @@
 
 "use client";
 
-import { createContext, useContext, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import "@/app/site/public-sans.css";
+import { normalizeTourItems, resolveInitialTourItem, type TourItem } from "@/lib/website/product-tour";
 import type { PuckComponentData, PuckData } from "@/lib/website/puck-data";
 import {
   designFromRoot,
@@ -111,16 +113,21 @@ function Heading({ p, design }: { p: Props; design: WebsiteDesign }) {
   );
 }
 
-function CtaButton({ label, href, design }: { label: string; href: string; design: WebsiteDesign }) {
+function CtaButton({ label, href, design, variant = "primary" }: { label: string; href: string; design: WebsiteDesign; variant?: "primary" | "secondary" }) {
   const resolve = useHref();
   if (!label) return null;
+  const secondary = variant === "secondary";
   return (
     <a
       href={resolve(/waitlist/i.test(label) && (href === "/" || href === "") ? "/#contact" : href)}
       style={{
-        display: "inline-block",
-        background: design.colorPrimary,
-        color: "#fff",
+        display: "inline-flex",
+        alignItems: "center",
+        minHeight: 44,
+        boxSizing: "border-box",
+        background: secondary ? "transparent" : design.colorPrimary,
+        color: secondary ? design.colorPrimary : "#fff",
+        border: `1px solid ${design.colorPrimary}`,
         padding: "12px 24px",
         borderRadius: 8,
         textDecoration: "none",
@@ -280,7 +287,7 @@ function DirectorySearch({ p, design }: { p: Props; design: WebsiteDesign }) {
     </div></div>
   );
 }
-function NewsletterForm({ p, design }: { p: Props; design: WebsiteDesign }) {
+function NewsletterForm({ p, design, onDark = false }: { p: Props; design: WebsiteDesign; onDark?: boolean }) {
   const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault(); setState("sending");
@@ -292,18 +299,24 @@ function NewsletterForm({ p, design }: { p: Props; design: WebsiteDesign }) {
       setState("sent");
     } catch { setState("error"); }
   }
-  if (state === "sent") return <div style={sectionStyle(p, design)}><div style={inner}><p role="status">You are on the list. Welcome aboard.</p></div></div>;
+  if (state === "sent") return <div style={onDark ? { color: "#ffffff" } : sectionStyle(p, design)}><div style={onDark ? undefined : inner}><p role="status">You are on the list. Welcome aboard.</p></div></div>;
+  const wrapStyle = onDark ? { color: "#ffffff", marginTop: 28 } : sectionStyle(p, design);
   return (
-    <div style={sectionStyle(p, design)}><div style={inner}>
-      <Heading p={p} design={design} />
+    <div style={wrapStyle}><div style={onDark ? undefined : inner}>
+      {onDark ? (
+        <>
+          <h2 style={{ fontFamily: design.fontHeading, fontSize: 24, margin: "0 0 6px", color: "#ffffff" }}>{str(p, "heading") || "Newsletter"}</h2>
+          <p style={{ margin: "0 0 14px", color: "#e6f2ec", fontSize: 15 }}>Build updates from the 100-day build in public, once a week.</p>
+        </>
+      ) : <Heading p={p} design={design} />}
       <form onSubmit={submit} style={{ display: "flex", gap: 10, flexWrap: "wrap", maxWidth: 640 }}>
         <input name="name" placeholder="Your name" aria-label="Your name" style={{ padding: "10px 12px", border: "1px solid #c9ced4", borderRadius: 8, flex: "1 1 160px" }} />
         <input required type="email" name="email" placeholder="Email" aria-label="Email" style={{ padding: "10px 12px", border: "1px solid #c9ced4", borderRadius: 8, flex: "1 1 220px" }} />
-        <button type="submit" disabled={state === "sending"} style={{ background: design.colorPrimary, color: "#fff", border: "none", padding: "12px 22px", borderRadius: 8, fontWeight: 600, cursor: "pointer" }}>
+        <button type="submit" disabled={state === "sending"} style={{ background: onDark ? "#279763" : design.colorPrimary, color: "#ffffff", border: "none", padding: "12px 22px", minHeight: 44, borderRadius: 8, fontWeight: 700, cursor: "pointer" }}>
           {state === "sending" ? "Joining..." : str(p, "buttonLabel") || "Join the newsletter"}
         </button>
       </form>
-      {state === "error" ? <p role="alert" style={{ color: "#b42318" }}>Signup failed. Please try again.</p> : null}
+      {state === "error" ? <p role="alert" style={{ color: onDark ? "#ffd9d2" : "#b42318" }}>Signup failed. Please try again.</p> : null}
     </div></div>
   );
 }
@@ -479,6 +492,222 @@ function SortableTableBlock({ p, design }: { p: Props; design: WebsiteDesign }) 
 
 // ---- The block switch ------------------------------------------------------
 
+
+// Real brand marks for footer social links, drawn as inline SVG so
+// no image request is needed. The link keeps its accessible label.
+const SOCIAL_ICON_PATHS: Record<string, ReactNode> = {
+  github: <path fill="currentColor" stroke="none" d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34a2.65 2.65 0 0 0-1.11-1.46c-.91-.62.07-.61.07-.61a2.1 2.1 0 0 1 1.53 1.03 2.13 2.13 0 0 0 2.91.83 2.14 2.14 0 0 1 .63-1.33c-2.22-.25-4.55-1.11-4.55-4.94a3.86 3.86 0 0 1 1.02-2.68 3.6 3.6 0 0 1 .1-2.64s.83-.27 2.72 1.02a9.44 9.44 0 0 1 4.96 0c1.89-1.29 2.72-1.02 2.72-1.02a3.6 3.6 0 0 1 .1 2.64 3.86 3.86 0 0 1 1.02 2.68c0 3.84-2.34 4.68-4.57 4.93a2.4 2.4 0 0 1 .68 1.85V21c0 .27.18.58.69.48A10 10 0 0 0 12 2Z" />,
+  linkedin: <path fill="currentColor" stroke="none" d="M4.98 3.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5ZM3 9h4v12H3V9Zm7 0h3.8v1.7h.05c.53-1 1.83-2.05 3.77-2.05 4.03 0 4.78 2.65 4.78 6.1V21h-4v-5.5c0-1.31-.03-3-1.83-3-1.83 0-2.11 1.43-2.11 2.9V21h-4V9Z" />,
+  youtube: <path fill="currentColor" stroke="none" d="M23 7.2a3 3 0 0 0-2.1-2.1C19 4.5 12 4.5 12 4.5s-7 0-8.9.6A3 3 0 0 0 1 7.2 31.3 31.3 0 0 0 .5 12 31.3 31.3 0 0 0 1 16.8a3 3 0 0 0 2.1 2.1c1.9.6 8.9.6 8.9.6s7 0 8.9-.6a3 3 0 0 0 2.1-2.1A31.3 31.3 0 0 0 23.5 12 31.3 31.3 0 0 0 23 7.2ZM9.8 15.5v-7L15.8 12l-6 3.5Z" />,
+  x: <path fill="currentColor" stroke="none" d="M18.9 2H22l-6.8 7.8L23.2 22h-6.3l-4.9-6.4L6.4 22H3.3l7.3-8.3L2.8 2h6.4l4.4 5.9L18.9 2Zm-1.1 18h1.7L7.1 3.9H5.3L17.8 20Z" />,
+};
+
+function SocialIcon({ label }: { label: string }) {
+  const key = label.trim().toLowerCase();
+  const path = SOCIAL_ICON_PATHS[key];
+  if (!path) return <span>{label}</span>;
+  return (
+    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      {path}
+    </svg>
+  );
+}
+
+// ---- Product tour (Builder PR2) -----------------------------------------
+// Image tabs with an enlarged dialog. Tab switching is local state
+// only: it never requests ERP records. The initial image loads
+// promptly; the rest are deferred until their tab is chosen or the
+// dialog opens. A Hero secondary action can target this block and
+// preselect an item through the actus-tour-select event.
+
+const TOUR_ICON_PATHS: Record<string, ReactNode> = {
+  "columns-3": <><rect x="3" y="4" width="5" height="16" rx="1" /><rect x="10" y="4" width="5" height="16" rx="1" /><rect x="17" y="4" width="4" height="16" rx="1" /></>,
+  "clipboard-list": <><rect x="6" y="4" width="12" height="17" rx="2" /><path d="M9 4a3 3 0 0 1 6 0" /><path d="M9 11h6M9 15h4" /></>,
+  "briefcase-business": <><rect x="3" y="8" width="18" height="12" rx="2" /><path d="M9 8V6a3 3 0 0 1 3-3v0a3 3 0 0 1 3 3v2M3 13h18" /></>,
+  "calendar-days": <><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M3 10h18M8 3v4M16 3v4" /></>,
+  package: <><path d="M12 3 4 7v10l8 4 8-4V7l-8-4Z" /><path d="M4 7l8 4 8-4M12 11v10" /></>,
+  "receipt-text": <><path d="M6 3h12v18l-2-1.5L14 21l-2-1.5L10 21l-2-1.5L6 21V3Z" /><path d="M9 8h6M9 12h6" /></>,
+  workflow: <><rect x="3" y="3" width="6" height="6" rx="1" /><rect x="15" y="15" width="6" height="6" rx="1" /><path d="M6 9v6a3 3 0 0 0 3 3h6" /></>,
+  chart: <><path d="M4 20V10M10 20V4M16 20v-8M22 20H2" /></>,
+  users: <><circle cx="9" cy="8" r="3.5" /><path d="M3 20c0-3.3 2.7-5 6-5s6 1.7 6 5M16 5a3.5 3.5 0 0 1 0 7M21 20c0-2.8-1.9-4.4-4.5-4.9" /></>,
+  settings: <><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1" /></>,
+  image: <><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="9" cy="10" r="1.6" /><path d="m5 19 5-5 3 3 3-3 3 3" /></>,
+  star: <path d="m12 3 2.7 5.6 6.1.8-4.5 4.2 1.1 6L12 16.7 6.6 19.6l1.1-6L3.2 9.4l6.1-.8L12 3Z" />,
+};
+
+function TourIcon({ name }: { name: string }) {
+  return (
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+      {TOUR_ICON_PATHS[name] ?? TOUR_ICON_PATHS.image}
+    </svg>
+  );
+}
+
+function ProductTourBlock({ p, design }: { p: Props; design: WebsiteDesign }) {
+  const resolve = useHref();
+  const items = normalizeTourItems(p.items);
+  const initial = resolveInitialTourItem(items, p.initialItemId);
+  const [selectedId, setSelectedId] = useState(initial?.id ?? "");
+  const [zoomItem, setZoomItem] = useState<TourItem | null>(null);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const zoomButtonRef = useRef<HTMLButtonElement | null>(null);
+  const blockId = String(p.id ?? "");
+  const selected = items.find((item) => item.id === selectedId) ?? initial;
+  const enableZoom = p.enableZoom !== false;
+
+  useEffect(() => {
+    const onSelect = (event: Event) => {
+      const detail = (event as CustomEvent<{ blockId?: string; itemId?: string }>).detail;
+      if (!detail || detail.blockId !== blockId) return;
+      if (detail.itemId && items.some((item) => item.id === detail.itemId)) setSelectedId(detail.itemId);
+    };
+    window.addEventListener("actus-tour-select", onSelect);
+    return () => window.removeEventListener("actus-tour-select", onSelect);
+  }, [blockId, items]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (zoomItem && !dialog.open) dialog.showModal();
+    if (!zoomItem && dialog.open) dialog.close();
+  }, [zoomItem]);
+
+  const closeZoom = () => {
+    setZoomItem(null);
+    zoomButtonRef.current?.focus();
+  };
+
+  if (!items.length || !selected) {
+    return (
+      <div style={sectionStyle(p, design)}>
+        <div style={inner}>
+          <Heading p={p} design={design} />
+          <div style={{ border: "1px dashed #c9ced4", borderRadius: 10, padding: 28, textAlign: "center" }}>
+            <p style={{ margin: 0, fontSize: 16 }}>
+              No product screens yet. Add the first image in the editor: select this Product tour block, then add a screen with its image, label, and caption.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div style={sectionStyle(p, design)}>
+      <div style={{ maxWidth: 1120, margin: "0 auto" }}>
+        <Heading p={p} design={design} />
+        <div role="tablist" aria-label={str(p, "heading") || "Product tour"} style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "center", marginBottom: 18 }}>
+          {items.map((item) => {
+            const active = item.id === selected.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                aria-pressed={active}
+                onClick={() => setSelectedId(item.id)}
+                style={{
+                  display: "inline-flex", alignItems: "center", gap: 8, minHeight: 44,
+                  padding: "10px 14px", border: "none", borderBottom: active ? `3px solid ${design.colorPrimary}` : "3px solid transparent",
+                  background: "transparent", cursor: "pointer", fontWeight: 600, fontSize: 15,
+                  color: active ? design.colorPrimary : design.colorText, fontFamily: design.fontBody,
+                }}
+              >
+                <TourIcon name={item.icon} />
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+        <figure style={{ margin: 0 }}>
+          <div style={{ background: "#dceee1", borderRadius: 12, padding: "28px 28px 0", overflow: "hidden" }}>
+            {enableZoom ? (
+              <button
+                ref={zoomButtonRef}
+                type="button"
+                onClick={() => setZoomItem(selected)}
+                aria-label={`Enlarge ${selected.heading || selected.label} screenshot`}
+                style={{ display: "block", width: "100%", padding: 0, border: "1px solid #c9d1de", borderRadius: "8px 8px 0 0", overflow: "hidden", cursor: "zoom-in", background: "#fff" }}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={selected.src}
+                  alt={selected.alt || selected.heading || selected.label}
+                  loading={selected.id === initial?.id ? "eager" : "lazy"}
+                  fetchPriority={selected.id === initial?.id ? "high" : "auto"}
+                  style={{ display: "block", width: "100%", height: "auto" }}
+                />
+              </button>
+            ) : (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={selected.src}
+                alt={selected.alt || selected.heading || selected.label}
+                loading={selected.id === initial?.id ? "eager" : "lazy"}
+                style={{ display: "block", width: "100%", height: "auto", border: "1px solid #c9d1de", borderRadius: "8px 8px 0 0" }}
+              />
+            )}
+          </div>
+          <figcaption style={{ display: "flex", gap: 16, alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", padding: "16px 4px 0" }}>
+            <span style={{ fontSize: 15, lineHeight: 1.55, maxWidth: 760 }}>
+              {selected.heading ? <strong>{selected.heading}. </strong> : null}
+              {selected.caption}
+            </span>
+            {selected.href ? (
+              <a href={resolve(selected.href)} style={{ color: design.colorPrimary, fontWeight: 600, display: "inline-flex", alignItems: "center", minHeight: 44 }}>
+                Explore {selected.label}
+              </a>
+            ) : null}
+          </figcaption>
+        </figure>
+        {/* Deferred preloads: every other screen loads lazily, off the
+            critical path, so enlarging any of them is instant. */}
+        <div aria-hidden="true" style={{ display: "none" }}>
+          {items.filter((item) => item.id !== initial?.id).map((item) => (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img key={item.id} src={item.src} alt="" loading="lazy" />
+          ))}
+        </div>
+        <dialog
+          ref={dialogRef}
+          aria-label={zoomItem ? `${zoomItem.heading || zoomItem.label} enlarged screenshot` : "Enlarged screenshot"}
+          onCancel={(e) => { e.preventDefault(); closeZoom(); }}
+          onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); closeZoom(); } }}
+          style={{ border: "none", borderRadius: 12, padding: 16, maxWidth: "96vw", maxHeight: "96vh", color: design.colorText, fontFamily: design.fontBody }}
+        >
+          {zoomItem ? (
+            <div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, marginBottom: 10 }}>
+                <strong>{zoomItem.heading || zoomItem.label}</strong>
+                <button
+                  type="button"
+                  onClick={closeZoom}
+                  aria-label="Close enlarged screenshot"
+                  style={{ minWidth: 44, minHeight: 44, border: "1px solid #c9ced4", borderRadius: 8, background: "#fff", cursor: "pointer", fontSize: 18 }}
+                >
+                  ×
+                </button>
+              </div>
+              {/* Mobile panning: the enlarged screen keeps a readable
+                  width and scrolls inside its frame. */}
+              <div style={{ overflow: "auto", maxHeight: "74vh", border: "1px solid #d9dfdb", borderRadius: 8, WebkitOverflowScrolling: "touch" }}>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={zoomItem.src}
+                  alt={zoomItem.alt || zoomItem.heading || zoomItem.label}
+                  style={{ display: "block", width: "100%", minWidth: 980, height: "auto" }}
+                />
+              </div>
+              <p style={{ margin: "12px 0 0", fontSize: 15 }}>{zoomItem.caption}</p>
+            </div>
+          ) : null}
+        </dialog>
+      </div>
+    </div>
+  );
+}
+
 export function WebsiteBlockView({
   block,
   design,
@@ -523,77 +752,162 @@ export function WebsiteBlockView({
     case "Hero": {
       const dark = str(p, "background") !== "light";
       const bg = str(p, "backgroundColor");
+      const centered = str(p, "align") === "center";
+      const width = str(p, "width");
+      const maxWidth = width === "wide" ? 1120 : width === "narrow" ? 720 : 960;
+      const scale = str(p, "headingScale");
+      const headingSize = scale === "large" ? "clamp(42px, 4.6vw, 66px)" : scale === "small" ? 30 : 40;
+      const sideMedia = str(p, "mediaPosition") === "side" && str(p, "image");
+      const secondaryLabel = str(p, "secondaryLabel");
+      const secondaryTarget = str(p, "secondaryTargetBlockId");
+      const secondaryHref = str(p, "secondaryHref");
+      const copy = (
+        <>
+          {!sideMedia && str(p, "image") ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={str(p, "image")} alt={str(p, "alt")} style={{ width: "100%", borderRadius: 10, marginBottom: 24 }} />
+          ) : null}
+          <h1 style={{ fontFamily: design.fontHeading, fontSize: headingSize, lineHeight: 1.1, margin: "0 0 16px", letterSpacing: "-0.02em" }}>
+            {str(p, "heading")}
+          </h1>
+          {str(p, "subheading") ? (
+            <p style={{ fontSize: 19, lineHeight: 1.55, margin: centered && !sideMedia ? "0 auto 28px" : "0 0 28px", opacity: 0.88, maxWidth: 720 }}>
+              {str(p, "subheading")}
+            </p>
+          ) : null}
+          <div style={{ display: "flex", gap: 14, flexWrap: "wrap", justifyContent: centered && !sideMedia ? "center" : "flex-start" }}>
+            <CtaButton label={str(p, "ctaLabel") || str(p, "ctaText")} href={str(p, "ctaHref")} design={design} />
+            {secondaryLabel && secondaryTarget ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const target = document.querySelector(`[data-block-id="${secondaryTarget.replace(/[^a-zA-Z0-9_-]/g, "")}"]`);
+                  window.dispatchEvent(new CustomEvent("actus-tour-select", {
+                    detail: { blockId: secondaryTarget, itemId: str(p, "secondaryStartItemId") },
+                  }));
+                  target?.scrollIntoView({ behavior: "smooth", block: "start" });
+                  window.setTimeout(() => {
+                    target?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+                  }, 450);
+                }}
+                style={{
+                  display: "inline-flex", alignItems: "center", minHeight: 44, boxSizing: "border-box",
+                  background: "transparent", color: dark ? "#fff" : design.colorPrimary,
+                  border: `1px solid ${dark ? "#ffffff" : design.colorPrimary}`,
+                  padding: "12px 24px", borderRadius: 8, fontWeight: 600, cursor: "pointer",
+                  fontFamily: design.fontBody, fontSize: 16,
+                }}
+              >
+                {secondaryLabel}
+              </button>
+            ) : secondaryLabel && secondaryHref ? (
+              <CtaButton label={secondaryLabel} href={secondaryHref} design={design} variant="secondary" />
+            ) : null}
+          </div>
+        </>
+      );
       return wrap(
         <div
           style={{
             ...sectionStyle(p, design),
-            background: /^#[0-9a-fA-F]{3,8}$/.test(bg) ? bg : dark ? "#1a2b3c" : "#f4f6f8",
+            background: /^#[0-9a-fA-F]{3,8}$/.test(bg) ? bg : dark ? "#1a2b3c" : design.colorBackground,
             color: dark ? "#ffffff" : design.colorText,
-            textAlign: str(p, "align") === "center" ? "center" : "left",
+            textAlign: centered && !sideMedia ? "center" : "left",
           }}
         >
-          <div style={inner}>
-            {str(p, "image") ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={str(p, "image")} alt={str(p, "alt")} style={{ width: "100%", borderRadius: 10, marginBottom: 24 }} />
-            ) : null}
-            <h1 style={{ fontFamily: design.fontHeading, fontSize: 40, lineHeight: 1.15, margin: "0 0 16px" }}>
-              {str(p, "heading")}
-            </h1>
-            {str(p, "subheading") ? (
-              <p style={{ fontSize: 18, lineHeight: 1.5, margin: "0 0 28px", opacity: 0.85, maxWidth: 680 }}>
-                {str(p, "subheading")}
-              </p>
-            ) : null}
-            <CtaButton label={str(p, "ctaLabel") || str(p, "ctaText")} href={str(p, "ctaHref")} design={design} />
+          <div style={{ maxWidth, margin: "0 auto" }}>
+            {sideMedia ? (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 36, alignItems: "center" }}>
+                <div>{copy}</div>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={str(p, "image")} alt={str(p, "alt")} style={{ width: "100%", borderRadius: 10 }} />
+              </div>
+            ) : copy}
           </div>
         </div>
       );
     }
+    case "ProductTour":
+      return wrap(<ProductTourBlock p={p} design={design} />);
     case "Header": {
       const links = arr<{ label?: string; href?: string; children?: { label?: string; href?: string }[] }>(p, "links");
+      const sourceLabel = str(p, "sourceLabel") || design.sourceLinkLabel || "";
+      const sourceHref = str(p, "sourceHref") || design.sourceLinkHref || "";
+      const ctaLabel = str(p, "ctaLabel") || design.headerCtaLabel || "";
+      const ctaHref = str(p, "ctaHref") || design.headerCtaHref || "/waitlist";
+      const navLink = (l: { label?: string; href?: string }, extra?: CSSProperties) => (
+        <a href={resolveHref(l.href ?? "#")} style={{ color: design.colorText, textDecoration: "none", fontWeight: 600, display: "inline-flex", alignItems: "center", minHeight: 44, ...extra }}>
+          {l.label}
+        </a>
+      );
       return wrap(
         <header
+          className="actus-site-header"
           style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            gap: 16,
-            flexWrap: "wrap",
-            padding: "16px 24px",
-            borderBottom: "1px solid #e3e6e9",
+            padding: "10px 24px",
+            borderBottom: "1px solid #d9dfdb",
             fontFamily: design.fontBody,
             position: p.sticky ? "sticky" : "static",
             top: 0,
             background: design.colorBackground,
-            zIndex: 5,
+            zIndex: 20,
           }}
         >
-          <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            {str(p, "logoImage") || design.logoImage ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={str(p, "logoImage") || design.logoImage} alt={str(p, "logoText") || design.headerText} style={{ height: 36, width: "auto" }} />
-            ) : null}
-            <strong style={{ fontFamily: design.fontHeading, fontSize: 19 }}>{str(p, "logoText") || str(p, "businessName")}</strong>
-          </span>
-          <nav style={{ display: "flex", gap: 18, flexWrap: "wrap", alignItems: "center" }}>
-            {links.map((l, i) => (
-              <span key={i} style={{ position: "relative" }} className="actus-submenu">
-                <a href={resolveHref(l.href ?? "#")} style={{ color: design.colorText, textDecoration: "none", fontWeight: 600 }}>
-                  {l.label}{l.children?.length ? " ▾" : ""}
+          <div style={{ maxWidth: 1240, margin: "0 auto", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16 }}>
+            <a href={resolveHref("/")} aria-label={`${str(p, "logoText") || design.headerText || "Home"} home`} style={{ display: "flex", alignItems: "center", gap: 10, textDecoration: "none", color: design.colorText, minHeight: 44 }}>
+              {str(p, "logoImage") || design.logoImage ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={str(p, "logoImage") || design.logoImage} alt="" style={{ height: 38, width: "auto" }} />
+              ) : null}
+              <strong style={{ fontFamily: design.fontHeading, fontSize: 20, letterSpacing: "0.14em", textTransform: "uppercase" }}>
+                {str(p, "logoText") || str(p, "businessName")}
+              </strong>
+            </a>
+            <nav aria-label="Main" className="actus-header-nav" style={{ display: "flex", gap: 20, flexWrap: "wrap", alignItems: "center" }}>
+              {links.map((l, i) => (
+                <span key={i} style={{ position: "relative" }} className="actus-submenu">
+                  {navLink({ label: `${l.label ?? ""}${l.children?.length ? " \u25be" : ""}`, href: l.href })}
+                  {l.children?.length ? (
+                    <span className="actus-dropdown" role="menu">
+                      {l.children.map((c, j) => (
+                        <a key={j} role="menuitem" href={resolveHref(c.href ?? "#")} style={{ color: design.colorText, textDecoration: "none", opacity: 0.92, padding: "6px 8px", borderRadius: 6, display: "flex", alignItems: "center", minHeight: 44 }}>{c.label}</a>
+                      ))}
+                    </span>
+                  ) : null}
+                </span>
+              ))}
+              {sourceLabel && sourceHref ? (
+                <a href={sourceHref} target="_blank" rel="noreferrer" style={{ color: design.colorText, textDecoration: "none", fontWeight: 600, display: "inline-flex", alignItems: "center", minHeight: 44 }}>
+                  {sourceLabel}
                 </a>
-                {l.children?.length ? (
-                  <span className="actus-dropdown" role="menu">
-                    {l.children.map((c, j) => (
-                      <a key={j} role="menuitem" href={resolveHref(c.href ?? "#")} style={{ color: design.colorText, textDecoration: "none", opacity: 0.9, padding: "6px 8px", borderRadius: 6 }}>{c.label}</a>
-                    ))}
-                  </span>
+              ) : null}
+              {design.headerPhone ? <a href={`tel:${design.headerPhone.replace(/[^0-9+]/g, "")}`} style={{ color: design.colorText, fontWeight: 600, display: "inline-flex", alignItems: "center", minHeight: 44 }}>{design.headerPhone}</a> : null}
+              {ctaLabel ? <CtaButton label={ctaLabel} href={ctaHref} design={design} /> : null}
+            </nav>
+            <details className="actus-header-mobile">
+              <summary aria-label="Open menu" style={{ minHeight: 44, minWidth: 44, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", fontWeight: 700, listStyle: "none" }}>
+                Menu
+              </summary>
+              <nav aria-label="Mobile" style={{ position: "absolute", left: 0, right: 0, top: "100%", background: design.colorBackground, borderBottom: "1px solid #d9dfdb", padding: "12px 24px 20px", boxShadow: "0 18px 34px rgba(0,0,0,.12)", maxHeight: "76vh", overflow: "auto" }}>
+                {links.map((l, i) => (
+                  <div key={i}>
+                    {navLink(l, { display: "flex", width: "100%" })}
+                    {l.children?.length ? (
+                      <div style={{ marginLeft: 16, display: "grid" }}>
+                        {l.children.map((c, j) => (
+                          <a key={j} href={resolveHref(c.href ?? "#")} style={{ color: design.colorText, textDecoration: "none", display: "flex", alignItems: "center", minHeight: 44 }}>{c.label}</a>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+                {sourceLabel && sourceHref ? (
+                  <a href={sourceHref} target="_blank" rel="noreferrer" style={{ color: design.colorText, textDecoration: "none", fontWeight: 600, display: "flex", alignItems: "center", minHeight: 44 }}>{sourceLabel}</a>
                 ) : null}
-              </span>
-            ))}
-            {design.headerPhone ? <a href={`tel:${design.headerPhone.replace(/[^0-9+]/g, "")}`} style={{ color: design.colorText, fontWeight: 600 }}>{design.headerPhone}</a> : null}
-            {design.headerCtaLabel ? <CtaButton label={design.headerCtaLabel} href={design.headerCtaHref || "/waitlist"} design={design} /> : null}
-          </nav>
+                {ctaLabel ? <div style={{ marginTop: 10 }}><CtaButton label={ctaLabel} href={ctaHref} design={design} /></div> : null}
+              </nav>
+            </details>
+          </div>
         </header>
       );
     }
@@ -827,7 +1141,7 @@ export function WebsiteBlockView({
     case "Footer": {
       const links = arr<{ label?: string; href?: string }>(p, "links");
       return wrap(
-        <footer style={{ background: "#1a2b3c", color: "#c8d3dd", padding: "56px 24px 32px", fontFamily: design.fontBody }}>
+        <footer style={{ background: "#10231b", color: "#e6f2ec", padding: "56px 24px 32px", fontFamily: design.fontBody }}>
           <div style={{ maxWidth: 1240, margin: "0 auto" }}>
             <p style={{ color: "#fff", fontWeight: 700, fontSize: 18, margin: "0 0 4px", fontFamily: design.fontHeading }}>
               {str(p, "businessName")}
@@ -837,7 +1151,7 @@ export function WebsiteBlockView({
             {links.length && !arr(p, "columns").length ? (
               <nav style={{ display: "flex", gap: 16, marginTop: 14, flexWrap: "wrap" }}>
                 {links.map((l, i) => (
-                  <a key={i} href={resolveHref(l.href ?? "#")} style={{ color: "#c8d3dd" }}>
+                  <a key={i} href={resolveHref(l.href ?? "#")} style={{ color: "#e6f2ec", display: "inline-flex", alignItems: "center", minHeight: 44 }}>
                     {l.label}
                   </a>
                 ))}
@@ -845,7 +1159,7 @@ export function WebsiteBlockView({
             ) : null}
             {arr<{ title?: string; links?: { label?: string; href?: string }[] }>(p, "columns").length ? (
               <>
-                <style>{`.ws-mega-footer{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:28px;margin-top:28px}.ws-mega-footer summary{color:#fff;font-weight:700;list-style:none;cursor:pointer;padding:6px 0}.ws-mega-footer summary::-webkit-details-marker{display:none}.ws-mega-footer ul{list-style:none;margin:6px 0 0;padding:0;line-height:1.75;font-size:14px}.ws-mega-footer a{color:#c8d3dd;text-decoration:none}.ws-mega-footer a:hover{color:#fff;text-decoration:underline}@media(max-width:1024px){.ws-mega-footer{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:640px){.ws-mega-footer{grid-template-columns:1fr;gap:4px}.ws-mega-footer details{border-top:1px solid #33475c}.ws-mega-footer summary{min-height:44px;display:flex;align-items:center;justify-content:space-between}.ws-mega-footer summary:after{content:"+";font-size:20px}.ws-mega-footer details[open] summary:after{content:"−"}}`}</style>
+                <style>{`.ws-mega-footer{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:28px;margin-top:28px}.ws-mega-footer summary{color:#ffffff;font-weight:700;list-style:none;cursor:pointer;padding:6px 0;min-height:44px;display:flex;align-items:center}.ws-mega-footer summary::-webkit-details-marker{display:none}.ws-mega-footer ul{list-style:none;margin:6px 0 0;padding:0;line-height:1.75;font-size:14px}.ws-mega-footer a{color:#e6f2ec;text-decoration:none;display:flex;align-items:center;min-height:44px}.ws-mega-footer a:hover{color:#fff;text-decoration:underline}@media(max-width:1024px){.ws-mega-footer{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:640px){.ws-mega-footer{grid-template-columns:1fr;gap:4px}.ws-mega-footer details{border-top:1px solid #2c4a3a}.ws-mega-footer summary{min-height:44px;display:flex;align-items:center;justify-content:space-between}.ws-mega-footer summary:after{content:"+";font-size:20px}.ws-mega-footer details[open] summary:after{content:"−"}}`}</style>
                 <nav aria-label="Footer" className="ws-mega-footer">
                   {arr<{ title?: string; links?: { label?: string; href?: string }[] }>(p, "columns").map((col, i) => (
                     <details key={i} open>
@@ -859,17 +1173,26 @@ export function WebsiteBlockView({
               </>
             ) : null}
             {arr<{ label?: string; href?: string }>(p, "socialLinks").length ? (
-              <nav aria-label="Social links" style={{ display: "flex", gap: 14, marginTop: 16, flexWrap: "wrap" }}>
+              <nav aria-label="Social links" style={{ display: "flex", gap: 8, marginTop: 16, flexWrap: "wrap" }}>
                 {arr<{ label?: string; href?: string }>(p, "socialLinks").map((l, i) => (
-                  <a key={i} href={resolveHref(l.href ?? "#")} style={{ color: "#c8d3dd" }}>{l.label}</a>
+                  <a
+                    key={i}
+                    href={resolveHref(l.href ?? "#")}
+                    aria-label={l.label}
+                    title={l.label}
+                    {...(String(l.href ?? "").startsWith("http") ? { target: "_blank", rel: "noreferrer" } : {})}
+                    style={{ color: "#ffffff", display: "inline-flex", alignItems: "center", justifyContent: "center", minWidth: 44, minHeight: 44, border: "1px solid #3d5a4c", borderRadius: 8 }}
+                  >
+                    <SocialIcon label={l.label ?? ""} />
+                  </a>
                 ))}
               </nav>
             ) : null}
             {str(p, "contact") ? <p style={{ marginTop: 12 }}>{str(p, "contact")}</p> : null}
-            {p.newsletter ? <NewsletterForm p={{ heading: "Newsletter", buttonLabel: "Join" }} design={design} /> : null}
+            {p.newsletter ? <NewsletterForm p={{ heading: "Newsletter", buttonLabel: "Join the newsletter" }} design={design} onDark /> : null}
             <p style={{ marginTop: 16, fontSize: 13, opacity: 0.8 }}>
               {str(p, "copyright") || `© ${new Date().getFullYear()} ${str(p, "businessName")}`}
-              {p.aiLink !== false ? <> · <a href={resolveHref("/ai-assistants")} style={{ color: "#c8d3dd" }}>For AI assistants</a> · <a href="/llms.txt" style={{ color: "#c8d3dd" }}>llms.txt</a></> : null}
+              {p.aiLink !== false ? <> · <a href={resolveHref("/ai-assistants")} style={{ color: "#e6f2ec" }}>For AI assistants</a> · <a href="/llms.txt" style={{ color: "#e6f2ec" }}>llms.txt</a></> : null}
             </p>
           </div>
         </footer>
@@ -1050,8 +1373,19 @@ const ANIMATION_CSS = `
 @media (max-width: 640px) { .actus-site .actus-dropdown { min-width: 280px; grid-template-columns: 1fr 1fr; left: 0; transform: none; } }
 .actus-site .actus-anim-fade-in { animation: actus-fade-in 0.6s ease both; }
 @media (max-width: 640px) {
-  .actus-site h1 { font-size: 30px !important; }
+  .actus-site h1 { font-size: 34px !important; }
 }
+.actus-site a:focus-visible, .actus-site button:focus-visible, .actus-site summary:focus-visible,
+.actus-site input:focus-visible, .actus-site select:focus-visible, .actus-site textarea:focus-visible {
+  outline: 3px solid #e34b15; outline-offset: 3px; border-radius: 4px;
+}
+.actus-site .actus-header-mobile { display: none; position: relative; }
+.actus-site .actus-header-mobile summary::-webkit-details-marker { display: none; }
+@media (max-width: 900px) {
+  .actus-site .actus-header-nav { display: none !important; }
+  .actus-site .actus-header-mobile { display: block; }
+}
+.actus-site dialog::backdrop { background: rgba(16, 35, 27, 0.72); }
 `;
 
 /**
@@ -1089,6 +1423,16 @@ export function WebsitePageBlocks({
         footerNewsletter: ACTUS_FOOTER.newsletter,
         footerContact: ACTUS_FOOTER.contact,
         aiLink: true,
+        logoImage: "/actus-logo.svg",
+        headerCtaLabel: "Join the waitlist",
+        headerCtaHref: "/waitlist",
+        sourceLinkLabel: "Source",
+        sourceLinkHref: "https://github.com/actuserp/actus-erp",
+        fontHeading: '"Public Sans", Arial, sans-serif',
+        fontBody: '"Public Sans", Arial, sans-serif',
+        colorPrimary: "#096646",
+        colorSecondary: "#279763",
+        colorText: "#1c2420",
       }
     : null;
   const design: WebsiteDesign = resolveDesign(data.root?.props, siteDesign, actusDefaults);

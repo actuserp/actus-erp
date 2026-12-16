@@ -8,6 +8,8 @@
 // surface renders it.
 
 import { makeBlock, validatePuckData, type PuckData } from "./puck-data";
+import { ACTUS_FOOTER, ACTUS_HEADER_LINKS } from "./actus-footer";
+import { ACTUS_TOUR_ITEMS } from "./product-tour";
 
 // ---- Global design (Phase 1) -------------------------------------------
 
@@ -30,6 +32,8 @@ export type WebsiteDesign = {
   announcementHref?: string;
   headerCtaLabel?: string;
   headerCtaHref?: string;
+  sourceLinkLabel?: string;
+  sourceLinkHref?: string;
   headerPhone?: string;
   footerColumns?: { title: string; links: { label: string; href: string }[] }[];
   copyright?: string;
@@ -58,6 +62,8 @@ export const DEFAULT_DESIGN: WebsiteDesign = {
   announcementHref: "",
   headerCtaLabel: "",
   headerCtaHref: "",
+  sourceLinkLabel: "",
+  sourceLinkHref: "",
   headerPhone: "",
   footerColumns: [],
   copyright: "",
@@ -148,6 +154,8 @@ export function designFromRoot(rootProps: Record<string, unknown> | undefined): 
     announcementHref: safeHref(raw.announcementHref, ""),
     headerCtaLabel: String(raw.headerCtaLabel ?? "").slice(0, 80),
     headerCtaHref: safeHref(raw.headerCtaHref, ""),
+    sourceLinkLabel: String(raw.sourceLinkLabel ?? "").slice(0, 80),
+    sourceLinkHref: safeHref(raw.sourceLinkHref, ""),
     headerPhone: String(raw.headerPhone ?? "").slice(0, 40),
     footerColumns: Array.isArray(raw.footerColumns)
       ? raw.footerColumns.slice(0, 6).map((c) => {
@@ -546,30 +554,55 @@ export function actusStarterPage(): PuckData {
   const data: PuckData = {
     root: {
       props: {
-        title: "Actus ERP: open source ERP for small business",
+        title: "Actus ERP: Open-source ERP for small and mid-size businesses",
         design: {
           ...DEFAULT_DESIGN,
-          colorPrimary: "#1d4ed8",
-          colorSecondary: "#0f766e",
+          fontHeading: '"Public Sans", Arial, sans-serif',
+          fontBody: '"Public Sans", Arial, sans-serif',
+          colorPrimary: "#096646",
+          colorSecondary: "#279763",
+          colorBackground: "#ffffff",
+          colorText: "#1c2420",
           headerText: "Actus ERP",
-          headerLinks: [
-            { label: "Constraints", href: "#constraints" },
-            { label: "Process tree", href: "#process-tree" },
-            { label: "Pricing", href: "#pricing" },
-          ],
-          footerText: "Actus ERP. Built in the open, one process at a time.",
-          footerLinks: [{ label: "Join the waitlist", href: "/#contact" }],
+          logoImage: "/actus-logo.svg",
+          headerLinks: ACTUS_HEADER_LINKS,
+          headerCtaLabel: "Join the waitlist",
+          headerCtaHref: "/waitlist",
+          sourceLinkLabel: "Source",
+          sourceLinkHref: "https://github.com/actuserp/actus-erp",
+          footerText: ACTUS_FOOTER.text,
+          footerLinks: ACTUS_FOOTER.links,
+          footerColumns: ACTUS_FOOTER.columns,
+          copyright: ACTUS_FOOTER.copyright,
+          socialLinks: ACTUS_FOOTER.socialLinks,
+          footerNewsletter: ACTUS_FOOTER.newsletter,
+          footerContact: ACTUS_FOOTER.contact,
+          aiLink: ACTUS_FOOTER.aiLink,
         },
       },
     },
     content: [
       block("Hero", {
-        heading: "Open source ERP for small business, run from one process tree.",
-        subheading: "Actus is field service software for small business and service business management for agencies. Process mapping shows how work flows, the constraint view finds what holds growth back, and open source CRM, sales, projects, open source accounting, payroll for small business, and your website live in one business dashboard.",
-        ctaLabel: "Join the waitlist",
-        ctaHref: "/#contact",
-        align: "left",
-        background: "dark",
+        id: "home-hero",
+        heading: "Open-source ERP for small and mid-size businesses.",
+        subheading: "Manage sales, accounting, inventory, projects and people in one connected workspace. Customize Actus around the way your business actually works.",
+        ctaLabel: "Get Actus",
+        ctaHref: "/open-source",
+        secondaryLabel: "Take a product tour",
+        secondaryTargetBlockId: "home-tour",
+        secondaryStartItemId: "crm",
+        align: "center",
+        background: "light",
+        width: "wide",
+        headingScale: "large",
+      }),
+      block("ProductTour", {
+        id: "home-tour",
+        heading: "See Actus at work",
+        subheading: "Real screens from the demo company. Pick a module, then enlarge any screen.",
+        initialItemId: "orders",
+        enableZoom: true,
+        items: ACTUS_TOUR_ITEMS,
       }),
       block("Features", {
         heading: "Start with the constraint",
@@ -595,12 +628,12 @@ export function actusStarterPage(): PuckData {
         items: [
           { title: "Any provider", text: "ChatGPT, Claude, Groq, and Flo connect with your own API keys, encrypted per business." },
           { title: "Permission scoped", text: "Retrieval respects the signed-in user, their business, and the fields their role may see." },
-          { title: "Honest answers", text: "The assistant answers from ERP data and says so plainly when the data does not cover a question." },
+          { title: "Grounded answers", text: "The assistant answers from ERP data and says so plainly when the data does not cover a question." },
         ],
       }),
       block("Features", {
         heading: "Field service and agency templates",
-        subheading: "Start from a working setup for your trade or agency, then shape it. Accounting and payroll in the same system as jobs, quotes, and invoices.",
+        subheading: "Start from a working setup for your trade or agency, then shape it. Field service software for small business and service business management in one open source ERP: open source CRM, open source accounting, accounting and payroll, payroll for small business, and a business dashboard in the same system as jobs, quotes, and invoices. An ERP for small business that grows into mid-size operations.",
         items: [
           { title: "Business templates", text: "Custom fields, custom tabs and subtabs, relational fields, and custom reporting installed in one step, recorded per business." },
           { title: "Website builder", text: "Pages built from structured blocks, published to your site, with forms that create CRM leads." },
@@ -622,12 +655,6 @@ export function actusStarterPage(): PuckData {
         subheading: "Tell us about your business. We reply with next steps and a first look at the build.",
         buttonLabel: "Join the waitlist",
         formId: "wf-f1",
-      }),
-      block("Footer", {
-        businessName: "Actus ERP",
-        tagline: "Built in the open, one process at a time.",
-        phone: "",
-        email: "",
       }),
     ],
     zones: {},
