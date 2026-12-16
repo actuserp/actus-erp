@@ -30,6 +30,17 @@ test("item 1 and 7: sticky toolbar and headers are opaque with no bleed band", (
   assert.match(app, /--sticky-toolbar-h/);
   // CRM tables use the same sticky wrapper as seed tables.
   assert.match(app, /'<div class="viewbar-sticky">' \+ viewBar\(d\) \+ toolbar\(d, rows\.length\)/);
+  // Live e2e424b Projects: overflow-x:auto on .table-wrap made it a
+  // scroll container and the sticky header rendered below the first
+  // data row. The wrap must not scroll; wide tables scroll with the
+  // page, keeping order toolbar, header, rows, first row visible.
+  assert.match(css, /\.table-wrap \{[^}]*overflow: visible;/s);
+  assert.ok(!/\.table-wrap \{[^}]*overflow-x: auto/s.test(css));
+  assert.match(css, /\.page \{ flex: 1; overflow: auto;/);
+  assert.match(css, /\.role-matrix-wrap \{ overflow: visible; \}/);
+  assert.match(css, /\.wb-table thead th \{ position: sticky; top: var\(--sticky-toolbar-h, 0px\); z-index: 10; background:/);
+  assert.match(css, /\.modal-card \.report-table thead th,[^}]*position: static;/s);
+  assert.match(css, /th\.col-frozen \{ position: sticky; left: 0; top: var\(--sticky-toolbar-h, 0px\);/);
 });
 
 test("item 7: global search stays, table search is a scoped filter", () => {
