@@ -379,7 +379,10 @@ export function summarizeEvents(events: StepEvent[]): StepTiming[] {
 /** ID 15: an unclaimed handoff past its response time goes to backup. */
 export function escalationDue(step: ProcessStep, queuedAtIso: string, nowIso: string): boolean {
   const limit = num(step.responseMinutes);
-  if (!limit || !step.backupRole) return false;
+  // A named backup person escalates with no backup role set
+  // (Codex PR46); requiring the role left person-only backups dead.
+  const hasBackup = !!(step.backupRole || "").trim() || !!(step.backupUserId || "").trim() || !!(step.backupName || "").trim();
+  if (!limit || !hasBackup) return false;
   return Date.parse(nowIso) - Date.parse(queuedAtIso) > limit * 60000;
 }
 /** ID 18: a changed SOP version needs a fresh acknowledgment. */
@@ -443,7 +446,7 @@ export async function listProcessUsers(db: ActusDb, entity: string): Promise<Pro
 export type StepOwnership = {
   assigneeUserId: string; assigneeName: string;
   queueRole: string; queueMemberIds: string[];
-  backupUserId: string; backupRole: string; backupMemberIds: string[];
+  backupUserId: string; backupName: string; backupRole: string; backupMemberIds: string[];
 };
 /** Resolve a frozen step's owner and queues to stable user ids. A
  *  name-only legacy step resolves its assignee by exact name match
@@ -465,6 +468,7 @@ export async function resolveStepOwnership(
     queueRole,
     queueMemberIds: [...new Set([...membersOf(step?.role), ...membersOf(step?.queue)])],
     backupUserId: (step?.backupUserId || "").trim() || byName(step?.backupName),
+    backupName: (step?.backupName || "").trim(),
     backupRole: (step?.backupRole || "").trim(),
     backupMemberIds: membersOf(step?.backupRole),
   };
@@ -479,6 +483,7 @@ export function actorMayTakeStep(
 ): boolean {
   if (escalated) {
     if (ownership.backupUserId) return actor.id !== "" && actor.id === ownership.backupUserId;
+    if (ownership.backupName && !ownership.backupRole) return !!actor.legacy && actor.name === ownership.backupName;
     if (ownership.backupMemberIds.length) return ownership.backupMemberIds.includes(actor.id);
     if (ownership.backupRole) return actor.role === ownership.backupRole || !!actor.legacy;
     return false;

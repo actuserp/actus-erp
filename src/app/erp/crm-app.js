@@ -214,7 +214,7 @@ export function initCrmApp(data, session, options) {
         setActiveView: function (dbKey, viewId) { return apiCall("/api/views/active", { dbKey: dbKey, viewId: viewId, entity: state.activeEntity, scope: "personal" }); },
         setTeamDefaultView: function (dbKey, viewId) { return apiCall("/api/views/active", { dbKey: dbKey, viewId: viewId, entity: state.activeEntity, scope: "team" }); },
         savePersonalLayout: function (entity, pins) { return apiCall("/api/personal-layout", { entity: entity, pins: pins }); },
-        saveMap: function (map) { return apiCall("/api/maps", { id: map.id, title: map.title, seedKey: map.seedKey || null, current: map.current, afterA: map.afterA, afterB: map.afterB, afterC: map.afterC, entity: map.entity || "Entity 1", revision: typeof map.revision === "number" ? map.revision : null }).then(function (res) { if (res && res.ok && typeof res.revision === "number") { map.revision = res.revision; if (MAPS[map.id]) MAPS[map.id].revision = res.revision; } return res; }); },
+        saveMap: function (map) { return apiCall("/api/maps", { id: map.id, title: map.title, seedKey: map.seedKey || null, current: map.current, afterA: map.afterA, afterB: map.afterB, afterC: map.afterC, entity: map.entity || "Entity 1", revision: typeof map.revision === "number" ? map.revision : null }).then(function (res) { if (res && res.ok && typeof res.revision === "number") { map.revision = res.revision; var snap = JSON.parse(JSON.stringify(map)); snap.revision = res.revision; MAPS[map.id] = snap; } return res; }); },
         createSeedRow: function (dbKey, opts) { return withAutomationEffects(apiCall("/api/seed-rows", Object.assign({ dbKey: dbKey }, opts || {}))); },
         demoLoad: function (vertical) { return apiCall("/api/demo", { vertical: vertical }); },
         createSeedRowWith: function (dbKey, id, cells, customValues) { return withAutomationEffects(apiCall("/api/seed-rows/create", { dbKey: dbKey, id: id, cells: cells, customValues: customValues || {} })); },
@@ -6205,13 +6205,14 @@ export function initCrmApp(data, session, options) {
          Company opens small and an existing business keeps its
          current view until someone switches it in Add or hide tabs
          Mirrors src/lib/workspace-tabs.ts. */
-      var STARTER_MODULES = { crm: true, workflows: true, projects: true, reporting: true };
+      var STARTER_MODULES = { crm: true, workflows: true, projects: true, reporting: true, website: true };
       var STARTER_SUBS = {
         crm: { deals: true, contacts: true, companies: true },
         workflows: { "process-maps": true, workflows: true },
         projects: { projects: true, tasks: true },
         meetings: { meetings: true },
-        reporting: { "my-day": true, "constraint-finder": true }
+        reporting: { "my-day": true, "constraint-finder": true },
+        website: { "website-editor": true, "wb-dashboard": true, "wb-pages": true, "wb-posts": true }
       };
       function workspaceModeFor(entityTag) {
         var stored = WORKSPACE_MODES[entityTag];
@@ -23968,6 +23969,15 @@ export function initCrmApp(data, session, options) {
         var seq = MAP_SAVE_SEQUENCERS[mapId];
         return seq ? seq.getState() : { status: "idle", draft: null, error: null };
       }
+      /* Cache the server-confirmed graph, not only the revision
+         (Codex PR46): opening a tree clones MAPS[id], so a save that
+         updated only the cached revision resurrected the old steps
+         on return and the next save overwrote the good one. */
+      function cacheConfirmedMap(map, revision) {
+        var snapshot = JSON.parse(JSON.stringify(map));
+        if (typeof revision === "number") snapshot.revision = revision;
+        MAPS[map.id] = snapshot;
+      }
       function mapSave(showToast) {
         var map = MB.map;
         map.updatedAt = new Date().toISOString().slice(0, 10);
@@ -23982,7 +23992,7 @@ export function initCrmApp(data, session, options) {
           }
           if (MB.notice && MB.notice.indexOf("Not saved:") === 0) MB.notice = "";
           MB.map.revision = res.revision;
-          if (MAPS[map.id]) MAPS[map.id].revision = res.revision;
+          cacheConfirmedMap(map, res.revision);
           var st = mapSaveState(map.id);
           MB.dirty = st.status !== "saved";
           if (showToast && st.status === "saved") toast("Process tree saved.");
@@ -25101,7 +25111,7 @@ export function initCrmApp(data, session, options) {
           if (!step) return;
           var user = usersList().filter(function (u) { return u[0] === assigneeSel.value; })[0];
           step.assigneeUserId = assigneeSel.value;
-          if (user) step.assigneeName = cellText(user[1]);
+          step.assigneeName = user ? cellText(user[1]) : "";
           MB.dirty = true;
           renderMapBuilder();
         });
@@ -25398,7 +25408,7 @@ export function initCrmApp(data, session, options) {
         return mapSaveSequencer(mp).save(mp).then(function (res) {
           if (res.ok) {
             mp.revision = res.revision;
-            if (MAPS[mp.id]) MAPS[mp.id].revision = res.revision;
+            cacheConfirmedMap(mp, res.revision);
           }
           return res;
         });

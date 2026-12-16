@@ -39,7 +39,11 @@ export function resolveStagingPage<S extends StagingSite, P extends StagingPage>
 ): { site: S; page: P } | null {
   const byId = sites.find((s) => s.id && s.id === siteSlug);
   const bySlug = sites.filter((s) => stagingSlugify(s.name) === bareStagingSlug(siteSlug));
-  const site = byId ?? (bySlug.length === 1 ? bySlug[0] : null);
+  // Duplicate site rows with one name (seeded wb-site-actus next
+  // to a live generated-id row) resolve to the canonical row
+  // instead of 404ing every staging page.
+  const site = byId ?? (bySlug.length === 1 ? bySlug[0]
+    : bySlug.find((s) => s.id === "wb-site-actus") ?? bySlug[0] ?? null);
   if (!site) return null;
   const path = bareStagingSlug((slugParts ?? []).join("/"));
   // A blank Site cell is ambiguous when the business has two sites

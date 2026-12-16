@@ -62,14 +62,21 @@ export function classifySlug(slug: string): { postType: PostTypeKey; kind: "sing
  */
 export function actusSiteOwnership(
   row: { id: string; site: string },
-  siteId: string
+  siteId: string,
+  aliases: readonly string[] = []
 ): "actus" | "other-site" | "ambiguous" {
   const cell = String(row.site ?? "").trim();
-  if (cell) return cell === siteId || cell === "wb-site-actus" || cell === "Actus ERP" ? "actus" : "other-site";
+  // Dec 16, 2026 live verify: an install can carry two site rows both
+  // named "Actus ERP" (the seeded wb-site-actus restored by Doctor
+  // next to a live site row with a generated id), with drafts split
+  // across both ids. Every Actus-named site row id is an alias of the
+  // one Actus site; pages naming an alias belong and normalize to
+  // the canonical id instead of quarantining forever.
+  if (cell) return cell === siteId || cell === "wb-site-actus" || cell === "Actus ERP" || aliases.includes(cell) ? "actus" : "other-site";
   return row.id.startsWith("wb-actus-") ? "actus" : "ambiguous";
 }
-export function belongsToActusSite(row: { id: string; site: string }, siteId: string): boolean {
-  return actusSiteOwnership(row, siteId) === "actus";
+export function belongsToActusSite(row: { id: string; site: string }, siteId: string, aliases: readonly string[] = []): boolean {
+  return actusSiteOwnership(row, siteId, aliases) === "actus";
 }
 
 export function templateIdFor(slug: string): string {
@@ -261,13 +268,13 @@ export type ConversionPlan = {
  * template on the stable site ID produce no change, so a second run
  * is zero. Unparseable bodies are left untouched.
  */
-export function planConversion(rows: ConversionRow[], siteId: string, opts: { homeStarter?: PuckData } = {}): ConversionPlan {
+export function planConversion(rows: ConversionRow[], siteId: string, opts: { homeStarter?: PuckData; siteAliases?: readonly string[] } = {}): ConversionPlan {
   const changes: ConversionChange[] = [];
   const quarantined: ConversionQuarantine[] = [];
   const rollback: ConversionPlan["rollback"] = [];
   const after: ConversionPlan["after"] = [];
   for (const row of rows) {
-    const ownership = actusSiteOwnership(row, siteId);
+    const ownership = actusSiteOwnership(row, siteId, opts.siteAliases ?? []);
     if (ownership !== "actus") {
       quarantined.push({
         id: row.id, slug: row.slug, title: row.title, status: row.status, site: row.site,
@@ -285,7 +292,7 @@ export function planConversion(rows: ConversionRow[], siteId: string, opts: { ho
     const bound = binding.mode === "bound" && binding.templateId === wantTemplate
       && binding.templateVersion === TEMPLATE_VERSION;
     const siteOk = !siteId || row.site === siteId;
-    const templateOk = (row.template ?? "") === wantTemplate;
+    const templateOk = row.template === undefined || row.template === wantTemplate;
     const isHome = classifySlug(row.slug).special === "home";
     const staleHome = isHome && !!opts.homeStarter && homeNeedsRefresh(data);
     if (bound && siteOk && templateOk && !staleHome) continue;

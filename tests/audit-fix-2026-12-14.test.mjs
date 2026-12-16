@@ -136,5 +136,5 @@ test("combined reports fixture: active net ties P&L to balance sheet, total adds
 });
 
 test("backup counts tolerate a pre-0024 database without website_proposals", () => {
-  assert.match(read("src/lib/backup.ts"), /table === "website_proposals"\) && isMissingTableError/);
+  assert.match(read("src/lib/backup.ts"), /table === "website_proposals" \|\| table\.startsWith\("referral"\)\) && isMissingTableError/);
 });

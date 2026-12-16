@@ -67,7 +67,7 @@ export type WorkspaceTab = {
 };
 
 /** Rail modules in the starter workspace, in rail order. */
-export const STARTER_MODULES = ["crm", "workflows", "projects", "reporting"] as const;
+export const STARTER_MODULES = ["crm", "workflows", "projects", "reporting", "website"] as const;
 
 /**
  * Sub-tabs shown in the starter workspace, keyed by module. Tasks
@@ -81,6 +81,9 @@ export const STARTER_SUBS: Record<string, string[]> = {
   projects: ["projects", "tasks"],
   meetings: ["meetings"],
   reporting: ["my-day", "constraint-finder"],
+  // Website joins the starter set Dec 16, 2026: Demo's pages were
+  // invisible because the whole module started hidden there.
+  website: ["website-editor", "wb-dashboard", "wb-pages", "wb-posts"],
 };
 
 /** Bottom-of-sidebar items shown in the starter workspace. */

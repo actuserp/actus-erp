@@ -29,7 +29,8 @@ const seed = JSON.parse(fs.readFileSync(path.join(root, "seed-data/seed.json"), 
 // --- Starter set -------------------------------------------------------------
 
 test("starter set: CRM, Processes, Projects, Tasks, Meetings, Library, Constraints, My Day", () => {
-  assert.deepEqual([...wt.STARTER_MODULES], ["crm", "workflows", "projects", "reporting"]);
+  assert.deepEqual([...wt.STARTER_MODULES], ["crm", "workflows", "projects", "reporting", "website"]);
+  assert.deepEqual(wt.STARTER_SUBS.website, ["website-editor", "wb-dashboard", "wb-pages", "wb-posts"]);
   assert.deepEqual(wt.STARTER_SUBS.crm, ["deals", "contacts", "companies"]);
   assert.deepEqual(wt.STARTER_SUBS.workflows, ["process-maps", "workflows"]);
   assert.deepEqual(wt.STARTER_SUBS.projects, ["projects", "tasks"]);
@@ -68,7 +69,7 @@ test("Demo opens in the starter workspace, an existing business keeps the full w
 });
 
 test("client starter rules mirror the library", () => {
-  assert.match(crmAppSrc, /var STARTER_MODULES = \{ crm: true, workflows: true, projects: true, reporting: true \}/);
+  assert.match(crmAppSrc, /var STARTER_MODULES = \{ crm: true, workflows: true, projects: true, reporting: true, website: true \}/);
   assert.match(crmAppSrc, /reporting: \{ "my-day": true, "constraint-finder": true \}/);
   assert.match(crmAppSrc, /workflows: \{ "process-maps": true, workflows: true \}/);
   assert.match(crmAppSrc, /projects: \{ projects: true, tasks: true \}/);
