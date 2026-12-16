@@ -997,4 +997,25 @@ export async function seedDatabase(db: ActusDb): Promise<void> {
     await db.exec("ROLLBACK");
     throw err;
   }
+
+  // One process tree (collect item 11): a fresh seed ships already
+  // consolidated, spine plus branches plus workflow links, so the
+  // Doctor repair is a no-op on a healthy seeded install. Existing
+  // installs consolidate through the Doctor preview instead, where
+  // every branch and archive is named before anything applies.
+  // Dynamic import: seed.ts runs through Node type-stripping in the
+  // seed script, whose resolve hook maps extensionless imports.
+  const { planProcessTreeConsolidationFromDb, applyProcessTreeConsolidation } =
+    await import("./process-tree");
+  const treePlan = await planProcessTreeConsolidationFromDb(db);
+  if (treePlan.changed) {
+    await db.exec("BEGIN");
+    try {
+      await applyProcessTreeConsolidation(db, treePlan, { actor: "Seed" });
+      await db.exec("COMMIT");
+    } catch (err) {
+      await db.exec("ROLLBACK");
+      throw err;
+    }
+  }
 }
