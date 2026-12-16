@@ -3,6 +3,7 @@ import { jsonResponse, parseDbKey } from "@/lib/crm-server";
 import { getSessionUser } from "@/lib/auth";
 import { resolveActingUser } from "@/lib/column-access";
 import { AUDIT_DB_KEY, actorName, auditDbLabel, logAuditEvent } from "@/lib/audit";
+import { personalUserKey, setPersonalActiveView } from "@/lib/personal-layout";
 
 export const dynamic = "force-dynamic";
 
@@ -12,6 +13,7 @@ export const dynamic = "force-dynamic";
 export async function POST(request: Request) {
   const body = (await request.json()) as {
     dbKey?: string;
+    entity?: string;
     view?: { id?: string; name?: string; type?: string; groupBy?: string; dateBy?: string; endBy?: string; coverBy?: string; addressBy?: string; settings?: unknown };
     actor?: string;
   };
@@ -43,14 +45,23 @@ export async function POST(request: Request) {
       body.view.settings && typeof body.view.settings === "object" ? JSON.stringify(body.view.settings) : null,
       pos.m + 1
     );
-    await db.prepare("INSERT INTO active_views (db_key, view_id) VALUES (?, ?) ON CONFLICT (db_key) DO UPDATE SET view_id = EXCLUDED.view_id").run(parsed.key, body.view.id);
     await db.exec("COMMIT");
   } catch (err) {
     await db.exec("ROLLBACK");
     throw err;
   }
   const session = await getSessionUser(request);
-  const actor = actorName(await resolveActingUser(db, session, body.actor), body.actor);
+  const caller = await resolveActingUser(db, session, body.actor);
+  const actor = actorName(caller, body.actor);
+  // C1: a new view opens for its creator (personal choice); the
+  // team default does not move for everyone else.
+  try {
+    const entity = (typeof body.entity === "string" && body.entity.trim()) ||
+      caller?.defaultEntity || caller?.entities?.[0] || "Entity 1";
+    await setPersonalActiveView(db, {
+      entity, userKey: personalUserKey(caller), dbKey: parsed.key, viewId: body.view.id,
+    });
+  } catch { /* personal choice is best-effort; the view exists */ }
   const auditId = await logAuditEvent(db, {
     detail: `Created ${type} view "${name}" in ${auditDbLabel(body.dbKey)}`,
     dbKey: body.dbKey,

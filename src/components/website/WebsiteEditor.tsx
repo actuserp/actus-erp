@@ -27,7 +27,7 @@ import { useConfirm } from "@/components/ConfirmModal";
 import { WebsiteDataProvider, type WebsiteBlockData } from "./block-components";
 import { diffPuckData } from "@/lib/website/builder";
 import PostSeoPanel from "./PostSeoPanel";
-import { createEmptyPage, extractPuckSeoText, parsePuckBody, stringifyPuckBody, validatePuckData, type PuckData, type PuckSeoText } from "@/lib/website/puck-data";
+import { createEmptyPage, extractPuckSeoText, parsePuckBody, stringifyPuckBody, syncTemplateBindingFields, validatePuckData, type PuckData, type PuckSeoText } from "@/lib/website/puck-data";
 
 export type WebsiteVersion = {
   id: string;
@@ -76,7 +76,9 @@ async function savePageBody(pageId: string, data: PuckData): Promise<void> {
   // matter: each cell save rewrites the whole row on the server.
   const title = puckTitle(data);
   if (title !== "") await savePageCell(pageId, TITLE_SEED_IDX, title);
-  await savePageCell(pageId, BODY_SEED_IDX, stringifyPuckBody(data));
+  // Block copy is authoritative (W2): refresh the binding snapshot
+  // from the blocks being saved so it can never render stale copy.
+  await savePageCell(pageId, BODY_SEED_IDX, stringifyPuckBody(syncTemplateBindingFields(data)));
 }
 
 async function savePageStatus(pageId: string, status: string): Promise<void> {

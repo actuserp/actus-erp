@@ -15,6 +15,7 @@ import { collectEntrySources, repairBooks, type RepairEntity } from "./journal-r
 import type { CoaRow as AcctCoaRow, EntryRow as AcctEntryRow, LineRow as AcctLineRow } from "./accounting";
 import { loadDashboards, loadSavedSearches } from "./saved-search";
 import { listWorkspaceModes, listWorkspaceTabs } from "./workspace-tabs";
+import { listPersonalActiveViews, listPersonalLayouts, personalUserKey } from "./personal-layout";
 import { crmRecordVisible, filterSeedRows, normalizeEntityTag } from "./company-access";
 import { migrateLegacyIntegrationSecrets, scrubSecretSeedRows, integrationSecretStatus } from "./integration-secrets";
 
@@ -437,6 +438,12 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
   const workspaceModes = caller?.entities
     ? Object.fromEntries(Object.entries(allWorkspaceModes).filter(([tag]) => caller.entities!.includes(tag)))
     : allWorkspaceModes;
+  // C1: my layout travels with my boot payload only. Team
+  // defaults (activeViews, workspaceTabs) stay shared; personal
+  // view choices and pins are keyed by the caller.
+  const personalKey = personalUserKey(caller);
+  const personalActiveViews = personalKey ? await listPersonalActiveViews(db, personalKey) : {};
+  const personalLayouts = personalKey ? await listPersonalLayouts(db, personalKey) : {};
 
   // Per-column access (Dec 11, 2026) and per-database column order, both
   // shipped to the client so it can hide columns and order them without
@@ -669,6 +676,8 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
     columnOrders,
     views,
     activeViews,
+    personalActiveViews,
+    personalLayouts,
     savedSearches,
     dashboards,
     workspaceTabs,

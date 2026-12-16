@@ -595,11 +595,13 @@ export function actusStarterPage(): PuckData {
         background: "light",
         width: "wide",
         headingScale: "large",
+        paddingY: 32,
       }),
       block("ProductTour", {
         id: "home-tour",
         heading: "See Actus at work",
         subheading: "Real screens from the demo company. Pick a module, then enlarge any screen.",
+        paddingY: 24,
         initialItemId: "orders",
         enableZoom: true,
         items: ACTUS_TOUR_ITEMS,

@@ -246,29 +246,7 @@ export async function authorizeRow(
   return row;
 }
 
-/**
- * The one public-visibility predicate (F13): Published or Scheduled
- * inside its publish window. Draft, Trashed, and every other status
- * are private. Rendering, layout, search, archives, and the sitemap
- * all call this, so a draft can never appear in one surface only.
- */
-export function isPublicContent(
-  item: { status: string; publishAt?: string; unpublishAt?: string },
-  now = new Date()
-): boolean {
-  if (item.status !== "Published" && item.status !== "Scheduled") return false;
-  const publishAt = item.publishAt ?? "";
-  const unpublishAt = item.unpublishAt ?? "";
-  if (publishAt) {
-    const from = new Date(publishAt + (publishAt.length === 10 ? "T00:00:00" : ""));
-    if (!Number.isNaN(from.getTime()) && now < from) return false;
-  }
-  if (unpublishAt) {
-    const to = new Date(unpublishAt + (unpublishAt.length === 10 ? "T23:59:59" : ""));
-    if (!Number.isNaN(to.getTime()) && now >= to) return false;
-  }
-  return true;
-}
+export { isPublicContent } from "./publication";
 
 /** Content revision for stale-save detection: hash of the stored body. */
 export function revisionOf(body: string): string {

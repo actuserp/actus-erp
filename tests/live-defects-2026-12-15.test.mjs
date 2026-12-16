@@ -24,7 +24,7 @@ test("Post tab overlays canvas so zoom stays stable", () => {
 });
 test("module tabs get full Notion right-click menu", () => {
   const app = read("src/app/erp/crm-app.js");
-  for (const label of ["Add to Favorites","Available offline","Copy link","Duplicate","Rename","Move to","Move to Trash","Turn into","Open in new tab","Open in new window","Open in side peek","Hide tab","Add sub-tab","Last edited"])
+  for (const label of ["Pin to my layout","Available offline","Copy link","Duplicate","Rename","Move to","Move to Trash","Turn into","Open in new tab","Open in new window","Open in side peek","Hide tab","Add sub-tab","Last edited"])
     assert.ok(app.includes(label), label);
   assert.match(app, /data-fav-href/);
   assert.match(app, /sub-title" data-module=/);

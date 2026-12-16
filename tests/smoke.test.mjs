@@ -142,26 +142,34 @@ liveTest("entity switching: the entities load, and BPIC maps to Entity 2", async
   }
 });
 
-liveTest("view persistence: a created view stays the active view across a reconnect", async () => {
+liveTest("view persistence: a created view stays my active view across a reconnect", async () => {
   const createView = (await import("../src/app/api/views/route.ts")).POST;
   const setActive = (await import("../src/app/api/views/active/route.ts")).POST;
   const dbKey = "projects:tasks";
+  // C1: the active view is personal (business + user + database);
+  // creating or switching a view never moves the team default.
+  const actor = "Demo Admin";
+  const teamBefore = (await liveDb.prepare("SELECT view_id FROM active_views WHERE db_key = ?").get(dbKey));
   const created = await postJson(createView, "/api/views", {
-    dbKey,
+    dbKey, entity: "Entity 1", actor,
     view: { id: "v-smoke", name: "Smoke view", type: "table" },
   });
   assert.equal(created.status, 200, JSON.stringify(created.json));
   assert.equal(created.json?.ok, true);
-  const active = (await liveDb.prepare("SELECT view_id FROM active_views WHERE db_key = ?").get(dbKey));
-  assert.equal(active.view_id, "v-smoke", "creating a view makes it active");
-  // Switch away and back: the active view is stored, not session state.
-  await postJson(setActive, "/api/views/active", { dbKey, viewId: "v-table" });
-  await postJson(setActive, "/api/views/active", { dbKey, viewId: "v-smoke" });
-  // Reconnect (a fresh getDb on the same DATABASE_URL): the view is still active.
+  const mine = () => liveDb.prepare(
+    "SELECT view_id FROM user_active_views WHERE entity = 'Entity 1' AND db_key = ? AND user_key LIKE '%demo%'"
+  ).get(dbKey);
+  assert.equal((await mine()).view_id, "v-smoke", "creating a view makes it my active view");
+  // Switch away and back: my choice is stored, not session state.
+  await postJson(setActive, "/api/views/active", { dbKey, viewId: "v-table", entity: "Entity 1", actor });
+  await postJson(setActive, "/api/views/active", { dbKey, viewId: "v-smoke", entity: "Entity 1", actor });
+  const teamAfter = (await liveDb.prepare("SELECT view_id FROM active_views WHERE db_key = ?").get(dbKey));
+  assert.equal(teamAfter?.view_id, teamBefore?.view_id, "team default unchanged");
+  // Reconnect (a fresh getDb on the same DATABASE_URL): the stored
+  // choice survives, which is what a reload reads.
   await closeDb();
   liveDb = dbMod.getDb();
-  const after = (await liveDb.prepare("SELECT view_id FROM active_views WHERE db_key = ?").get(dbKey));
-  assert.equal(after.view_id, "v-smoke");
+  assert.equal((await mine()).view_id, "v-smoke");
 });
 
 liveTest("record create, edit and delete through the real routes, with audit entries", async () => {

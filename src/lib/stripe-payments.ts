@@ -285,6 +285,12 @@ async function recordStripePaymentLocked(
   const stripePaymentId = input.stripePaymentId;
 
   let auditInfo: { payNumber: string; paidBefore: number; paidAfter: number } | null = null;
+  // The outer handle stays the outer handle. Reassigning db to the
+  // transaction client made the post-commit audit below run on the
+  // released pool client, where it could join the next request's
+  // transaction and vanish on that request's rollback (Codex
+  // PR #40). Inside the unit, db is the transaction handle.
+  const outerDb = db;
   const result = await withDbTransaction<RecordStripePaymentResult>(db, async (tx) => {
     db = tx;
     // Duplicate webhook delivery: recognised by event id alone.
@@ -457,7 +463,7 @@ async function recordStripePaymentLocked(
   // logged: only a fresh recording is an event worth proving.
   const audit = auditInfo as { payNumber: string; paidBefore: number; paidAfter: number } | null;
   if (audit) {
-    await logStripePayment(db, input.actor ?? "Stripe", input.invoiceId, audit.payNumber, amount, audit.paidBefore, audit.paidAfter);
+    await logStripePayment(outerDb, input.actor ?? "Stripe", input.invoiceId, audit.payNumber, amount, audit.paidBefore, audit.paidAfter);
   }
   return result;
 }

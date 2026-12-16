@@ -10,6 +10,7 @@
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { CptAdmin } from "@/components/website/CptAdmin";
 import { HeaderFooterEditor } from "@/components/website/HeaderFooterEditor";
+import StandaloneShell from "@/components/StandaloneShell";
 
 type Json = Record<string, unknown>;
 
@@ -223,9 +224,13 @@ function AdminInner() {
 }
 
 export default function WebsiteAdminPage() {
+  // N1: staff surface inside the exact ERP shell, so the business
+  // switcher, custom tabs, and mobile navigation stay put.
   return (
-    <Suspense>
-      <AdminInner />
-    </Suspense>
+    <StandaloneShell active="website-admin">
+      <Suspense>
+        <AdminInner />
+      </Suspense>
+    </StandaloneShell>
   );
 }

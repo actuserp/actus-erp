@@ -31,6 +31,7 @@ P("features/channels","Team channels","internal team chat software","commercial"
 P("pricing","Pricing","erp pricing","transactional","Actus pricing is monthly only: Founders self-hosted is free, Actus hosted Small Business is $500 a month, Medium is $1,499 a month, and Enterprise starts at $5,999 a month, never per seat.",[["Founders $0","Open-source self-deploy on your own accounts."],["Hosted $500 / $1,499","Small Business and Medium, monthly only."],["Enterprise from $5,999","Custom scope, hosted and supported."]],["Is Actus priced per seat?","No. Hosted pricing is by business size tier, never per seat."],["open-source","hosted","waitlist"],"FAQPage",true),
 P("open-source","Open source and self-deploy","open source erp","commercial","Actus is open source under the MIT license. Self-deploy on your own Vercel and Supabase accounts, bring your own Plaid and AI keys, and pay those providers directly.",[["MIT license","Read, fork, and run the code."],["Your accounts","Vercel, Supabase, Plaid, AI keys stay yours."],["No markup","Infrastructure and AI at provider cost."]],["What does self-deploy cost?","Your Vercel, Supabase, Plaid, and AI provider bills only. Actus itself is free for Founders."],["hosted","docs/getting-started","pricing"],"WebPage",true),
 P("hosted","Actus hosted","erp pricing","commercial","Actus hosted runs the same open-source ERP for you, monthly only, with updates, backups, and support handled, starting at $500 a month for small businesses.",[["Same codebase","Hosted and self-deploy share one product."],["Handled updates","Migrations and Doctor checks run for you."],["Leave anytime","Export your data and self-deploy later."]],["When does hosted open?","After the 100-day build in public, around May 20, 2027. Join the waitlist."],["pricing","waitlist","open-source"]),
+P("referral-program","Referral program","erp referral program","commercial","Refer a business to Actus hosted and earn 20 percent of their monthly plan, every month they stay. Small Business at $500 a month pays $100 a month, Medium at $1,499 pays about $300 a month, and Enterprise from $5,999 pays about $1,200 a month, for as long as the customer remains on a hosted plan.",[["20 percent, every month","Commission repeats monthly while the referred customer stays hosted."],["No cap on referrals","Refer one business or many. Each hosted customer earns on their own plan."],["Tracked in Actus","Every referral and monthly commission is recorded in a ledger you can review."]],["When does the referral program open?","With Actus hosted, after the 100-day build in public. Full partner terms are published before launch. Join the waitlist and we will invite partners first."],["pricing","hosted","waitlist"]),
 P("switching-operations-to-actus","Switching operations to Actus","operations software for small business","commercial","Switching operations to Actus keeps flexible databases, views, and two-way relations, and adds ERP records, accounting, constraint diagnosis, executable workflows, and permission-scoped AI for service businesses and agencies.",[["Keep the flexibility","Tabs, databases, views, relations, two-way links."],["Add operations","Sales, projects, accounting, capacity in one system."],["Find the constraint","Diagnosis shows where work actually waits."]],["How do I switch operations software without losing my data?","Export records, map fields to Actus databases, import into a template, and pilot one workflow before cutover."],["features/crm","features/constraints","pricing"],"WebPage",true),
 P("switching-accounting-to-actus","Switching accounting to Actus","small business accounting software","commercial","Switching accounting to Actus connects the books to CRM, projects, capacity, process maps, and constraint finding, so invoices, journals, and job costs share one record trail for small service businesses.",[["Connected records","Quote to invoice to journal, one trail."],["Operations first","Process tree and constraint at the center."],["Open source","Self-deploy free, hosted monthly."]],["How do I switch accounting software safely?","Close the period, export chart of accounts and balances, import, reconcile opening balances, and run one parallel month."],["features/accounting","pricing","faq"]),
 P("industries/field-service","Field service","field service software for small business","commercial","Actus ERP for service businesses is a focused open-source system for 10 to 50 person teams: process tree at the center, constraint diagnosis, CRM, projects, accounting, and a website builder without a broad module catalog to configure.",[["Focused surface","Core modules shaped by trade templates."],["Constraint center","Diagnosis before configuration."],["AI at the step","Skills and MCP with permission scoping."]],["What ERP fits a 20-person service business?","One that maps delivery, books capacity, invoices jobs, and names the bottleneck. Actus is built for exactly that size."],["industries/service-businesses","features","pricing"]),
@@ -95,11 +96,66 @@ P("industries/campgrounds","Campgrounds","campground management software","comme
 P("industries/financial-advisors","Financial advisors","financial advisor software","commercial","Actus for financial advisors connects clients, meetings, documents, tasks, and billing in one open-source ERP, with custom fields, custom tabs and subtabs, relational fields, and custom reporting shaped to how your team actually works.",[["Custom fields and tabs","Add fields, tabs, and subtabs for your workflow without code."],["Relational records","Link customers, jobs, staff, and invoices with two-way relations."],["Custom reporting","Dashboards and reports built from your own records."]],["What size business fits Actus?","10 to 50 people is the first audience, with templates to start from."],["industries","features/customization","pricing"]),
 P("industries/real-estate-agents","Real estate agents","real estate agent crm","commercial","Actus for real estate agents connects leads, listings, showings, transactions, and follow-up in one open-source ERP, with custom fields, custom tabs and subtabs, relational fields, and custom reporting shaped to how your team actually works.",[["Custom fields and tabs","Add fields, tabs, and subtabs for your workflow without code."],["Relational records","Link customers, jobs, staff, and invoices with two-way relations."],["Custom reporting","Dashboards and reports built from your own records."]],["What size business fits Actus?","10 to 50 people is the first audience, with templates to start from."],["industries","features/customization","pricing"]),
 P("industries/bookkeeping-firms","Bookkeeping firms","bookkeeping business software","commercial","Actus for bookkeeping firms connects clients, recurring work, deadlines, documents, and billing in one open-source ERP, with custom fields, custom tabs and subtabs, relational fields, and custom reporting shaped to how your team actually works.",[["Custom fields and tabs","Add fields, tabs, and subtabs for your workflow without code."],["Relational records","Link customers, jobs, staff, and invoices with two-way relations."],["Custom reporting","Dashboards and reports built from your own records."]],["What size business fits Actus?","10 to 50 people is the first audience, with templates to start from."],["industries","features/customization","pricing"]),
+P("directory","Directory","actus erp site directory","informational","Every Actus page in one directory: features, industries, pricing, guides, and company pages for small and mid-size businesses.",[["Features","Constraint finding, process trees, CRM, accounting, and more."],["Industries","Templates shaped by business type."],["Guides","Blog, use cases, and docs for operators."]],["Where should I start?","Start with Features, then pick your industry template."],["features","industries","pricing"],"WebPage",true),
+P("use-cases","Use cases","erp use cases small business","informational","Actus use cases show the situation, the constraint, the ordered actions, and the measured result for small and mid-size businesses.",[["Find the bottleneck","Evidence first, then one experiment."],["AI at the step","Repeatable steps with review gates."],["Website from your ERP","Records publish as pages."]],["What is a use case here?","A real operating situation, the limiting step inside it, and what changed after fixing it."],["use-cases/find-bottleneck","features/constraints","blog/how-to-find-the-constraint-holding-your-business-back"],"WebPage",true),
+P("docs","Docs","actus erp documentation","informational","Actus docs cover self-deploy, templates, the Doctor checks, and day to day operation of the open-source ERP.",[["Getting started","Deploy to your Vercel and Supabase accounts."],["Templates","Start from a setup for your trade."],["Doctor checks","Health, anchors, and repair preview."]],["What do I need to self-deploy?","A Vercel account, a Supabase project, and optionally Plaid and AI keys."],["docs/getting-started","open-source","faq"],"WebPage",true),
 P("industries","Industries","field service software for small business","commercial","Actus templates for 34 industries, each with custom fields, custom tabs and subtabs, relational fields, and custom reporting. Pick your business type to see the workflow.",[["34 industry templates","Service, trades, practices, agencies, and more."],["Custom fields and tabs","Shape records and sidebar to your trade."],["Relational fields and reporting","Two-way links and dashboards from live records."]],["My industry is not listed. Can I still use Actus?","Yes. Start from the closest template and customize fields, tabs, and reports, or request a feature."],["features","request-a-feature","pricing"],"WebPage",true),
 ];
 
 /** Derived, never hardcoded (F49): industry children in the page map. */
 export const ACTUS_INDUSTRY_COUNT = ACTUS_SITE_PAGES.filter((p) => p.slug.startsWith("industries/")).length;
+
+/** Archive directory + type-specific single sections (W3). */
+export const ACTUS_ARCHIVE_SLUGS = ["directory", "features", "industries", "blog", "use-cases", "docs"] as const;
+function archiveAndSingleBlocks(page: ActusSitePage) {
+  const children = (prefix: string) => ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith(prefix + "/"));
+  const archive = (slug: string, findHeading: string, allHeading: string, prefix: string, extra: Record<string, unknown> = {}) =>
+    page.slug === slug
+      ? [
+          makeBlock("DirectorySearch", { heading: findHeading, sectionKey: "directory", sourcePrefix: prefix, ...extra,
+            emptyText: "Nothing published here yet. Check back soon, or join the waitlist.",
+            items: (prefix ? children(prefix) : ACTUS_SITE_PAGES.filter((x) => !x.slug.includes("/")))
+              .map((x) => ({ title: x.title, text: x.keyword, href: `/site/${x.slug}` })) }),
+          makeBlock("RelatedPages", { heading: allHeading, sectionKey: "related", sourcePrefix: prefix, ...extra,
+            items: (prefix ? children(prefix) : ACTUS_SITE_PAGES.filter((x) => !x.slug.includes("/")))
+              .map((x) => ({ title: x.title, text: x.answer, href: `/site/${x.slug}` })) }),
+        ]
+      : [];
+  const blocks = [
+    ...archive("directory", "Find a page", "All pages", "", { topLevelOnly: true }),
+    ...archive("features", "Find a feature", "All features", "features"),
+    ...archive("industries", "Find your industry", "All industries", "industries"),
+    ...archive("blog", "Find an article", "Latest articles", "blog", { sort: "date-desc" }),
+    ...archive("use-cases", "Find a use case", "All use cases", "use-cases"),
+    ...archive("docs", "Find a guide", "All guides", "docs"),
+  ];
+  if (blocks.length) return blocks;
+  // Type-specific single sections, keyed to the template sections.
+  if (page.slug.startsWith("blog/")) {
+    return [
+      makeBlock("AuthorBox", { sectionKey: "author-box", name: "Actus ERP team", role: "Build in public, weekdays", bio: "One module a day for 100 days, with feature ideas from operators like you." }),
+      makeBlock("RelatedPages", { heading: "Related posts", sectionKey: "related-posts", sourcePrefix: "blog", sort: "date-desc",
+        items: children("blog").filter((x) => x.slug !== page.slug).map((x) => ({ title: x.title, text: x.answer, href: `/site/${x.slug}` })) }),
+    ];
+  }
+  if (page.slug.startsWith("use-cases/")) {
+    return [
+      makeBlock("Text", { heading: "Situation", sectionKey: "situation", text: page.answer }),
+      makeBlock("Text", { heading: "Constraint", sectionKey: "constraint", text: page.points[0]?.[1] ?? "" }),
+      makeBlock("Features", { heading: "Steps", sectionKey: "steps", items: page.points.map(([title, text]) => ({ title, text })) }),
+      makeBlock("Text", { heading: "Result", sectionKey: "result", text: page.faq[1] }),
+    ];
+  }
+  if (page.slug.startsWith("docs/")) {
+    return [
+      makeBlock("TableOfContents", { heading: "Task", sectionKey: "task", items: page.points.map(([title]) => ({ label: title, href: `#${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}` })) }),
+      makeBlock("Features", { heading: "Steps", sectionKey: "steps", items: page.points.map(([title, text]) => ({ title, text })) }),
+      makeBlock("RelatedPages", { heading: "Next steps", sectionKey: "next-steps", sourcePrefix: "docs",
+        items: page.links.map((slug) => { const t = ACTUS_SITE_PAGES.find((x) => x.slug === slug); return { title: t?.title ?? slug, text: t?.answer ?? "", href: `/site/${slug}` }; }) }),
+    ];
+  }
+  return [];
+}
 
 export function actusSitePageData(pageIn: ActusSitePage): PuckData {
   const page = pageIn.slug === "industries"
@@ -147,21 +203,7 @@ export function actusSitePageData(pageIn: ActusSitePage): PuckData {
           }),
         ]
       : []),
-    ...(page.slug === "features"
-      ? [
-          makeBlock("DirectorySearch", { heading: "Find a feature", items: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("features/")).map((x) => ({ title: x.title, text: x.keyword, href: `/site/${x.slug}` })) }),
-          makeBlock("RelatedPages", { heading: "All features", items: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("features/")).map((x) => ({ title: x.title, text: x.answer, href: `/site/${x.slug}` })) }),
-        ]
-      : []),
-    ...(page.slug === "industries"
-      ? [
-          makeBlock("DirectorySearch", { heading: "Find your industry", items: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("industries/")).map((x) => ({ title: x.title, text: x.keyword, href: `/site/${x.slug}` })) }),
-          makeBlock("RelatedPages", { heading: "All industries", items: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("industries/")).map((x) => ({
-            title: x.title, text: x.answer, href: `/site/${x.slug}`,
-            image: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#16685a"/><text x="32" y="190" font-family="sans-serif" font-size="42" fill="#ffffff">${x.title}</text></svg>`)}`,
-          })) }),
-        ]
-      : []),
+    ...archiveAndSingleBlocks(page),
     ...(page.slug === "features/widgets"
       ? [
           makeBlock("AnnouncementBar", { text: "Widget showcase: every block below is live.", label: "Join the waitlist", href: "/waitlist" }),
@@ -229,6 +271,32 @@ export function actusSitePageData(pageIn: ActusSitePage): PuckData {
       : []),
     makeBlock("Button", { label: "Join the waitlist", href: "/waitlist" }),
   ] };
+}
+
+/**
+ * True only when a stored body is still the exact generated
+ * Hero,Text,Features,Faq,Features,Button shape for this page, copy
+ * included (block IDs and section keys aside). Any owner edit, down
+ * to Text-block-only copy, makes it not unchanged, so Doctor repair
+ * must leave the whole body alone instead of replacing it with the
+ * current design. Extra design props an editor save added also
+ * count as not unchanged: repair stays conservative.
+ */
+export function isUnchangedGeneratedActusBody(page: ActusSitePage, body: unknown): boolean {
+  const data = body as { content?: { type?: unknown; props?: Record<string, unknown> }[] } | null;
+  if (!data || !Array.isArray(data.content)) return false;
+  const fresh = actusSitePageData(page).content;
+  // The old generated shape is the first five blocks plus the final
+  // Button; current extras (ProductTour, directory, author box)
+  // sit between them and are what a refresh would add.
+  const expected = [...fresh.slice(0, 5), fresh[fresh.length - 1]];
+  if (data.content.length !== expected.length) return false;
+  const strip = (props: Record<string, unknown> = {}) => {
+    const { id: _id, sectionKey: _key, ...rest } = props;
+    return JSON.stringify(rest);
+  };
+  return data.content.every((block, i) =>
+    block.type === expected[i].type && strip(block.props) === strip(expected[i].props));
 }
 
 export function actusLlmsTxt(base = "", publishedSlugs?: string[]): string {

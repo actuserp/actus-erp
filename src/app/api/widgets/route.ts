@@ -32,6 +32,7 @@ import {
   draftWidgetFromPrompt,
   evaluateFormula,
   fetchGithubWidgetManifest,
+  findWidgetInstallById,
   getWidgetData,
   installPrivateWidgetFromGithub,
   installWidget,
@@ -46,9 +47,23 @@ import {
   submitWidgetPackage,
   uninstallWidget,
   updateWidget,
+  validateManifest,
+  runWidgetSecurityChecks,
   widgetRecordCounts,
   WidgetSigningKeyError,
 } from "@/lib/widgets";
+import {
+  createWidgetRecord,
+  decideWidgetApproval,
+  listApprovalOrders,
+  loadWidgetDraft,
+  requestWidgetApproval,
+  saveWidgetDraft,
+  APPROVAL_DECIDE_ROLES,
+  APPROVAL_REQUEST_ROLES,
+} from "@/lib/widget-actions";
+import { personalUserKey } from "@/lib/personal-layout";
+import { BUILTIN_PARENTS } from "@/lib/workspace-tabs";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -137,9 +152,21 @@ export async function POST(request: Request) {
   const releaseId = String(body.releaseId ?? "");
   const ownerEmail = session.email || session.name;
   const manage = session.role === "Admin" || session.role === "Manager";
+  // Management of an existing install authorizes against the
+  // stored install scope, never the client-sent scope: scope
+  // "user" plus a business-wide installId used to skip this check
+  // and let any signed-in user disable, update, or uninstall a
+  // business widget, data included (Codex PR #42). The lib
+  // functions re-check the same rule, so a failed lookup here
+  // still cannot widen access.
+  let storedScope: string | null = null;
+  if (installId && ["enable", "disable", "update", "uninstall"].includes(action)) {
+    const stored = await findWidgetInstallById(db, entity, installId).catch(() => null);
+    storedScope = stored ? stored.scope : null;
+  }
   const needsManage =
     (["install", "enable", "disable", "update", "uninstall", "install-github"].includes(action) &&
-      scope === "business") ||
+      (storedScope ?? scope) === "business") ||
     action === "review" ||
     action === "revalidate-signatures";
   if (needsManage && !manage) {
@@ -165,7 +192,8 @@ export async function POST(request: Request) {
       case "enable":
       case "disable": {
         const install = await setWidgetEnabled(
-          db, entity, slug, scope, ownerEmail, action === "enable", session.name, installId
+          db, entity, slug, scope, ownerEmail, action === "enable", session.name, installId,
+          { canManageBusiness: manage }
         );
         return authJson({ ok: true, install });
       }
@@ -173,40 +201,117 @@ export async function POST(request: Request) {
         const install = await updateWidget(db, entity, slug, scope, ownerEmail, session.name, {
           installId: installId || undefined,
           releaseId: releaseId || undefined,
+          canManageBusiness: manage,
         });
         return authJson({ ok: true, install });
       }
       case "uninstall": {
         const result = await uninstallWidget(
           db, entity, slug, scope, ownerEmail,
-          { deleteData: body.deleteData === true, installId: installId || undefined },
+          {
+            deleteData: body.deleteData === true,
+            installId: installId || undefined,
+            canManageBusiness: manage,
+          },
           session.name
         );
         return authJson({ ok: true, ...result });
       }
       case "ai-draft": {
+        // G3: the AI builder drafts a private manifest for the
+        // draft editor. Nothing enters the review queue and
+        // nothing installs until the user previews it and chooses
+        // Save to My Library (personal) or Submit for review
+        // (shared). Business-wide distribution stays separate
+        // from personal trials.
         const prompt = String(body.prompt ?? "").trim();
         if (!prompt) return authJson({ error: "Describe the widget first." }, 400);
         const manifest = draftWidgetFromPrompt(prompt, session.name);
-        // Releases are immutable, so a repeat draft of the same name
-        // takes the next patch version instead of overwriting.
-        let pkg;
-        for (let patch = 0; patch < 20 && !pkg; patch++) {
-          try {
-            pkg = await submitWidgetPackage(
-              db, { ...manifest, version: `1.0.${patch}` }, session.name
-            );
-          } catch (err) {
-            if (!(err instanceof Error) || !/immutable|already exists|someone else/.test(err.message)) throw err;
-          }
-        }
-        if (!pkg) throw new Error("That widget name has too many draft versions. Give it a new name.");
+        const checked = validateManifest(manifest);
+        if (!checked.ok) return authJson({ error: checked.errors.join(" ") }, 400);
+        await saveWidgetDraft(db, {
+          entity, userKey: personalUserKey(session), manifest: checked.manifest,
+        }).catch(() => { /* draft persistence is best-effort pre-migration */ });
         return authJson({
           ok: true,
+          draft: true,
+          manifest: checked.manifest,
+          checks: runWidgetSecurityChecks(checked.manifest),
           package: {
-            manifest: pkg.manifest, status: pkg.status,
-            releaseId: pkg.releaseId, checksum: manifestChecksum(pkg.manifest),
+            manifest: checked.manifest, status: "private-draft",
+            releaseId: "", checksum: manifestChecksum(checked.manifest),
           },
+        });
+      }
+      case "draft-validate": {
+        const checked = validateManifest(body.manifest);
+        if (!checked.ok) return authJson({ ok: false, errors: checked.errors }, 200);
+        return authJson({
+          ok: true, manifest: checked.manifest,
+          checks: runWidgetSecurityChecks(checked.manifest),
+        });
+      }
+      case "draft-save": {
+        const checked = validateManifest(body.manifest);
+        if (!checked.ok) return authJson({ error: checked.errors.join(" ") }, 400);
+        await saveWidgetDraft(db, {
+          entity, userKey: personalUserKey(session), manifest: checked.manifest,
+        });
+        return authJson({ ok: true, manifest: checked.manifest });
+      }
+      case "draft-load": {
+        const draft = await loadWidgetDraft(db, { entity, userKey: personalUserKey(session) });
+        return authJson({ ok: true, manifest: draft });
+      }
+      case "save-to-my-library": {
+        // Private release + personal install, no review queue.
+        // Placement chooses a main tab (rail) or a subtab under a
+        // built-in module; the manifest carries that choice, so a
+        // changed placement is a new immutable version.
+        const placement = body.placement === "main" ? "main" : "subtab";
+        const parentKey = placement === "main"
+          ? ""
+          : String(body.parentKey ?? "").trim() || "crm";
+        if (parentKey && !(BUILTIN_PARENTS as readonly string[]).includes(parentKey)) {
+          return authJson({ error: "Pick a main tab or a known module for the subtab." }, 400);
+        }
+        const raw = (body.manifest && typeof body.manifest === "object" ? body.manifest : {}) as Record<string, unknown>;
+        const checked = validateManifest({ ...raw, parentKey });
+        if (!checked.ok) return authJson({ error: checked.errors.join(" ") }, 400);
+        let manifest = checked.manifest;
+        let pkg;
+        for (let attempt = 0; attempt < 20 && !pkg; attempt++) {
+          try {
+            pkg = await submitWidgetPackage(db, manifest, session.name, {
+              tier: "private", ownerEntity: entity, status: "private",
+            });
+          } catch (err) {
+            if (!(err instanceof Error) || !/immutable|already exists|someone else/.test(err.message)) throw err;
+            const parts = manifest.version.split(".").map(Number);
+            parts[2] = (parts[2] || 0) + 1;
+            manifest = { ...manifest, version: parts.join(".") };
+          }
+        }
+        if (!pkg) throw new Error("That widget has too many versions. Give it a new name.");
+        let install;
+        try {
+          install = (await installWidget(db, {
+            entity, slug: pkg.manifest.slug, scope: "user",
+            ownerEmail, actor: session.name, releaseId: pkg.releaseId,
+          })).install;
+        } catch (err) {
+          // Already installed at another version: moving to this
+          // exact release preserves widget data and approval
+          // history, which key on slug and owner, not version.
+          if (!(err instanceof Error) || !/already installed/.test(err.message)) throw err;
+          install = await updateWidget(db, entity, pkg.manifest.slug, "user", ownerEmail, session.name, {
+            releaseId: pkg.releaseId,
+            canManageBusiness: manage,
+          });
+        }
+        return authJson({
+          ok: true, install, name: pkg.manifest.name,
+          manifest: pkg.manifest, releaseId: pkg.releaseId, placement,
         });
       }
       case "submit": {
@@ -271,7 +376,11 @@ export async function POST(request: Request) {
       case "calculate":
       case "data-get":
       case "data-set":
-      case "record-counts": {
+      case "record-counts":
+      case "record-create":
+      case "approval-list":
+      case "approval-request":
+      case "approval-decide": {
         // The bridge: authorized against the exact installed
         // release. Scope, owner, and permissions come from the
         // install row and its signed manifest, never the frame.
@@ -279,6 +388,8 @@ export async function POST(request: Request) {
           action === "data-get" ? "data:read-own" as const
           : action === "data-set" ? "data:write-own" as const
           : action === "record-counts" ? "records:read-counts" as const
+          : action === "record-create" ? "records:create" as const
+          : action.startsWith("approval-") ? "approvals:request" as const
           : undefined;
         const { install, pkg } = await authorizeWidgetBridge(db, {
           entity, ownerEmail,
@@ -315,6 +426,58 @@ export async function POST(request: Request) {
             String(body.key ?? ""), body.value
           );
           return authJson({ ok: true });
+        }
+        if (action === "record-create") {
+          const result = await createWidgetRecord(db, {
+            entity, install, manifest: pkg.manifest,
+            actor: session.name, role: session.role,
+            values: (body.values ?? {}) as Record<string, unknown>,
+            idempotencyKey: String(body.idempotencyKey ?? ""),
+          });
+          return authJson({ ok: true, ...result });
+        }
+        if (action.startsWith("approval-")) {
+          const approvalData = async (message = "") => {
+            const listed = await listApprovalOrders(db, { entity, install, manifest: pkg.manifest });
+            return {
+              ...listed,
+              canRequest: (APPROVAL_REQUEST_ROLES as readonly string[]).includes(session.role),
+              canDecide: (APPROVAL_DECIDE_ROLES as readonly string[]).includes(session.role) &&
+                pkg.manifest.permissions.includes("approvals:decide"),
+              message,
+            };
+          };
+          if (action === "approval-list") {
+            return authJson({ ok: true, data: await approvalData() });
+          }
+          if (action === "approval-request") {
+            const result = await requestWidgetApproval(db, {
+              entity, install, manifest: pkg.manifest,
+              actor: session.name, role: session.role,
+              orderId: String(body.orderId ?? ""),
+              processMapId: String(body.processMapId ?? ""),
+              idempotencyKey: String(body.idempotencyKey ?? ""),
+            });
+            return authJson({
+              ok: true, ...result,
+              data: await approvalData("Approval requested. A manager decides next."),
+            });
+          }
+          const result = await decideWidgetApproval(db, {
+            entity, install, manifest: pkg.manifest,
+            actor: session.name, role: session.role,
+            approvalId: String(body.approvalId ?? ""),
+            approve: body.approve === true,
+            reason: String(body.reason ?? ""),
+          });
+          return authJson({
+            ok: true, ...result,
+            data: await approvalData(
+              result.status === "approved"
+                ? `Approved. Process run ${result.runId} started.`
+                : "Rejected. The order is back in the eligible list with its reason."
+            ),
+          });
         }
         // Counts only, through the authorized adapter for the
         // declared source, and only when the caller may see the

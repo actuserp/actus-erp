@@ -14,12 +14,13 @@ import RelationList from "@/components/website/RelationList";
 import SeoSnippetPreview from "@/components/website/SeoSnippetPreview";
 import PostSeoPanel from "@/components/website/PostSeoPanel";
 import VisibilityDemo from "@/components/website/VisibilityDemo";
+import StandaloneShell from "@/components/StandaloneShell";
 
 export const dynamic = "force-dynamic";
 
 const section: React.CSSProperties = { border: "1px solid #d8dde3", borderRadius: 8, padding: 16, marginBottom: 16 };
 
-export default async function WebsitePreviewPage() {
+async function WebsitePreviewDiagnostics() {
   const db = getDb();
   const settings = await readSeoSettings(db);
   const base = siteUrl(settings, "http://localhost:3204");
@@ -104,5 +105,16 @@ export default async function WebsitePreviewPage() {
         </p>
       </section>
     </main>
+  );
+}
+
+export default function WebsitePreviewPage() {
+  // N1: bare diagnostics are a staff surface inside the exact ERP
+  // shell. The rendered site under /website-preview/[site] stays
+  // free of ERP controls.
+  return (
+    <StandaloneShell active="website-preview">
+      <WebsitePreviewDiagnostics />
+    </StandaloneShell>
   );
 }

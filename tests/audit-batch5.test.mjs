@@ -36,6 +36,9 @@ const doctor = await import("../scripts/doctor.mjs");
 class FakeElement {
   constructor(tag, attrs = {}) {
     this.tag = tag;
+    this.tagName = tag.toUpperCase();
+    this.disabled = false;
+    this.selectedIndex = 0;
     this.attrs = attrs;
     this.id = attrs.id || "";
     this.dataset = {};
@@ -75,11 +78,16 @@ class FakeElement {
   }
   querySelectorAll(selector) {
     if (selector === "[data-play]") return this.playButtons;
+    if (selector === "[data-field]") return this.fields;
     return [];
   }
   querySelector(selector) {
     if (selector === "[data-widget-status]") return this.statusEl;
+    if (selector === "[data-widget-save]") return this.saveBtn || null;
     return null;
+  }
+  hasAttribute(name) {
+    return name in this.attrs;
   }
   reset() {
     this.resetCount += 1;
@@ -96,7 +104,7 @@ class FakeElement {
 
 function parseAttrs(text) {
   const attrs = {};
-  for (const m of text.matchAll(/([\w-]+)="([^"]*)"/g)) attrs[m[1]] = m[2];
+  for (const m of text.matchAll(/([\w-]+)(?:="([^"]*)")?/g)) attrs[m[1]] = m[2] ?? "";
   return attrs;
 }
 
@@ -119,7 +127,9 @@ function runWidget(manifest) {
     form.statusEl = new FakeElement("p", { "data-widget-status": "" });
     // Fields belonging to this form: inputs/selects with a name, in
     // document order between forms. The built-ins have one form.
-    form.fields = all.filter((el) => el.name);
+    form.fields = all.filter((el) => el.dataset.field);
+    for (const f of form.fields) f.name = f.dataset.field;
+    form.saveBtn = all.find((el) => el.dataset.widgetSave !== undefined) || null;
   }
   const sent = [];
   const consoleCalls = [];
@@ -232,14 +242,14 @@ test("F20: Audio save https, reload, play, pause; failed save retains input", ()
   title.value = "Episode 1";
   url.value = "http://example.com/ep1.mp3";
   const sentBefore = w.sent.length;
-  form.dispatch("submit");
+  form.saveBtn.dispatch("click");
   assert.equal(w.sent.length, sentBefore, "http URL never reaches the bridge");
   assert.equal(title.value, "Episode 1");
   assert.match(form.statusEl.textContent, /https/);
 
   // Https save: not committed until the parent confirms.
   url.value = "https://example.com/ep1.mp3";
-  form.dispatch("submit");
+  form.saveBtn.dispatch("click");
   const save = w.sent.find((m) => m.type === "data-set");
   assert.ok(save, "save sent");
   assert.equal(save.value[0].url, "https://example.com/ep1.mp3");
@@ -253,7 +263,7 @@ test("F20: Audio save https, reload, play, pause; failed save retains input", ()
   assert.doesNotMatch(list.innerHTML, /Episode 1/);
 
   // Retry succeeds: entry listed, form cleared.
-  form.dispatch("submit");
+  form.saveBtn.dispatch("click");
   const save2 = w.sent.filter((m) => m.type === "data-set").at(-1);
   w.reply({ type: "data-set", req: save2.req, ok: true });
   assert.match(list.innerHTML, /Episode 1/);

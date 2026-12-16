@@ -47,6 +47,8 @@ export const WIDGET_PERMISSIONS = [
   "data:write-own",
   "records:read-counts",
   "records:create",
+  "approvals:request",
+  "approvals:decide",
   "audio:play",
   "timer:run",
   "network:none",
@@ -72,6 +74,7 @@ export const WIDGET_BLOCK_TYPES = [
   "form",
   "list",
   "stat",
+  "approval-queue",
 ] as const;
 export type WidgetBlockType = (typeof WIDGET_BLOCK_TYPES)[number];
 
@@ -92,7 +95,22 @@ export type WidgetBlock = {
   /** form: fields saved to the widget's own data, or a database. */
   fields?: { key: string; label: string; kind: "text" | "number" | "date" | "select"; options?: string[] }[];
   targetDb?: string;
+  /** approval-queue: order source, optional pinned process, eligible statuses. */
+  sourceDb?: string;
+  processMapId?: string;
+  eligibleStatuses?: string[];
 };
+
+/**
+ * Typed record creation (review G2). A form may only create in a
+ * database with a typed server action that validates fields,
+ * business, and the caller's role. Anything else is refused at
+ * validation time instead of advertising a save that cannot land.
+ */
+export const WIDGET_CREATE_TARGETS = ["crm:deals"] as const;
+
+/** Order sources an approval-queue block may list (review G3). */
+export const WIDGET_APPROVAL_SOURCES = ["sales:sales-orders"] as const;
 
 export type WidgetManifest = {
   slug: string;
@@ -279,11 +297,37 @@ export function validateManifest(input: unknown): { ok: true; manifest: WidgetMa
       if (b.targetDb !== undefined && String(b.targetDb).trim()) {
         block.targetDb = String(b.targetDb).trim().slice(0, 80);
         if (!/^[a-z0-9-]+:[a-z0-9-]+$/.test(block.targetDb)) errors.push("Form target database must look like module:database.");
+        else if (!(WIDGET_CREATE_TARGETS as readonly string[]).includes(block.targetDb)) {
+          errors.push(
+            `Creating records in ${block.targetDb} is not supported yet. ` +
+              `Supported targets: ${WIDGET_CREATE_TARGETS.join(", ")}. Remove targetDb to save to the widget's own list.`
+          );
+        }
         if (!permissions.includes("records:create")) {
           errors.push("A form creating records needs the records:create permission.");
         }
       } else if (!permissions.includes("data:write-own")) {
         errors.push("A form saving to the widget needs the data:write-own permission.");
+      }
+    }
+    if (type === "approval-queue") {
+      block.sourceDb = String(b.sourceDb ?? "sales:sales-orders").trim().slice(0, 80);
+      if (!(WIDGET_APPROVAL_SOURCES as readonly string[]).includes(block.sourceDb)) {
+        errors.push(
+          `Approval source "${block.sourceDb}" is not supported yet. Supported: ${WIDGET_APPROVAL_SOURCES.join(", ")}.`
+        );
+      }
+      if (b.processMapId !== undefined && String(b.processMapId).trim()) {
+        block.processMapId = String(b.processMapId).trim().slice(0, 120);
+        if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(block.processMapId)) {
+          errors.push("Approval process id must be a process map id.");
+        }
+      }
+      if (Array.isArray(b.eligibleStatuses)) {
+        block.eligibleStatuses = b.eligibleStatuses.map((x) => String(x).slice(0, 60)).filter(Boolean).slice(0, 12);
+      }
+      if (!permissions.includes("approvals:request")) {
+        errors.push("An approval queue needs the approvals:request permission.");
       }
     }
     blocks.push(block);
@@ -453,9 +497,10 @@ export function runWidgetSecurityChecks(manifest: WidgetManifest): WidgetCheck[]
   const calc = manifest.blocks.filter((b) => b.type === "calculator");
   add("formula", "Calculator formulas are arithmetic only", calc.every((b) => /^[a-zA-Z0-9_+\-*/()\s%]*$/.test((b.formula || "").replace(/\d+\.\d+/g, "0"))), calc.length ? `${calc.length} calculator block(s).` : "No calculators.");
   add("size", "Package size sane", json.length < 100_000, `${json.length} bytes, ${manifest.blocks.length} blocks.`);
-  add("records", "Record access declared", !manifest.blocks.some((b) => b.source || b.targetDb) ||
-    manifest.permissions.includes("records:read-counts") || manifest.permissions.includes("records:create"),
-    "Record counts or creation only when declared and approved.");
+  add("records", "Record access declared", !manifest.blocks.some((b) => b.source || b.targetDb || b.type === "approval-queue") ||
+    manifest.permissions.includes("records:read-counts") || manifest.permissions.includes("records:create") ||
+    manifest.permissions.includes("approvals:request"),
+    "Record counts, creation, or approvals only when declared and approved.");
   return checks;
 }
 
@@ -674,7 +719,22 @@ export function draftWidgetFromPrompt(prompt: string, author: string): WidgetMan
   let category = "Operations";
   let parentKey = "";
   let icon = "grid";
-  if (/podcast|audio|listen|episode|music/.test(lower)) {
+  if (/dispatch|approval|approve|manager decision|sign[- ]?off/.test(lower)) {
+    // G3: an agent-built Dispatch Approval tab. The generic
+    // approval-queue block lists eligible orders, staff request
+    // approval, a manager decides, and approval starts the
+    // selected published process exactly once.
+    category = "Operations"; parentKey = "workflows"; icon = "checksq";
+    permissions.add("approvals:request"); permissions.add("approvals:decide");
+    permissions.add("data:read-own"); permissions.add("data:write-own");
+    blocks.push({
+      type: "approval-queue",
+      title: "Dispatch approval",
+      sourceDb: "sales:sales-orders",
+      eligibleStatuses: ["Confirmed", "In production", "Awaiting parts"],
+    });
+    blocks.push({ type: "list", title: "Approval history" });
+  } else if (/podcast|audio|listen|episode|music/.test(lower)) {
     category = "Media"; parentKey = "library"; icon = "mic";
     permissions.add("audio:play"); permissions.add("data:read-own"); permissions.add("data:write-own");
     blocks.push({ type: "audio-player", title: "Now playing", src: "" });
@@ -962,6 +1022,43 @@ async function findInstallRow(
 }
 
 /**
+ * One install by id inside one business, or null. Management
+ * actions authorize against this stored row, never against a
+ * client-sent scope: sending scope "user" with a business-wide
+ * installId must not skip the Admin/Manager check (Codex PR #42).
+ */
+export async function findWidgetInstallById(
+  db: ActusDb, entity: string, installId: string
+): Promise<WidgetInstall | null> {
+  if (!installId || !(await tablesExist(db))) return null;
+  const row = (await db
+    .prepare(`SELECT ${INSTALL_COLS} FROM widget_installs WHERE id = ? AND entity = ?`)
+    .get(installId, entity)) as InstallRow | undefined;
+  return row ? rowToInstall(row) : null;
+}
+
+/**
+ * Who may manage one stored install. A user-scope install belongs
+ * to its owner alone. A business-scope install needs a manager:
+ * callers acting for a signed-in user pass canManageBusiness from
+ * the session role, and the stored scope decides, so a forged
+ * client scope cannot widen access. Trusted internal callers that
+ * pass nothing keep the old behavior.
+ */
+function assertCanManageInstall(
+  row: InstallRow, ownerEmail: string, canManageBusiness?: boolean
+): void {
+  if (row.scope === "user" && row.owner_email !== ownerEmail) {
+    throw new Error("That personal widget belongs to another user.");
+  }
+  if (row.scope !== "user" && canManageBusiness === false) {
+    throw new Error(
+      "Admin or Manager only for business-wide widgets. You can still add a widget just for yourself."
+    );
+  }
+}
+
+/**
  * Resolve the exact release an install or update targets. With a
  * releaseId the match is exact; without one, the newest installable
  * release in the requested owner scope (private own business first
@@ -1084,16 +1181,15 @@ export async function installWidget(
 
 export async function setWidgetEnabled(
   db: ActusDb, entity: string, slug: string, scope: string, ownerEmail: string, enabled: boolean, actor: string,
-  installId = ""
+  installId = "",
+  auth: { canManageBusiness?: boolean } = {}
 ): Promise<WidgetInstall> {
   const row = installId
     ? ((await db.prepare(`SELECT ${INSTALL_COLS} FROM widget_installs WHERE id = ? AND entity = ?`)
         .get(installId, entity)) as InstallRow | undefined)
     : await findInstallRow(db, entity, slug, scope, ownerEmail);
   if (!row) throw new Error("That widget is not installed here.");
-  if (row.scope === "user" && row.owner_email !== ownerEmail) {
-    throw new Error("That personal widget belongs to another user.");
-  }
+  assertCanManageInstall(row, ownerEmail, auth.canManageBusiness);
   const now = new Date().toISOString();
   await db.withTransaction(async (tx) => {
     await tx.prepare("UPDATE widget_installs SET enabled = ?, updated_at = ? WHERE id = ?")
@@ -1117,16 +1213,14 @@ export async function setWidgetEnabled(
 /** Uninstall: tab removed; data kept or deleted by explicit choice. */
 export async function uninstallWidget(
   db: ActusDb, entity: string, slug: string, scope: string, ownerEmail: string,
-  options: { deleteData: boolean; installId?: string }, actor: string
+  options: { deleteData: boolean; installId?: string; canManageBusiness?: boolean }, actor: string
 ): Promise<{ slug: string; dataDeleted: boolean }> {
   const row = options.installId
     ? ((await db.prepare(`SELECT ${INSTALL_COLS} FROM widget_installs WHERE id = ? AND entity = ?`)
         .get(options.installId, entity)) as InstallRow | undefined)
     : await findInstallRow(db, entity, slug, scope, ownerEmail);
   if (!row) throw new Error("That widget is not installed here.");
-  if (row.scope === "user" && row.owner_email !== ownerEmail) {
-    throw new Error("That personal widget belongs to another user.");
-  }
+  assertCanManageInstall(row, ownerEmail, options.canManageBusiness);
   if (row.tab_id) {
     try { await deleteWorkspaceTab(db, entity, row.tab_id, actor); } catch { /* already gone */ }
   }
@@ -1157,16 +1251,14 @@ export async function uninstallWidget(
  */
 export async function updateWidget(
   db: ActusDb, entity: string, slug: string, scope: string, ownerEmail: string, actor: string,
-  options: { installId?: string; releaseId?: string } = {}
+  options: { installId?: string; releaseId?: string; canManageBusiness?: boolean } = {}
 ): Promise<WidgetInstall> {
   const row = options.installId
     ? ((await db.prepare(`SELECT ${INSTALL_COLS} FROM widget_installs WHERE id = ? AND entity = ?`)
         .get(options.installId, entity)) as InstallRow | undefined)
     : await findInstallRow(db, entity, slug, scope, ownerEmail);
   if (!row) throw new Error("That widget is not installed here.");
-  if (row.scope === "user" && row.owner_email !== ownerEmail) {
-    throw new Error("That personal widget belongs to another user.");
-  }
+  assertCanManageInstall(row, ownerEmail, options.canManageBusiness);
   const current = rowToInstall(row);
   const library = await listWidgetLibrary(db, entity);
   const pkg = options.releaseId

@@ -24,7 +24,7 @@ test("contextmenu opens the custom menu on every sidebar tab kind", () => {
 
 test("menu carries the full Notion-style item list", () => {
   for (const label of [
-    "Add to Favorites",
+    "Pin to my layout",
     "Available offline",
     "Copy link",
     "Duplicate",
@@ -73,7 +73,7 @@ test("locked tabs disable rename duplicate move turn and trash", () => {
 
 test("favorites section and truthful offline cache", () => {
   assert.match(app, /favoritesHtml\(\) \+ \(group === "channels"/, "favorites in second sidebar");
-  assert.match(app, />Favorites<\/div>/);
+  assert.match(app, />My layout<\/div>/);
   assert.match(app, /caches\.open\("actus-offline-pages"\)/, "Cache API stores the page");
   assert.match(app, /cache\.delete\(url\)/, "toggle off removes the cache entry");
   assert.match(app, /Cached in this browser/, "menu says where and when it cached");

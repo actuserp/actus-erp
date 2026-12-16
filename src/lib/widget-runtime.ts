@@ -14,9 +14,22 @@
 // - A form save is only committed (entry listed, form cleared)
 //   after the parent confirms the save. A failed save keeps the
 //   typed input and the previous entries exactly as they were.
+// - Save is an explicit button action plus Enter in a field,
+//   never a form submission (review G1): the sandbox has no
+//   allow-forms, so Chrome blocks submission before any submit
+//   handler runs and the entry was lost. One in-flight guard and
+//   one idempotency key per form instance make click, Enter, and
+//   retries save exactly once.
 // - Replies are accepted only from the parent window, and every
 //   request carries an id the reply must echo, so a stale or
 //   unrelated message cannot resolve a save.
+// - Entry saves run one at a time, in submission order. Each save
+//   sends the whole replacement list, so two submissions before
+//   the first reply (two forms, or a form and the timer) used to
+//   build from the same old entries and the last write silently
+//   dropped the other entry while both reported success (Codex
+//   PR #42). A queued save builds its list only when dispatched,
+//   from entries that include every confirmed save before it.
 // - No console output on a clean init.
 
 export type WidgetRuntimeBlock = {
@@ -31,6 +44,9 @@ export type WidgetRuntimeBlock = {
   minutes?: number;
   fields?: { key: string; label: string; kind: string; options?: string[] }[];
   targetDb?: string;
+  sourceDb?: string;
+  processMapId?: string;
+  eligibleStatuses?: string[];
 };
 
 export type WidgetRuntimeManifest = {
@@ -58,6 +74,13 @@ export const WIDGET_RUNTIME_SCRIPT = [
   "var entries = [];",
   "var nextReq = 1;",
   "var pendingSaves = {};",
+  "var saveQueue = [];",
+  "var saveInFlight = false;",
+  "var pendingCreates = {};",
+  "var pendingApprovals = {};",
+  "function newKey() { return 'w' + Date.now().toString(36) + Math.floor(Math.random() * 1e9).toString(36); }",
+  "function releaseForm(form) { if (!form) return; form.dataset.saving = ''; var b = form.querySelector('[data-widget-save]'); if (b) b.disabled = false; }",
+  "function clearForm(form) { if (!form) return; form.querySelectorAll('[data-field]').forEach(function (el) { if (el.tagName === 'SELECT') el.selectedIndex = 0; else el.value = ''; }); form.dataset.idem = newKey(); }",
   "function may(p) { return PERMISSIONS.indexOf(p) >= 0; }",
   "function send(type, payload) {",
   "  var req = nextReq++;",
@@ -111,17 +134,101 @@ export const WIDGET_RUNTIME_SCRIPT = [
   "    });",
   "  });",
   "}",
+  "function pumpSaves() {",
+  "  if (saveInFlight || !saveQueue.length) return;",
+  "  var job = saveQueue.shift();",
+  "  saveInFlight = true;",
+  "  var next = [job.entry].concat(entries);",
+  "  var req = send('data-set', { key: 'entries', value: next });",
+  "  pendingSaves[req] = job;",
+  "}",
   "function saveEntries(entry, form, status) {",
   "  if (!may('data:write-own')) {",
-  "    entries.unshift(entry); drawLists();",
-  "    if (form) form.reset();",
-  "    if (status) status.textContent = 'Saved.';",
+  "    releaseForm(form);",
+  "    if (status) status.textContent = 'This widget cannot save entries. It did not declare data:write-own.';",
   "    return;",
   "  }",
-  "  var next = [entry].concat(entries);",
-  "  var req = send('data-set', { key: 'entries', value: next });",
-  "  pendingSaves[req] = { entry: entry, form: form || null, status: status || null };",
+  "  saveQueue.push({ entry: entry, form: form || null, status: status || null });",
   "  if (status) status.textContent = 'Saving...';",
+  "  pumpSaves();",
+  "}",
+
+  "function drawApprovals(i, data) {",
+  "  var host = document.getElementById('approval' + i); if (!host) return;",
+  "  var orders = (data && data.orders) || [], processes = (data && data.processes) || [];",
+  "  var canDecide = !!(data && data.canDecide), canRequest = !!(data && data.canRequest);",
+  "  var procSel = '';",
+  "  if (processes.length) {",
+  "    procSel = '<label>Process to start on approval <select id=\"approvalProcess' + i + '\">' + processes.map(function (p) { return '<option value=\"' + escHtml(p.mapId) + '\">' + escHtml(p.title) + ' (v' + p.versionNo + ')</option>'; }).join('') + '</select></label>';",
+  "  } else {",
+  "    procSel = '<p class=\"muted\">No published process yet. Publish a process, then approvals can start it.</p>';",
+  "  }",
+  "  var rows = orders.map(function (o) {",
+  "    var meta = escHtml(o.status) + (o.total != null ? ' · $' + Number(o.total).toLocaleString() : '') + (o.due ? ' · due ' + escHtml(o.due) : '');",
+  "    var action = '';",
+  "    var a = o.approval;",
+  "    if (a && a.status === 'pending') {",
+  "      action = '<span class=\"muted\">Approval requested by ' + escHtml(a.requestedBy) + '.</span>';",
+  "      if (canDecide) {",
+  "        action += ' <input data-reason-for=\"' + escHtml(a.id) + '\" placeholder=\"Rejection reason\" aria-label=\"Rejection reason\">' +",
+  "          ' <button type=\"button\" data-approval-approve=\"' + escHtml(a.id) + '\">Approve and start process</button>' +",
+  "          ' <button type=\"button\" data-approval-reject=\"' + escHtml(a.id) + '\">Reject</button>';",
+  "      } else {",
+  "        action += ' <span class=\"muted\">Waiting for a manager.</span>';",
+  "      }",
+  "    } else if (a && a.status === 'approved') {",
+  "      action = '<span>Approved by ' + escHtml(a.decidedBy) + (a.runId ? ' · process run ' + escHtml(a.runId) : '') + '.</span>';",
+  "    } else {",
+  "      if (a && a.status === 'rejected') action = '<span>Rejected by ' + escHtml(a.decidedBy) + ': ' + escHtml(a.reason) + '</span> ';",
+  "      if (o.eligible && canRequest) action += '<button type=\"button\" data-approval-request=\"' + escHtml(o.id) + '\">Request approval</button>';",
+  "      else if (!o.eligible) action += '<span class=\"muted\">Not eligible for dispatch.</span>';",
+  "    }",
+  "    return '<li><strong>' + escHtml(o.title) + '</strong> <span class=\"muted\">' + meta + '</span><br>' + action + '</li>';",
+  "  }).join('');",
+  "  host.innerHTML = procSel + '<ul class=\"list\">' + (rows || '<li class=\"muted\">No orders in this business yet.</li>') + '</ul>' +",
+  "    '<p data-approval-status role=\"status\" class=\"muted\">' + escHtml((data && data.message) || '') + '</p>';",
+  "  host.querySelectorAll('[data-approval-request]').forEach(function (btn) {",
+  "    btn.addEventListener('click', function () {",
+  "      if (btn.disabled) return; btn.disabled = true;",
+  "      var sel = document.getElementById('approvalProcess' + i);",
+  "      var req = send('approval-request', { index: i, orderId: btn.dataset.approvalRequest, processMapId: sel ? sel.value : '', idempotencyKey: newKey() });",
+  "      pendingApprovals[req] = i;",
+  "    });",
+  "  });",
+  "  host.querySelectorAll('[data-approval-approve],[data-approval-reject]').forEach(function (btn) {",
+  "    btn.addEventListener('click', function () {",
+  "      if (btn.disabled) return;",
+  "      var approve = btn.hasAttribute('data-approval-approve');",
+  "      var approvalId = approve ? btn.dataset.approvalApprove : btn.dataset.approvalReject;",
+  "      var reasonEl = host.querySelector('[data-reason-for=\"' + approvalId + '\"]');",
+  "      var reason = reasonEl ? reasonEl.value.trim() : '';",
+  "      var status = host.querySelector('[data-approval-status]');",
+  "      if (!approve && !reason) { if (status) status.textContent = 'Give a reason so the order can be fixed and resubmitted.'; return; }",
+  "      btn.disabled = true;",
+  "      var req = send('approval-decide', { index: i, approvalId: approvalId, approve: approve, reason: reason });",
+  "      pendingApprovals[req] = i;",
+  "    });",
+  "  });",
+  "}",
+  "function formSave(form) {",
+  "  if (!form || form.dataset.saving === '1') return;",
+  "  var data = {};",
+  "  form.querySelectorAll('[data-field]').forEach(function (el) { data[el.dataset.field] = String(el.value || '').trim(); });",
+  "  var status = form.querySelector('[data-widget-status]');",
+  "  if (data.url !== undefined && data.url && !isHttpsUrl(data.url)) { if (status) status.textContent = 'Enter an https audio URL.'; return; }",
+  "  if (data.title !== undefined && !data.title && !data.name) { if (status) status.textContent = 'Enter a title.'; return; }",
+  "  if (data.name !== undefined && !data.name && !data.title) { if (status) status.textContent = 'Enter a name.'; return; }",
+  "  form.dataset.saving = '1';",
+  "  var btn = form.querySelector('[data-widget-save]'); if (btn) btn.disabled = true;",
+  "  if (!form.dataset.idem) form.dataset.idem = newKey();",
+  "  if (form.dataset.targetDb) {",
+  "    if (!may('records:create')) { releaseForm(form); if (status) status.textContent = 'This widget cannot create records. It did not declare records:create.'; return; }",
+  "    var req = send('record-create', { values: data, idempotencyKey: form.dataset.idem });",
+  "    pendingCreates[req] = { form: form, status: status || null };",
+  "    if (status) status.textContent = 'Saving...';",
+  "    return;",
+  "  }",
+  "  saveEntries(data, form, status);",
   "}",
   "BLOCKS.forEach(function (b, i) {",
   "  if (b.type === 'calculator') {",
@@ -131,6 +238,7 @@ export const WIDGET_RUNTIME_SCRIPT = [
   "    });",
   "  }",
   "  if (b.type === 'chart' && b.source) send('record-counts', { index: i, source: b.source });",
+  "  if (b.type === 'approval-queue') send('approval-list', { index: i });",
   "  if (b.type === 'chart' && b.series && b.series.length) drawChart(i, b.series);",
   "  if (b.type === 'audio-player') {",
   "    var pauseBtn = document.getElementById('audioPause' + i);",
@@ -142,19 +250,12 @@ export const WIDGET_RUNTIME_SCRIPT = [
   "if (may('data:read-own')) send('data-get', {});",
   "else drawLists();",
   "document.querySelectorAll('[data-widget-form]').forEach(function (form) {",
-  "  form.addEventListener('submit', function (ev) {",
-  "    ev.preventDefault();",
-  "    var data = {}; new FormData(form).forEach(function (v, k) { data[k] = String(v).trim(); });",
-  "    var status = form.querySelector('[data-widget-status]');",
-  "    if (data.url !== undefined && !isHttpsUrl(data.url)) {",
-  "      if (status) status.textContent = 'Enter an https audio URL.';",
-  "      return;",
-  "    }",
-  "    if (data.title !== undefined && !data.title) {",
-  "      if (status) status.textContent = 'Enter a title.';",
-  "      return;",
-  "    }",
-  "    saveEntries(data, form, status);",
+  "  var btn = form.querySelector('[data-widget-save]');",
+  "  if (btn) btn.addEventListener('click', function () { formSave(form); });",
+  "  form.querySelectorAll('[data-field]').forEach(function (el) {",
+  "    el.addEventListener('keydown', function (ev) {",
+  "      if (ev.key === 'Enter') { ev.preventDefault(); formSave(form); }",
+  "    });",
   "  });",
   "});",
   "var timers = {};",
@@ -189,13 +290,33 @@ export const WIDGET_RUNTIME_SCRIPT = [
   "    var pending = pendingSaves[d.req];",
   "    if (!pending) return;",
   "    delete pendingSaves[d.req];",
+  "    saveInFlight = false;",
+  "    releaseForm(pending.form);",
   "    if (d.ok) {",
   "      entries.unshift(pending.entry); drawLists();",
-  "      if (pending.form) pending.form.reset();",
+  "      clearForm(pending.form);",
   "      if (pending.status) pending.status.textContent = 'Saved.';",
   "    } else if (pending.status) {",
   "      pending.status.textContent = d.error || 'Save failed. Your entry is still here; try again.';",
   "    }",
+  "    pumpSaves();",
+  "  }",
+  "  if (d.type === 'record-create') {",
+  "    var pc = pendingCreates[d.req];",
+  "    if (!pc) return;",
+  "    delete pendingCreates[d.req];",
+  "    releaseForm(pc.form);",
+  "    if (d.ok) {",
+  "      clearForm(pc.form);",
+  "      if (pc.status) pc.status.textContent = 'Saved. Deal created' + (d.recordId ? ' (' + d.recordId + ')' : '') + '.';",
+  "    } else if (pc.status) {",
+  "      pc.status.textContent = d.error || 'Save failed. Your entry is still here; try again.';",
+  "    }",
+  "  }",
+  "  if (d.type === 'approval-list' || d.type === 'approval-request' || d.type === 'approval-decide') {",
+  "    var idx = pendingApprovals[d.req];",
+  "    if (idx !== undefined) delete pendingApprovals[d.req];",
+  "    drawApprovals(d.index != null ? d.index : idx, d.data || { message: d.error || '' });",
   "  }",
   "});",
 ].join("\n");
@@ -237,15 +358,20 @@ export function widgetDocument(manifest: WidgetRuntimeManifest): string {
           const fields = (b.fields || [])
             .map((f) => {
               if (f.kind === "select") {
-                return `<label>${esc(f.label)} <select name="${esc(f.key)}">${(f.options || [])
+                return `<label>${esc(f.label)} <select data-field="${esc(f.key)}">${(f.options || [])
                   .map((o) => `<option>${esc(o)}</option>`)
                   .join("")}</select></label>`;
               }
-              return `<label>${esc(f.label)} <input name="${esc(f.key)}" type="${f.kind === "number" ? "number" : f.kind === "date" ? "date" : "text"}"></label>`;
+              return `<label>${esc(f.label)} <input data-field="${esc(f.key)}" type="${f.kind === "number" ? "number" : f.kind === "date" ? "date" : "text"}"></label>`;
             })
             .join("");
-          return `<section><h3>${esc(b.title || "Form")}</h3><form data-widget-form="${i}">${fields}<button type="submit">Save</button><p data-widget-status role="status" class="muted"></p></form></section>`;
+          // G1: no <form> element. The sandbox blocks form
+          // submission, so Save is an explicit button action and
+          // Enter in a field calls the same handler.
+          return `<section><h3>${esc(b.title || "Form")}</h3><div data-widget-form="${i}"${b.targetDb ? ` data-target-db="${esc(b.targetDb)}"` : ""}>${fields}<button type="button" data-widget-save>Save</button><p data-widget-status role="status" class="muted"></p></div></section>`;
         }
+        case "approval-queue":
+          return `<section><h3>${esc(b.title || "Dispatch approval")}</h3><div id="approval${i}"><p class="muted">Loading orders…</p></div></section>`;
         case "list":
           return `<section><h3>${esc(b.title || "List")}</h3><ul id="list${i}" class="list"></ul></section>`;
         default:

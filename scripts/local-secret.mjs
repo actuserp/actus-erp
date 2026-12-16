@@ -5,6 +5,12 @@
 // persist it in .env.local. The value is never printed. Hosted or
 // production installs are untouched: there the key belongs in the
 // deploy environment, set by the operator.
+//
+// A usable key already persisted in .env counts exactly like one
+// in .env.local (Next.js loads both, .env.local first) and is
+// never rotated: reading only .env.local used to generate a fresh
+// key over a valid .env key and break every existing widget
+// signature (Codex PR #45).
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -27,24 +33,51 @@ export function widgetSecretUsable(value) {
  * local install: not when ACTUS_HOSTED is set or NODE_ENV is
  * production with no .env.local to persist into.
  */
+function persistedSecret(root, name) {
+  const file = path.join(root, name);
+  if (!fs.existsSync(file)) return { file, text: "", line: null, value: "" };
+  const text = fs.readFileSync(file, "utf8");
+  const line = new RegExp(`^${WIDGET_SECRET_NAME}\\s*=\\s*(.*)$`, "m").exec(text);
+  const value = line ? line[1].trim().replace(/^["']|["']$/g, "") : "";
+  return { file, text, line, value };
+}
+
 export function ensureLocalWidgetSecret(root, env = process.env) {
   if (widgetSecretUsable(env[WIDGET_SECRET_NAME])) return { status: "present" };
   if (String(env.ACTUS_HOSTED || "").trim()) {
     return { status: "skipped", reason: "hosted install: set ACTUS_WIDGET_SIGNING_SECRET in the deploy environment" };
   }
-  const envPath = path.join(root, ".env.local");
+  // A usable value already persisted wins, even if this process
+  // started before it was written. .env.local shadows .env, the
+  // same precedence Next.js uses, so the effective value is the
+  // .env.local line when one exists, else the .env line.
+  const local = persistedSecret(root, ".env.local");
+  const base = persistedSecret(root, ".env");
+  const effective = local.line ? local : base;
+  if (widgetSecretUsable(effective.value)) {
+    env[WIDGET_SECRET_NAME] = effective.value;
+    return { status: "present" };
+  }
+  if (local.line && widgetSecretUsable(base.value)) {
+    // An unusable placeholder in .env.local shadows a valid key
+    // in .env. Drop the placeholder line so the valid key takes
+    // effect; generating a new key would rotate it and break
+    // existing widget signatures.
+    const text = local.text.replace(
+      new RegExp(`^${WIDGET_SECRET_NAME}\\s*=.*\\r?\\n?`, "m"),
+      ""
+    );
+    fs.writeFileSync(local.file, text, { mode: 0o600 });
+    env[WIDGET_SECRET_NAME] = base.value;
+    return { status: "present" };
+  }
+  const envPath = local.file;
   const exists = fs.existsSync(envPath);
   if (!exists && env.NODE_ENV === "production") {
     return { status: "skipped", reason: "production without .env.local: set ACTUS_WIDGET_SIGNING_SECRET in the deploy environment" };
   }
-  let text = exists ? fs.readFileSync(envPath, "utf8") : "";
-  // A usable value already persisted wins, even if this process
-  // started before it was written.
-  const line = new RegExp(`^${WIDGET_SECRET_NAME}\\s*=\\s*(.*)$`, "m").exec(text);
-  if (line && widgetSecretUsable(line[1].replace(/^["']|["']$/g, ""))) {
-    env[WIDGET_SECRET_NAME] = line[1].replace(/^["']|["']$/g, "");
-    return { status: "present" };
-  }
+  let text = local.text;
+  const line = local.line;
   const secret = randomBytes(32).toString("hex");
   if (line) {
     text = text.replace(new RegExp(`^${WIDGET_SECRET_NAME}\\s*=.*$`, "m"), `${WIDGET_SECRET_NAME}=${secret}`);

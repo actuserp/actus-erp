@@ -461,9 +461,12 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
   // Batch C executable workflows (migration 0022).
   process_versions: { cols: [{name:"id"},{name:"entity"},{name:"map_id"},{name:"phase"},{name:"version_no",num:true},{name:"graph_json"},{name:"graph_hash"},{name:"published_by"},{name:"published_at"}], orderBy: "entity, map_id, phase, version_no" },
   process_design_choices: { cols: [{name:"entity"},{name:"map_id"},{name:"chosen_phase"},{name:"chosen_by"},{name:"chosen_at"},{name:"note"}], orderBy: "entity, map_id" },
-  process_runs: { cols: [{name:"id"},{name:"entity"},{name:"version_id"},{name:"map_id"},{name:"linked_db_key"},{name:"linked_record_id"},{name:"linked_title"},{name:"status"},{name:"current_node_id"},{name:"idempotency_key"},{name:"started_by"},{name:"started_at"},{name:"completed_at"}], orderBy: "entity, started_at" },
-  process_step_events: { cols: [{name:"id"},{name:"run_id"},{name:"entity"},{name:"node_id"},{name:"step_id"},{name:"event_type"},{name:"actor"},{name:"queue"},{name:"assigned_role"},{name:"note"},{name:"idempotency_key"},{name:"created_at"}], orderBy: "run_id, created_at" },
-  process_sop_acks: { cols: [{name:"entity"},{name:"sop_id"},{name:"sop_version"},{name:"person"},{name:"acked_at"}], orderBy: "entity, sop_id, person" },
+  process_runs: { cols: [{name:"id"},{name:"entity"},{name:"version_id"},{name:"map_id"},{name:"linked_db_key"},{name:"linked_record_id"},{name:"linked_title"},{name:"status"},{name:"current_node_id"},{name:"idempotency_key"},{name:"started_by"},{name:"started_by_id",nullable:true},{name:"workflow_id",nullable:true},{name:"trigger_id",nullable:true},{name:"started_at"},{name:"completed_at"}], orderBy: "entity, started_at" },
+  process_step_events: { cols: [{name:"id"},{name:"run_id"},{name:"entity"},{name:"node_id"},{name:"step_id"},{name:"event_type"},{name:"actor"},{name:"actor_id",nullable:true},{name:"queue"},{name:"assigned_role"},{name:"note"},{name:"idempotency_key"},{name:"created_at"}], orderBy: "run_id, created_at" },
+  process_sop_acks: { cols: [{name:"entity"},{name:"sop_id"},{name:"sop_version"},{name:"person"},{name:"person_id",nullable:true},{name:"person_name",nullable:true},{name:"acked_at"}], orderBy: "entity, sop_id, person" },
+  // Review B6 typed triggers (migration 0031).
+  process_workflow_triggers: { cols: [{name:"id"},{name:"entity"},{name:"workflow_id"},{name:"map_id"},{name:"event_type"},{name:"source_id"},{name:"filter_json"},{name:"version_id"},{name:"status"},{name:"created_by_id"},{name:"updated_at"}], orderBy: "entity, workflow_id" },
+  process_trigger_events: { cols: [{name:"id"},{name:"entity"},{name:"trigger_id"},{name:"workflow_id"},{name:"event_id"},{name:"source_id"},{name:"status"},{name:"run_id"},{name:"payload_json"},{name:"created_at"}], orderBy: "entity, created_at" },
   ai_skill_versions: { cols: [{name:"id"},{name:"entity"},{name:"skill_id"},{name:"version_no",num:true},{name:"snapshot_json"},{name:"examples_json"},{name:"approved",num:true},{name:"created_by"},{name:"created_at"}], orderBy: "entity, skill_id, version_no" },
   ai_step_proposals: { cols: [{name:"id"},{name:"entity"},{name:"run_id"},{name:"node_id"},{name:"step_id"},{name:"skill_id"},{name:"skill_version",num:true},{name:"model"},{name:"before_text"},{name:"after_text"},{name:"status"},{name:"reviewer"},{name:"expires_at"},{name:"cost_usd",num:true},{name:"minutes_saved",num:true},{name:"error"},{name:"idempotency_key"},{name:"created_by"},{name:"created_at"},{name:"decided_at"}], orderBy: "entity, created_at" },
   stripe_webhook_events: {
@@ -610,6 +613,49 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
       { name: "updated_at" },
     ],
     orderBy: "entity, slug, scope, owner_email, key",
+  },
+  // Review C1/G2/G3 (migration 0031): personal layouts, the
+  // record-create idempotency ledger, approval history, and
+  // private widget drafts travel with the install.
+  user_active_views: {
+    cols: [
+      { name: "entity" }, { name: "user_key" }, { name: "db_key" },
+      { name: "view_id" }, { name: "updated_at" },
+    ],
+    orderBy: "entity, user_key, db_key",
+  },
+  user_layouts: {
+    cols: [
+      { name: "entity" }, { name: "user_key" },
+      { name: "pinned_json", json: true }, { name: "updated_at" },
+    ],
+    orderBy: "entity, user_key",
+  },
+  widget_record_creates: {
+    cols: [
+      { name: "entity" }, { name: "install_id" }, { name: "idempotency_key" },
+      { name: "db_key" }, { name: "record_id" }, { name: "created_by" },
+      { name: "created_at" },
+    ],
+    orderBy: "entity, install_id, idempotency_key",
+  },
+  widget_approvals: {
+    cols: [
+      { name: "id" }, { name: "entity" }, { name: "slug" }, { name: "scope" },
+      { name: "owner_email" }, { name: "order_id" }, { name: "order_title" },
+      { name: "status" }, { name: "process_map_id" }, { name: "process_version_id" },
+      { name: "run_id" }, { name: "requested_by" }, { name: "requested_at" },
+      { name: "decided_by" }, { name: "decided_at" }, { name: "reason" },
+      { name: "request_key" },
+    ],
+    orderBy: "entity, slug, requested_at",
+  },
+  widget_drafts: {
+    cols: [
+      { name: "entity" }, { name: "user_key" },
+      { name: "manifest_json", json: true }, { name: "updated_at" },
+    ],
+    orderBy: "entity, user_key",
   },
   // Team channels (Dec 13, 2026, migration 0015). A restore carries
   // channels, members, messages, reactions, and read state with the
@@ -765,7 +811,7 @@ async function selectTableRows(
   try {
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
-    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs" || table.startsWith("widget_") || table === "website_proposals") && isMissingTableError(err)) return [];
+    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "user_active_views" || table === "user_layouts" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs" || table.startsWith("widget_") || table === "website_proposals") && isMissingTableError(err)) return [];
     // A column added by a later migration (quote_id, migration 0008)
     // does not exist yet on an older database: retry without it and
     // read it as null, so export and counts keep working there. Only
@@ -862,6 +908,12 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
         tables[name] = [];
         continue;
       }
+      // A backup taken before migration 0031 has no trigger tables;
+      // they read as empty, like the pre-widget tables above.
+      if (name === "process_workflow_triggers" || name === "process_trigger_events") {
+        tables[name] = [];
+        continue;
+      }
       errors.push(`Backup is missing table "${name}"`);
       continue;
     }
@@ -902,7 +954,7 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
         }
         if (v === null) {
           if (!col.nullable) errors.push(`Table "${name}" row ${i + 1} has null in required column "${col.name}"`);
-          else if (name.startsWith("widget_")) r[col.name] = "";
+          else if (name.startsWith("widget_") || name.startsWith("process_")) r[col.name] = "";
           continue;
         }
         if (col.num && typeof v !== "number") errors.push(`Table "${name}" row ${i + 1} column "${col.name}" must be a number`);

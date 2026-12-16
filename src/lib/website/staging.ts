@@ -42,7 +42,11 @@ export function resolveStagingPage<S extends StagingSite, P extends StagingPage>
   const site = byId ?? (bySlug.length === 1 ? bySlug[0] : null);
   if (!site) return null;
   const path = bareStagingSlug((slugParts ?? []).join("/"));
+  // A blank Site cell is ambiguous when the business has two sites
+  // (W1): it renders under neither until an owner assigns it.
+  const siblingSites = sites.filter((s) => entityTag(s.entity) === entityTag(site.entity)).length;
   const belongs = (p: P) =>
+    !(siblingSites > 1 && !String(p.site ?? "").trim()) &&
     rowBelongsToSite({ site: p.site, entity: p.entity }, { id: site.id ?? "", name: site.name, entity: entityTag(site.entity), domain: "", status: "" });
   const page = pages.find((p) => belongs(p) && bareStagingSlug(p.slug) === path)
     ?? (path === "" ? pages.find((p) => belongs(p) && ["actus-home", "home", ""].includes(bareStagingSlug(p.slug))) : undefined);
@@ -54,4 +58,25 @@ export function resolveStagingPage<S extends StagingSite, P extends StagingPage>
     if (!owns) return null;
   }
   return { site, page };
+}
+
+/**
+ * Branded missing-page design for an actual missing route (W5):
+ * the site's own 404 page, only when it belongs to that site and
+ * is either public or the caller owns the site. A draft 404 design
+ * is never disclosed to anonymous visitors.
+ */
+export function pickNotFoundPage<P extends StagingPage & { id?: string }>(
+  site: StagingSite,
+  pages: P[],
+  sessionEntities: string[] | null
+): P | null {
+  // A blank Site cell never proves ownership of the design (W1).
+  const belongs = (p: P) =>
+    !!String(p.site ?? "").trim() &&
+    rowBelongsToSite({ site: p.site, entity: p.entity }, { id: site.id ?? "", name: site.name, entity: entityTag(site.entity), domain: "", status: "" });
+  const page = pages.find((p) => belongs(p) && bareStagingSlug(p.slug) === "404");
+  if (!page) return null;
+  if (isPublicContent(page)) return page;
+  return sessionOwnsSite(site, sessionEntities) ? page : null;
 }

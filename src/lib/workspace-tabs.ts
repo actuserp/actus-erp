@@ -369,6 +369,18 @@ function cleanConfig(kind: WorkspaceTabKind, config: Record<string, unknown>): R
   if (["table", "board", "calendar", "chart", "map"].includes(String(config.defaultView))) {
     out.defaultView = String(config.defaultView);
   }
+  // A widget tab stamp (exact install and release) survives tab
+  // edits and moves; dropping it would orphan the sidebar tab from
+  // its install (review G3 reinstall and placement).
+  const widget = config.widget;
+  if (widget && typeof widget === "object" && !Array.isArray(widget)) {
+    const w = widget as Record<string, unknown>;
+    const clean: Record<string, string> = {};
+    for (const k of ["installId", "releaseId", "slug", "version", "tier", "scope", "ownerEmail"]) {
+      if (typeof w[k] === "string" && w[k]) clean[k] = String(w[k]).slice(0, 300);
+    }
+    if (clean.installId && clean.slug) out.widget = clean;
+  }
   return out;
 }
 

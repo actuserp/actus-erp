@@ -11,7 +11,7 @@ import { guardSeedRowWrite } from "@/lib/write-guards";
 import { isSecretSeedCell, setIntegrationSecret, SECRET_SAVED_PLACEHOLDER } from "@/lib/integration-secrets";
 import { normalizeEntityTag } from "@/lib/company-access";
 import { syncRelationAfterValueEdit } from "@/lib/relation-columns";
-import { validatePuckDataStrict } from "@/lib/website/puck-data";
+import { syncTemplateBindingFields, validatePuckData, validatePuckDataStrict } from "@/lib/website/puck-data";
 
 export const dynamic = "force-dynamic";
 
@@ -71,7 +71,7 @@ export async function POST(request: Request) {
     const selfError = relationSelfLinkError(body.value, body.rowId);
     if (selfError) return jsonResponse({ error: selfError }, 400);
   }
-  const storedValue = normalizeCellValue(type, body.value ?? "");
+  let storedValue = normalizeCellValue(type, body.value ?? "");
   // Website bodies validate strictly: unknown blocks refuse instead
   // of being silently discarded on the next read.
   if ((parsed.key === "website:pages" || parsed.key === "website:posts" || parsed.key === "website:templates") &&
@@ -82,6 +82,12 @@ export async function POST(request: Request) {
     }
     const check = validatePuckDataStrict(parsedBody);
     if (check.errors.length) return jsonResponse({ error: check.errors.join(" ") }, 400);
+    // W2: a saved page body is authoritative; refresh its template
+    // binding snapshot from the blocks so stale copy never renders.
+    if (parsed.key !== "website:templates") {
+      const data = validatePuckData(parsedBody);
+      if (data) storedValue = JSON.stringify(syncTemplateBindingFields(data));
+    }
   }
   const row = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?").get(parsed.key, body.rowId) as
     | { cells: string }

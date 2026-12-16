@@ -1081,6 +1081,7 @@
       .wf-wrap { display: flex; flex-direction: column; gap: 14px; }
       .wf-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 4px 16px; }
       .wf-section { border-top: 1px solid var(--line); padding-top: 12px; }
+      .wf-save-state { border: 1px solid var(--line-strong); border-radius: 8px; padding: 8px 10px; }
       .wf-section h3 { margin: 0 0 8px; font-size: 15px; }
       .wf-tree-row { display: flex; gap: 8px; align-items: center; max-width: 560px; }
       .wf-tree-select { flex: 1; }
@@ -1446,7 +1447,10 @@ table.db tr.acct-subtotal td { font-weight: 700; border-top: 1px solid var(--lin
 .ch-member-row { display: flex; gap: 9px; align-items: center; }
 .ch-member-row > span:nth-child(2) { flex: 1 1 auto; }
 .ch-record-section { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 6px; }
-.ch-record-strip { border: 1px solid var(--line); border-radius: 14px; background: var(--card-bg); padding: 6px 14px 12px; margin-bottom: 12px; }
+/* P3: collapsed toolbar action; the panel below only shows when opened. */
+.ch-record-strip { display: inline-flex; align-items: center; }
+.ch-record-panel { border: 1px solid var(--line); border-radius: 14px; background: var(--card-bg); padding: 6px 14px 12px; margin-bottom: 12px; }
+.ch-record-panel[hidden] { display: none; }
 .ch-record-recent { margin: 5px 0; overflow-wrap: anywhere; }
 .ch-readonly { margin-top: 10px; }
 @media (max-width: 980px) {

@@ -58,6 +58,19 @@ function supplyInput() {
       { status: "Resolved", priority: "Low", due: "2026-12-06" },
     ],
     tasks: [{ status: "In progress", due: "2026-12-08" }],
+    // F1: high confidence needs every material input reported
+    // current. Capacity and jobs read fine and empty (confirmed
+    // empty), the rest updated on the as-of date.
+    sourceStatus: [
+      { source: "deals", status: "ok", count: 4, lastUpdated: AS_OF, detail: "ok" },
+      { source: "quotes", status: "ok", count: 3, lastUpdated: AS_OF, detail: "ok" },
+      { source: "orders", status: "ok", count: 3, lastUpdated: AS_OF, detail: "ok" },
+      { source: "invoices", status: "ok", count: 2, lastUpdated: AS_OF, detail: "ok" },
+      { source: "tickets", status: "ok", count: 2, lastUpdated: AS_OF, detail: "ok" },
+      { source: "tasks", status: "ok", count: 1, lastUpdated: AS_OF, detail: "ok" },
+      { source: "capacity", status: "ok", count: 0, lastUpdated: "", detail: "empty" },
+      { source: "jobs", status: "ok", count: 0, lastUpdated: "", detail: "empty" },
+    ],
   };
 }
 

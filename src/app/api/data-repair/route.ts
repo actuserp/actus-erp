@@ -11,6 +11,7 @@ import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
 import { jsonResponse } from "@/lib/crm-server";
 import { applyDataRepair } from "@/lib/data-repair";
+import { applyConversionRestore, listConversionChangesets, previewConversionRestore } from "@/lib/website/conversion-restore";
 import { createHash } from "node:crypto";
 
 export const dynamic = "force-dynamic";
@@ -20,13 +21,30 @@ export async function POST(request: Request) {
   const session = await getSessionUser(request);
   if (!session) return authJson({ error: "Not signed in" }, 401);
   if (session.role !== "Admin") return authJson({ error: "Admin only" }, 403);
-  let body: { preview?: unknown; previewToken?: unknown };
+  let body: { preview?: unknown; previewToken?: unknown; restorePreview?: unknown; restoreChangesetId?: unknown; listChangesets?: unknown };
   try {
-    body = (await request.json()) as { preview?: unknown; previewToken?: unknown };
+    body = (await request.json()) as typeof body;
   } catch {
     body = {};
   }
   const db = getDb();
+  // Conversion rollback operator path (W4): list persisted change
+  // sets, preview a restore, or apply it. Admin only, like repair.
+  // Restore recomputes its plan at apply time and refuses rows
+  // edited after conversion instead of overwriting them.
+  if (body.listChangesets === true) {
+    return jsonResponse({ ok: true, changesets: await listConversionChangesets(db) });
+  }
+  if (typeof body.restorePreview === "string" && body.restorePreview) {
+    const preview = await previewConversionRestore(db, body.restorePreview);
+    if (!preview) return jsonResponse({ ok: false, error: "Conversion change set not found." }, 404);
+    return jsonResponse({ ok: true, ...preview });
+  }
+  if (typeof body.restoreChangesetId === "string" && body.restoreChangesetId) {
+    const result = await applyConversionRestore(db, body.restoreChangesetId);
+    if (!result) return jsonResponse({ ok: false, error: "Conversion change set not found." }, 404);
+    return jsonResponse({ ok: true, ...result });
+  }
   // Preview-bound repair (Codex finding, Dec 15, 2026): a real run
   // must carry the token from the exact preview the admin confirmed.
   // The token hashes the previewed items and counts; the run first
