@@ -22,9 +22,10 @@ import {
   type ProcessStep,
 } from "@/lib/process-execution";
 import {
-  aiProvider, chatWithProvider, getApiKeyPublic, getDecryptedApiKey,
-  getSettings, getSkill, listApiKeys,
+  aiProvider, aiRequestsToday, chatWithProvider, getDecryptedApiKey,
+  getSettings, getSkill, listApiKeys, logAiEvent,
 } from "@/lib/ai";
+import { buildAiExplanation, checkAiBudget, resolveAiSelection } from "@/lib/ai-actions";
 import { loadWorkQueue } from "@/lib/work-queue";
 import { listDeliveries, processOutbox, replayDelivery, rerunDelivery } from "@/lib/event-outbox";
 
@@ -343,46 +344,84 @@ export async function POST(request: Request) {
         linked ? `Linked record (${linked.dbKey} ${linked.recordId}): ${linked.title}\n${linked.context}` : "",
         text(body, "input") || text(body, "beforeText"),
       ].filter(Boolean).join("\n");
-      let draft = text(body, "draft");
-      let model = text(body, "model");
+      // A01: only the approved (or frozen-pinned) skill version
+      // runs. The live skill text may be an unapproved draft, so a
+      // missing approved version pauses visibly instead of running
+      // it. A pasted draft is the safe manual alternative and is
+      // labeled manual, never dressed up as model output; client
+      // model/cost claims are ignored.
+      const manualDraft = text(body, "draft");
+      let draft = manualDraft;
+      let model = manualDraft ? "manual" : "";
+      let providerId = manualDraft ? "manual" : "";
+      let providerKeyId = "";
+      let providerKeyLabel = "";
       let error = "";
       const started = Date.now();
-      if (!draft) {
-        const settings = await getSettings(db, entity);
-        const keys = await listApiKeys(db, entity);
-        const key = keys.find((k) => k.id === settings.defaultApiKeyId) ?? keys[0];
-        if (!key) error = "Connect an AI API key first, or paste a draft to review.";
-        else {
-          try {
-            const provider = aiProvider(key.provider);
-            if (!provider) throw new Error("Unknown AI provider.");
-            const decrypted = await getDecryptedApiKey(db, entity, key.id);
-            if (!decrypted) throw new Error("The connected key could not be read.");
-            const pub = await getApiKeyPublic(db, entity, key.id);
-            model = pub?.model || provider.defaultModel;
-            draft = await chatWithProvider(provider, pub ?? key, decrypted.secret, [
-              { role: "system", content: approved ? approved.system
-                : (skill.instructions || "Draft the step output.") +
-                  (skill.contextNotes ? "\nContext: " + skill.contextNotes : "") },
-              { role: "user", content: context },
-            ]);
-          } catch (err) {
-            error = err instanceof Error ? err.message : "The provider call failed.";
-          }
+      const settings = await getSettings(db, entity);
+      const usedToday = await aiRequestsToday(db, entity);
+      if (!manualDraft) {
+        if (!approved) {
+          return authJson({
+            error: "This skill has no approved version yet, so the AI step is paused. Approve a skill version first, or paste a manual draft for review.",
+            paused: true, manualAlternative: "Paste a manual draft for review, or approve a skill version in the AI tab.",
+          }, 409);
+        }
+        const selection = resolveAiSelection({
+          entity, settings, keys: await listApiKeys(db, entity), purpose: "step",
+          stepKeyId: step.aiApiKeyId, stepModel: step.aiModel,
+        });
+        if (selection.paused) {
+          return authJson({ error: selection.reason, paused: true, manualAlternative: selection.manualAlternative, authorizedAlternative: selection.authorizedAlternative }, 409);
+        }
+        const budget = checkAiBudget({ requestsUsedToday: usedToday, dailyRequestBudget: settings.dailyRequestBudget });
+        if (!budget.ok) return authJson({ error: budget.reason, paused: true, manualAlternative: budget.manualAlternative }, 429);
+        try {
+          const provider = aiProvider(selection.key.provider);
+          if (!provider) throw new Error("Unknown AI provider.");
+          const decrypted = await getDecryptedApiKey(db, entity, selection.key.id);
+          if (!decrypted) throw new Error("The configured key could not be read, so this step is paused. No other key was substituted.");
+          providerId = provider.id; providerKeyId = selection.key.id; providerKeyLabel = selection.key.label;
+          model = selection.model;
+          draft = await chatWithProvider(provider, { ...decrypted.key, model: selection.model }, decrypted.secret, [
+            { role: "system", content: approved.system },
+            { role: "user", content: context },
+          ]);
+        } catch (err) {
+          error = err instanceof Error ? err.message : "The provider call failed.";
         }
       }
-      const minutesSaved = Math.max(0, Number(body.minutesSaved) || 0) || Number(step.minutesPerRun) || 0;
-      const costUsd = Math.max(0, Number(body.costUsd) || 0);
+      const minutesSaved = Number(step.minutesPerRun) || 0;
+      const evidence = linked ? [{ dbKey: linked.dbKey, recordId: linked.recordId, title: linked.title }] : [];
+      const explanation = buildAiExplanation({
+        provider: providerId, providerKeyId, providerKeyLabel, model,
+        promptVersion: approved ? `skill-v${approved.versionNo}` : "manual",
+        entity, owner: session.name, requestedAction: `Draft step output: ${step.title}`,
+        evidence, asOf: new Date().toISOString(),
+        missingEvidence: linked ? [] : ["No linked record was in scope for this step."],
+        before: context, after: draft, requestsUsedToday: usedToday,
+        dailyRequestBudget: settings.dailyRequestBudget, latencyMs: Date.now() - started,
+      });
       const result = await createProposal(db, entity, {
         runId, nodeId: detail.currentNode?.id ?? "", stepId: step.id,
         skillId: step.skillId, skillVersion: approved ? approved.versionNo : 0,
         model, beforeText: context, afterText: draft,
-        costUsd, minutesSaved, error,
+        costUsd: 0, minutesSaved, error,
+        provider: providerId, providerKeyId, promptVersion: explanation.promptVersion,
+        evidence, owner: session.name, requestedAction: explanation.requestedAction,
+        sourceRevision: String(detail.run.revision ?? ""),
+        latencyMs: Date.now() - started,
         idempotencyKey: text(body, "idempotencyKey") || `run-skill-${Date.now()}`,
       }, session.name);
+      // Redacted activity record: provider reference and version
+      // only, never key values or draft text.
+      await logAiEvent(db, session.name,
+        `AI proposal ${result.created ? "created" : "already existed"} for step ${step.id} via ${providerId || "none"} ${model} ${explanation.promptVersion}${error ? " (error)" : ""}`,
+        entity).catch(() => undefined);
       return authJson({
         ...result, elapsedMs: Date.now() - started, error: error || undefined,
         skillId: step.skillId, skillVersion: approved ? approved.versionNo : 0, stepId: step.id,
+        explanation,
       });
     }
     if (action === "decide-proposal") {
@@ -390,10 +429,32 @@ export async function POST(request: Request) {
       if (decision !== "approved" && decision !== "rejected") {
         return authJson({ error: "Decide approved or rejected." }, 400);
       }
-      return authJson({
-        proposal: await decideProposal(db, entity, text(body, "proposalId"), decision,
-          session.name, typeof body.currentText === "string" ? body.currentText : undefined),
-      });
+      // A01: the reviewer must be able to take the proposal's step
+      // (assignee or queue) or manage the business. Model output
+      // grants nobody a decision right; access is rechecked now,
+      // so a revoked or cross-business reviewer cannot decide.
+      const listed = await listProposals(db, entity);
+      const target = listed.proposals.find((pr) => String(pr.id) === text(body, "proposalId"));
+      if (!target) return authJson({ error: "Proposal not found for this business." }, 404);
+      if (!canManage && target.run_id) {
+        const runDetail = await getRun(db, entity, String(target.run_id));
+        const stepForProposal = runDetail?.currentStep;
+        const own = await resolveStepOwnership(db, entity, stepForProposal ?? undefined);
+        const esc = runDetail?.currentNode ? runEscalated(runDetail.events, runDetail.currentNode.id) : false;
+        if (!stepForProposal || stepForProposal.id !== String(target.step_id ?? "") || !actorMayTakeStep(actor, own, esc)) {
+          return authJson({ error: "Only the step assignee, its queue, or a manager can decide this proposal." }, 403);
+        }
+      } else if (!canManage) {
+        return authJson({ error: "Only a manager can decide a proposal with no run." }, 403);
+      }
+      const proposal = await decideProposal(db, entity, text(body, "proposalId"), decision,
+        session.name, typeof body.currentText === "string" ? body.currentText : undefined,
+        new Date().toISOString(),
+        { editedAfterText: typeof body.editedAfterText === "string" ? body.editedAfterText : undefined,
+          currentRevision: typeof body.currentRevision === "string" ? body.currentRevision : undefined });
+      await logAiEvent(db, session.name,
+        `AI proposal ${text(body, "proposalId")} ${decision} by ${session.name}`, entity).catch(() => undefined);
+      return authJson({ proposal });
     }
     return authJson({ error: "Unknown action: " + action }, 400);
   } catch (err) {

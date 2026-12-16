@@ -107,7 +107,23 @@ export type PortableTemplate = {
     layouts: Record<string, unknown>[];
   };
   constraintMappings: Record<string, unknown>[];
+  // V01: website post types and configurable widget bindings travel
+  // as structure only. A binding names a source database and the
+  // fields and operations it may use; the business, records, and
+  // any widget install are chosen at install time, never carried.
+  websitePostTypes?: Record<string, unknown>[];
+  widgetBindings?: Record<string, unknown>[];
 };
+
+/** Public post types may only point at content databases. Keep in
+ *  sync with PUBLIC_POST_TYPE_DB_KEYS in website/post-types.ts. */
+export const TEMPLATE_PUBLIC_POST_TYPE_DB_KEYS = new Set([
+  "website:pages", "website:posts", "website:testimonials", "website:faqs",
+  "website:offers", "website:case-studies", "website:portfolio",
+  "website:locations", "website:store-products", "website:categories",
+  "website:tags", "hr:job-postings", "crm:referrals-and-reviews",
+]);
+export const WIDGET_BINDING_OPERATIONS = ["read", "create-task", "request-approval", "start-workflow", "notify"] as const;
 
 function hashId(parts: string[]): string {
   return createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 16);
@@ -256,6 +272,27 @@ export function validateTemplate(data: unknown): { ok: true; template: PortableT
   const sidebar = isRecord(data.sidebar) ? data.sidebar : {};
   if (asArray(sidebar.tabs).length > 200) errors.push("Template carries too many sidebar tabs");
   if (asArray(data.maps).length > 100) errors.push("Template carries too many process maps");
+  for (const pt of asArray(data.websitePostTypes)) {
+    if (!text(pt.label).trim()) errors.push("A website post type needs a label");
+    if (!/^[a-z0-9-]+:[a-z0-9-]+$/.test(text(pt.dbKey))) errors.push(`Post type database "${text(pt.dbKey)}" is not a module:database key`);
+    if (!/^\/[a-z0-9/:_-]*$/.test(text(pt.slugPattern))) errors.push(`Post type slug pattern "${text(pt.slugPattern)}" is not a site path`);
+    if (pt.public !== false && !TEMPLATE_PUBLIC_POST_TYPE_DB_KEYS.has(text(pt.dbKey))) {
+      errors.push(`Public post type "${text(pt.label)}" points at ${text(pt.dbKey)}, which is not a publishable content database`);
+    }
+  }
+  for (const wb of asArray(data.widgetBindings)) {
+    if (!text(wb.label).trim()) errors.push("A widget binding needs a label");
+    if (!/^[a-z0-9-]+:[a-z0-9-]+$/.test(text(wb.sourceDbKey))) errors.push(`Widget binding source "${text(wb.sourceDbKey)}" is not a module:database key`);
+    const ops = Array.isArray(wb.operations) ? wb.operations : [];
+    for (const op of ops) {
+      if (!(WIDGET_BINDING_OPERATIONS as readonly string[]).includes(text(op))) {
+        errors.push(`Widget binding operation "${text(op)}" is not supported`);
+      }
+    }
+    if (!Array.isArray(wb.allowedFields) || wb.allowedFields.length === 0) {
+      errors.push(`Widget binding "${text(wb.label)}" must name its allowed fields`);
+    }
+  }
   if (errors.length) return { ok: false, errors };
   const template = data as unknown as PortableTemplate;
   template.sidebar = {
@@ -287,6 +324,8 @@ export function validateTemplate(data: unknown): { ok: true; template: PortableT
   const dashboards = isRecord(data.dashboards) ? data.dashboards : {};
   template.dashboards = { savedSearches: asArray(dashboards.savedSearches), layouts: asArray(dashboards.layouts) };
   template.constraintMappings = asArray(data.constraintMappings);
+  template.websitePostTypes = asArray(data.websitePostTypes);
+  template.widgetBindings = asArray(data.widgetBindings);
   return { ok: true, template };
 }
 
@@ -305,6 +344,8 @@ export function templateSummary(t: PortableTemplate): TemplateCounts {
     dashboards: t.dashboards.layouts.length,
     charts: t.dashboards.savedSearches.length,
     constraintMappings: t.constraintMappings.length,
+    websitePostTypes: (t.websitePostTypes ?? []).length,
+    widgetBindings: (t.widgetBindings ?? []).length,
   };
 }
 
@@ -1065,6 +1106,46 @@ export async function installTemplate(
       bump(had ? alreadyPresent : created, "constraintMappings");
     }
 
+    // V01 website post types: structure rows in website:post-types
+    // (a view over a database, never records). Deterministic ids
+    // make repeat installs no-ops; an existing type with the same
+    // slug pattern and database is kept as it is.
+    for (const pt of t.websitePostTypes ?? []) {
+      const id = itemId("post-type", text(pt.id) || text(pt.label));
+      const existingTypes = await tryAll<{ id: string; cells: string }>(db, "SELECT id, cells FROM seed_rows WHERE db_key = 'website:post-types'");
+      const dupe = existingTypes.some((r) => {
+        if (r.id === id) return true;
+        const cells = parseJson(r.cells, []) as unknown[];
+        return text(cells[2]) === text(pt.dbKey) && text(cells[3]) === text(pt.slugPattern);
+      });
+      if (dupe) { bump(alreadyPresent, "websitePostTypes"); continue; }
+      const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = 'website:post-types'").get().catch(() => undefined)) as { m: number } | undefined;
+      const cells = [id, text(pt.label), text(pt.dbKey), text(pt.slugPattern), pt.public === false ? "No" : "Yes", "", text(pt.schema),
+        JSON.stringify({ showInSidebar: pt.showInSidebar !== false, templateId: t.id, entity: tag })];
+      try {
+        await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES ('website:post-types', ?, ?, ?) ON CONFLICT (db_key, id) DO NOTHING")
+          .run(id, JSON.stringify(cells), (Number(pos?.m) || 0) + 1);
+        bump(created, "websitePostTypes");
+      } catch { bump(alreadyPresent, "websitePostTypes"); }
+    }
+    // V01 widget bindings: a business-scoped tab carrying the
+    // binding contract (source, allowed fields, operations). No
+    // widget code, records, or personal install travels; a person
+    // binds a widget to it in the Widget Library.
+    for (const wb of t.widgetBindings ?? []) {
+      const id = itemId("widget-binding", text(wb.id) || text(wb.label));
+      if (await exists(db, "SELECT id FROM workspace_tabs WHERE id = ?", [id])) {
+        bump(alreadyPresent, "widgetBindings"); continue;
+      }
+      const config = {
+        blocks: [{ type: "text", text: `Widget binding: ${text(wb.label)}. Source ${text(wb.sourceDbKey)}. Allowed fields: ${(Array.isArray(wb.allowedFields) ? wb.allowedFields : []).join(", ")}. Operations: ${(Array.isArray(wb.operations) ? wb.operations : []).join(", ")}. Bind a widget to this in the Widget Library.` }],
+        widgetBinding: { sourceDbKey: text(wb.sourceDbKey), allowedFields: wb.allowedFields ?? [], operations: wb.operations ?? [], scope: "business" },
+      };
+      await db.prepare("INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by) VALUES (?, ?, ?, 'page', ?, 'table', '', ?, ?, 1, ?) ON CONFLICT (id) DO NOTHING")
+        .run(id, tag, text(wb.parentKey) || "workflows", text(wb.label), JSON.stringify(scrubTemplateValue(config)), Number(wb.position) || 30, actor);
+      bump(created, "widgetBindings");
+    }
+
     const contentHash = templateContentHash(t);
     try {
       await db
@@ -1119,4 +1200,76 @@ export async function listTemplateInstalls(db: ActusDb, entity: string): Promise
     installedAt: r.installed_at instanceof Date ? r.installed_at.toISOString() : r.installed_at,
     lastInstalledAt: r.last_installed_at instanceof Date ? r.last_installed_at.toISOString() : r.last_installed_at,
   }));
+}
+
+/** V01 import preview: what already exists in this business, so a
+ *  person sees conflicts before installing. Writes nothing. */
+export async function previewTemplateConflicts(
+  db: ActusDb, entity: string, template: PortableTemplate
+): Promise<{ conflicts: string[]; summary: TemplateCounts }> {
+  const checked = validateTemplate(template);
+  if (!checked.ok) return { conflicts: checked.errors, summary: {} };
+  const t = checked.template;
+  const tag = normalizeEntityTag(entity);
+  const conflicts: string[] = [];
+  for (const d of t.schemas.databases) {
+    if (await exists(db, "SELECT key FROM seed_dbs WHERE key = ?", [text(d.key)])) {
+      conflicts.push(`Database ${text(d.key)} already exists and will be kept as it is.`);
+    }
+  }
+  const installs = await listTemplateInstalls(db, tag);
+  if (installs.some((i) => i.templateId === t.id)) {
+    conflicts.push(`"${t.name}" was already installed into this business; installing again creates no duplicates.`);
+  }
+  for (const pt of t.websitePostTypes ?? []) {
+    const rows = await tryAll<{ cells: string }>(db, "SELECT cells FROM seed_rows WHERE db_key = 'website:post-types'");
+    if (rows.some((r) => { const c = parseJson(r.cells, []) as unknown[]; return text(c[2]) === text(pt.dbKey) && text(c[3]) === text(pt.slugPattern); })) {
+      conflicts.push(`Website post type ${text(pt.slugPattern)} already exists and will be kept as it is.`);
+    }
+  }
+  return { conflicts, summary: templateSummary(t) };
+}
+
+/**
+ * V01 recovery: undo only configuration this template created in
+ * this business (deterministic ids). Records are never deleted:
+ * if rows now live in a custom database the template brought, the
+ * undo is blocked and names the database. Shared schemas, roles,
+ * and pre-existing setup stay.
+ */
+export async function undoTemplateInstall(
+  db: ActusDb, entity: string, template: PortableTemplate
+): Promise<{ removed: TemplateCounts; blocked: string[] }> {
+  const checked = validateTemplate(template);
+  if (!checked.ok) throw new Error("Refusing to undo an invalid template: " + checked.errors.join("; "));
+  const t = checked.template;
+  const tag = normalizeEntityTag(entity);
+  const itemId = (kind: string, sourceId: string) => templateItemId(t.id, tag, kind, sourceId);
+  const blocked: string[] = [];
+  for (const d of t.schemas.databases) {
+    const key = text(d.key);
+    if (!key.startsWith("custom:")) continue;
+    const rows = await tryAll<{ id: string }>(db, "SELECT id FROM seed_rows WHERE db_key = ? LIMIT 1", [key]);
+    if (rows.length) blocked.push(`Records now live in ${key}; remove or move them before undoing this configuration.`);
+  }
+  if (blocked.length) return { removed: {}, blocked };
+  const removed: TemplateCounts = {};
+  const del = async (kind: string, sql: string, params: (string | number | null)[]) => {
+    try {
+      const r = await db.prepare(sql).run(...params) as { changes?: number; rowCount?: number };
+      const n = Number(r.changes ?? r.rowCount ?? 0);
+      if (n) removed[kind] = (removed[kind] ?? 0) + n;
+    } catch { /* table absent on older installs: nothing to undo */ }
+  };
+  for (const tab of t.sidebar.tabs) await del("tabs", "DELETE FROM workspace_tabs WHERE id = ? AND entity = ?", [itemId("tab", text(tab.id)), tag]);
+  for (const wb of t.widgetBindings ?? []) await del("widgetBindings", "DELETE FROM workspace_tabs WHERE id = ? AND entity = ?", [itemId("widget-binding", text(wb.id) || text(wb.label)), tag]);
+  for (const m of t.maps) await del("maps", "DELETE FROM process_maps WHERE id = ? AND entity = ?", [itemId("map", text(m.id)), tag]);
+  for (const sk of t.skills) await del("skills", "DELETE FROM ai_skills WHERE id = ? AND entity_id = ?", [itemId("skill", text(sk.id)), tag]);
+  for (const pt of t.websitePostTypes ?? []) await del("websitePostTypes", "DELETE FROM seed_rows WHERE db_key = 'website:post-types' AND id = ?", [itemId("post-type", text(pt.id) || text(pt.label))]);
+  for (const row of t.setupRows) {
+    if (row.dbKey.startsWith("users:")) continue; // roles are shared setup, never undone
+    await del("setupRows", "DELETE FROM seed_rows WHERE db_key = ? AND id = ?", [row.dbKey, itemId("setup:" + row.dbKey, row.id)]);
+  }
+  await del("installRecord", "DELETE FROM template_installs WHERE entity = ? AND template_id = ?", [tag, t.id]);
+  return { removed, blocked };
 }

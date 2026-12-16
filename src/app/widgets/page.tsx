@@ -206,12 +206,13 @@ export default function WidgetsPage() {
           type: "record-create", ok: !!json, recordId: json?.recordId ?? "",
           error: json ? "" : "Save failed. Your entry is still here; check the fields and try again.",
         });
-      } else if (d.type === "approval-list" || d.type === "approval-request" || d.type === "approval-decide") {
+      } else if (d.type === "approval-list" || d.type === "approval-request" || d.type === "approval-decide" || d.type === "retainer-task") {
         const json = await post({
           action: d.type, ...base,
           orderId: d.orderId, processMapId: d.processMapId,
           idempotencyKey: d.idempotencyKey, approvalId: d.approvalId,
           approve: d.approve, reason: d.reason,
+          exception: d.exception, confirmed: d.confirmed,
         });
         reply({
           type: d.type, index: d.index, ok: !!json,
@@ -253,6 +254,7 @@ export default function WidgetsPage() {
       else if (d.type === "record-create") reply({ type: "record-create", ok: true, recordId: "sample-deal" });
       else if (d.type === "record-counts") reply({ type: "record-counts", index: d.index, series: [{ label: "New lead", value: 3 }, { label: "Proposal", value: 2 }] });
       else if (d.type === "calculate") reply({ type: "calculate", index: d.index, value: 0 });
+      else if (d.type === "retainer-task") reply({ type: d.type, index: d.index, ok: true, data: { exceptions: [], message: "Sample data. Nothing here is saved." } });
       else if (String(d.type).startsWith("approval-")) {
         reply({ type: d.type, index: d.index, ok: true, data: sampleOrders });
       }
@@ -305,12 +307,21 @@ export default function WidgetsPage() {
   }
 
   async function uninstall(pkg: Pkg, inst: Install) {
-    const deleteData = await confirm({
+    const remove = await confirm({
       title: `Remove "${pkg.manifest.name}"?`,
-      body: "Remove the tab and delete this widget's saved data for this business? Choose Cancel to keep the data and only remove the tab.",
-      confirmLabel: "Remove and delete data",
+      body: "Cancel keeps everything. Removing takes away the tab; you choose next whether its data is kept or deleted.",
+      confirmLabel: "Remove",
+      cancelLabel: "Cancel",
     });
-    const json = await post({ action: "uninstall", slug: pkg.manifest.slug, scope: inst.scope, installId: inst.id, deleteData });
+    if (!remove) return;
+    const deleteData = await confirm({
+      title: "Delete its data too?",
+      body: "Remove and keep data keeps saved entries for a later reinstall. Remove and delete data also deletes saved data and bindings; approval history is retained.",
+      confirmLabel: "Remove and delete data",
+      cancelLabel: "Remove and keep data",
+    });
+    const mode = deleteData ? "remove-delete-data" : "remove-keep-data";
+    const json = await post({ action: "uninstall", slug: pkg.manifest.slug, scope: inst.scope, installId: inst.id, mode, deleteConfirmed: deleteData, deleteData });
     if (json) {
       setMessage(`"${pkg.manifest.name}" removed. Data ${deleteData ? "deleted" : "kept"}.`);
       if (openInstallId === inst.id) setOpenInstallId("");
@@ -364,6 +375,22 @@ export default function WidgetsPage() {
           reach the internet, and it can only use the access listed on its card, inside
           this one business.
         </p>
+        <section style={card} aria-label="My Library">
+          <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>My Library</h2>
+          <p>
+            Drafts, personal installs, this business&apos;s installs, and discoverable
+            releases are separate. Private installs never enter the community review
+            queue. A personal widget becomes a team widget only when a manager
+            authorizes business placement, starting with a fresh team store.
+          </p>
+          <p style={{ color: "#6b7280", fontSize: "0.9rem" }}>
+            Custom code beyond the declarative manifest is not available yet.
+            Build a manifest package with your coding tool, validate and preview
+            it offline, then install it privately here with no core edits.
+            Invoice and retainer widgets ask for a source binding at setup;
+            they never substitute another record type.
+          </p>
+        </section>
         {businesses.length > 1 && (
           <label style={{ display: "block", marginBottom: "1rem" }}>
             Business{" "}

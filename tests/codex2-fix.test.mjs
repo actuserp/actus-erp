@@ -307,7 +307,7 @@ test("the approved skill snapshot is what executes", async () => {
   // The route prompts with the approved snapshot and records its
   // version; the live skill is only the no-approved-version draft.
   const route = fs.readFileSync(path.join(root, "src/app/api/process-runs/route.ts"), "utf8");
-  assert.ok(route.includes("approved ? approved.system"));
+  assert.ok(route.includes("content: approved.system")); assert.ok(route.includes("frozenStepSkillPrompt"));
   assert.ok(route.includes("skillVersion: approved ? approved.versionNo : 0"));
 });
 

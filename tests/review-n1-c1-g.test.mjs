@@ -506,7 +506,7 @@ test("G3 live: Dispatch Approval full flow; reinstall preserves data and history
   await assert.rejects(actions.decideWidgetApproval(db, {
     entity: "Entity 1", install, manifest: pkg1.manifest,
     actor: "Sam Staff", role: "Staff", approvalId: req.approvalId, approve: true,
-  }), /Only a manager/);
+  }), /Dispatcher or Operations Lead/);
 
   // Approval starts the process exactly once; a second decision
   // returns the recorded outcome and starts nothing new.

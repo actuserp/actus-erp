@@ -41,12 +41,33 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { ActusDb } from "./db";
 import { logAuditEvent } from "./audit";
 import { createWorkspaceTab, deleteWorkspaceTab } from "./workspace-tabs";
+import {
+  validateWidgetContract,
+  sanitizeWidgetForCommunity,
+  validateWidgetPlacement,
+  widgetMigrationDryRun,
+  type WidgetActionDecl,
+  type WidgetDataSource,
+} from "./widget-contract";
+import {
+  classifyWidgetAppPrompt,
+  promptThresholdCents,
+  WIDGET_APP_TEMPLATES,
+  invoiceReviewManifest,
+} from "./widget-apps";
+
+export { sanitizeWidgetForCommunity, validateWidgetPlacement, widgetMigrationDryRun };
+export type { WidgetActionDecl, WidgetDataSource };
 
 export const WIDGET_PERMISSIONS = [
   "data:read-own",
   "data:write-own",
   "records:read-counts",
   "records:create",
+  "records:read",
+  "tasks:create",
+  "workflows:start",
+  "notifications:send",
   "approvals:request",
   "approvals:decide",
   "audio:play",
@@ -75,6 +96,8 @@ export const WIDGET_BLOCK_TYPES = [
   "list",
   "stat",
   "approval-queue",
+  "record-queue",
+  "exception-report",
 ] as const;
 export type WidgetBlockType = (typeof WIDGET_BLOCK_TYPES)[number];
 
@@ -99,6 +122,9 @@ export type WidgetBlock = {
   sourceDb?: string;
   processMapId?: string;
   eligibleStatuses?: string[];
+  /** record-queue / exception-report / approval-queue app shape (W02). */
+  appKind?: string;
+  thresholdCents?: number;
 };
 
 /**
@@ -110,9 +136,16 @@ export type WidgetBlock = {
 export const WIDGET_CREATE_TARGETS = ["crm:deals"] as const;
 
 /** Order sources an approval-queue block may list (review G3). */
-export const WIDGET_APPROVAL_SOURCES = ["sales:sales-orders"] as const;
+export const WIDGET_APPROVAL_SOURCES = ["sales:sales-orders", "binding:supplierInvoices"] as const;
 
 export type WidgetManifest = {
+  /** 1 = original package (default when absent); 2 = typed sources/actions. */
+  manifestVersion?: number;
+  dataSources?: WidgetDataSource[];
+  actions?: WidgetActionDecl[];
+  changeSummary?: string;
+  dataSchemaVersion?: number;
+  teamQueue?: boolean;
   slug: string;
   name: string;
   version: string;
@@ -310,7 +343,20 @@ export function validateManifest(input: unknown): { ok: true; manifest: WidgetMa
         errors.push("A form saving to the widget needs the data:write-own permission.");
       }
     }
+    if (type === "record-queue" || type === "exception-report") {
+      block.appKind = String(b.appKind ?? "").slice(0, 60);
+      if (b.thresholdCents !== undefined) {
+        block.thresholdCents = Number(b.thresholdCents);
+        if (!Number.isInteger(block.thresholdCents) || block.thresholdCents < 0) {
+          errors.push("thresholdCents must be a whole number of minor units (cents), 0 or more.");
+        }
+      }
+      if (!permissions.includes("records:read")) {
+        errors.push(`A ${type} block needs the records:read permission.`);
+      }
+    }
     if (type === "approval-queue") {
+      if (b.appKind !== undefined) block.appKind = String(b.appKind).slice(0, 60);
       block.sourceDb = String(b.sourceDb ?? "sales:sales-orders").trim().slice(0, 80);
       if (!(WIDGET_APPROVAL_SOURCES as readonly string[]).includes(block.sourceDb)) {
         errors.push(
@@ -344,7 +390,18 @@ export function validateManifest(input: unknown): { ok: true; manifest: WidgetMa
     parentKey: String(m.parentKey ?? "").trim().slice(0, 40),
     blocks,
     ...(m.aiPrompt !== undefined ? { aiPrompt: String(m.aiPrompt).slice(0, 1000) } : {}),
+    // v2 contract fields ride inside the signed manifest, so the
+    // pinned release carries its exact sources and actions.
+    ...(m.manifestVersion !== undefined ? { manifestVersion: Number(m.manifestVersion) } : {}),
+    ...(Array.isArray(m.dataSources) ? { dataSources: m.dataSources as WidgetDataSource[] } : {}),
+    ...(Array.isArray(m.actions) ? { actions: m.actions as WidgetActionDecl[] } : {}),
+    ...(m.changeSummary !== undefined ? { changeSummary: String(m.changeSummary).slice(0, 500) } : {}),
+    ...(m.dataSchemaVersion !== undefined ? { dataSchemaVersion: Number(m.dataSchemaVersion) } : {}),
+    ...(m.teamQueue !== undefined ? { teamQueue: m.teamQueue === true } : {}),
   };
+  for (const err of validateWidgetContract(m)) {
+    errors.push(`${err.path}: ${err.message}`);
+  }
   if (UNSAFE_RE.test(JSON.stringify(manifest))) {
     errors.push("The package contains code-like content. Widgets are declarative only: no scripts, no HTML, no handlers.");
   }
@@ -737,27 +794,29 @@ export class UnsupportedWidgetPromptError extends Error {
 /** Classify a prompt the typed blocks cannot honestly build, or null. */
 export function classifyUnsupportedWidgetPrompt(prompt: string): UnsupportedWidgetRequest | null {
   const lower = prompt.toLowerCase();
+  // W02 supported applications are never unsupported.
+  if (classifyWidgetAppPrompt(prompt)) return null;
   const unsupported = (requested: string, missingBlock: string, detail: string): UnsupportedWidgetRequest => ({
     requested,
     missingBlock,
     reason: `Unsupported widget request: ${requested} cannot be built yet. Missing block: ${missingBlock}. ${detail} No draft was created, so nothing was silently turned into a different widget type.`,
   });
 
-  // Invoice approval / invoice queues: approval-queue only lists
-  // sales orders for dispatch. An amount threshold ("over $1,000")
-  // makes the mismatch worse, not better.
-  if (/invoice/.test(lower) && /approv|sign[- ]?off|queue|over\s*\$|above\s*\$|threshold/.test(lower)) {
+  // W02: supplier invoice review over a threshold is a supported
+  // application (binding-based, strict greater-than, no payment).
+  // Paying invoices is still not a widget action.
+  if (/invoice/.test(lower) && /pay|payment|send money/.test(lower) && !/review|approv/.test(lower)) {
     return unsupported(
-      "invoice approval",
-      "invoice-approval-queue",
-      "The approval-queue block only supports dispatch approval for confirmed sales orders (sales:sales-orders); it cannot list invoices, filter by amount, or approve payment."
+      "paying invoices",
+      "payment action",
+      "Widgets never issue payment. Invoice Review routes supplier invoices over a threshold to an Accounting Reviewer; payment stays in Accounting."
     );
   }
   // Reading invoice records (list, unpaid, overdue) is not a
   // form: a generic entry form would silently pretend to be an
   // invoice list. Capturing an invoice number in the widget's own
   // form stays supported.
-  if (/invoice/.test(lower) && !/form|capture|\blog\b|enter/.test(lower)) {
+  if (/invoice/.test(lower) && !/form|capture|\blog\b|enter|review|approv|over|above|threshold/.test(lower)) {
     return unsupported(
       "an invoice list",
       "invoice-list",
@@ -767,7 +826,8 @@ export function classifyUnsupportedWidgetPrompt(prompt: string): UnsupportedWidg
   // Profitability reporting: chart counts deals, calculator is
   // manual inputs. Neither reads invoice/job cost records. A plain
   // margin calculator (manual cost and margin) stays supported.
-  if (/profitab|profit by|margin by (client|customer|job|project)|client profit|customer profit|job profit/.test(lower)) {
+  if (/profitab|profit by|margin by (client|customer|job|project)|client profit|customer profit|job profit/.test(lower)
+    && !/retainer/.test(lower)) {
     return unsupported(
       "profitability reporting",
       "profitability-report",
@@ -839,6 +899,16 @@ export function draftWidgetFromPrompt(prompt: string, author: string): WidgetMan
   if (unsupported) throw new UnsupportedWidgetPromptError(unsupported);
   const text = prompt.trim().slice(0, 1000);
   const lower = text.toLowerCase();
+  // W02: three requests, three different applications. Each is a
+  // distinct v2 manifest with its own source, roles, and actions.
+  const appKind = classifyWidgetAppPrompt(text);
+  if (appKind) {
+    const threshold = promptThresholdCents(text);
+    const manifest = appKind === "invoice-review" && threshold !== null
+      ? invoiceReviewManifest(author, threshold)
+      : WIDGET_APP_TEMPLATES[appKind](author);
+    return { ...manifest, aiPrompt: text } as WidgetManifest;
+  }
   const nameMatch = text.match(/(?:called|named)\s+"?([A-Za-z0-9][A-Za-z0-9 ]{1,40}?)"?(?:\s+(?:with|for|that|to)\b|[.!?]|$)/i);
   const blocks: WidgetBlock[] = [];
   const permissions = new Set<WidgetPermission>(["network:none"]);
@@ -1242,6 +1312,8 @@ export async function installWidget(
   input: {
     entity: string; slug: string; scope: "business" | "user";
     ownerEmail: string; actor: string; releaseId?: string;
+    /** Placement override: "" main tab, builtin module, or custom tab id. */
+    parentKey?: string;
   }
 ): Promise<{ install: WidgetInstall; manifest: WidgetManifest }> {
   if (!(await tablesExist(db))) throw new Error("Widget tables are not migrated yet. Run the doctor, then try again.");
@@ -1281,7 +1353,7 @@ export async function installWidget(
     }
     const tab = await createWorkspaceTab(tx, {
       entity: input.entity,
-      parentKey: pkg.manifest.parentKey || "",
+      parentKey: input.parentKey !== undefined ? input.parentKey : pkg.manifest.parentKey || "",
       kind: "page",
       label: pkg.manifest.name,
       icon: pkg.manifest.icon,
@@ -1363,10 +1435,18 @@ export async function uninstallWidget(
   if (row.tab_id) {
     try { await deleteWorkspaceTab(db, entity, row.tab_id, actor); } catch { /* already gone */ }
   }
+  const hasBindings = await db.prepare("SELECT 1 FROM widget_install_bindings LIMIT 1").all()
+    .then(() => true).catch(() => false);
   await db.withTransaction(async (tx) => {
     if (options.deleteData) {
       await tx.prepare("DELETE FROM widget_data WHERE entity = ? AND slug = ? AND scope = ? AND owner_email = ?")
         .run(entity, row.slug, row.scope, row.scope === "user" ? row.owner_email : "");
+      if (hasBindings) {
+        await tx.prepare("DELETE FROM widget_install_bindings WHERE entity = ? AND install_id = ?").run(entity, row.id);
+        await tx.prepare("DELETE FROM widget_action_receipts WHERE entity = ? AND install_id = ?").run(entity, row.id);
+      }
+      // Approval history is retained per retention policy even on
+      // delete-data; it is the audit trail of decisions made.
     }
     await tx.prepare("DELETE FROM widget_installs WHERE id = ?").run(row.id);
   });
@@ -1415,6 +1495,17 @@ export async function updateWidget(
   }
   if (!verifyManifestSignature(pkg.manifest, pkg.signature)) {
     throw new Error("That widget package failed signature verification.");
+  }
+  // W03 schema dry run: an incompatible move (removed source,
+  // schema jump) is refused before anything changes; rollback to
+  // a compatible prior release preserves data and history.
+  const currentPkg = library.find((p) => p.releaseId === current.releaseId);
+  if (currentPkg) {
+    const dry = widgetMigrationDryRun(currentPkg.manifest, pkg.manifest);
+    if (!dry.compatible) {
+      throw new Error("Update blocked by schema dry run: " + dry.problems.join(" ") +
+        " Stored data is untouched; reinstall the last compatible version instead.");
+    }
   }
   const now = new Date().toISOString();
   const updated = await db.withTransaction(async (tx) => {

@@ -175,8 +175,8 @@ test("waitlist signup normalizes, dedupes to one row, keeps attribution", async 
 
 test("unsupported widget requests name the missing block, never a wrong type", () => {
   const cases = [
-    ["Invoice approval queue for invoices over $1,000, manager approves", "invoice-approval-queue"],
-    ["Approve invoices above $500", "invoice-approval-queue"],
+    // W02 supersedes the old invoice honesty cases: supplier
+    // invoice review over a threshold is now a supported app.
     ["A dispatch board to assign crews to jobs", "dispatch-board"],
     ["Client profitability by client and service", "profitability-report"],
     ["Profitability dashboard for jobs", "profitability-report"],

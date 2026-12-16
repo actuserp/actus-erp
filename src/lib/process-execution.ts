@@ -61,6 +61,11 @@ export type ProcessStep = {
   aiInputRate?: number; aiOutputRate?: number;
   sopId?: string; sopVersion?: string;
   skillId?: string; skillVersion?: number;
+  /** A01 per-step provider override, frozen with the published
+   *  version: a key reference (never a key value) and model for
+   *  this step only. Resolution still checks the business
+   *  allowlist and pauses visibly if the key is gone. */
+  aiApiKeyId?: string; aiModel?: string;
   linkDbKey?: string; linkRecordId?: string;
   /** True once the owner verified volume, rework, and rates (ID 14). */
   verified?: boolean;
@@ -1664,6 +1669,11 @@ export async function createProposal(
     runId?: string; nodeId?: string; stepId?: string; skillId?: string; skillVersion?: number;
     model?: string; beforeText?: string; afterText: string; costUsd?: number;
     minutesSaved?: number; error?: string; expiresAt?: string; idempotencyKey: string;
+    // A01 explanation ledger: provider reference only, never a key.
+    provider?: string; providerKeyId?: string; promptVersion?: string;
+    evidence?: unknown; owner?: string; requestedAction?: string;
+    sourceRevision?: string; latencyMs?: number;
+    inputTokens?: number; outputTokens?: number;
   }, by: string, at = nowIso()
 ) {
   const existing = (await db.prepare(
@@ -1672,20 +1682,34 @@ export async function createProposal(
   if (existing) return { proposal: existing, created: false };
   const id = newId("prop");
   const expires = input.expiresAt || new Date(Date.parse(at) + 24 * 3600_000).toISOString();
-  await db.prepare(
-    `INSERT INTO ai_step_proposals (id,entity,run_id,node_id,step_id,skill_id,skill_version,model,before_text,after_text,status,reviewer,expires_at,cost_usd,minutes_saved,error,idempotency_key,created_by,created_at,decided_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
-  ).run(id, entity, input.runId ?? "", input.nodeId ?? "", input.stepId ?? "", input.skillId ?? "",
+  const baseArgs = [id, entity, input.runId ?? "", input.nodeId ?? "", input.stepId ?? "", input.skillId ?? "",
     input.skillVersion ?? 0, input.model ?? "", input.beforeText ?? "", input.afterText,
     input.error ? "error" : "pending", "", expires, input.costUsd ?? 0, input.minutesSaved ?? 0,
-    input.error ?? "", input.idempotencyKey, by, at, "");
+    input.error ?? "", input.idempotencyKey, by, at, ""];
+  try {
+    await db.prepare(
+      `INSERT INTO ai_step_proposals (id,entity,run_id,node_id,step_id,skill_id,skill_version,model,before_text,after_text,status,reviewer,expires_at,cost_usd,minutes_saved,error,idempotency_key,created_by,created_at,decided_at,provider,provider_key_id,prompt_version,evidence_json,owner,requested_action,source_revision,latency_ms,input_tokens,output_tokens)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+    ).run(...baseArgs, input.provider ?? "", input.providerKeyId ?? "", input.promptVersion ?? "",
+      JSON.stringify(input.evidence ?? []), input.owner ?? by, input.requestedAction ?? "",
+      input.sourceRevision ?? "", input.latencyMs ?? 0, input.inputTokens ?? 0, input.outputTokens ?? 0);
+  } catch (err) {
+    // Pre-0039 install: record the proposal without the A01 ledger
+    // columns rather than losing the draft.
+    if (!/provider|evidence_json|column .* does not exist/i.test(err instanceof Error ? err.message : String(err))) throw err;
+    await db.prepare(
+      `INSERT INTO ai_step_proposals (id,entity,run_id,node_id,step_id,skill_id,skill_version,model,before_text,after_text,status,reviewer,expires_at,cost_usd,minutes_saved,error,idempotency_key,created_by,created_at,decided_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+    ).run(...baseArgs);
+  }
   const proposal = await db.prepare("SELECT * FROM ai_step_proposals WHERE id=?").get(id);
   return { proposal: proposal as Record<string, unknown>, created: true };
 }
 export async function decideProposal(
   db: ActusDb, entity: string, proposalId: string,
   decision: "approved" | "rejected", reviewer: string,
-  currentText?: string, at = nowIso()
+  currentText?: string, at = nowIso(),
+  opts: { editedAfterText?: string; currentRevision?: string } = {}
 ) {
   const p = (await db.prepare("SELECT * FROM ai_step_proposals WHERE id=? AND entity=?").get(proposalId, entity)) as
     Record<string, unknown> | undefined;
@@ -1695,6 +1719,14 @@ export async function decideProposal(
     await db.prepare("UPDATE ai_step_proposals SET status='expired',reviewer=?,decided_at=? WHERE id=?")
       .run(reviewer, at, proposalId);
     throw new Error("This proposal expired before review. Run the skill again for a fresh draft.");
+  }
+  if (decision === "approved" && opts.editedAfterText !== undefined && opts.editedAfterText !== String(p.after_text)) {
+    throw new Error("This proposal was edited after review began, so it needs review again before approval.");
+  }
+  if (decision === "approved" && opts.currentRevision !== undefined && String(p.source_revision ?? "") !== "" && opts.currentRevision !== String(p.source_revision)) {
+    await db.prepare("UPDATE ai_step_proposals SET status='expired',reviewer=?,decided_at=? WHERE id=?")
+      .run(reviewer, at, proposalId);
+    throw new Error("The source record changed since this draft was made, so the stale proposal was rejected. Run the skill again.");
   }
   if (decision === "approved" && currentText !== undefined && currentText !== String(p.before_text)) {
     await db.prepare("UPDATE ai_step_proposals SET status='expired',reviewer=?,decided_at=? WHERE id=?")

@@ -25,9 +25,12 @@ import {
   exportTemplate,
   installTemplate,
   listTemplateInstalls,
+  previewTemplateConflicts,
   templateSummary,
+  undoTemplateInstall,
   validateTemplate,
 } from "@/lib/portable-templates";
+import { CAPABILITY_CATALOG, FUTURE_INDUSTRY_RESEARCH, LOADABLE_CONFIGURATIONS } from "@/lib/capability-catalog";
 import { BUILTIN_TEMPLATES } from "@/lib/service-business-template";
 
 export const dynamic = "force-dynamic";
@@ -91,6 +94,11 @@ export async function GET(request: Request) {
       summary: templateSummary(t),
     })),
     installed: await listTemplateInstalls(db, entity),
+    // V01: loadable configurations stay distinct from industry
+    // names that are only future research.
+    capabilityCatalog: CAPABILITY_CATALOG,
+    loadableConfigurations: LOADABLE_CONFIGURATIONS,
+    futureIndustryResearch: FUTURE_INDUSTRY_RESEARCH,
   });
 }
 
@@ -126,12 +134,19 @@ export async function POST(request: Request) {
       const result = await installTemplate(db, entity, template, session.name, { actorRole: session.role });
       return authJson({ ok: true, entityName, ...result });
     }
+    if (action === "undo-builtin") {
+      const template = BUILTIN_TEMPLATES.find((t) => t.id === body.templateId);
+      if (!template) return authJson({ error: "Pick an included template first." }, 400);
+      const result = await undoTemplateInstall(db, entity, template);
+      return authJson({ ok: result.blocked.length === 0, entityName, ...result }, result.blocked.length ? 409 : 200);
+    }
     if (action === "preview" || action === "import") {
       const checked = validateTemplate(body.template);
       if (!checked.ok) return authJson({ error: checked.errors.join("; ") }, 400);
       if (action === "preview") {
+        const preview = await previewTemplateConflicts(db, entity, checked.template);
         return authJson({
-          ok: true, entityName,
+          ok: true, entityName, conflicts: preview.conflicts,
           template: {
             id: checked.template.id, name: checked.template.name,
             description: checked.template.description, industry: checked.template.industry,
@@ -142,7 +157,7 @@ export async function POST(request: Request) {
       const result = await installTemplate(db, entity, checked.template, session.name, { actorRole: session.role });
       return authJson({ ok: true, entityName, ...result });
     }
-    return authJson({ error: "Action must be install-builtin, preview, or import." }, 400);
+    return authJson({ error: "Action must be install-builtin, preview, import, or undo-builtin." }, 400);
   } catch (err) {
     return authJson({ error: err instanceof Error ? err.message : "Template install failed." }, 502);
   }

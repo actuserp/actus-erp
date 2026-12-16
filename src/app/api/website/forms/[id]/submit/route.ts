@@ -14,6 +14,7 @@ import crypto from "node:crypto";
 import { FormRateLimiter, guardFormSubmission } from "@/lib/website/builder";
 import { recordUploadEntitlement } from "@/lib/upload-entitlements";
 import { processOutbox } from "@/lib/event-outbox";
+import { idempotentSubmissionId, normalizeEmail, normalizeName, normalizePhone, submissionMeta } from "@/lib/website/visitor-action";
 
 const rateLimiter = new FormRateLimiter(5, 10 * 60 * 1000);
 
@@ -76,8 +77,11 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   }
 
   const today = new Date().toISOString().slice(0, 10);
-  const name = values.name ?? values["full name"] ?? "Website visitor";
-  const email = emailField ? values[emailField.id] ?? "" : "";
+  const name = normalizeName(values.name ?? values["full name"] ?? "Website visitor") || "Website visitor";
+  const email = normalizeEmail(emailField ? values[emailField.id] ?? "" : "");
+  const phoneField = shown.find((f) => f.type === "tel" || /phone/i.test(f.id));
+  if (phoneField && values[phoneField.id]) values[phoneField.id] = normalizePhone(values[phoneField.id]);
+  const meta = submissionMeta({ values, idempotencyKey: request.headers.get("idempotency-key"), referer: request.headers.get("referer") });
   const messageParts = shown
     .filter((f) => (f.type === "textarea" || f.type === "select" || (f.type === "text" && f.id !== "name")) && values[f.id])
     .map((f) => `${f.label}: ${values[f.id] ?? ""}`);
@@ -95,9 +99,20 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   // Idempotency-Key names the record revision, so a retried submit
   // with the same key dedupes instead of starting a second run.
   const entity = entityTag(formRow.get("Entity"));
-  const submissionId = newWfId("s");
-  const eventRevision = request.headers.get("idempotency-key")?.trim() || submissionId;
-  const lead = await createCrmLead(db, {
+  // P02: one submission retry, one CRM record. A caller
+  // Idempotency-Key names a deterministic submission id; a retry
+  // returns the original receipt instead of a second lead.
+  const submissionId = idempotentSubmissionId(id, meta.idempotencyKey) ?? newWfId("s");
+  const eventRevision = meta.idempotencyKey || submissionId;
+  if (meta.idempotencyKey) {
+    const prior = await getSeedRow(db, WEBSITE_DBS.submissions, submissionId).catch(() => null);
+    if (prior) {
+      return jsonResponse({ ok: true, submissionId, dealId: prior.get("CRM deal") || "", deduped: true, uploadUrls: [] });
+    }
+  }
+  let lead;
+  try {
+    lead = await createCrmLead(db, {
     name, email, message, formName: formRow.get("Form"), uploadUrls, entity,
     submission: {
       id: submissionId,
@@ -114,11 +129,20 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
       payload: {
         ...Object.fromEntries(shown.map((f) => [f.id, values[f.id] ?? ""])),
         name, email, form: formRow.get("Form"),
+        consent: meta.consent, consentAt: meta.consentAt, source: meta.source,
         title: `${formRow.get("Form")}: ${name}`,
       },
       origin: "form",
     },
-  });
+    });
+  } catch (err) {
+    // Racing retry with the same key: the winner's row is the receipt.
+    if (meta.idempotencyKey) {
+      const prior = await getSeedRow(db, WEBSITE_DBS.submissions, submissionId).catch(() => null);
+      if (prior) return jsonResponse({ ok: true, submissionId, dealId: prior.get("CRM deal") || "", deduped: true, uploadUrls: [] });
+    }
+    throw err;
+  }
   let triggerResults: unknown[] = [];
   let triggerError = "";
   try {

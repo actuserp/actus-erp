@@ -138,3 +138,97 @@ widget packages.
 - Backups include widget packages, installs, and data. A backup
   from before widgets restores with an explicit warning that it
   removes the target install's widgets.
+
+## Manifest v2 contract (W01)
+
+`manifestVersion: 2` adds typed `dataSources` and `actions` to the
+same signed, pinned package. Version 1 packages keep reading,
+signing, and pinning exactly as before. One allowlist drives the
+JSON Schema, the local validator, the offline preview, and the
+server capability catalog (`POST /api/widgets` action `contract`).
+
+```sh
+node scripts/widget-cli.mjs validate examples/widget-package/widget.json
+node scripts/widget-cli.mjs preview examples/widget-package/widget.json examples/widget-package/sample-records.json
+node scripts/widget-cli.mjs schema
+```
+
+Validation errors name the field path. Unknown actions and source
+kinds fail with an explanation of what is supported. Exported
+manifests never carry customer or business IDs, API keys, tokens,
+or notification endpoints; stable bindings (which database, which
+columns) are chosen at installation and stored per install
+(`binding-save`, manager only, optimistic revision). Privileged
+actions run through server handlers bound to the signed release,
+install, business, role, and record, with transaction receipts
+and idempotent retry; success shows only after acknowledgement.
+A disabled widget cannot execute actions.
+
+Custom code beyond the manifest is a separately reviewed proposal
+and is off: generate a supported manifest locally with the CLI
+instead. The proposed worker would be isolated, capability-limited,
+resource-bounded, with no default outbound network and no customer
+secrets, reviewed per version. The library page states this limit.
+
+Recovery: disabling new manifest execution keeps old packages and
+stored widget data available; installs stay pinned to their exact
+release and can roll back to the last compatible version after a
+schema dry run.
+
+## Three applications (W02)
+
+Three requests produce three different v2 manifests, proposed with
+their data, roles, actions, costs, and unsupported parts shown
+before validation. Deterministic templates are labeled and work
+offline; a provider may only propose a structured manifest when
+the assistant is enabled, a human approves the install, drafts
+persist privately, and no provider key enters the package.
+
+1. **Dispatch Approval** lists eligible sales orders with due
+   date, customer, staffing, and status. Staff request a
+   Dispatcher or Operations Lead review, excluding the requester.
+   Approval starts exactly one selected published installation
+   workflow linked to the order. Rejection requires a reason and
+   alerts the requester through the notification outbox.
+2. **Invoice Review** reads only the bound supplier invoice
+   source, in the business currency, strict greater-than in minor
+   units: $1,000.01 routes to the assigned Accounting Reviewer,
+   exactly $1,000.00 does not. No payment is issued. With no
+   suitable source bound it shows a binding step and never
+   substitutes sales orders.
+3. **Retainer Exceptions** joins approved project hours to the
+   client agreement and reporting week, showing revenue
+   allocation, actual labor cost, and margin with a source link.
+   Unapproved time is excluded; missing rates and currencies are
+   flagged. One follow-up task per client, agreement, and period,
+   written only after a person confirms.
+
+Each adapter can be disabled independently by disabling its
+install; existing records and approval history are retained, and
+the last compatible version can be reinstalled.
+
+## Private install and team adoption (W03)
+
+My Library separates drafts, personal installs, this business's
+installs, and discoverable releases, with preview, source,
+requested permissions, author, placement, version history, change
+summary, update, and rollback. Local upload, paste, and the GitHub
+flow all work; private installs stay out of the community queue.
+
+Placement is a main tab or nested under an eligible module or
+custom parent in the same business. Cycles and cross-business
+parents are refused; Website post types stay within Website; a
+hidden parent keeps its children and their data.
+
+Personal data stays private. Team approvals need a business-scoped
+install or a clearly labeled team queue. A manager explicitly
+authorizes business placement (`adopt-team`), the team install
+starts with a fresh store, and personal records move only through
+a deliberate reviewed migration. Community submission creates a
+separate sanitized package with no record data, business IDs,
+tokens, or internal notification endpoints.
+
+Removal offers Cancel, Remove and keep data, and separately
+confirmed Remove and delete data. Approval history is retained.
+Updates run a schema migration dry run first; rollback preserves
+data, and an incompatible move is refused before anything changes.

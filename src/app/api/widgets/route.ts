@@ -60,9 +60,15 @@ import {
   WidgetSigningKeyError,
 } from "@/lib/widgets";
 import {
+  createRetainerFollowUpTask,
   createWidgetRecord,
   decideWidgetApproval,
   listApprovalOrders,
+  listInvoiceReview,
+  listRetainerExceptions,
+  listWidgetBindings,
+  saveWidgetBinding,
+  widgetAppKind,
   loadWidgetDraft,
   requestWidgetApproval,
   saveWidgetDraft,
@@ -70,6 +76,19 @@ import {
   APPROVAL_REQUEST_ROLES,
 } from "@/lib/widget-actions";
 import { personalUserKey } from "@/lib/personal-layout";
+import {
+  groupMyLibrary,
+  planTeamAdoption,
+  planWidgetRemoval,
+  validateWidgetContract,
+  validateWidgetPlacement,
+  widgetCapabilityCatalog,
+  widgetManifestJsonSchema,
+  CUSTOM_CODE_PROPOSAL,
+} from "@/lib/widget-contract";
+import { proposeWidgetFromPrompt } from "@/lib/widget-apps";
+import { sanitizeWidgetForCommunity } from "@/lib/widgets";
+import { listBusinessRoles, listRoleAssignments } from "@/lib/business-roles";
 import { BUILTIN_PARENTS } from "@/lib/workspace-tabs";
 
 export const dynamic = "force-dynamic";
@@ -87,6 +106,29 @@ async function businessNames(db: ReturnType<typeof getDb>): Promise<Map<string, 
     // Names are display only.
   }
   return names;
+}
+
+function ownerEmailForLibrary(session: { email: string; name: string }): string {
+  return session.email || session.name;
+}
+
+async function actorBusinessRoles(
+  db: ReturnType<typeof getDb>, entity: string,
+  session: { userId: string; name: string; email: string }
+): Promise<string[]> {
+  try {
+    const [roles, assignments] = await Promise.all([
+      listBusinessRoles(db, entity, false), listRoleAssignments(db, entity),
+    ]);
+    const now = new Date().toISOString();
+    const mine = new Set([session.userId, session.name, session.email].filter(Boolean));
+    const roleIds = new Set(assignments
+      .filter((a) => mine.has(a.userId) && (!a.effectiveTo || a.effectiveTo > now))
+      .map((a) => a.businessRoleId));
+    return roles.filter((r) => roleIds.has(r.id)).map((r) => r.name);
+  } catch {
+    return [];
+  }
 }
 
 function errorJson(err: unknown) {
@@ -109,7 +151,19 @@ export async function GET(request: Request) {
     const caller = callerFromSession(session);
     const nameUnique = await isDisplayNameUnique(db, caller.name);
     const installs = await listWidgetInstalls(db, entity, callerIdentityKeys(caller, { nameUnique }));
+    const draft = await loadWidgetDraft(db, { entity, userKey: personalUserKey(session) }).catch(() => null);
     return authJson({
+      myLibrary: groupMyLibrary({
+        entity,
+        userKey: ownerEmailForLibrary(session),
+        packages: library.map((p) => ({
+          slug: p.manifest.slug, status: p.status, tier: p.tier,
+          ownerEntity: p.ownerEntity, createdBy: p.createdBy,
+        })),
+        installs: installs.map((i) => ({ slug: i.slug, scope: i.scope, ownerEmail: i.ownerEmail })),
+        hasDraft: Boolean(draft),
+      }),
+      contract: { catalog: widgetCapabilityCatalog(), customCode: CUSTOM_CODE_PROPOSAL },
       entity,
       entityName: names.get(entity) ?? "",
       businesses: session.entities.map((tag) => ({ entity: tag, name: names.get(tag) ?? tag })),
@@ -202,6 +256,8 @@ export async function POST(request: Request) {
     (["install", "enable", "disable", "update", "uninstall", "install-github"].includes(action) &&
       (storedScope ?? scope) === "business") ||
     action === "review" ||
+    action === "adopt-team" ||
+    action === "binding-save" ||
     action === "revalidate-signatures";
   if (needsManage && !manage) {
     return authJson(
@@ -217,9 +273,24 @@ export async function POST(request: Request) {
   try {
     switch (action) {
       case "install": {
+        const parentKey = typeof body.parentKey === "string" ? body.parentKey : undefined;
+        if (parentKey) {
+          const tabs = await db.prepare(
+            "SELECT id, parent_key, visible FROM workspace_tabs WHERE entity = ?"
+          ).all(entity).catch(() => []) as { id: string; parent_key: string; visible: number }[];
+          const placed = validateWidgetPlacement({
+            entity, tabId: "", parentId: parentKey,
+            nodes: tabs.map((t) => ({
+              id: t.id, entity, parentId: t.parent_key || "",
+              kind: "custom" as const, visible: t.visible !== 0,
+            })),
+            builtinParents: BUILTIN_PARENTS,
+          });
+          if (!placed.ok) return authJson({ error: placed.error }, 400);
+        }
         const result = await installWidget(db, {
           entity, slug, scope, ownerEmail, actor: session.name,
-          releaseId: releaseId || undefined,
+          releaseId: releaseId || undefined, parentKey,
         });
         return authJson({ ok: true, install: result.install, name: result.manifest.name });
       }
@@ -240,10 +311,16 @@ export async function POST(request: Request) {
         return authJson({ ok: true, install });
       }
       case "uninstall": {
+        const mode = typeof body.mode === "string"
+          ? body.mode
+          : body.deleteData === true ? "remove-delete-data" : "remove-keep-data";
+        const removal = planWidgetRemoval(mode, body.deleteConfirmed === true || body.deleteData === true);
+        if (!removal.ok) return authJson({ error: removal.error }, 400);
+        if (!removal.remove) return authJson({ ok: true, cancelled: true });
         const result = await uninstallWidget(
           db, entity, slug, scope, effectiveOwnerEmail,
           {
-            deleteData: body.deleteData === true,
+            deleteData: removal.deleteData,
             installId: installId || undefined,
             canManageBusiness: manage,
           },
@@ -280,9 +357,18 @@ export async function POST(request: Request) {
         await saveWidgetDraft(db, {
           entity, userKey: personalUserKey(session), manifest: checked.manifest,
         }).catch(() => { /* draft persistence is best-effort pre-migration */ });
+        const proposal = proposeWidgetFromPrompt(prompt, session.name, {
+          providerEnabled: body.providerEnabled === true,
+        });
         return authJson({
           ok: true,
           draft: true,
+          proposal: {
+            mode: proposal.mode, appKind: proposal.appKind, data: proposal.data,
+            roles: proposal.roles, actions: proposal.actions, costs: proposal.costs,
+            unsupported: proposal.unsupported,
+            requiresHumanInstallApproval: proposal.requiresHumanInstallApproval,
+          },
           manifest: checked.manifest,
           checks: runWidgetSecurityChecks(checked.manifest),
           package: {
@@ -293,7 +379,12 @@ export async function POST(request: Request) {
       }
       case "draft-validate": {
         const checked = validateManifest(body.manifest);
-        if (!checked.ok) return authJson({ ok: false, errors: checked.errors }, 200);
+        if (!checked.ok) {
+          return authJson({
+            ok: false, errors: checked.errors,
+            detailedErrors: validateWidgetContract(body.manifest),
+          }, 200);
+        }
         return authJson({
           ok: true, manifest: checked.manifest,
           checks: runWidgetSecurityChecks(checked.manifest),
@@ -363,7 +454,10 @@ export async function POST(request: Request) {
         });
       }
       case "submit": {
-        const pkg = await submitWidgetPackage(db, body.manifest, session.name, {
+        // Community submission is a separate sanitized package:
+        // no record data, IDs, tokens, keys, or private prompt.
+        const pkg = await submitWidgetPackage(
+          db, sanitizeWidgetForCommunity((body.manifest ?? {}) as Record<string, unknown>), session.name, {
           sourceUrl: String(body.sourceUrl ?? ""),
           screenshots: Array.isArray(body.screenshots) ? body.screenshots.map(String) : [],
         });
@@ -421,6 +515,79 @@ export async function POST(request: Request) {
         const result = await revalidateWidgetSignatures(db, session.name, { maintainer: manage });
         return authJson({ ok: true, ...result });
       }
+      case "contract": {
+        return authJson({
+          ok: true,
+          schema: widgetManifestJsonSchema(),
+          catalog: widgetCapabilityCatalog(),
+          customCode: CUSTOM_CODE_PROPOSAL,
+        });
+      }
+      case "proposal": {
+        const prompt = String(body.prompt ?? "").trim();
+        if (!prompt) return authJson({ error: "Describe the widget first." }, 400);
+        const proposal = proposeWidgetFromPrompt(prompt, session.name, {
+          providerEnabled: body.providerEnabled === true,
+        });
+        return authJson({ ok: true, proposal });
+      }
+      case "community-package": {
+        return authJson({
+          ok: true,
+          manifest: sanitizeWidgetForCommunity((body.manifest ?? {}) as Record<string, unknown>),
+        });
+      }
+      case "binding-list":
+      case "binding-save": {
+        const { install, pkg } = await authorizeWidgetBridge(db, {
+          entity, ownerEmail, ownerKeys: await ownerKeys(),
+          installId: installId || undefined, slug: slug || undefined, scope,
+          releaseId: releaseId || undefined,
+        });
+        if (action === "binding-list") {
+          return authJson({ ok: true, bindings: await listWidgetBindings(db, entity, install.id) });
+        }
+        const binding = await saveWidgetBinding(db, {
+          entity, install, manifest: pkg.manifest, actor: session.name,
+          bindingKey: String(body.bindingKey ?? ""),
+          sourceDb: String(body.sourceDb ?? ""),
+          config: (body.config ?? {}) as Record<string, unknown>,
+          expectedRevision: typeof body.expectedRevision === "number" ? body.expectedRevision : undefined,
+        });
+        return authJson({ ok: true, binding });
+      }
+      case "adopt-team": {
+        // W03: manager-authorized business placement, fresh team
+        // store by default, personal records only via reviewed
+        // migration. The personal install and its data stay put.
+        const plan = planTeamAdoption({
+          actorRole: session.role,
+          managerAuthorized: body.managerAuthorized === true,
+          migratePersonalData: body.migratePersonalData === true,
+          migrationReviewed: body.migrationReviewed === true,
+        });
+        if (!plan.ok) return authJson({ error: plan.error }, 400);
+        const result = await installWidget(db, {
+          entity, slug, scope: "business", ownerEmail, actor: session.name,
+          releaseId: releaseId || undefined,
+          parentKey: typeof body.parentKey === "string" ? body.parentKey : undefined,
+        });
+        let migrated = 0;
+        if (plan.migratePersonal) {
+          const { getWidgetData, setWidgetData } = await import("@/lib/widgets");
+          const personal = await getWidgetData(db, entity, slug, "user", ownerEmail);
+          for (const [key, value] of Object.entries(personal)) {
+            await setWidgetData(db, entity, slug, "business", "", key, value);
+            migrated += 1;
+          }
+        }
+        return authJson({
+          ok: true, install: result.install, freshStore: plan.freshStore, migratedKeys: migrated,
+          message: plan.freshStore
+            ? "Team widget installed with a fresh store. Personal data was not shared."
+            : `Team widget installed; ${migrated} personal data key(s) moved by reviewed migration.`,
+        });
+      }
       case "calculate":
       case "data-get":
       case "data-set":
@@ -428,7 +595,8 @@ export async function POST(request: Request) {
       case "record-create":
       case "approval-list":
       case "approval-request":
-      case "approval-decide": {
+      case "approval-decide":
+      case "retainer-task": {
         // The bridge: authorized against the exact installed
         // release. Scope, owner, and permissions come from the
         // install row and its signed manifest, never the frame.
@@ -437,6 +605,7 @@ export async function POST(request: Request) {
           : action === "data-set" ? "data:write-own" as const
           : action === "record-counts" ? "records:read-counts" as const
           : action === "record-create" ? "records:create" as const
+          : action === "retainer-task" ? "tasks:create" as const
           : action.startsWith("approval-") ? "approvals:request" as const
           : undefined;
         const { install, pkg } = await authorizeWidgetBridge(db, {
@@ -485,15 +654,35 @@ export async function POST(request: Request) {
           return authJson({ ok: true, ...result });
         }
         if (action.startsWith("approval-")) {
+          const actorRoles = await actorBusinessRoles(db, entity, session);
           const approvalData = async (message = "") => {
+            const appKind = widgetAppKind(pkg.manifest);
+            const canRequest = (APPROVAL_REQUEST_ROLES as readonly string[]).includes(session.role);
+            const decideRoles = appKind === "invoice-review"
+              ? ["Accounting Reviewer", "Finance", "Admin", "Manager"]
+              : ["Dispatcher", "Operations Lead", "Admin", "Manager"];
+            const canDecide = decideRoles.some((r) => r === session.role || actorRoles.includes(r)) &&
+              pkg.manifest.permissions.includes("approvals:decide");
+            if (appKind === "invoice-review") {
+              const listed = await listInvoiceReview(db, { entity, install, manifest: pkg.manifest });
+              return {
+                orders: listed.invoices.map((inv) => ({
+                  ...inv, total: null, eligible: !inv.approval || inv.approval.status === "rejected",
+                })),
+                processes: [], thresholdCents: listed.thresholdCents, currency: listed.currency,
+                bindingRequired: listed.bindingRequired, canRequest, canDecide, message,
+              };
+            }
+            if (appKind === "retainer-exceptions") {
+              const listed = await listRetainerExceptions(db, { entity, install, manifest: pkg.manifest });
+              return {
+                orders: [], processes: [], exceptions: listed.exceptions,
+                currency: listed.currency, bindingRequired: listed.bindingRequired,
+                canRequest, canDecide, message,
+              };
+            }
             const listed = await listApprovalOrders(db, { entity, install, manifest: pkg.manifest });
-            return {
-              ...listed,
-              canRequest: (APPROVAL_REQUEST_ROLES as readonly string[]).includes(session.role),
-              canDecide: (APPROVAL_DECIDE_ROLES as readonly string[]).includes(session.role) &&
-                pkg.manifest.permissions.includes("approvals:decide"),
-              message,
-            };
+            return { ...listed, canRequest, canDecide, message };
           };
           if (action === "approval-list") {
             return authJson({ ok: true, data: await approvalData() });
@@ -511,9 +700,24 @@ export async function POST(request: Request) {
               data: await approvalData("Approval requested. A manager decides next."),
             });
           }
+          if (action === "retainer-task") {
+            const receipt = await createRetainerFollowUpTask(db, {
+              entity, install, manifest: pkg.manifest,
+              actor: session.name, role: session.role,
+              confirmed: body.confirmed === true,
+              exception: body.exception as never,
+              idempotencyKey: String(body.idempotencyKey ?? ""),
+            });
+            return authJson({
+              ok: true, receipt,
+              data: await approvalData(receipt.replayed
+                ? "That follow-up task already exists; nothing was duplicated."
+                : "Follow-up task created."),
+            });
+          }
           const result = await decideWidgetApproval(db, {
             entity, install, manifest: pkg.manifest,
-            actor: session.name, role: session.role,
+            actor: session.name, role: session.role, actorRoles,
             approvalId: String(body.approvalId ?? ""),
             approve: body.approve === true,
             reason: String(body.reason ?? ""),
@@ -522,8 +726,10 @@ export async function POST(request: Request) {
             ok: true, ...result,
             data: await approvalData(
               result.status === "approved"
-                ? `Approved. Process run ${result.runId} started.`
-                : "Rejected. The order is back in the eligible list with its reason."
+                ? result.runId
+                  ? `Approved. Process run ${result.runId} started.`
+                  : "Approved and recorded. No payment was issued."
+                : "Rejected with its reason. The requester was alerted."
             ),
           });
         }
