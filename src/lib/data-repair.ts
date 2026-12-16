@@ -810,7 +810,22 @@ export function planSweepRepair(
   const bpicTag = tagByLegal("Business Process Improvement Consultant", "Entity 2");
   const murphyTag = tagByLegal("Murphy Bed Plans", "Entity 5");
   const actusTagAll = (() => {
-    for (const [tag, name] of legalByTagAll) if (name === "Actus ERP") return tag;
+    for (const [tag, name] of legalByTagAll) if (name.trim().toLowerCase() === "actus erp") return tag;
+    // Fallback: the business that owns an Actus ERP site row. A legal
+    // name edited away from "Actus ERP" must not silently disable
+    // every Actus draft repair (homepage, archives, referral).
+    const sites = tables.get("website:sites");
+    if (sites) {
+      const sEntityIdx = colIdx(sites, "Entity");
+      for (const cells of sites.rows.values()) {
+        if (String(cells[1] || "").trim() !== "Actus ERP") continue;
+        const tag = sEntityIdx >= 0 ? String(cells[sEntityIdx + 1] || "") : "";
+        // Never the Demo business: a fresh public seed carries the
+        // Actus site under Demo and must stay a Doctor no-op.
+        if (tag && entityTags.includes(tag) && tag !== demoTag
+          && (legalByTagAll.get(tag) || "").trim() !== "Demo Company") return tag;
+      }
+    }
     return "";
   })();
   const normSlug = (v: unknown) => String(v || "").trim().toLowerCase().replace(/^\//, "");
@@ -818,19 +833,39 @@ export function planSweepRepair(
   // and SEO scope by site + page identity, never by slug alone. A
   // second site under the same business may reuse about/contact;
   // those rows are quarantined, not claimed.
+  // One Actus site, possibly several site rows (Dec 16, 2026 live
+  // verify): the seeded wb-site-actus can sit next to a live Actus
+  // ERP site row with a generated id, drafts split across both.
+  // Canonical id prefers wb-site-actus, then an Actus-named row
+  // owned by the Actus business, then any Actus-named row. Every
+  // Actus-named row id is an alias: its pages belong and normalize
+  // to the canonical id; duplicate rows are removed in the
+  // ownership pass below so staging slug lookup stays unambiguous.
+  const deletedActusSiteAliases = new Set<string>();
+  const actusSiteAliases = (): string[] => {
+    const sites = tables.get("website:sites");
+    const current = sites ? [...sites.rows.entries()]
+      .filter(([, cells]) => String(cells[1] || "").trim() === "Actus ERP")
+      .map(([sid]) => sid) : [];
+    // Aliases deleted earlier in this same plan still name the
+    // Actus site for pages that have not normalized yet.
+    return [...new Set([...current, ...deletedActusSiteAliases])];
+  };
   const actusSiteIdNow = (): string => {
     const sites = tables.get("website:sites");
-    if (sites && actusTagAll) {
-      const sEntityIdx = colIdx(sites, "Entity");
-      for (const [sid, cells] of sites.rows.entries()) {
-        if (String(cells[1] || "") === "Actus ERP" && (sEntityIdx < 0 || String(cells[sEntityIdx + 1] || "") === actusTagAll)) return sid;
-      }
+    if (!sites) return "wb-site-actus";
+    if (sites.rows.has("wb-site-actus")) return "wb-site-actus";
+    const sEntityIdx = colIdx(sites, "Entity");
+    for (const [sid, cells] of sites.rows.entries()) {
+      if (String(cells[1] || "").trim() === "Actus ERP" && actusTagAll
+        && (sEntityIdx < 0 || String(cells[sEntityIdx + 1] || "") === actusTagAll)) return sid;
     }
-    return "wb-site-actus";
+    const aliases = actusSiteAliases();
+    return aliases[0] ?? "wb-site-actus";
   };
   const isActusOwnedPage = (id: string, cells: unknown[], table: SeedTable): boolean => {
     const siteIdx = colIdx(table, "Site");
-    return belongsToActusSite({ id, site: siteIdx >= 0 ? String(cells[siteIdx + 1] || "") : "" }, actusSiteIdNow());
+    return belongsToActusSite({ id, site: siteIdx >= 0 ? String(cells[siteIdx + 1] || "") : "" }, actusSiteIdNow(), actusSiteAliases());
   };
   const BPIC_PAGE_IDS = new Set(["wa-1", "wa-2", "wb-page-services", "wb-page-contact"]);
   const BPIC_PAGE_TITLE_SLUGS = new Set(["home|home", "careers|careers", "services|services", "contact|contact"]);
@@ -1140,6 +1175,15 @@ export function planSweepRepair(
       if (!table) return;
       const id = String(cells[0]);
       if (table.rows.has(id)) return;
+      // A live Actus ERP site row under a generated id is the Actus
+      // site; restoring the seeded wb-site-actus next to it split
+      // drafts across two site ids and quarantined half of them.
+      if (dbKey === "website:sites" && id === "wb-site-actus"
+        && [...table.rows.values()].some((c) => String(c[1] || "").trim() === "Actus ERP")) return;
+      if (dbKey === "website:pages" && id === "wb-actus-home") {
+        const slugIdx = colIdx(table, "Slug");
+        if (slugIdx >= 0 && [...table.rows.values()].some((c) => String(c[slugIdx + 1] || "") === "actus-home")) return;
+      }
       plan.inserts.push({ dbKey, id, cells });
       table.rows.set(id, cells);
       restoredIds.add(id);
@@ -1762,6 +1806,27 @@ export function planSweepRepair(
           rescope("website:sites", id, entityIdx, owner, `Website site "${name || id}"`);
         }
       }
+      // Duplicate Actus ERP site rows (seeded wb-site-actus next to a
+      // live generated-id row) split drafts across two site ids and
+      // make the staging slug ambiguous. Pages naming an alias
+      // normalize to the canonical id in conversion below; the
+      // duplicate row itself is removed and named here. A row this
+      // same plan inserted is dropped from the inserts instead.
+      if (actusTag) {
+        const canonical = actusSiteIdNow();
+        for (const [id, cells] of [...sitesTable.rows.entries()]) {
+          if (id === canonical || String(cells[1] || "").trim() !== "Actus ERP") continue;
+          const plannedIdx = plan.inserts.findIndex((i) => i.dbKey === "website:sites" && i.id === id);
+          if (plannedIdx >= 0) plan.inserts.splice(plannedIdx, 1);
+          else plan.deletes.push({ dbKey: "website:sites", id });
+          sitesTable.rows.delete(id);
+          deletedActusSiteAliases.add(id);
+          plan.websitePagesRescoped += 1;
+          plan.websiteRepairItems.push(
+            `Duplicate Actus ERP website site "${id}" is removed; its pages move to the one Actus site "${canonical}"`
+          );
+        }
+      }
     }
     for (const dbKey of ["website:pages", "website:posts"]) {
       const table = tables.get(dbKey);
@@ -1772,7 +1837,7 @@ export function planSweepRepair(
       for (const [id, cells] of [...table.rows]) {
         const current = String(cells[entityIdx + 1] || "");
         const siteName = siteIdx >= 0 ? String(cells[siteIdx + 1] || "") : "";
-        const isActusDraft = id.startsWith("wb-actus-") || siteName === "Actus ERP" || siteName === "wb-site-actus";
+        const isActusDraft = id.startsWith("wb-actus-") || siteName === "Actus ERP" || siteName === "wb-site-actus" || actusSiteAliases().includes(siteName);
         // Known seeded pages are authoritative over the ambiguous
         // Main site label: Home, Contact, Careers, and Services
         // belong to BPIC, and the Murphy bed plans page belongs to
@@ -2270,7 +2335,30 @@ export function planSweepRepair(
       let inserted = 0;
       for (const page of ACTUS_ALL_PAGES) {
         const id = `wb-actus-${page.slug}`;
-        if (mine.has(page.slug) || pagesTable.rows.has(id)) continue;
+        if (mine.has(page.slug)) continue;
+        if (pagesTable.rows.has(id)) {
+          // The draft exists but under another business or site id
+          // (archives and referral-program on the Dec 16 live
+          // install): re-home it to the Actus site instead of
+          // skipping forever. Slug and body are preserved; only
+          // Entity and Site cells move, named in the preview.
+          const existing = pagesTable.rows.get(id) as unknown[];
+          const slugIdx2 = colIdx(pagesTable, "Slug");
+          if (slugIdx2 >= 0 && String(existing[slugIdx2 + 1] || "") !== page.slug) continue;
+          const planned = plan.inserts.find((i) => i.dbKey === "website:pages" && i.id === id);
+          const cells = planned ? planned.cells : touch("website:pages", id);
+          if (!cells) continue;
+          const siteIdx2 = colIdx(pagesTable, "Site");
+          let moved = false;
+          if (entityIdx >= 0 && String(cells[entityIdx + 1] || "") !== actusTagAll) { cells[entityIdx + 1] = actusTagAll; moved = true; }
+          if (siteIdx2 >= 0 && String(cells[siteIdx2 + 1] || "") !== actusSiteIdNow()) { cells[siteIdx2 + 1] = actusSiteIdNow(); moved = true; }
+          if (moved) {
+            pagesTable.rows.set(id, cells);
+            plan.websitePagesRescoped += 1;
+            plan.websiteRepairItems.push(`Actus draft "${page.slug}" (${id}) moves to the Actus ERP site in ${legalByTagAll.get(actusTagAll) || actusTagAll}, unpublished and unchanged`);
+          }
+          continue;
+        }
         const cells: unknown[] = [id];
         for (const c of pagesTable.cols) cells.push(
           c[0] === "Page" ? page.title : c[0] === "Slug" ? page.slug : c[0] === "Status" ? "Draft"
@@ -2364,22 +2452,18 @@ export function planSweepRepair(
       const siteIdx = colIdx(pagesTable, "Site");
       const statusIdx = colIdx(pagesTable, "Status");
       const templateIdx = colIdx(pagesTable, "Template");
-      let siteId = "";
-      if (sitesTable) {
-        for (const [sid, cells] of sitesTable.rows.entries()) {
-          const sEntityIdx = colIdx(sitesTable, "Entity");
-          if (String(cells[1] || "") === "Actus ERP" && (sEntityIdx < 0 || String(cells[sEntityIdx + 1] || "") === actusTagAll)) siteId = sid;
-        }
-      }
+      const siteId = actusSiteIdNow();
+      const siteAliases = actusSiteAliases();
       const mutate = (dbKey: string, id: string): unknown[] | null => {
         const planned = plan.inserts.find((i) => i.dbKey === dbKey && i.id === id);
         if (planned) return planned.cells;
         return touch(dbKey, id);
       };
-      const mappedSlugs = new Set([...ACTUS_ALL_PAGES.map((pg) => pg.slug), "actus-home"]);
+      const mappedSlugs = new Set([...ACTUS_ALL_PAGES.map((pg) => pg.slug), "actus-home", "home"]);
       const rows = [...pagesTable.rows.entries()]
         .filter(([, cells]) => entityIdx < 0 || String(cells[entityIdx + 1] || "") === actusTagAll)
-        .filter(([, cells]) => slugIdx >= 0 && mappedSlugs.has(String(cells[slugIdx + 1] || "")))
+        .filter(([id, cells]) => slugIdx >= 0 && mappedSlugs.has(String(cells[slugIdx + 1] || ""))
+          && (String(cells[slugIdx + 1] || "") !== "home" || isActusOwnedPage(id, cells, pagesTable)))
         .map(([id, cells]) => ({
           id, slug: String(cells[slugIdx + 1] || ""), title: String(cells[1] || ""),
           status: statusIdx >= 0 ? String(cells[statusIdx + 1] || "") : "",
@@ -2387,7 +2471,7 @@ export function planSweepRepair(
           entity: actusTagAll, body: bodyIdx >= 0 ? String(cells[bodyIdx + 1] || "") : "",
           template: templateIdx >= 0 ? String(cells[templateIdx + 1] || "") : "",
         }));
-      const conversion = planConversion(rows, siteId, { homeStarter: actusStarterPage() });
+      const conversion = planConversion(rows, siteId, { homeStarter: actusStarterPage(), siteAliases });
       let converted = 0;
       for (const change of conversion.changes) {
         const cells = mutate("website:pages", change.id);

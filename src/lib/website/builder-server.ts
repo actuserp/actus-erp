@@ -590,13 +590,17 @@ export async function decideWebsiteProposal(
 export async function ensureActusSiteDrafts(db: ActusDb, input: { entity: string; actor: string }) {
   const table = await listSeedRows(db, "website:pages");
   const sites = await listSeedRows(db, "website:sites").catch(() => null);
-  const actusSite = sites?.rows.find((r) => r.get("Site") === "Actus ERP" && entityTag(r.get("Entity")) === input.entity);
+  const actusSites = (sites?.rows ?? []).filter((r) => r.get("Site").trim() === "Actus ERP");
+  const actusSite = actusSites.find((r) => r.id === "wb-site-actus")
+    ?? actusSites.find((r) => entityTag(r.get("Entity")) === input.entity)
+    ?? actusSites[0];
+  const siteAliases = actusSites.map((r) => r.id);
   const siteCell = actusSite?.id ?? "Actus ERP";
   // Site identity, not slug alone (W1): another site's about/contact
   // under the same business must not block or become the Actus draft.
   const mine = new Map(table.rows
     .filter((r) => (r.get("Entity") || "Entity 1") === input.entity)
-    .filter((r) => belongsToActusSite({ id: r.id, site: r.get("Site") }, actusSite?.id ?? "wb-site-actus"))
+    .filter((r) => belongsToActusSite({ id: r.id, site: r.get("Site") }, actusSite?.id ?? "wb-site-actus", siteAliases))
     .map((r) => [r.get("Slug"), r]));
   let created = 0;
   const desiredSeo: { target: string; slug: string; keyword: string; title: string; answer: string; cornerstone?: boolean }[] = [];
@@ -604,7 +608,23 @@ export async function ensureActusSiteDrafts(db: ActusDb, input: { entity: string
     const existing = mine.get(page.slug);
     const pageId = existing?.id ?? `wb-actus-${page.slug}`;
     desiredSeo.push({ target: pageId, slug: page.slug, keyword: page.keyword, title: page.title, answer: page.answer, cornerstone: page.cornerstone });
-    if (existing || table.rows.some((r) => r.id === pageId)) continue;
+    if (existing) continue;
+    const blocked = table.rows.find((r) => r.id === pageId);
+    if (blocked) {
+      // Draft exists under another business or site id: re-home it
+      // (Entity and Site cells only, body preserved) instead of
+      // silently never creating the archive or referral draft.
+      if (blocked.get("Slug") === page.slug) {
+        const cells: unknown[] = [blocked.id];
+        for (const col of table.cols) {
+          cells.push(col === "Entity" ? input.entity : col === "Site" ? siteCell : blocked.get(col));
+        }
+        await db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = 'website:pages' AND id = ?")
+          .run(JSON.stringify(cells), pageId);
+        created += 1;
+      }
+      continue;
+    }
     const cells: unknown[] = [pageId];
     for (const col of table.cols) {
       cells.push(col === "Page" ? page.title : col === "Slug" ? page.slug : col === "Status" ? "Draft"

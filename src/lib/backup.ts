@@ -747,6 +747,28 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
     ],
     orderBy: "entity, template_id",
   },
+  // Referral program foundation (migration 0033): partners,
+  // referrals, and the commission ledger travel with the install.
+  referral_partners: {
+    cols: [{ name: "id" }, { name: "entity" }, { name: "name" }, { name: "email" }, { name: "code" }, { name: "status" }, { name: "created_at" }],
+    orderBy: "entity, created_at",
+  },
+  referrals: {
+    cols: [
+      { name: "id" }, { name: "entity" }, { name: "partner_id" }, { name: "referred_name" },
+      { name: "referred_email" }, { name: "plan" }, { name: "monthly_cents", num: true },
+      { name: "status" }, { name: "started_at" }, { name: "ended_at" }, { name: "created_at" },
+    ],
+    orderBy: "entity, created_at",
+  },
+  referral_commissions: {
+    cols: [
+      { name: "id" }, { name: "entity" }, { name: "referral_id" }, { name: "partner_id" },
+      { name: "period" }, { name: "plan_cents", num: true }, { name: "commission_cents", num: true },
+      { name: "status" }, { name: "created_at" },
+    ],
+    orderBy: "entity, period",
+  },
 };
 
 function parseJsonColumn(value: unknown): unknown {
@@ -811,7 +833,7 @@ async function selectTableRows(
   try {
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
-    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "user_active_views" || table === "user_layouts" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs" || table.startsWith("widget_") || table === "website_proposals") && isMissingTableError(err)) return [];
+    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "user_active_views" || table === "user_layouts" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs" || table.startsWith("widget_") || table === "website_proposals" || table.startsWith("referral")) && isMissingTableError(err)) return [];
     // A column added by a later migration (quote_id, migration 0008)
     // does not exist yet on an older database: retry without it and
     // read it as null, so export and counts keep working there. Only
@@ -908,9 +930,17 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
         tables[name] = [];
         continue;
       }
-      // A backup taken before migration 0031 has no trigger tables;
-      // they read as empty, like the pre-widget tables above.
-      if (name === "process_workflow_triggers" || name === "process_trigger_events") {
+      // A backup taken before migrations 0031-0033 has none of the
+      // tables those migrations introduced; they read as empty,
+      // like the pre-widget tables above, in v2 and legacy v1
+      // files alike (Codex PR46: only the trigger tables were
+      // normalized, so pre-upgrade backups failed validation).
+      if ([
+        "process_workflow_triggers", "process_trigger_events",
+        "user_active_views", "user_layouts",
+        "widget_record_creates", "widget_approvals", "widget_drafts",
+        "referral_partners", "referrals", "referral_commissions",
+      ].includes(name)) {
         tables[name] = [];
         continue;
       }
