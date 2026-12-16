@@ -125,7 +125,7 @@ liveTest("entity switching: the entities load, and BPIC maps to Entity 2", async
   // module switches the active entity to Entity 2, instead of the rail
   // button gating on the active entity.
   const appSrc = fs.readFileSync(path.join(root, "src", "app", "erp", "crm-app.js"), "utf8");
-  assert.match(appSrc, /moduleId === "bpic"[^}]*return "Entity 2"/);
+  assert.match(appSrc, /moduleId === "bpic"[^}]*return bpicBusinessTag\(\)/);
   assert.match(appSrc, /if \(!state\.page\) ensureWorkspaceEntity\(state\.module\);/);
   // The private subpages overlay lists the BPIC group.
   if (privateSeedDir()) {

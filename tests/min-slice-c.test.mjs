@@ -302,3 +302,17 @@ test("baseline inventory reports build, counts, hashes, skips, and cleanliness",
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("Doctor plan preserves user Projects, tasks, and custom task columns", () => {
+  const tables = new Map();
+  tables.set("users:entities", { cols: [["Entity"],["Legal name"],["Tax ID"],["Base currency"],["Fiscal year-end"],["Invoice prefix"],["Bank accounts"],["Status","chip"]],
+    rows: new Map([["ent6",["ent6","Entity 6","Actus ERP","","USD","December 31","ACT-","","Active"]],["ent8",["ent8","Entity 8","Demo Company","","USD","December 31","DEMO-","","Demo"]]]) });
+  const projects = Array.from({length:6},(_,i)=>[`chatgpt-project-${i+1}`,[`chatgpt-project-${i+1}`,`Actus ERP Project ${i+1}`,"In progress","2027-01-15","High","Instructions","Entity 6"]]);
+  const tasks = Array.from({length:50},(_,i)=>[`chatgpt-task-${i+1}`,[`chatgpt-task-${i+1}`,`Task ${i+1}`,"To do","2027-01-15","High","Instructions", i%2?"Entity 6":"Entity 8"]]);
+  tables.set("projects:projects",{cols:[["Project"],["Status"],["Due"],["Priority"],["Instructions"],["Entity","chip"]],rows:new Map(projects)});
+  tables.set("projects:tasks",{cols:[["Task"],["Status"],["Due"],["Priority"],["Instructions"],["Entity","chip"]],rows:new Map(tasks)});
+  const plan = planSweepRepair(tables, new Map());
+  const userIds = new Set([...projects,...tasks].map(([id])=>id));
+  assert.equal(plan.deletes.some(d=>userIds.has(d.id)), false, "Doctor deletes user project/task");
+  assert.equal(plan.updates.some(u=>userIds.has(u.id)), false, "Doctor overwrites user project/task");
+});
