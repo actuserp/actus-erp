@@ -23,7 +23,7 @@ import { getSeedRow, listSeedRows, listSeedRowMetadata } from "./store";
 import { DATABASE_PRESETS, mapDatabaseRecords } from "./builder";
 import { entityTag, isPublicContent, rowBelongsToSite, type SiteRecord } from "./access";
 import { ACTUS_ALL_PAGES, ACTUS_SITE_PAGES, actusSitePageData } from "./actus-site";
-import { classifySlug, convertPageData, planSeoUpserts, projectDirectory, templateIdFor, type SeoExisting } from "./site-conversion";
+import { belongsToActusSite, classifySlug, convertPageData, planSeoUpserts, projectDirectory, templateIdFor, type SeoExisting } from "./site-conversion";
 
 export const WEBSITE_BUILDER_DDL = [
   `CREATE TABLE IF NOT EXISTS website_proposals (
@@ -159,7 +159,7 @@ async function entityRows(
 export type WebsiteBlockDataResult = {
   jobs: { id: string; title: string; department: string; location: string; status: string; posted: string; description: string }[];
   records: Record<string, DatabaseRecord[]>;
-  directory: Record<string, { title: string; text: string; href: string }[]>;
+  directory: Record<string, { title: string; text: string; href: string; image?: string; date?: string; author?: string }[]>;
 };
 
 
@@ -227,7 +227,24 @@ export async function loadWebsiteBlockData(
           id: row.id, title: row.get("Page"), slug: row.get("Slug"), status: row.get("Status"),
           site: row.get("Site"), entity: entityTag(row.get("Entity")),
           publishAt: row.get("Publish at"), unpublishAt: row.get("Unpublish at"),
+          date: row.get("Publish at") || row.get("Updated"), author: row.get("Author"),
         }));
+        // Blog archive also lists blog posts (W3), dated and authored.
+        if (prefix === "blog" || postType === "blog") {
+          const postMeta = await listSeedRowMetadata(db, "website:posts").catch(() => null);
+          for (const row of postMeta?.rows ?? []) {
+            const raw = row.get("Slug").replace(/^\/+/, "");
+            pages.push({
+              id: row.id, title: row.get("Post"),
+              slug: raw.startsWith("blog/") ? raw : `blog/${raw}`,
+              status: row.get("Status"), site: row.get("Site"),
+              entity: entityTag(row.get("Entity")),
+              publishAt: row.get("Publish at"), unpublishAt: row.get("Unpublish at"),
+              date: row.get("Publish date") || row.get("Published") || row.get("Publish at"),
+              author: row.get("Author"),
+            });
+          }
+        }
         const useRelated = block.type === "RelatedPages" && kind !== "archive" && relatedSlugs.length > 0;
         directory[String(block.props.id)] = projectDirectory(pages, {
           site: { id: opts.site.id, name: opts.site.name, entity: opts.site.entity },
@@ -235,6 +252,8 @@ export async function loadWebsiteBlockData(
           prefix: useRelated ? undefined : prefix || undefined,
           relatedSlugs: useRelated ? relatedSlugs : undefined,
           excludeSlug: pageSlug || undefined,
+          topLevelOnly: block.props.topLevelOnly === true || pageSlug === "directory",
+          sort: block.props.sort === "date-desc" || prefix === "blog" ? "date-desc" : "title",
         }).map((item) => {
           const b = bakedByHref.get(item.href);
           return { ...item, text: item.text || b?.text || "", ...(b?.image ? { image: b.image } : {}) };
@@ -385,6 +404,7 @@ export async function ensureActusStarterDraft(
   const existing = table.rows.find(
     (r) =>
       (r.get("Entity") || "Entity 1") === input.entity &&
+      belongsToActusSite({ id: r.id, site: r.get("Site") }, "wb-site-actus") &&
       (r.id === "wb-actus-home" || r.get("Slug") === "actus-home" || r.get("Page") === "Actus ERP home")
   );
   if (existing) return { pageId: existing.id, slug: existing.get("Slug") || "actus-home", created: false };
@@ -572,7 +592,12 @@ export async function ensureActusSiteDrafts(db: ActusDb, input: { entity: string
   const sites = await listSeedRows(db, "website:sites").catch(() => null);
   const actusSite = sites?.rows.find((r) => r.get("Site") === "Actus ERP" && entityTag(r.get("Entity")) === input.entity);
   const siteCell = actusSite?.id ?? "Actus ERP";
-  const mine = new Map(table.rows.filter((r) => (r.get("Entity") || "Entity 1") === input.entity).map((r) => [r.get("Slug"), r]));
+  // Site identity, not slug alone (W1): another site's about/contact
+  // under the same business must not block or become the Actus draft.
+  const mine = new Map(table.rows
+    .filter((r) => (r.get("Entity") || "Entity 1") === input.entity)
+    .filter((r) => belongsToActusSite({ id: r.id, site: r.get("Site") }, actusSite?.id ?? "wb-site-actus"))
+    .map((r) => [r.get("Slug"), r]));
   let created = 0;
   const desiredSeo: { target: string; slug: string; keyword: string; title: string; answer: string; cornerstone?: boolean }[] = [];
   for (const page of ACTUS_ALL_PAGES) {

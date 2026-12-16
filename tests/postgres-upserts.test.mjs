@@ -52,7 +52,9 @@ register("./ts-alias-hooks.mjs", import.meta.url);
 
 const UPSERT_FILES = [
   "src/app/api/views/active/route.ts",
-  "src/app/api/views/route.ts",
+  // C1: creating a view sets the creator's personal choice via
+  // personal-layout's upsert, not the team default.
+  "src/lib/personal-layout.ts",
   "src/lib/crm-server.ts",
   "src/lib/onboarding.ts",
   "src/lib/delete-database.ts",

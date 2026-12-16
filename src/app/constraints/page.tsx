@@ -44,7 +44,11 @@ type Analysis = {
   operationsProcesses: CategorizedProcess[];
   categoryCounts: { Demand: number; Supply: number; Operations: number; uncategorized: number; total: number };
   coverage: { deals: number; quotes: number; orders: number; invoices: number; tickets: number; tasks: number };
-  evidence: { sampleSize: number; materialAmount: number; freshnessDays: number | null; unmappedCount: number; notes: string[] };
+  evidence: {
+    sampleSize: number; materialAmount: number; freshnessDays: number | null; unmappedCount: number; notes: string[];
+    confidenceCap?: string;
+    sourceFreshness?: { source: string; label: string; state: string; count: number; lastUpdated: string; ageDays: number | null; capsConfidence: boolean; detail: string; fix: string }[];
+  };
   stageMeanings: { source: string; stage: string; meaning: string | null; origin: string; count: number }[];
   unmappedStages: { source: string; stage: string; count: number }[];
   capacity: {
@@ -54,7 +58,10 @@ type Analysis = {
     status: string; detail: string;
   };
   conversion: { detail: string; byService: { service: string; decided: number; accepted: number; rate: number | null }[] };
-  profitUnlocked: { amount: number | null; detail: string; assumptions: string[] };
+  profitUnlocked: {
+    amount: number | null; detail: string; assumptions: string[];
+    scenarios?: { id: string; label: string; amount: number | null; detail: string; assumptions: string[] }[];
+  };
   limitingStep: { title: string; href: string; queuedHours: number; overdueCount: number; detail: string } | null;
   owner: string;
   experiments: Experiment[];
@@ -100,6 +107,8 @@ export default function ConstraintsPage() {
   const [chatNote, setChatNote] = useState("");
   const [windowDays, setWindowDays] = useState("90");
   const [targetWins, setTargetWins] = useState("3");
+  const [extraHours, setExtraHours] = useState("");
+  const [changeCost, setChangeCost] = useState("");
   const [expForm, setExpForm] = useState({ title: "", owner: "", targetMetric: "supply score", targetValue: "", reviewDate: "", intervention: "" });
   const [ovrForm, setOvrForm] = useState({ verdict: "supply", cause: "", evidence: "", reviewDate: "", owner: "" });
   const [resultForms, setResultForms] = useState<Record<string, { value: string; note: string }>>({});
@@ -114,6 +123,8 @@ export default function ConstraintsPage() {
       if (picked) params.set("entity", picked);
       if (windowDays) params.set("windowDays", windowDays);
       if (targetWins) params.set("targetWins", targetWins);
+      if (extraHours) params.set("extraCapacityHours", extraHours);
+      if (changeCost) params.set("changeCost", changeCost);
       const res = await fetch("/api/constraints?" + params.toString());
       const body = (await res.json()) as Analysis & { error?: string };
       if (!res.ok) {
@@ -128,7 +139,7 @@ export default function ConstraintsPage() {
     } finally {
       setLoading(false);
     }
-  }, [windowDays, targetWins]);
+  }, [windowDays, targetWins, extraHours, changeCost]);
 
   useEffect(() => {
     load();
@@ -184,7 +195,10 @@ export default function ConstraintsPage() {
         `- Verdict: ${verdictTitle(analysis.verdict)}. ${analysis.verdictReason}`,
         `- Scores: supply ${analysis.scores.supply}, demand ${analysis.scores.demand}. Confidence ${analysis.confidence}.`,
         `- Capacity: ${analysis.capacity.detail}`,
-        `- Profit unlocked: ${analysis.profitUnlocked.detail}`,
+        `- Profit scenario: ${analysis.profitUnlocked.detail}`,
+        ...(analysis.evidence.sourceFreshness ?? [])
+          .filter((f) => f.capsConfidence)
+          .map((f) => `- Source problem: ${f.detail} Fix: ${f.fix}`),
         ...analysis.signals.map((s) => `- ${s.label}: ${s.detail}`),
       ].join("\n");
       const res = await fetch("/api/ai/chat", {
@@ -242,6 +256,14 @@ export default function ConstraintsPage() {
           <label>
             Target wins{" "}
             <input style={{ ...inputStyle, width: 60 }} value={targetWins} onChange={(e) => setTargetWins(e.target.value)} inputMode="numeric" />
+          </label>
+          <label>
+            Added or freed hours (supply scenario){" "}
+            <input style={{ ...inputStyle, width: 70 }} value={extraHours} onChange={(e) => setExtraHours(e.target.value)} inputMode="numeric" placeholder="Enter hours" />
+          </label>
+          <label>
+            Change cost{" "}
+            <input style={{ ...inputStyle, width: 80 }} value={changeCost} onChange={(e) => setChangeCost(e.target.value)} inputMode="numeric" placeholder="0" />
           </label>
         </p>
         {loading && !analysis && <p>Checking the business data…</p>}
@@ -342,10 +364,23 @@ export default function ConstraintsPage() {
                   "."
                 : ""}
             </p>
-            <p>
-              <strong>Profit unlocked:</strong> {analysis.profitUnlocked.detail}
-              {analysis.profitUnlocked.assumptions.length > 0 ? " " + analysis.profitUnlocked.assumptions.join(" ") : ""}
-            </p>
+            <div>
+              <p>
+                <strong>{analysis.verdict === "insufficient" ? "Profit scenario:" : "Profit unlocked (modeled scenario):"}</strong>{" "}
+                {analysis.profitUnlocked.detail}
+                {analysis.profitUnlocked.assumptions.length > 0 ? " " + analysis.profitUnlocked.assumptions.join(" ") : ""}
+              </p>
+              {analysis.verdict === "mixed" && (analysis.profitUnlocked.scenarios ?? []).length > 0 && (
+                <ul>
+                  {(analysis.profitUnlocked.scenarios ?? []).map((sc) => (
+                    <li key={sc.id}>
+                      <strong>{sc.label}.</strong> {sc.detail}
+                      {sc.assumptions.length > 0 ? " " + sc.assumptions.join(" ") : ""}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
             {analysis.limitingStep && (
               <p>
                 <strong>Limiting step:</strong> <a href={analysis.limitingStep.href}>{analysis.limitingStep.title}</a>.{" "}
@@ -397,14 +432,28 @@ export default function ConstraintsPage() {
               </ul>
             </details>
 
-            <h2>Source status</h2>
+            <h2>Source status and freshness</h2>
+            <p>
+              Each input is judged on its own date. A fresh feed cannot make an old one look
+              current. Missing, failed, blank-dated, future-dated, and outdated inputs cap
+              confidence below high until fixed. A feed that read fine with no rows is confirmed
+              empty, which is different from missing.
+            </p>
             <ul>
-              {analysis.sourceStatus.map((s) => (
-                <li key={s.source}>
-                  <strong>{s.source}: {s.status}</strong>, {s.count} rows
-                  {s.lastUpdated ? `, last updated ${s.lastUpdated}` : ""}. {s.detail}
+              {(analysis.evidence.sourceFreshness ?? []).map((f) => (
+                <li key={f.source}>
+                  <strong>{f.label}: {f.state}</strong>, {f.count} rows
+                  {f.lastUpdated ? `, last updated ${f.lastUpdated}` : ", no usable update date"}. {f.detail}
+                  {f.capsConfidence && f.fix ? <> <strong>Fix:</strong> {f.fix}</> : null}
                 </li>
               ))}
+              {(analysis.evidence.sourceFreshness ?? []).length === 0 &&
+                analysis.sourceStatus.map((s) => (
+                  <li key={s.source}>
+                    <strong>{s.source}: {s.status}</strong>, {s.count} rows
+                    {s.lastUpdated ? `, last updated ${s.lastUpdated}` : ""}. {s.detail}
+                  </li>
+                ))}
             </ul>
 
             <h2>The funnel, stage by stage</h2>

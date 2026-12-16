@@ -10,6 +10,10 @@
 
 import crypto from "node:crypto";
 import type { ActusDb } from "./db";
+// @ts-ignore -- pure JS shared with the workflow builder (allowJs, no checkJs)
+import { orderedTaskNodes } from "./workflow-graph.js";
+
+export { orderedTaskNodes };
 
 export type AssigneeKind = "person" | "tool" | "ai" | "other";
 export type ExecutionMode = "human" | "ai-assisted" | "ai-executed" | "automated";
@@ -26,6 +30,12 @@ export const STEP_KIND_COLORS: Record<AssigneeKind, string> = {
 export type ProcessStep = {
   id: string; title: string; details?: string; role?: string;
   assigneeKind?: AssigneeKind; assigneeName?: string;
+  /** Stable users:users id of the named assignee (Review B5). The
+   *  display name alone never authorizes a step move. */
+  assigneeUserId?: string;
+  /** Stable id of the named backup person, when one is picked
+   *  instead of (or as well as) a backup role queue. */
+  backupUserId?: string; backupName?: string;
   executionMode?: ExecutionMode;
   queue?: string; backupRole?: string; responseMinutes?: number;
   minutesPerRun?: number; reworkMinutesPerRun?: number; waitMinutesPerRun?: number;
@@ -77,32 +87,149 @@ export type DesignSummary = {
   phase: Phase; label: string; steps: number;
   laborHoursPerMonth: number; costPerMonth: number;
   waitMinutesPerRun: number; handlingMinutesPerRun: number;
-  /** Runs a month the tightest human step can carry at 160 hours. */
+  /** Estimated runs a month at 160 hours per person, aggregated by
+   *  shared person across the paths a run actually takes (P2). */
   capacityRunsPerMonth: number | null;
+  capacityBasis: string;
+  bottleneckResource: string | null;
   estimates: number; verified: boolean;
 };
+
+/** Human minutes a step takes from a person on one run. */
+function stepHumanMinutes(step: ProcessStep): number {
+  if (stepKind(step) !== "person" && stepMode(step) !== "ai-assisted") return 0;
+  return num(step.minutesPerRun) + num(step.reworkMinutesPerRun);
+}
+/** The person whose month the step draws on. A named person is one
+ *  resource across every step they own; a role-only step draws on
+ *  that role; an unnamed step is its own resource, since nothing
+ *  says it shares a person with another step. */
+function stepResource(step: ProcessStep): string {
+  const name = (step.assigneeName ?? "").trim();
+  if (name) return name;
+  const role = (step.role ?? "").trim();
+  if (role) return role;
+  return step.title || step.id;
+}
+
+/**
+ * Expected visits per run for each node (P2). Branch edges split by
+ * their share when shares are recorded (normalized), evenly when
+ * they are not, and a zero-share branch is never taken, so an unused
+ * alternative cannot inflate the chosen path. Mutually exclusive
+ * branches therefore contribute their expected minutes, not their
+ * sum. Loops are iterated until the visit probability decays.
+ */
+export function expectedNodeVisits(graph: ProcessGraph): Map<string, number> {
+  const nodes = graph.nodes ?? [];
+  const visits = new Map<string, number>();
+  if (!nodes.length) return visits;
+  const ids = new Set(nodes.map((n) => n.id));
+  const outgoing = new Map<string, ProcessEdge[]>();
+  for (const e of graph.edges ?? []) {
+    if (!ids.has(e.from) || !ids.has(e.to)) continue;
+    outgoing.set(e.from, [...(outgoing.get(e.from) ?? []), e]);
+  }
+  const start = nodes.find((n) => n.kind === "start");
+  // No Start node: every task is treated as mandatory work on the
+  // one path, the steps-only fallback summarizeDesign also uses.
+  let frontier = new Map<string, number>();
+  if (start) frontier.set(start.id, 1);
+  else for (const n of nodes) if (n.kind === "task" || n.kind === "sub-process") frontier.set(n.id, 1);
+  for (let round = 0; round < 500 && frontier.size > 0; round++) {
+    const next = new Map<string, number>();
+    for (const [nodeId, prob] of frontier) {
+      if (prob < 1e-9) continue;
+      visits.set(nodeId, (visits.get(nodeId) ?? 0) + prob);
+      const edges = outgoing.get(nodeId) ?? [];
+      if (!edges.length) continue;
+      const shares = edges.map((e) => (typeof e.share === "number" && Number.isFinite(e.share) ? Math.max(0, e.share) : null));
+      const recorded = shares.filter((x): x is number => x !== null);
+      const totalShare = recorded.reduce((a, b) => a + b, 0);
+      edges.forEach((e, i) => {
+        let p: number;
+        if (edges.length === 1) p = 1;
+        else if (totalShare > 0) p = (shares[i] ?? 0) / totalShare;
+        else p = 1 / edges.length;
+        if (p > 0) next.set(e.to, (next.get(e.to) ?? 0) + prob * p);
+      });
+    }
+    frontier = next;
+  }
+  return visits;
+}
+
+/**
+ * Estimated capacity in runs per month (P2, Dec 16 review).
+ * Minutes are aggregated by resource over the paths a run takes:
+ * two mandatory 30-minute steps for Sam draw 60 of Sam's minutes
+ * per run, so at 160 hours Sam carries 160 runs, not 320. Two
+ * different people at 30 minutes each are a pipeline: each carries
+ * 320, so the design carries 320 at steady state. This is an
+ * estimate from step times, not measured throughput.
+ */
+export function designCapacity(graph: ProcessGraph | null | undefined): {
+  capacityRunsPerMonth: number | null; bottleneckResource: string | null; basis: string;
+} {
+  const steps = graph?.steps ?? [];
+  const minutesByResource = new Map<string, number>();
+  const add = (step: ProcessStep, visits: number) => {
+    const mins = stepHumanMinutes(step) * visits;
+    if (mins <= 0) return;
+    const resource = stepResource(step);
+    minutesByResource.set(resource, (minutesByResource.get(resource) ?? 0) + mins);
+  };
+  if (graph && (graph.nodes ?? []).length > 0) {
+    const visits = expectedNodeVisits(graph);
+    const byId = new Map(steps.map((s) => [s.id, s]));
+    for (const node of graph.nodes) {
+      if (node.kind !== "task" && node.kind !== "sub-process") continue;
+      const step = node.stepId ? byId.get(node.stepId) : undefined;
+      if (step) add(step, visits.get(node.id) ?? 0);
+    }
+  } else {
+    // Steps with no canvas are one mandatory sequence.
+    for (const step of steps) add(step, 1);
+  }
+  if (!minutesByResource.size) {
+    return { capacityRunsPerMonth: null, bottleneckResource: null, basis: "No human step time recorded, so capacity is not estimated." };
+  }
+  let capacity = Infinity;
+  let bottleneck: string | null = null;
+  let bottleneckMinutes = 0;
+  for (const [resource, mins] of minutesByResource) {
+    const cap = Math.floor((160 * 60) / mins);
+    if (cap < capacity) { capacity = cap; bottleneck = resource; bottleneckMinutes = mins; }
+  }
+  const detail = [...minutesByResource.entries()]
+    .map(([r, m]) => `${r} ${Math.round(m * 10) / 10} min/run`)
+    .join(", ");
+  return {
+    capacityRunsPerMonth: capacity,
+    bottleneckResource: bottleneck,
+    basis: `Estimated capacity at 160 hours per person per month, minutes aggregated by shared person over the paths a run takes (branch shares split mutually exclusive alternatives): ${detail}. Tightest: ${bottleneck} at ${Math.round(bottleneckMinutes * 10) / 10} minutes per run. Estimate from step times, not measured throughput.`,
+  };
+}
+
 export function summarizeDesign(phase: Phase, graph: ProcessGraph | null | undefined): DesignSummary {
   const steps = graph?.steps ?? [];
   let labor = 0, cost = 0, wait = 0, handling = 0, estimates = 0;
-  let capacity: number | null = null;
   for (const s of steps) {
     labor += stepLaborHoursPerMonth(s);
     cost += stepMonthlyCost(s);
     wait += num(s.waitMinutesPerRun);
     handling += num(s.minutesPerRun) + num(s.reworkMinutesPerRun);
     if (stepIsEstimate(s)) estimates++;
-    const mins = num(s.minutesPerRun) + num(s.reworkMinutesPerRun);
-    if (stepKind(s) === "person" && mins > 0) {
-      const cap = Math.floor((160 * 60) / mins);
-      capacity = capacity === null ? cap : Math.min(capacity, cap);
-    }
   }
+  const cap = designCapacity(graph);
   const r2 = (n: number) => Math.round(n * 100) / 100;
   return {
     phase, label: PHASE_LABELS[phase], steps: steps.length,
     laborHoursPerMonth: r2(labor), costPerMonth: r2(cost),
     waitMinutesPerRun: wait, handlingMinutesPerRun: handling,
-    capacityRunsPerMonth: capacity, estimates,
+    capacityRunsPerMonth: cap.capacityRunsPerMonth,
+    capacityBasis: cap.basis, bottleneckResource: cap.bottleneckResource,
+    estimates,
     verified: steps.length > 0 && estimates === 0,
   };
 }
@@ -114,17 +241,100 @@ export function compareDesigns(graphs: Partial<Record<Phase, ProcessGraph | null
 export function graphHash(graph: ProcessGraph): string {
   return crypto.createHash("sha256").update(JSON.stringify(graph)).digest("hex");
 }
+
+/**
+ * Publish-time graph validation (P1, Dec 16 review). A design that
+ * cannot run cannot publish: exactly one Start with one way out, a
+ * reachable End, every branch pointing at a real node, and every
+ * executable step reachable from Start with a path onward to End.
+ * A disconnected Start and End fails here, before any run exists.
+ */
 export function validateGraph(graph: ProcessGraph): string[] {
   const errors: string[] = [];
-  const ids = new Set((graph.nodes ?? []).map((n) => n.id));
-  if (!(graph.nodes ?? []).some((n) => n.kind === "start")) errors.push("The design has no Start node.");
-  if (!(graph.nodes ?? []).some((n) => n.kind === "end")) errors.push("The design has no End node.");
-  for (const e of graph.edges ?? []) {
-    if (!ids.has(e.from) || !ids.has(e.to)) errors.push(`Connection ${e.id} points at a missing node.`);
+  const nodes = graph.nodes ?? [];
+  const edges = graph.edges ?? [];
+  const steps = graph.steps ?? [];
+  const byId = new Map<string, ProcessNode>();
+  for (const n of nodes) {
+    if (byId.has(n.id)) errors.push(`Node "${n.title}" reuses id ${n.id}. Each block needs its own id.`);
+    byId.set(n.id, n);
   }
-  for (const n of graph.nodes ?? []) {
-    if (n.kind === "task" && !(graph.steps ?? []).some((s) => s.id === n.stepId)) {
+  const stepIds = new Set<string>();
+  for (const s of steps) {
+    if (stepIds.has(s.id)) errors.push(`Step "${s.title}" reuses id ${s.id}. Each step needs its own id.`);
+    stepIds.add(s.id);
+  }
+  const starts = nodes.filter((n) => n.kind === "start");
+  const ends = nodes.filter((n) => n.kind === "end");
+  if (starts.length === 0) errors.push("The design has no Start node.");
+  if (starts.length > 1) errors.push("The design has more than one Start node. Keep one entry point.");
+  if (ends.length === 0) errors.push("The design has no End node.");
+  for (const e of edges) {
+    if (!byId.has(e.from)) errors.push(`Connection ${e.id} starts at a missing node.`);
+    if (!byId.has(e.to)) errors.push(`Connection ${e.id} points at a missing node.`);
+  }
+  const outgoing = new Map<string, ProcessEdge[]>();
+  const incoming = new Map<string, ProcessEdge[]>();
+  for (const e of edges) {
+    if (!byId.has(e.from) || !byId.has(e.to)) continue;
+    outgoing.set(e.from, [...(outgoing.get(e.from) ?? []), e]);
+    incoming.set(e.to, [...(incoming.get(e.to) ?? []), e]);
+  }
+  for (const n of nodes) {
+    const out = outgoing.get(n.id) ?? [];
+    if (n.kind === "task" && !steps.some((s) => s.id === n.stepId)) {
       errors.push(`Step card "${n.title}" has no step details.`);
+    }
+    if (n.kind === "start" && out.length !== 1) {
+      errors.push(out.length === 0
+        ? "Start is not connected to anything. Connect Start to the first step, or straight to End."
+        : "Start has more than one connection out. A run needs one valid entry path.");
+    }
+    if (n.kind === "end" && out.length > 0) {
+      errors.push(`End node "${n.title}" has a connection out. End is where a run finishes.`);
+    }
+    if (n.kind === "gateway-if" && out.length < 2) {
+      errors.push(`Decision "${n.title}" needs at least two branch connections out.`);
+    }
+    if (n.kind !== "end" && n.kind !== "start" && out.length === 0) {
+      errors.push(`"${n.title}" has no connection onward, so a run reaching it could never finish.`);
+    }
+  }
+  // Steps that sit in the list but on no card can never execute.
+  const placedStepIds = new Set(nodes.map((n) => n.stepId).filter(Boolean));
+  for (const s of steps) {
+    if (!placedStepIds.has(s.id)) {
+      errors.push(`Step "${s.title}" is not placed on the canvas, so a run could never reach it. Place it or remove it before publishing.`);
+    }
+  }
+  if (starts.length === 1) {
+    const reachable = new Set<string>();
+    const queue = [starts[0].id];
+    while (queue.length) {
+      const id = queue.shift() as string;
+      if (reachable.has(id)) continue;
+      reachable.add(id);
+      for (const e of outgoing.get(id) ?? []) queue.push(e.to);
+    }
+    // Nodes that can reach an End, walking edges backwards.
+    const canFinish = new Set<string>(ends.map((n) => n.id));
+    const back = [...canFinish];
+    while (back.length) {
+      const id = back.shift() as string;
+      for (const e of incoming.get(id) ?? []) {
+        if (!canFinish.has(e.from)) { canFinish.add(e.from); back.push(e.from); }
+      }
+    }
+    if (!ends.some((n) => reachable.has(n.id))) {
+      errors.push("End cannot be reached from Start. Connect a path from Start through the steps to End.");
+    }
+    for (const n of nodes) {
+      if (n.kind === "start") continue;
+      if (!reachable.has(n.id)) {
+        errors.push(`"${n.title}" cannot be reached from Start. Connect it into the path or remove it before publishing.`);
+      } else if (n.kind !== "end" && !canFinish.has(n.id)) {
+        errors.push(`"${n.title}" has no path to End, so a run reaching it could never finish.`);
+      }
     }
   }
   return errors;
@@ -175,6 +385,113 @@ export function escalationDue(step: ProcessStep, queuedAtIso: string, nowIso: st
 /** ID 18: a changed SOP version needs a fresh acknowledgment. */
 export function sopAckNeeded(step: ProcessStep, ackedVersion: string | null): boolean {
   return !!step.sopId && !!step.sopVersion && ackedVersion !== step.sopVersion;
+}
+
+
+// --- Stable identity + queue ownership (Review B4/B5) ----------------------
+//
+// The route passes the signed-in session as { id, name, role }: the id
+// is the users:users row id and never changes when a display name
+// does. A plain string actor is the legacy internal/test path and is
+// only ever matched by name against a name-only step; the HTTP route
+// always passes the object form, so a spoofed display name cannot
+// take another person's step.
+export type ProcessActor = { id: string; name: string; role: string };
+export type ActorInput = string | ProcessActor;
+export function normalizeActor(actor: ActorInput): ProcessActor & { legacy: boolean } {
+  if (typeof actor === "string") return { id: "", name: actor, role: "", legacy: true };
+  return { id: actor.id ?? "", name: actor.name ?? "", role: actor.role ?? "", legacy: false };
+}
+
+export type ProcessUser = { id: string; name: string; role: string; status: string };
+/** Active users who may work in this business, resolved server-side
+ *  from users:users + users:entity-access (keyed by name there). */
+export async function listProcessUsers(db: ActusDb, entity: string): Promise<ProcessUser[]> {
+  let userRows: { id: string; cells: string }[] = [];
+  let accessRows: { cells: string }[] = [];
+  try {
+    userRows = (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key=?").all("users:users")) as typeof userRows;
+    accessRows = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key=?").all("users:entity-access")) as typeof accessRows;
+  } catch {
+    return [];
+  }
+  const access = new Map<string, string[]>();
+  for (const r of accessRows) {
+    try {
+      const cells = JSON.parse(r.cells) as unknown[];
+      access.set(String(cells[1] ?? ""), String(cells[2] ?? "").split(",").map((e) => e.trim()).filter(Boolean));
+    } catch { /* skip a malformed access row */ }
+  }
+  const out: ProcessUser[] = [];
+  for (const r of userRows) {
+    let cells: unknown[] = [];
+    try { cells = JSON.parse(r.cells) as unknown[]; } catch { continue; }
+    const user = {
+      id: String(r.id || cells[0] || ""), name: String(cells[1] ?? ""),
+      role: String(cells[2] ?? ""), status: String(cells[4] ?? ""),
+    };
+    if (!user.id || user.status !== "Active") continue;
+    const allowed = access.get(user.name);
+    // No access row means the install default (Entity 1), matching
+    // getEntityAccess in auth.ts.
+    if (allowed ? !allowed.includes(entity) : entity !== "Entity 1") continue;
+    out.push(user);
+  }
+  return out;
+}
+
+export type StepOwnership = {
+  assigneeUserId: string; assigneeName: string;
+  queueRole: string; queueMemberIds: string[];
+  backupUserId: string; backupRole: string; backupMemberIds: string[];
+};
+/** Resolve a frozen step's owner and queues to stable user ids. A
+ *  name-only legacy step resolves its assignee by exact name match
+ *  against active users in this business; role and backup-role
+ *  queues resolve to their current members. */
+export async function resolveStepOwnership(
+  db: ActusDb, entity: string, step: ProcessStep | undefined
+): Promise<StepOwnership> {
+  const users = step ? await listProcessUsers(db, entity) : [];
+  const byName = (name?: string) => users.find((u) => u.name === (name ?? "").trim())?.id ?? "";
+  const membersOf = (role?: string) =>
+    (role ?? "").trim() ? users.filter((u) => u.role === (role ?? "").trim()).map((u) => u.id) : [];
+  // The queue label may be free text ("Office queue"); membership
+  // comes from the step role, or from the queue when it names a role.
+  const queueRole = (step?.role || step?.queue || "").trim();
+  return {
+    assigneeUserId: (step?.assigneeUserId || "").trim() || byName(step?.assigneeName),
+    assigneeName: (step?.assigneeName || "").trim(),
+    queueRole,
+    queueMemberIds: [...new Set([...membersOf(step?.role), ...membersOf(step?.queue)])],
+    backupUserId: (step?.backupUserId || "").trim() || byName(step?.backupName),
+    backupRole: (step?.backupRole || "").trim(),
+    backupMemberIds: membersOf(step?.backupRole),
+  };
+}
+
+/** Who may take a step right now. Before escalation: the named
+ *  assignee by stable id, else the role queue members. After
+ *  escalation: the named backup or backup queue only. An unassigned
+ *  step with no queue may be taken by any signed-in person. */
+export function actorMayTakeStep(
+  actor: ProcessActor & { legacy?: boolean }, ownership: StepOwnership, escalated: boolean
+): boolean {
+  if (escalated) {
+    if (ownership.backupUserId) return actor.id !== "" && actor.id === ownership.backupUserId;
+    if (ownership.backupMemberIds.length) return ownership.backupMemberIds.includes(actor.id);
+    if (ownership.backupRole) return actor.role === ownership.backupRole || !!actor.legacy;
+    return false;
+  }
+  if (ownership.assigneeUserId) return actor.id !== "" && actor.id === ownership.assigneeUserId;
+  if (ownership.assigneeName) {
+    // Name-only step that resolved to nobody active: only the legacy
+    // internal path may match by name; a session cannot.
+    return !!actor.legacy && actor.name === ownership.assigneeName;
+  }
+  if (ownership.queueMemberIds.length) return ownership.queueMemberIds.includes(actor.id);
+  if (ownership.queueRole) return actor.role === ownership.queueRole || !!actor.legacy;
+  return true;
 }
 
 // --- AI proposal metrics (IDs 33, 36) --------------------------------------
@@ -244,23 +561,25 @@ function nextNodes(graph: ProcessGraph, nodeId: string): ProcessNode[] {
 }
 async function addEvent(
   db: ActusDb, runId: string, entity: string, node: ProcessNode | null,
-  type: string, actor: string, key: string, note = "", at = nowIso()
+  type: string, actorInput: ActorInput, key: string, note = "", at = nowIso(),
+  queue = "", assignedRole = ""
 ): Promise<boolean> {
+  const actor = normalizeActor(actorInput);
   const existing = await db.prepare(
     "SELECT id FROM process_step_events WHERE run_id=? AND idempotency_key=?"
   ).get(runId, key);
   if (existing) return false;
-  const step = node?.stepId ? undefined : undefined;
-  void step;
+  // Every handoff records who acted by stable id as well as display
+  // name (Review B5), so attribution survives a rename.
   await db.prepare(
-    `INSERT INTO process_step_events (id,run_id,entity,node_id,step_id,event_type,actor,queue,assigned_role,note,idempotency_key,created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
-  ).run(newId("ev"), runId, entity, node?.id ?? "", node?.stepId ?? "", type, actor, "", "", note, key, at);
+    `INSERT INTO process_step_events (id,run_id,entity,node_id,step_id,event_type,actor,actor_id,queue,assigned_role,note,idempotency_key,created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+  ).run(newId("ev"), runId, entity, node?.id ?? "", node?.stepId ?? "", type, actor.name, actor.id, queue, assignedRole, note, key, at);
   return true;
 }
 async function queueNode(
   db: ActusDb, run: Record<string, unknown>, graph: ProcessGraph,
-  node: ProcessNode, actor: string, keyPrefix: string, at = nowIso()
+  node: ProcessNode, actor: ActorInput, keyPrefix: string, at = nowIso()
 ): Promise<string> {
   // Merge and start pass straight through; a decision waits for a
   // chosen branch; a task queues for its role; End completes the run.
@@ -284,10 +603,11 @@ async function queueNode(
         "SELECT id FROM process_step_events WHERE run_id=? AND idempotency_key=?"
       ).get(String(run.id), keyPrefix + ":queued:" + current.id);
       if (!existing) {
+        const a = normalizeActor(actor);
         await db.prepare(
-          `INSERT INTO process_step_events (id,run_id,entity,node_id,step_id,event_type,actor,queue,assigned_role,note,idempotency_key,created_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
-        ) .run(newId("ev"), String(run.id), String(run.entity), current.id, current.stepId ?? "", "queued", actor,
+          `INSERT INTO process_step_events (id,run_id,entity,node_id,step_id,event_type,actor,actor_id,queue,assigned_role,note,idempotency_key,created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+        ).run(newId("ev"), String(run.id), String(run.entity), current.id, current.stepId ?? "", "queued", a.name, a.id,
           step?.queue || step?.role || "", step?.role || step?.assigneeName || "", "", keyPrefix + ":queued:" + current.id, at);
       }
       await db.prepare("UPDATE process_runs SET status='running',current_node_id=? WHERE id=?").run(current.id, String(run.id));
@@ -298,16 +618,69 @@ async function queueNode(
   throw new Error("The design has no reachable step or End from here.");
 }
 
+/**
+ * Resolve where a fresh run lands before anything is written (P1):
+ * Start and Merge pass through, a task queues, a decision waits,
+ * End completes. Throws on a design with no reachable first step,
+ * so the failure happens before a run row exists.
+ */
+function resolveInitialState(graph: ProcessGraph): {
+  node: ProcessNode; status: string; eventType: string; eventKey: string;
+  queue: string; assignedRole: string;
+} {
+  const start = graph.nodes.find((n) => n.kind === "start");
+  if (!start) throw new Error("The published design has no Start node.");
+  let current: ProcessNode | undefined = nextNodes(graph, start.id)[0];
+  if (!current) throw new Error("The published design has no step after Start. Connect Start to the first step, or straight to End, then publish again.");
+  let guard = 0;
+  while (current && guard++ < 50) {
+    if (current.kind === "end") {
+      return { node: current, status: "completed", eventType: "completed", eventKey: "start:end", queue: "", assignedRole: "" };
+    }
+    if (current.kind === "gateway-if") {
+      return { node: current, status: "waiting-decision", eventType: "queued", eventKey: "start:decision:" + current.id, queue: "", assignedRole: "" };
+    }
+    if (current.kind === "task" || current.kind === "sub-process") {
+      const step = graph.steps.find((x) => x.id === current!.stepId);
+      return {
+        node: current, status: "running", eventType: "queued",
+        eventKey: "start:queued:" + current.id,
+        queue: step?.queue || step?.role || "",
+        assignedRole: step?.role || step?.assigneeName || "",
+      };
+    }
+    current = nextNodes(graph, current.id)[0];
+  }
+  throw new Error("The published design has no reachable step or End after Start.");
+}
+
 export async function startRun(
   db: ActusDb, entity: string,
-  input: { versionId: string; phase?: Phase; linkedDbKey?: string; linkedRecordId?: string; linkedTitle?: string; idempotencyKey: string },
-  actor: string, at = nowIso()
+  input: { versionId: string; phase?: Phase; linkedDbKey?: string; linkedRecordId?: string; linkedTitle?: string; workflowId?: string; triggerId?: string; idempotencyKey: string },
+  actorInput: ActorInput, at = nowIso()
 ) {
+  const actor = normalizeActor(actorInput);
+  // Review B3: the idempotency key is a fresh request id per
+  // intentional start, reused only by a retry of that same start.
+  // Two jobs with the same title carry different keys and stay
+  // distinct runs; a double-click or network retry reuses its key
+  // and returns the one run it already created.
+  // P1: validate and resolve the first step BEFORE inserting, then
+  // commit the run and its initial event in one transaction. A
+  // forced first-step failure leaves no run and no event, and a
+  // retry with the same key creates exactly one complete run.
+  const version = await getVersion(db, entity, input.versionId);
+  // An existing complete run for this key returns as-is, even if
+  // the caller now points at another version: the key names the
+  // one intentional start. An incomplete legacy row (running with
+  // no current node, the old insert-then-fail shape) is completed
+  // in place instead of being handed back empty.
   const existing = (await db.prepare(
     "SELECT * FROM process_runs WHERE entity=? AND idempotency_key=?"
   ).get(entity, input.idempotencyKey)) as Record<string, unknown> | undefined;
-  if (existing) return { run: existing, created: false };
-  const version = await getVersion(db, entity, input.versionId);
+  if (existing && String(existing.current_node_id ?? "") !== "") {
+    return { run: existing, created: false };
+  }
   if (!version) throw new Error("Publish a version first, then start a run from it.");
   // A run starts from the design on screen: a version published
   // from another phase (Current vs Future A/B/C) is never silently
@@ -315,24 +688,60 @@ export async function startRun(
   if (input.phase && version.phase !== input.phase) {
     throw new Error(`That published version is ${String(version.phase)}, not ${input.phase}. Publish the ${input.phase} design, then start the run.`);
   }
-  const run: Record<string, unknown> = {
-    id: newId("run"), entity, version_id: input.versionId, map_id: version.map_id,
-    linked_db_key: input.linkedDbKey ?? "", linked_record_id: input.linkedRecordId ?? "",
-    linked_title: input.linkedTitle ?? "", status: "running", current_node_id: "",
-    idempotency_key: input.idempotencyKey, started_by: actor, started_at: at, completed_at: "",
-  };
-  await db.prepare(
-    `INSERT INTO process_runs (id,entity,version_id,map_id,linked_db_key,linked_record_id,linked_title,status,current_node_id,idempotency_key,started_by,started_at,completed_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
-  ).run(String(run.id), entity, String(run.version_id), String(run.map_id), String(run.linked_db_key), String(run.linked_record_id),
-    String(run.linked_title), String(run.status), "", String(run.idempotency_key), actor, at, "");
-  const start = version.graph.nodes.find((n) => n.kind === "start");
-  if (!start) throw new Error("The published design has no Start node.");
-  const first = nextNodes(version.graph, start.id)[0];
-  if (!first) throw new Error("The published design has no step after Start.");
-  run.status = await queueNode(db, run, version.graph, first, actor, "start", at);
-  const fresh = await db.prepare("SELECT * FROM process_runs WHERE id=?").get(String(run.id));
-  return { run: fresh as Record<string, unknown>, created: true };
+  const graphErrors = validateGraph(version.graph);
+  if (graphErrors.length) {
+    throw new Error("The published design cannot run: " + graphErrors.join(" "));
+  }
+  const initial = resolveInitialState(version.graph);
+  const runId = existing ? String(existing.id) : newId("run");
+  try {
+    return await inTransaction(db, async (tx) => {
+      await advisoryLock(tx, "process-run:" + entity + ":" + input.idempotencyKey);
+      const raced = (await tx.prepare(
+        "SELECT * FROM process_runs WHERE entity=? AND idempotency_key=?"
+      ).get(entity, input.idempotencyKey)) as Record<string, unknown> | undefined;
+      if (raced && String(raced.current_node_id ?? "") !== "") {
+        return { run: raced, created: false };
+      }
+      const id = raced ? String(raced.id) : runId;
+      if (raced) {
+        // The hollow row never started, so the retry may rebind it
+        // to the version it names before completing it.
+        await tx.prepare("UPDATE process_runs SET version_id=?,map_id=?,status=?,current_node_id=?,completed_at=? WHERE id=?")
+          .run(input.versionId, String(version.map_id), initial.status, initial.node.id, initial.status === "completed" ? at : "", id);
+      } else {
+        await tx.prepare(
+          `INSERT INTO process_runs (id,entity,version_id,map_id,linked_db_key,linked_record_id,linked_title,status,current_node_id,idempotency_key,started_by,started_by_id,workflow_id,trigger_id,started_at,completed_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+        ).run(id, entity, input.versionId, String(version.map_id), input.linkedDbKey ?? "",
+          input.linkedRecordId ?? "", input.linkedTitle ?? "", initial.status, initial.node.id,
+          input.idempotencyKey, actor.name, actor.id, input.workflowId ?? "", input.triggerId ?? "", at, initial.status === "completed" ? at : "");
+      }
+      const dupEvent = await tx.prepare(
+        "SELECT id FROM process_step_events WHERE run_id=? AND idempotency_key=?"
+      ).get(id, initial.eventKey);
+      if (!dupEvent) {
+        await tx.prepare(
+          `INSERT INTO process_step_events (id,run_id,entity,node_id,step_id,event_type,actor,actor_id,queue,assigned_role,note,idempotency_key,created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+        ).run(newId("ev"), id, entity, initial.node.id, initial.node.stepId ?? "", initial.eventType,
+          actor.name, actor.id, initial.queue, initial.assignedRole, "", initial.eventKey, at);
+      }
+      const fresh = await tx.prepare("SELECT * FROM process_runs WHERE id=?").get(id);
+      return { run: fresh as Record<string, unknown>, created: !raced };
+    });
+  } catch (err) {
+    // The transaction rolled back on Postgres. On a handle without
+    // transactions, remove the partial run and its events so the
+    // retry starts clean instead of finding a hollow row.
+    if (!existing) {
+      try {
+        await db.prepare("DELETE FROM process_step_events WHERE run_id=?").run(runId);
+        await db.prepare("DELETE FROM process_runs WHERE id=?").run(runId);
+      } catch { /* rollback already removed them */ }
+    }
+    throw err;
+  }
 }
 
 export async function getRun(db: ActusDb, entity: string, runId: string) {
@@ -340,12 +749,18 @@ export async function getRun(db: ActusDb, entity: string, runId: string) {
     Record<string, unknown> | undefined;
   if (!run) return null;
   const events = (await db.prepare(
-    "SELECT node_id,step_id,event_type,actor,queue,assigned_role,note,created_at FROM process_step_events WHERE run_id=? ORDER BY created_at, id"
+    "SELECT * FROM process_step_events WHERE run_id=? ORDER BY created_at, id"
   ).all(runId)) as Record<string, unknown>[];
   const version = await getVersion(db, entity, String(run.version_id));
+  const graph = version?.graph ?? null;
+  const currentNode = graph?.nodes.find((n) => n.id === run.current_node_id) ?? null;
   return {
-    run, graph: version?.graph ?? null, phase: version?.phase ?? "",
+    run, graph, phase: version?.phase ?? "",
     versionNo: version?.version_no ?? null,
+    // Review B4: the current step always resolves from the run's
+    // frozen published version, never from the editable canvas.
+    currentNode,
+    currentStep: currentNode?.stepId ? graph?.steps.find((st) => st.id === currentNode.stepId) ?? null : null,
     events,
     timing: summarizeEvents(events.map((e) => ({
       nodeId: String(e.node_id), stepId: String(e.step_id),
@@ -376,7 +791,7 @@ async function advisoryLock(db: ActusDb, key: string): Promise<void> {
 export async function transitionRun(
   db: ActusDb, entity: string, runId: string,
   input: { action: string; edgeId?: string; note?: string; idempotencyKey: string },
-  actor: string, at = nowIso()
+  actorInput: ActorInput, at = nowIso()
 ) {
   // Audit F17: the whole transition runs in one transaction with the
   // run row locked, so the state check, the event, and the state
@@ -424,12 +839,18 @@ export async function transitionRun(
         );
       }
     };
+    const actor = normalizeActor(actorInput);
+    const ownership = await resolveStepOwnership(tx, entity, step);
     const requireAssignment = () => {
-      // A named assignee owns the step. After an escalation the
-      // backup queue owns it, so any signed-in person may take it.
-      const assignee = (step?.assigneeName || "").trim();
-      if (assignee && actor !== assignee && !escalated) {
-        throw new Error(`This step is assigned to ${assignee}. Only they can move it.`);
+      // Review B5: only the assignee (by stable id) or the role
+      // queue may take a step; after escalation only the backup
+      // person or backup queue may. No display-name matching for a
+      // signed-in session, and no admin bypass.
+      if (!actorMayTakeStep(actor, ownership, escalated)) {
+        const who = escalated
+          ? (step?.backupName || step?.backupRole || "the backup queue")
+          : (ownership.assigneeName || ownership.queueRole || "its assigned queue");
+        throw new Error(`This step belongs to ${who}. Only they can move it.`);
       }
     };
     const requireSopAck = async () => {
@@ -438,7 +859,7 @@ export async function transitionRun(
         // v2 and v3 at once. Ask for this step's exact version.
         const ack = await tx.prepare(
           "SELECT sop_version FROM process_sop_acks WHERE entity=? AND sop_id=? AND sop_version=? AND person=?"
-        ).get(entity, step.sopId, step.sopVersion, actor) as { sop_version: string } | undefined;
+        ).get(entity, step.sopId, step.sopVersion, actor.id || actor.name) as { sop_version: string } | undefined;
         if (sopAckNeeded(step, ack?.sop_version ?? null)) {
           throw new Error(`Acknowledge SOP ${step.sopId} version ${step.sopVersion} before starting this step.`);
         }
@@ -475,7 +896,9 @@ export async function transitionRun(
         throw new Error("Start this step before completing it, so the SOP acknowledgment and the handling time are recorded.");
       }
       requireAssignment();
-      if (String(startedEvent.actor) !== actor && !escalated && !(step?.assigneeName || "").trim()) {
+      const starterId = String(startedEvent.actor_id ?? "");
+      const sameStarter = starterId && actor.id ? starterId === actor.id : String(startedEvent.actor) === actor.name;
+      if (!sameStarter && !escalated && !ownership.assigneeUserId && !ownership.assigneeName) {
         throw new Error(`This step was started by ${String(startedEvent.actor)}. Only they can complete it.`);
       }
       await requireSopAck();
@@ -521,12 +944,9 @@ export async function transitionRun(
       const queued = [...detail.events].reverse().find(
         (e) => e.node_id === node.id && (e.event_type === "queued" || e.event_type === "reopened"));
       if (step && queued && escalationDue(step, String(queued.created_at), at)) {
-        await tx.prepare(
-          `INSERT INTO process_step_events (id,run_id,entity,node_id,step_id,event_type,actor,queue,assigned_role,note,idempotency_key,created_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
-        ).run(newId("ev"), runId, entity, node.id, node.stepId ?? "", "escalated", actor,
-          step.queue || "", step.backupRole || "", `Unclaimed past ${step.responseMinutes} minutes; backup ${step.backupRole} takes it.`,
-          input.idempotencyKey, at);
+        await addEvent(tx, runId, entity, node, "escalated", actor, input.idempotencyKey,
+          `Unclaimed past ${step.responseMinutes} minutes; backup ${step.backupName || step.backupRole} takes it.`, at,
+          step.queue || "", step.backupRole || "");
       } else {
         await addEvent(tx, runId, entity, node, "escalation-checked", actor, input.idempotencyKey, "Not due yet.", at);
       }
@@ -537,13 +957,49 @@ export async function transitionRun(
   });
 }
 
-export async function ackSop(db: ActusDb, entity: string, sopId: string, sopVersion: string, person: string) {
+export async function ackSop(db: ActusDb, entity: string, sopId: string, sopVersion: string, personInput: ActorInput) {
   if (!sopId.trim() || !sopVersion.trim()) throw new Error("Name the SOP and the exact version being acknowledged.");
+  const person = normalizeActor(personInput);
+  // Keyed by stable user id for a session (person column), with the
+  // display name kept alongside; legacy callers key by name.
   await db.prepare(
-    `INSERT INTO process_sop_acks (entity,sop_id,sop_version,person,acked_at) VALUES (?,?,?,?,?)
-     ON CONFLICT (entity,sop_id,sop_version,person) DO UPDATE SET acked_at=EXCLUDED.acked_at`
-  ).run(entity, sopId, sopVersion, person, nowIso());
-  return { sopId, sopVersion, person };
+    `INSERT INTO process_sop_acks (entity,sop_id,sop_version,person,person_id,person_name,acked_at) VALUES (?,?,?,?,?,?,?)
+     ON CONFLICT (entity,sop_id,sop_version,person) DO UPDATE SET acked_at=EXCLUDED.acked_at,person_id=EXCLUDED.person_id,person_name=EXCLUDED.person_name`
+  ).run(entity, sopId, sopVersion, person.id || person.name, person.id, person.name, nowIso());
+  return { sopId, sopVersion, person: person.id || person.name, personId: person.id, personName: person.name };
+}
+
+/** Acknowledge the SOP on the run's current frozen step (B4). The
+ *  client names only the run; the SOP id and version come from the
+ *  published version the run is executing. */
+export async function ackRunSop(db: ActusDb, entity: string, runId: string, actorInput: ActorInput) {
+  const detail = await getRun(db, entity, runId);
+  if (!detail) throw new Error("Run not found for this business.");
+  const step = detail.currentStep;
+  if (!step?.sopId || !step.sopVersion) throw new Error("The current step has no SOP to acknowledge.");
+  const ack = await ackSop(db, entity, step.sopId, step.sopVersion, actorInput);
+  return { ...ack, runId, stepId: step.id, stepTitle: step.title };
+}
+
+/** True when the current visit to a node has escalated to backup. */
+export function runEscalated(events: Record<string, unknown>[], nodeId: string): boolean {
+  const nodeEvents = events.filter((e) => e.node_id === nodeId);
+  let visitStart = -1;
+  nodeEvents.forEach((e, i) => {
+    if (e.event_type === "queued" || e.event_type === "reopened") visitStart = i;
+  });
+  return nodeEvents.slice(visitStart + 1).some((e) => e.event_type === "escalated");
+}
+
+export async function sopAckedFor(
+  db: ActusDb, entity: string, step: ProcessStep | null | undefined, actorInput: ActorInput
+): Promise<boolean> {
+  if (!step?.sopId || !step.sopVersion) return true;
+  const actor = normalizeActor(actorInput);
+  const ack = await db.prepare(
+    "SELECT sop_version FROM process_sop_acks WHERE entity=? AND sop_id=? AND sop_version=? AND person=?"
+  ).get(entity, step.sopId, step.sopVersion, actor.id || actor.name) as { sop_version: string } | undefined;
+  return !sopAckNeeded(step, ack?.sop_version ?? null);
 }
 
 // --- Skill versions + AI proposals (IDs 32, 33, 36) -------------------------
@@ -629,6 +1085,251 @@ export function approvedSkillPrompt(versions: SkillVersionRow[]): { versionNo: n
     examples ? "Examples: " + examples : "",
   ].filter(Boolean);
   return { versionNo: Number(approved.version_no) || 0, system: parts.join("\n") };
+}
+
+
+/** Review B4: the skill for a run comes from its frozen current
+ *  step. A pinned skillVersion on that step wins over whatever is
+ *  approved today; without a pin, the currently approved version of
+ *  the step's skill runs. Editing a future draft (or approving a
+ *  newer skill version) never changes an existing run's pinned skill. */
+export function frozenStepSkillPrompt(
+  step: ProcessStep | null | undefined, versions: SkillVersionRow[]
+): { skillId: string; versionNo: number; system: string } | null {
+  if (!step?.skillId) return null;
+  const pinned = Number(step.skillVersion) || 0;
+  if (pinned > 0) {
+    const row = versions.find((v) => Number(v.version_no) === pinned);
+    if (!row) return null;
+    const prompt = approvedSkillPrompt([{ ...row, approved: 1 }]);
+    return prompt ? { skillId: step.skillId, ...prompt } : null;
+  }
+  const prompt = approvedSkillPrompt(versions);
+  return prompt ? { skillId: step.skillId, ...prompt } : null;
+}
+
+/** Resolve a linked record (picker fields, Review B3) to a title and
+ *  a compact context string, from seed_rows or crm_records. Returns
+ *  null when the record does not exist in this install. */
+export async function lookupLinkedRecord(
+  db: ActusDb, dbKey: string, recordId: string
+): Promise<{ dbKey: string; recordId: string; title: string; context: string } | null> {
+  if (!dbKey || !recordId) return null;
+  try {
+    if (dbKey.startsWith("crm:")) {
+      const row = (await db.prepare("SELECT data FROM crm_records WHERE db=? AND id=?")
+        .get(dbKey.slice(4), recordId)) as { data: string } | undefined;
+      if (!row) return null;
+      const data = JSON.parse(row.data) as Record<string, unknown>;
+      return {
+        dbKey, recordId, title: String(data.name ?? recordId),
+        context: JSON.stringify(data).slice(0, 2000),
+      };
+    }
+    const row = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key=? AND id=?")
+      .get(dbKey, recordId)) as { cells: string } | undefined;
+    if (!row) return null;
+    const cells = JSON.parse(row.cells) as unknown[];
+    return {
+      dbKey, recordId, title: String(cells[1] ?? recordId),
+      context: cells.map((c) => String(c ?? "")).join(" | ").slice(0, 2000),
+    };
+  } catch {
+    return null;
+  }
+}
+
+// --- Typed workflow triggers (Review B6) -----------------------------------
+//
+// A trigger is a typed contract, not free text: event type, source
+// form, an optional field filter, the published version to start,
+// and Active/Paused. A matching form submission starts that version
+// exactly once per event id; a duplicate event is ignored and a
+// Paused workflow suppresses new starts. Preview evaluates the same
+// contract against a sample payload and writes nothing.
+export type WorkflowTrigger = {
+  id: string; entity: string; workflow_id: string; map_id: string;
+  event_type: string; source_id: string; filter_json: string;
+  version_id: string; status: string;
+  created_by_id: string; updated_at: string;
+  filter: { field?: string; equals?: string; contains?: string };
+};
+function triggerFromRow(r: Record<string, unknown>): WorkflowTrigger {
+  let filter: WorkflowTrigger["filter"] = {};
+  try { filter = JSON.parse(String(r.filter_json || "{}")); } catch { filter = {}; }
+  return { ...(r as unknown as WorkflowTrigger), filter };
+}
+export async function getWorkflowTrigger(db: ActusDb, entity: string, workflowId: string) {
+  const row = (await db.prepare(
+    "SELECT * FROM process_workflow_triggers WHERE entity=? AND workflow_id=?"
+  ).get(entity, workflowId)) as Record<string, unknown> | undefined;
+  return row ? triggerFromRow(row) : null;
+}
+export async function saveWorkflowTrigger(
+  db: ActusDb, entity: string,
+  input: {
+    workflowId: string; mapId: string; eventType: string; sourceId?: string;
+    filter?: { field?: string; equals?: string; contains?: string };
+    versionId: string; status: string;
+  },
+  actorInput: ActorInput
+) {
+  if (!input.workflowId || !input.mapId) throw new Error("Link a process tree before saving a trigger.");
+  if (input.eventType !== "form-submitted" && input.eventType !== "manual") {
+    throw new Error("Pick a trigger event: Form submitted or Manual only.");
+  }
+  if (input.status !== "Active" && input.status !== "Paused") {
+    throw new Error("Trigger status is Active or Paused.");
+  }
+  if (input.eventType === "form-submitted") {
+    if (!input.versionId) throw new Error("Publish a version and select it for the trigger.");
+    const version = await getVersion(db, entity, input.versionId);
+    if (!version) throw new Error("That published version does not exist for this business.");
+    if (String(version.map_id) !== input.mapId) {
+      throw new Error("That published version belongs to a different process tree.");
+    }
+  }
+  const actor = normalizeActor(actorInput);
+  const existing = await getWorkflowTrigger(db, entity, input.workflowId);
+  const id = existing?.id ?? newId("trig");
+  const filterJson = JSON.stringify(input.filter ?? {});
+  if (existing) {
+    await db.prepare(
+      `UPDATE process_workflow_triggers SET map_id=?,event_type=?,source_id=?,filter_json=?,version_id=?,status=?,updated_at=? WHERE id=?`
+    ).run(input.mapId, input.eventType, input.sourceId ?? "", filterJson, input.versionId ?? "",
+      input.status, nowIso(), id);
+  } else {
+    await db.prepare(
+      `INSERT INTO process_workflow_triggers (id,entity,workflow_id,map_id,event_type,source_id,filter_json,version_id,status,created_by_id,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+    ).run(id, entity, input.workflowId, input.mapId, input.eventType, input.sourceId ?? "",
+      filterJson, input.versionId ?? "", input.status, actor.id, nowIso());
+  }
+  return getWorkflowTrigger(db, entity, input.workflowId);
+}
+
+export type TriggerEvent = {
+  eventId: string; eventType: string; sourceId?: string;
+  payload?: Record<string, unknown>; linkedTitle?: string;
+  linkedDbKey?: string; linkedRecordId?: string;
+};
+/** Pure contract check shared by preview and firing. */
+export function evaluateTrigger(
+  trigger: Pick<WorkflowTrigger, "event_type" | "source_id" | "status" | "filter" | "version_id">,
+  event: TriggerEvent, workflowStatus = ""
+): { wouldStart: boolean; reason: string } {
+  if (trigger.event_type !== event.eventType) {
+    return { wouldStart: false, reason: `Event is ${event.eventType}; this trigger listens for ${trigger.event_type}.` };
+  }
+  if (trigger.source_id && trigger.source_id !== "*" && event.sourceId && trigger.source_id !== event.sourceId) {
+    return { wouldStart: false, reason: "The submission came from a different form than the trigger source." };
+  }
+  const f = trigger.filter ?? {};
+  if (f.field) {
+    const value = String(event.payload?.[f.field] ?? "");
+    if (f.equals !== undefined && f.equals !== "" && value !== f.equals) {
+      return { wouldStart: false, reason: `Filter: ${f.field} is "${value}", not "${f.equals}".` };
+    }
+    if (f.contains && !value.toLowerCase().includes(f.contains.toLowerCase())) {
+      return { wouldStart: false, reason: `Filter: ${f.field} does not contain "${f.contains}".` };
+    }
+  }
+  if (trigger.status !== "Active" || (workflowStatus && workflowStatus !== "Active")) {
+    return { wouldStart: false, reason: "Paused: new starts are suppressed until the workflow is Active." };
+  }
+  if (!trigger.version_id) return { wouldStart: false, reason: "No published version is selected for this trigger." };
+  return { wouldStart: true, reason: "Matching event: the selected published version would start once." };
+}
+
+async function workflowRow(db: ActusDb, workflowId: string) {
+  try {
+    const row = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key=? AND id=?")
+      .get("workflows:workflows", workflowId)) as { cells: string } | undefined;
+    if (!row) return null;
+    const cells = JSON.parse(row.cells) as unknown[];
+    return { title: String(cells[1] ?? ""), status: String(cells[4] ?? ""), entity: String(cells[7] ?? "") };
+  } catch {
+    return null;
+  }
+}
+
+/** Fire one trigger for one event. Duplicate event ids are ignored;
+ *  suppressed and non-matching events are recorded so a replay after
+ *  unpausing still cannot start a second run from the same event. */
+export async function fireWorkflowTrigger(
+  db: ActusDb, entity: string, trigger: WorkflowTrigger,
+  event: TriggerEvent, actorInput: ActorInput, at = nowIso()
+) {
+  const prior = (await db.prepare(
+    "SELECT * FROM process_trigger_events WHERE entity=? AND trigger_id=? AND event_id=?"
+  ).get(entity, trigger.id, event.eventId)) as Record<string, unknown> | undefined;
+  if (prior && prior.status !== "failed") {
+    return { started: false, duplicate: true, status: String(prior.status), runId: String(prior.run_id ?? ""), reason: "Duplicate event ignored: this event was already processed." };
+  }
+  const wf = await workflowRow(db, trigger.workflow_id);
+  const verdict = evaluateTrigger(trigger, event, wf?.status ?? "");
+  const recordEvent = async (status: string, runId: string) => {
+    if (prior) {
+      await db.prepare("UPDATE process_trigger_events SET status=?,run_id=? WHERE id=?")
+        .run(status, runId, String(prior.id));
+    } else {
+      await db.prepare(
+        `INSERT INTO process_trigger_events (id,entity,trigger_id,workflow_id,event_id,source_id,status,run_id,payload_json,created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`
+      ).run(newId("tev"), entity, trigger.id, trigger.workflow_id, event.eventId,
+        event.sourceId ?? "", status, runId, JSON.stringify(event.payload ?? {}).slice(0, 4000), at);
+    }
+  };
+  if (!verdict.wouldStart) {
+    const status = /Paused/.test(verdict.reason) ? "suppressed" : "no-match";
+    await recordEvent(status, "");
+    return { started: false, duplicate: false, status, runId: "", reason: verdict.reason };
+  }
+  try {
+    const { run, created } = await startRun(db, entity, {
+      versionId: trigger.version_id,
+      linkedDbKey: event.linkedDbKey ?? "", linkedRecordId: event.linkedRecordId ?? "",
+      linkedTitle: event.linkedTitle || wf?.title || "Form submission",
+      workflowId: trigger.workflow_id, triggerId: trigger.id,
+      idempotencyKey: `trigger:${trigger.id}:${event.eventId}`,
+    }, actorInput, at);
+    await recordEvent("started", String(run.id));
+    return { started: created, duplicate: !created, status: "started", runId: String(run.id), reason: verdict.reason };
+  } catch (err) {
+    await recordEvent("failed", "").catch(() => undefined);
+    throw err;
+  }
+}
+
+/** Every Active form-submitted trigger in the business whose source
+ *  matches this form. Called by the website form submit route. */
+export async function fireFormSubmittedTriggers(
+  db: ActusDb, entity: string,
+  event: { formId: string; eventId: string; payload?: Record<string, unknown>; linkedTitle?: string; linkedRecordId?: string },
+  actorInput: ActorInput = { id: "", name: "Form submission", role: "" }
+) {
+  let rows: Record<string, unknown>[] = [];
+  try {
+    rows = (await db.prepare(
+      "SELECT * FROM process_workflow_triggers WHERE entity=? AND event_type=?"
+    ).all(entity, "form-submitted")) as Record<string, unknown>[];
+  } catch {
+    return []; // pre-migration install: submissions still save
+  }
+  const results = [];
+  for (const row of rows) {
+    const trigger = triggerFromRow(row);
+    if (trigger.source_id && trigger.source_id !== "*" && trigger.source_id !== event.formId) continue;
+    results.push({
+      triggerId: trigger.id, workflowId: trigger.workflow_id,
+      ...(await fireWorkflowTrigger(db, entity, trigger, {
+        eventId: event.eventId, eventType: "form-submitted", sourceId: event.formId,
+        payload: event.payload, linkedTitle: event.linkedTitle,
+        linkedDbKey: "website:form-submissions", linkedRecordId: event.linkedRecordId ?? event.eventId,
+      }, actorInput)),
+    });
+  }
+  return results;
 }
 
 export async function createProposal(

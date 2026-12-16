@@ -1,17 +1,24 @@
 // /api/process-runs: executable workflows (Batch C, IDs 13-20, 32,
-// 33, 36). Publish an immutable version, compare Current against
-// Future A/B/C, record the chosen alternative, start a run bound to
-// a job or order, move it step by step, version AI skills, and run
-// a skill at a step into a reviewable draft proposal. Session
-// gated and scoped to a business the user may access.
+// 33, 36; Review B3-B6). Publish an immutable version, compare
+// Current against Future A/B/C, record the chosen alternative,
+// start a run bound to a picked record, move it step by step,
+// acknowledge the frozen step's SOP, version AI skills, run the
+// frozen step's skill into a reviewable draft, and save/preview the
+// typed workflow trigger. Session gated and scoped to a business
+// the user may access. Identity is always the session's stable user
+// id; display names from the client are never trusted (B5).
 import { getDb } from "@/lib/db";
-import { authJson, getSessionUser } from "@/lib/auth";
+import { authJson, getSessionUser, type SessionUser } from "@/lib/auth";
 import { resolveConstraintEntity } from "@/lib/constraints";
 import {
-  ackSop, approveSkillVersion, approvedSkillPrompt, compareDesigns, createProposal, decideProposal,
-  getDesignChoice, getRun, getVersion, listProposals, listRuns, listSkillVersions,
-  listVersions, publishSkillVersion, publishVersion, recordDesignChoice,
-  startRun, transitionRun, PHASES, type Phase, type ProcessGraph,
+  ackRunSop, ackSop, actorMayTakeStep, approveSkillVersion, compareDesigns,
+  createProposal, decideProposal, evaluateTrigger, frozenStepSkillPrompt,
+  getDesignChoice, getRun, getVersion, getWorkflowTrigger, listProposals,
+  listRuns, listSkillVersions, listVersions, lookupLinkedRecord,
+  publishSkillVersion, publishVersion, recordDesignChoice,
+  resolveStepOwnership, runEscalated, saveWorkflowTrigger, sopAckedFor, startRun,
+  transitionRun, PHASES, type Phase, type ProcessActor, type ProcessGraph,
+  type ProcessStep,
 } from "@/lib/process-execution";
 import {
   aiProvider, chatWithProvider, getApiKeyPublic, getDecryptedApiKey,
@@ -24,6 +31,28 @@ export const runtime = "nodejs";
 type Body = Record<string, unknown>;
 const text = (b: Body, k: string) => (typeof b[k] === "string" ? (b[k] as string).trim() : "");
 const isPhase = (v: string): v is Phase => (PHASES as string[]).includes(v);
+const actorOf = (session: SessionUser): ProcessActor => ({
+  id: session.userId, name: session.name, role: session.role,
+});
+
+/** SOP title/body from the SOP library when the step's sopId names a
+ *  library row (by id or title); otherwise the id itself is shown. */
+async function sopDetail(db: ReturnType<typeof getDb>, step: ProcessStep | null) {
+  if (!step?.sopId) return null;
+  let title = step.sopId;
+  try {
+    const rows = (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key=?")
+      .all("workflows:sop-library-and-knowledge-base")) as { id: string; cells: string }[];
+    for (const r of rows) {
+      const cells = JSON.parse(r.cells) as unknown[];
+      if (r.id === step.sopId || String(cells[1] ?? "") === step.sopId) {
+        title = String(cells[1] ?? step.sopId);
+        break;
+      }
+    }
+  } catch { /* library unreadable: show the id */ }
+  return { sopId: step.sopId, sopVersion: step.sopVersion ?? "", title };
+}
 
 export async function GET(request: Request) {
   const session = await getSessionUser(request);
@@ -31,32 +60,58 @@ export async function GET(request: Request) {
   const db = getDb();
   const params = new URL(request.url).searchParams;
   const entity = resolveConstraintEntity(session, params.get("entity"));
+  const actor = actorOf(session);
   try {
     const runId = params.get("runId") ?? "";
     if (runId) {
       const detail = await getRun(db, entity, runId);
       if (!detail) return authJson({ error: "Run not found for this business." }, 404);
       const props = await listProposals(db, entity, runId);
-      return authJson({ ...detail, ...props });
+      return authJson({
+        ...detail, ...props,
+        sop: await sopDetail(db, detail.currentStep),
+        sopAcked: await sopAckedFor(db, entity, detail.currentStep, actor),
+      });
     }
     const mapId = params.get("mapId") ?? "";
+    const workflowId = params.get("workflowId") ?? "";
     const runRows = (await listRuns(db, entity, mapId)) as Record<string, unknown>[];
-    // Enrich each run with its current node and outgoing branches
-    // so the panel can offer explicit branch buttons at a decision
-    // instead of a Complete button that would pick a branch.
+    // Enrich each run with its frozen current step, branches, SOP
+    // acknowledgement state, and whether this user may take it, so
+    // the panel shows the real controls for the real step (B4/B5)
+    // and explicit branch buttons at a decision.
     const runs = await Promise.all(runRows.map(async (run) => {
       const version = await getVersion(db, entity, String(run.version_id)).catch(() => null);
       const node = version?.graph.nodes.find((n) => n.id === run.current_node_id);
+      const step = node?.stepId
+        ? version?.graph.steps.find((s) => s.id === node.stepId) ?? null : null;
       const branches = version && node
         ? version.graph.edges.filter((e) => e.from === node.id)
             .map((e) => ({ edgeId: e.id, label: e.label || e.id }))
         : [];
-      return { ...run, currentNodeKind: node?.kind ?? "", branches };
+      const ownership = await resolveStepOwnership(db, entity, step ?? undefined);
+      const runEvents = (await db.prepare("SELECT * FROM process_step_events WHERE run_id=? ORDER BY created_at, id")
+        .all(String(run.id)).catch(() => [])) as Record<string, unknown>[];
+      const escalated = node ? runEscalated(runEvents, node.id) : false;
+      return {
+        ...run,
+        versionNo: version?.version_no ?? null,
+        currentNodeKind: node?.kind ?? "",
+        currentNodeTitle: node?.title ?? "",
+        currentStep: step,
+        branches,
+        sop: await sopDetail(db, step),
+        sopAcked: await sopAckedFor(db, entity, step, actor),
+        ownership,
+        escalated,
+        mayTakeStep: actorMayTakeStep(actor, ownership, escalated),
+      };
     }));
     return authJson({
       entity,
       versions: mapId ? await listVersions(db, entity, mapId) : [],
       choice: mapId ? await getDesignChoice(db, entity, mapId) : null,
+      trigger: workflowId ? await getWorkflowTrigger(db, entity, workflowId).catch(() => null) : null,
       runs,
       ...(await listProposals(db, entity)),
     });
@@ -74,6 +129,7 @@ export async function POST(request: Request) {
   catch { return authJson({ error: "Send a JSON body with an action." }, 400); }
   const entity = resolveConstraintEntity(session, text(body, "entity") || null);
   const action = text(body, "action");
+  const actor = actorOf(session);
   const canManage = session.role === "Admin" || session.role === "Manager";
   try {
     if (action === "compare") {
@@ -96,15 +152,27 @@ export async function POST(request: Request) {
     }
     if (action === "start-run") {
       if (!text(body, "versionId") || !text(body, "idempotencyKey")) {
-        return authJson({ error: "Publish a version first; a run needs its version and an idempotency key." }, 400);
+        return authJson({ error: "Publish a version first; a run needs its version and a fresh request id." }, 400);
+      }
+      // Review B3: a picked record must exist; its title labels the
+      // run unless the user typed their own job title. Same title,
+      // different request id = a different run.
+      const linkedDbKey = text(body, "linkedDbKey");
+      const linkedRecordId = text(body, "linkedRecordId");
+      let linkedTitle = text(body, "linkedTitle");
+      if (linkedDbKey || linkedRecordId) {
+        const record = await lookupLinkedRecord(db, linkedDbKey, linkedRecordId);
+        if (!record) return authJson({ error: "That linked record does not exist. Pick a record again." }, 400);
+        if (!linkedTitle) linkedTitle = record.title;
       }
       const phase = text(body, "phase");
       return authJson(await startRun(db, entity, {
         versionId: text(body, "versionId"),
         phase: isPhase(phase) ? phase : undefined,
-        linkedDbKey: text(body, "linkedDbKey"), linkedRecordId: text(body, "linkedRecordId"),
-        linkedTitle: text(body, "linkedTitle"), idempotencyKey: text(body, "idempotencyKey"),
-      }, session.name));
+        linkedDbKey, linkedRecordId, linkedTitle,
+        workflowId: text(body, "workflowId"),
+        idempotencyKey: text(body, "idempotencyKey"),
+      }, actor));
     }
     if (action === "transition") {
       if (!text(body, "runId") || !text(body, "stepAction") || !text(body, "idempotencyKey")) {
@@ -113,10 +181,67 @@ export async function POST(request: Request) {
       return authJson(await transitionRun(db, entity, text(body, "runId"), {
         action: text(body, "stepAction"), edgeId: text(body, "edgeId"),
         note: text(body, "note"), idempotencyKey: text(body, "idempotencyKey"),
-      }, session.name));
+      }, actor));
     }
     if (action === "ack-sop") {
-      return authJson(await ackSop(db, entity, text(body, "sopId"), text(body, "sopVersion"), session.name));
+      // Review B4: with a runId the SOP comes from the run's frozen
+      // current step; the client cannot name a different SOP.
+      if (text(body, "runId")) {
+        return authJson(await ackRunSop(db, entity, text(body, "runId"), actor));
+      }
+      return authJson(await ackSop(db, entity, text(body, "sopId"), text(body, "sopVersion"), actor));
+    }
+    if (action === "save-trigger") {
+      if (!canManage) return authJson({ error: "Admin or Manager only" }, 403);
+      const filter = (body.filter ?? {}) as Record<string, unknown>;
+      const trigger = await saveWorkflowTrigger(db, entity, {
+        workflowId: text(body, "workflowId"), mapId: text(body, "mapId"),
+        eventType: text(body, "eventType"), sourceId: text(body, "sourceId"),
+        filter: {
+          field: typeof filter.field === "string" ? filter.field : "",
+          equals: typeof filter.equals === "string" ? filter.equals : "",
+          contains: typeof filter.contains === "string" ? filter.contains : "",
+        },
+        versionId: text(body, "versionId"), status: text(body, "status"),
+      }, actor);
+      return authJson({ trigger });
+    }
+    if (action === "preview-trigger") {
+      // Review B6 test preview: evaluate the typed contract against
+      // a sample submission. Writes nothing, consumes no event id.
+      const saved = text(body, "workflowId")
+        ? await getWorkflowTrigger(db, entity, text(body, "workflowId")).catch(() => null)
+        : null;
+      const filter = (body.filter ?? saved?.filter ?? {}) as Record<string, unknown>;
+      const candidate = {
+        event_type: text(body, "eventType") || saved?.event_type || "form-submitted",
+        source_id: text(body, "sourceId") || saved?.source_id || "",
+        status: text(body, "status") || saved?.status || "Paused",
+        version_id: text(body, "versionId") || saved?.version_id || "",
+        filter: {
+          field: typeof filter.field === "string" ? filter.field : "",
+          equals: typeof filter.equals === "string" ? filter.equals : "",
+          contains: typeof filter.contains === "string" ? filter.contains : "",
+        },
+      };
+      const sample = (body.sample ?? {}) as Record<string, unknown>;
+      const verdict = evaluateTrigger(candidate, {
+        eventId: "preview", eventType: "form-submitted",
+        sourceId: text(body, "sampleSourceId") || candidate.source_id,
+        payload: sample,
+      }, text(body, "workflowStatus"));
+      let firstStep = "";
+      let versionNo: unknown = null;
+      if (candidate.version_id) {
+        const version = await getVersion(db, entity, candidate.version_id).catch(() => null);
+        if (version) {
+          versionNo = version.version_no;
+          const start = version.graph.nodes.find((n) => n.kind === "start");
+          const firstEdge = start ? version.graph.edges.find((e) => e.from === start.id) : undefined;
+          firstStep = version.graph.nodes.find((n) => n.id === firstEdge?.to)?.title ?? "";
+        }
+      }
+      return authJson({ preview: { ...verdict, versionId: candidate.version_id, versionNo, firstStep } });
     }
     if (action === "publish-skill-version") {
       if (!canManage) return authJson({ error: "Admin or Manager only" }, 403);
@@ -138,18 +263,38 @@ export async function POST(request: Request) {
       return authJson({ versions: await listSkillVersions(db, entity, text(body, "skillId")) });
     }
     if (action === "run-skill") {
-      // Run skill at a step: the output lands as a draft proposal a
-      // named reviewer approves or rejects. Nothing is applied here.
-      const skillId = text(body, "skillId");
-      const skill = skillId ? await getSkill(db, entity, skillId) : null;
-      const versions = skillId ? await listSkillVersions(db, entity, skillId) : [];
-      // Execute the approved snapshot, not the live skill row: the
-      // skill may have been edited since that version was approved,
-      // and the proposal records the approved version number, so
-      // the prompt has to be that version's text. With no approved
-      // version, the live skill runs as an unapproved draft (v0)
-      // and the proposal review still gates the output.
-      const approved = approvedSkillPrompt(versions);
+      // Review B4: the skill, step, and linked record all resolve
+      // server-side from the run's frozen published version. Client
+      // skillId/stepId fields are ignored, so editing a future draft
+      // cannot change what an existing run executes.
+      const runId = text(body, "runId");
+      if (!runId) return authJson({ error: "Run a skill from a run, so its frozen step picks the skill." }, 400);
+      const detail = await getRun(db, entity, runId);
+      if (!detail) return authJson({ error: "Run not found for this business." }, 404);
+      const step = detail.currentStep;
+      if (!step?.skillId) {
+        return authJson({ error: "The current step of this run has no AI skill configured." }, 400);
+      }
+      const ownership = await resolveStepOwnership(db, entity, step);
+      const escalated = detail.currentNode ? runEscalated(detail.events, detail.currentNode.id) : false;
+      if (!actorMayTakeStep(actor, ownership, escalated)) {
+        return authJson({ error: "This step belongs to its assignee or queue. Only they can run its skill." }, 403);
+      }
+      const skill = await getSkill(db, entity, step.skillId);
+      if (!skill) return authJson({ error: "The current step's skill does not exist for this business." }, 404);
+      const versions = await listSkillVersions(db, entity, step.skillId);
+      const approved = frozenStepSkillPrompt(step, versions);
+      // Linked record context: the step's own link wins, then the
+      // record the run was started for.
+      const linked = (step.linkDbKey && step.linkRecordId)
+        ? await lookupLinkedRecord(db, step.linkDbKey, step.linkRecordId)
+        : await lookupLinkedRecord(db, String(detail.run.linked_db_key ?? ""), String(detail.run.linked_record_id ?? ""));
+      const context = [
+        `Step: ${step.title}`,
+        detail.run.linked_title ? `Job: ${String(detail.run.linked_title)}` : "",
+        linked ? `Linked record (${linked.dbKey} ${linked.recordId}): ${linked.title}\n${linked.context}` : "",
+        text(body, "input") || text(body, "beforeText"),
+      ].filter(Boolean).join("\n");
       let draft = text(body, "draft");
       let model = text(body, "model");
       let error = "";
@@ -169,25 +314,28 @@ export async function POST(request: Request) {
             model = pub?.model || provider.defaultModel;
             draft = await chatWithProvider(provider, pub ?? key, decrypted.secret, [
               { role: "system", content: approved ? approved.system
-                : (skill?.instructions || "Draft the step output.") +
-                  (skill?.contextNotes ? "\nContext: " + skill.contextNotes : "") },
-              { role: "user", content: text(body, "input") || text(body, "beforeText") },
+                : (skill.instructions || "Draft the step output.") +
+                  (skill.contextNotes ? "\nContext: " + skill.contextNotes : "") },
+              { role: "user", content: context },
             ]);
           } catch (err) {
             error = err instanceof Error ? err.message : "The provider call failed.";
           }
         }
       }
-      const minutesSaved = Math.max(0, Number(body.minutesSaved) || 0);
+      const minutesSaved = Math.max(0, Number(body.minutesSaved) || 0) || Number(step.minutesPerRun) || 0;
       const costUsd = Math.max(0, Number(body.costUsd) || 0);
       const result = await createProposal(db, entity, {
-        runId: text(body, "runId"), nodeId: text(body, "nodeId"), stepId: text(body, "stepId"),
-        skillId, skillVersion: approved ? approved.versionNo : 0,
-        model, beforeText: text(body, "beforeText"), afterText: draft,
+        runId, nodeId: detail.currentNode?.id ?? "", stepId: step.id,
+        skillId: step.skillId, skillVersion: approved ? approved.versionNo : 0,
+        model, beforeText: context, afterText: draft,
         costUsd, minutesSaved, error,
         idempotencyKey: text(body, "idempotencyKey") || `run-skill-${Date.now()}`,
       }, session.name);
-      return authJson({ ...result, elapsedMs: Date.now() - started, error: error || undefined });
+      return authJson({
+        ...result, elapsedMs: Date.now() - started, error: error || undefined,
+        skillId: step.skillId, skillVersion: approved ? approved.versionNo : 0, stepId: step.id,
+      });
     }
     if (action === "decide-proposal") {
       const decision = text(body, "decision");

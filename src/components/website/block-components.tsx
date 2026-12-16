@@ -45,7 +45,7 @@ export type WebsiteBlockData = {
   records: Record<string, DatabaseRecord[]>;
   // DirectorySearch and RelatedPages items keyed by block id,
   // resolved on the server from public pages of the site.
-  directory?: Record<string, { title: string; text: string; href: string; image?: string }[]>;
+  directory?: Record<string, { title: string; text: string; href: string; image?: string; date?: string; author?: string }[]>;
 };
 
 export const WebsiteDataContext = createContext<WebsiteBlockData>({ jobs: [], records: {} });
@@ -274,7 +274,7 @@ function LeadForm({
 function DirectorySearch({ p, design }: { p: Props; design: WebsiteDesign }) {
   const data = useContext(WebsiteDataContext);
   const resolve = useHref();
-  const own = arr<{ title?: string; text?: string; href?: string }>(p, "items");
+  const own = arr<{ title?: string; text?: string; href?: string; date?: string; author?: string }>(p, "items");
   const projected = data.directory?.[String(p.id ?? "")];
   const items = projected ?? own;
   const [q, setQ] = useState("");
@@ -287,9 +287,10 @@ function DirectorySearch({ p, design }: { p: Props; design: WebsiteDesign }) {
       <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 10 }}>
         {shown.map((i, n) => (<li key={n} style={{ border: "1px solid #e3e6e9", borderRadius: 10, padding: 14 }}>
           <a href={resolve(i.href ?? "#")} style={{ fontWeight: 700, color: design.colorPrimary, display: "inline-flex", alignItems: "center", minHeight: 44 }}>{i.title}</a>
+          {(i.date || i.author) ? <p style={{ margin: "2px 0 0", opacity: 0.7, fontSize: 14 }}>{[i.date, i.author].filter(Boolean).join(" · ")}</p> : null}
           <p style={{ margin: "4px 0 0", opacity: 0.8 }}>{i.text}</p></li>))}
       </ul>
-      {shown.length === 0 ? <p style={{ opacity: 0.75 }}>No matches. Try another search.</p> : null}
+      {shown.length === 0 ? <p style={{ opacity: 0.75 }}>{q ? "No matches. Try another search." : (str(p, "emptyText") || "Nothing published here yet. Check back soon.")}</p> : null}
     </div></div>
   );
 }
@@ -606,9 +607,9 @@ function ProductTourBlock({ p, design }: { p: Props; design: WebsiteDesign }) {
 
   return (
     <div style={sectionStyle(p, design)}>
-      <div style={{ maxWidth: 1120, margin: "0 auto" }}>
+      <div style={{ maxWidth: 1240, margin: "0 auto", width: "100%", boxSizing: "border-box" }}>
         <Heading p={p} design={design} />
-        <div role="tablist" aria-label={str(p, "heading") || "Product tour"} style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "center", marginBottom: 18 }}>
+        <div role="tablist" aria-label={str(p, "heading") || "Product tour"} style={{ display: "flex", gap: 4, flexWrap: "wrap", justifyContent: "center", marginBottom: 12 }}>
           {items.map((item) => {
             const active = item.id === selected.id;
             return (
@@ -620,9 +621,9 @@ function ProductTourBlock({ p, design }: { p: Props; design: WebsiteDesign }) {
                 aria-pressed={active}
                 onClick={() => setSelectedId(item.id)}
                 style={{
-                  display: "inline-flex", alignItems: "center", gap: 8, minHeight: 44,
-                  padding: "10px 14px", border: "none", borderBottom: active ? `3px solid ${design.colorPrimary}` : "3px solid transparent",
-                  background: "transparent", cursor: "pointer", fontWeight: 600, fontSize: 15,
+                  display: "inline-flex", alignItems: "center", gap: 6, minHeight: 44,
+                  padding: "8px 10px", border: "none", borderBottom: active ? `3px solid ${design.colorPrimary}` : "3px solid transparent",
+                  background: "transparent", cursor: "pointer", fontWeight: 600, fontSize: 14,
                   color: active ? design.colorPrimary : design.colorText, fontFamily: design.fontBody,
                 }}
               >
@@ -633,7 +634,7 @@ function ProductTourBlock({ p, design }: { p: Props; design: WebsiteDesign }) {
           })}
         </div>
         <figure style={{ margin: 0 }}>
-          <div style={{ background: "#dceee1", borderRadius: 12, padding: "28px 28px 0", overflow: "hidden" }}>
+          <div style={{ background: "#dceee1", borderRadius: 12, padding: "16px 16px 0", overflow: "hidden", boxSizing: "border-box" }}>
             {enableZoom ? (
               <button
                 ref={zoomButtonRef}
@@ -1328,12 +1329,13 @@ export function WebsiteBlockView({
         <ol style={{ lineHeight: 1.9 }}>{items.map((i, n) => <li key={n}><a href={resolveHref(i.href ?? "#")} style={{ color: design.colorPrimary, display: "inline-flex", alignItems: "center", minHeight: 44 }}>{i.label}</a></li>)}</ol></div></nav>);
     }
     case "RelatedPages": {
-      const own = arr<{ title?: string; text?: string; href?: string; image?: string }>(p, "items");
+      const own = arr<{ title?: string; text?: string; href?: string; image?: string; date?: string; author?: string }>(p, "items");
       const items = data.directory?.[String(p.id ?? "")] ?? own;
       return wrap(<div style={sectionStyle(p, design)}><div style={inner}><Heading p={p} design={design} />
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
+        {items.length === 0 ? <p style={{ opacity: 0.75 }}>{str(p, "emptyText") || "Nothing published here yet. Check back soon."}</p> : null}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(220px, 100%), 1fr))", gap: 14 }}>
           {items.map((i, n) => <a key={n} href={stagingHref(i.href ?? "#", data.stagingBase, data.publicBase)} style={{ border: "1px solid #e3e6e9", borderRadius: 12, padding: 16, textDecoration: "none", color: design.colorText }}>
-            {i.image ? <img src={i.image} alt={i.title || ""} style={{ width: "100%", height: 140, objectFit: "cover", borderRadius: 8, marginBottom: 10 }} /> : null}<strong>{i.title}</strong><p style={{ opacity: 0.8, margin: "6px 0 0" }}>{i.text}</p></a>)}
+            {i.image ? <img src={i.image} alt={i.title || ""} style={{ width: "100%", height: 140, objectFit: "cover", borderRadius: 8, marginBottom: 10 }} /> : null}<strong>{i.title}</strong>{(i.date || i.author) ? <p style={{ opacity: 0.7, fontSize: 14, margin: "4px 0 0" }}>{[i.date, i.author].filter(Boolean).join(" · ")}</p> : null}<p style={{ opacity: 0.8, margin: "6px 0 0" }}>{i.text}</p></a>)}
         </div></div></div>);
     }
     case "AuthorBox":
@@ -1379,10 +1381,10 @@ const ANIMATION_CSS = `
 @keyframes actus-fade-up { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
 @keyframes actus-fade-in { from { opacity: 0; } to { opacity: 1; } }
 .actus-site .actus-anim-fade-up { animation: actus-fade-up 0.6s ease both; }
-.actus-site .actus-dropdown { display: none; position: absolute; left: 50%; transform: translateX(-50%); top: calc(100% + 10px); min-width: 560px; max-width: 92vw; grid-template-columns: repeat(3, 1fr); gap: 2px 14px; background: #fff; border: 1px solid #e3e6e9; border-radius: 12px; box-shadow: 0 18px 44px rgba(0,0,0,.16); padding: 16px; z-index: 50; }
-.actus-site .actus-submenu:hover .actus-dropdown, .actus-site .actus-submenu:focus-within .actus-dropdown { display: grid; } .actus-site .actus-dropdown::before { content: ""; position: absolute; left: 0; right: 0; top: -12px; height: 12px; }
-.actus-site .actus-dropdown a:hover { background: #f0f7f3; }
-@media (max-width: 640px) { .actus-site .actus-dropdown { min-width: 280px; grid-template-columns: 1fr 1fr; left: 0; transform: none; } }
+.actus-site .actus-dropdown, .wb-site .actus-dropdown { display: none; position: absolute; left: 50%; transform: translateX(-50%); top: calc(100% + 10px); min-width: 560px; max-width: 92vw; grid-template-columns: repeat(3, 1fr); gap: 2px 14px; background: #fff; border: 1px solid #e3e6e9; border-radius: 12px; box-shadow: 0 18px 44px rgba(0,0,0,.16); padding: 16px; z-index: 50; }
+.actus-site .actus-submenu:hover .actus-dropdown, .actus-site .actus-submenu:focus-within .actus-dropdown, .wb-site .actus-submenu:hover .actus-dropdown, .wb-site .actus-submenu:focus-within .actus-dropdown { display: grid; } .actus-site .actus-dropdown::before, .wb-site .actus-dropdown::before { content: ""; position: absolute; left: 0; right: 0; top: -12px; height: 12px; }
+.actus-site .actus-dropdown a:hover, .wb-site .actus-dropdown a:hover { background: #f0f7f3; }
+@media (max-width: 640px) { .actus-site .actus-dropdown, .wb-site .actus-dropdown { min-width: 280px; grid-template-columns: 1fr 1fr; left: 0; transform: none; } }
 .actus-site .actus-anim-fade-in { animation: actus-fade-in 0.6s ease both; }
 @media (max-width: 640px) {
   .actus-site h1 { font-size: 34px !important; }
@@ -1391,11 +1393,11 @@ const ANIMATION_CSS = `
 .actus-site input:focus-visible, .actus-site select:focus-visible, .actus-site textarea:focus-visible {
   outline: 3px solid #e34b15; outline-offset: 3px; border-radius: 4px;
 }
-.actus-site .actus-header-mobile { display: none; position: relative; }
-.actus-site .actus-header-mobile summary::-webkit-details-marker { display: none; }
+.actus-site .actus-header-mobile, .wb-site .actus-header-mobile { display: none; position: relative; }
+.actus-site .actus-header-mobile summary::-webkit-details-marker, .wb-site .actus-header-mobile summary::-webkit-details-marker { display: none; }
 @media (max-width: 900px) {
-  .actus-site .actus-header-nav { display: none !important; }
-  .actus-site .actus-header-mobile { display: block; }
+  .actus-site .actus-header-nav, .wb-site .actus-header-nav { display: none !important; }
+  .actus-site .actus-header-mobile, .wb-site .actus-header-mobile { display: block; }
 }
 .actus-site dialog::backdrop { background: rgba(16, 35, 27, 0.72); }
 `;

@@ -25,6 +25,16 @@ import { getSeedRow, insertSeedRow, listSeedRowMetadata, patchSeedCells } from "
 
 export const dynamic = "force-dynamic";
 
+/** Snapshot a template body into page-versions so a shared-template
+ * edit can be reverted (W2). Keyed by template ID. */
+async function snapshotTemplateVersion(db: ReturnType<typeof getDb>, templateId: string, body: string, source: string) {
+  if (!body) return;
+  const id = `tpl-v-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const cells: unknown[] = [id, `Template ${templateId}`, templateId, localToday(), source, body];
+  const max = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = 'website:page-versions'").get()) as { m: number };
+  await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES ('website:page-versions', ?, ?, ?)").run(id, JSON.stringify(cells), max.m + 1);
+}
+
 export async function GET(request: Request) {
   const db = getDb();
   let editor;
@@ -45,6 +55,12 @@ export async function GET(request: Request) {
   let templates = (await loadTemplates(db)).filter((t) => ownIds.has(t.id));
   if (id) templates = templates.filter((t) => t.id === id);
   else templates = templates.map((t) => ({ ...t, puck: { root: { props: {} }, content: [], zones: {} } }));
+  if (id && params.get("versions") === "1") {
+    const rows = (await getDb().prepare(
+      "SELECT cells FROM seed_rows WHERE db_key = 'website:page-versions' AND cells::jsonb->>2 = ? ORDER BY position DESC LIMIT 50"
+    ).all(id)) as { cells: string }[];
+    return jsonResponse({ ok: true, versions: rows.map((r) => { const c = JSON.parse(r.cells) as unknown[]; return { id: String(c[0]), label: String(c[1]), created: String(c[3]), source: String(c[4]) }; }) });
+  }
   if (kind) templates = templates.filter((t) => t.kind === kind);
   if (postTypeId) templates = templates.filter((t) => t.postTypeId === postTypeId);
   return jsonResponse({
@@ -75,6 +91,27 @@ export async function POST(request: Request) {
     templateId?: string;
     entity?: string;
   };
+  // Revert a shared template to a snapshotted version (W2):
+  // { id, revertToVersionId }. The current body snapshots first, so
+  // the revert itself is reversible.
+  const revertTo = (body as { revertToVersionId?: unknown }).revertToVersionId;
+  if (typeof revertTo === "string" && revertTo && typeof body.id === "string" && body.id) {
+    const db = getDb();
+    const existing = await getSeedRow(db, "website:templates", body.id);
+    if (!existing) return jsonResponse({ error: "template not found" }, 404);
+    if (existing.get("Entity") && entityTag(existing.get("Entity")) !== editor.entity) {
+      return jsonResponse({ ok: false, error: "You do not have access to that business." }, 403);
+    }
+    const vrow = (await db.prepare(
+      "SELECT cells FROM seed_rows WHERE db_key = 'website:page-versions' AND id = ? AND cells::jsonb->>2 = ?"
+    ).get(revertTo, body.id)) as { cells: string } | undefined;
+    if (!vrow) return jsonResponse({ error: "template version not found" }, 404);
+    const versionBody = String((JSON.parse(vrow.cells) as unknown[])[5] ?? "");
+    if (!validatePuckData(JSON.parse(versionBody || "null"))) return jsonResponse({ error: "stored template version is not valid Puck JSON" }, 400);
+    await snapshotTemplateVersion(db, body.id, existing.get("Body"), "template-pre-revert");
+    await patchSeedCells(db, "website:templates", body.id, { Body: versionBody, Updated: localToday() });
+    return jsonResponse({ ok: true, reverted: body.id, version: revisionOf(versionBody) });
+  }
   // Starter-template import (G): { templateId }.
   if (typeof body.templateId === "string" && body.templateId) {
     const template = await getTemplate(body.templateId);
@@ -151,6 +188,9 @@ export async function POST(request: Request) {
   }
   const nextBody = JSON.stringify(body.puck);
   if (existing) {
+    if (existing.get("Body") && existing.get("Body") !== nextBody) {
+      await snapshotTemplateVersion(db, id, existing.get("Body"), "template-edit");
+    }
     // Patch named cells only: description and ownership survive.
     await patchSeedCells(db, "website:templates", id, {
       Template: body.name.trim(),

@@ -13,6 +13,8 @@ import { useConfirm } from "@/components/ConfirmModal";
 
 type HealthCheck = { id: string; label: string; status: "pass" | "fail"; detail: string };
 type HealthReport = { ok: boolean; checkedAt: string; checks: HealthCheck[]; versionLabel?: string };
+type Changeset = { id: string; siteId: string; createdAt: string; converted: number; created: number; designCaptured: boolean };
+type RestorePreview = { changeset: Changeset; plan: { lines: string[]; conflicts: { id: string; slug: string; reason: string }[] } };
 type RepairReport = { ok: boolean; preview: boolean; previewToken?: string; changed: boolean; items: string[]; counts: { items: number; websitePagesRescoped: number; keptDatabases: number }; summary: string; error?: string };
 
 function HealthInner() {
@@ -24,6 +26,9 @@ function HealthInner() {
   const [repairBusy, setRepairBusy] = useState(false);
   const [repairError, setRepairError] = useState("");
   const [repairResult, setRepairResult] = useState<RepairReport | null>(null);
+  const [changesets, setChangesets] = useState<Changeset[]>([]);
+  const [restorePreview, setRestorePreview] = useState<RestorePreview | null>(null);
+  const [restoreNote, setRestoreNote] = useState("");
 
   const recheck = useCallback(async () => {
     setChecking(true);
@@ -76,10 +81,48 @@ function HealthInner() {
     finally { setRepairBusy(false); }
   }, [repair, previewRepair, recheck, confirm]);
 
+  const loadChangesets = useCallback(async () => {
+    try {
+      const res = await fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ listChangesets: true }) });
+      const body = (await res.json()) as { changesets?: Changeset[] };
+      if (res.ok && body.changesets) setChangesets(body.changesets);
+    } catch { /* rollback list is best effort */ }
+  }, []);
+
+  const previewRestore = useCallback(async (id: string) => {
+    setRestoreNote("");
+    try {
+      const res = await fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ restorePreview: id }) });
+      const body = (await res.json()) as RestorePreview & { error?: string };
+      if (!res.ok) { setRestoreNote(body.error ?? "Restore preview failed."); return; }
+      setRestorePreview(body);
+    } catch { setRestoreNote("Could not reach the restore preview."); }
+  }, []);
+
+  const runRestore = useCallback(async () => {
+    if (!restorePreview) return;
+    if (!(await confirm({
+      title: `Restore conversion ${restorePreview.changeset.id}?`,
+      body: "Exactly these previewed restores will run. Rows edited after conversion conflict and are refused, never overwritten.",
+      items: restorePreview.plan.lines,
+      confirmLabel: "Restore conversion",
+    }))) return;
+    try {
+      const res = await fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ restoreChangesetId: restorePreview.changeset.id }) });
+      const body = (await res.json()) as { restored?: number; deleted?: number; conflicts?: unknown[]; error?: string };
+      if (!res.ok) { setRestoreNote(body.error ?? "Restore failed."); return; }
+      setRestoreNote(`Restored ${body.restored ?? 0} page(s), deleted ${body.deleted ?? 0} created draft(s), ${body.conflicts?.length ?? 0} conflict(s) refused.`);
+      setRestorePreview(null);
+      await loadChangesets();
+      await previewRepair();
+    } catch { setRestoreNote("Could not run the restore."); }
+  }, [restorePreview, confirm, loadChangesets, previewRepair]);
+
   useEffect(() => {
     recheck();
     previewRepair();
-  }, [recheck, previewRepair]);
+    loadChangesets();
+  }, [recheck, previewRepair, loadChangesets]);
 
   const failed = report ? report.checks.filter((c) => c.status === "fail").length : 0;
 
@@ -158,6 +201,28 @@ function HealthInner() {
             <p>{repair.summary}</p>
           </div>
         ) : <p>{repairBusy ? "Loading repair preview..." : "No repair preview yet."}</p>}
+      </section>
+      <section aria-labelledby="rollback-heading" style={{ marginTop: "2rem", borderTop: "1px solid #e5e7eb", paddingTop: "1rem" }}>
+        <h2 id="rollback-heading">Conversion rollback</h2>
+        <p>Each Doctor conversion saves a durable change set. Preview a restore first; rows edited after conversion conflict and are never overwritten.</p>
+        {changesets.length ? (
+          <ul>
+            {changesets.map((c) => (
+              <li key={c.id}>
+                {c.id} · {c.createdAt} · {c.converted} converted, {c.created} created{c.designCaptured ? ", site design captured" : ""}{" "}
+                <button onClick={() => previewRestore(c.id)}>Preview restore</button>
+              </li>
+            ))}
+          </ul>
+        ) : <p>No conversion change sets saved yet.</p>}
+        {restoreNote ? <p>{restoreNote}</p> : null}
+        {restorePreview ? (
+          <div>
+            <p><strong>Restore preview:</strong> {restorePreview.changeset.id}</p>
+            <ul>{restorePreview.plan.lines.map((line) => <li key={line}>{line}</li>)}</ul>
+            <button onClick={runRestore}>Restore conversion</button>
+          </div>
+        ) : null}
       </section>
     </main>
   );

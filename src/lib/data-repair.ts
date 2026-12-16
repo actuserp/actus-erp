@@ -43,8 +43,8 @@ import { bpicSeededPage, isUnchangedBpicSeedBody } from "./website/bpic-pages";
 import { actusSeoStarterBody, isUnchangedActusStarterBody } from "./website/actus-seo";
 import fs from "node:fs";
 import path from "node:path";
-import { ACTUS_ALL_PAGES, ACTUS_SITE_PAGES, actusSitePageData } from "./website/actus-site";
-import { planConversion, planSeoUpserts, templateIdFor, type SeoExisting } from "./website/site-conversion";
+import { ACTUS_ALL_PAGES, ACTUS_SITE_PAGES, actusSitePageData, isUnchangedGeneratedActusBody } from "./website/actus-site";
+import { belongsToActusSite, buildConversionChangeset, describeConversionPlan, planConversion, planSeoUpserts, templateIdFor, type ConversionSnapshot, type SeoExisting } from "./website/site-conversion";
 import { ACTUS_FOOTER, ACTUS_HEADER_LINKS } from "./website/actus-footer";
 import { ACTUS_MARKETING_MEDIA } from "./website/product-tour";
 import { LEGACY_ACTUS_DRAFTS } from "./website/actus-site-legacy";
@@ -814,6 +814,24 @@ export function planSweepRepair(
     return "";
   })();
   const normSlug = (v: unknown) => String(v || "").trim().toLowerCase().replace(/^\//, "");
+  // Stable Actus site identity (W1): conversion, creation, refresh,
+  // and SEO scope by site + page identity, never by slug alone. A
+  // second site under the same business may reuse about/contact;
+  // those rows are quarantined, not claimed.
+  const actusSiteIdNow = (): string => {
+    const sites = tables.get("website:sites");
+    if (sites && actusTagAll) {
+      const sEntityIdx = colIdx(sites, "Entity");
+      for (const [sid, cells] of sites.rows.entries()) {
+        if (String(cells[1] || "") === "Actus ERP" && (sEntityIdx < 0 || String(cells[sEntityIdx + 1] || "") === actusTagAll)) return sid;
+      }
+    }
+    return "wb-site-actus";
+  };
+  const isActusOwnedPage = (id: string, cells: unknown[], table: SeedTable): boolean => {
+    const siteIdx = colIdx(table, "Site");
+    return belongsToActusSite({ id, site: siteIdx >= 0 ? String(cells[siteIdx + 1] || "") : "" }, actusSiteIdNow());
+  };
   const BPIC_PAGE_IDS = new Set(["wa-1", "wa-2", "wb-page-services", "wb-page-contact"]);
   const BPIC_PAGE_TITLE_SLUGS = new Set(["home|home", "careers|careers", "services|services", "contact|contact"]);
   const isKnownBpicPage = (cells: unknown[]): boolean =>
@@ -1966,6 +1984,7 @@ export function planSweepRepair(
       const refreshed: string[] = [];
       for (const [id, cells] of [...pagesTable.rows.entries()]) {
         if (entityIdx >= 0 && String(cells[entityIdx + 1] || "") !== actusTagAll) continue;
+        if (!isActusOwnedPage(id, cells, pagesTable)) continue;
         const slug = slugIdx >= 0 ? String(cells[slugIdx + 1] || "") : "";
         const legacy = LEGACY_ACTUS_DRAFTS[slug];
         if (!legacy) continue;
@@ -2068,6 +2087,7 @@ export function planSweepRepair(
       let footers = 0;
       for (const [id, cells] of [...pagesTable.rows.entries()]) {
         if (entityIdx >= 0 && String(cells[entityIdx + 1] || "") !== actusTagAll) continue;
+        if (!isActusOwnedPage(id, cells, pagesTable)) continue;
         if (bodyIdx < 0) continue;
         if (slugIdx >= 0 && !mapped.has(String(cells[slugIdx + 1] || ""))) continue;
         let body: Record<string, unknown>;
@@ -2151,6 +2171,7 @@ export function planSweepRepair(
       const refreshedSlugs: string[] = [];
       for (const [id, cells] of [...pagesTable.rows.entries()]) {
         if (entityIdx >= 0 && String(cells[entityIdx + 1] || "") !== actusTagAll) continue;
+        if (!isActusOwnedPage(id, cells, pagesTable)) continue;
         if (bodyIdx < 0 || slugIdx < 0) continue;
         const slug = String(cells[slugIdx + 1] || "");
         if (!mapped.has(slug)) continue;
@@ -2160,15 +2181,31 @@ export function planSweepRepair(
         const page = ACTUS_SITE_PAGES.find((pg) => pg.slug === slug);
         // Unchanged generated CRM / Features archive: generic block
         // shape with the generated hero and no tour or directory yet.
-        if (page && (slug === "features/crm" || slug === "features")) {
-          const types = content.map((b) => String(b.type ?? ""));
-          const hero = (content[0]?.props ?? {}) as Record<string, unknown>;
-          const generated = types.join(",") === "Hero,Text,Features,Faq,Features,Button"
-            && hero.heading === page.title && hero.ctaHref === "/waitlist";
+        if (page && (slug === "features/crm" || slug === "features" || slug === "industries" || slug === "blog"
+          || slug === "directory" || slug === "use-cases" || slug === "docs"
+          || slug.startsWith("blog/") || slug.startsWith("use-cases/") || slug.startsWith("docs/"))) {
+          // Exact generated copy only: a Text-only owner edit still
+          // counts as edited and the body is left exactly as found.
+          const generated = isUnchangedGeneratedActusBody(page, body);
           if (generated) {
             const next = touch("website:pages", id);
             if (next) {
-              next[bodyIdx + 1] = stringifyPuckBody(actusSitePageData(page));
+              const fresh = actusSitePageData(page);
+              // Keep the owner's root design and the existing block
+              // IDs/section keys; only the generated content refreshes.
+              const oldRoot = (body.root ?? {}) as Record<string, unknown>;
+              const oldProps = (oldRoot.props ?? {}) as Record<string, unknown>;
+              const { templateBinding: _binding, ...keptProps } = oldProps;
+              fresh.root.props = { ...fresh.root.props, ...keptProps,
+                design: { ...((fresh.root.props.design ?? {}) as Record<string, unknown>),
+                  ...((oldProps.design ?? {}) as Record<string, unknown>) } };
+              const oldIds = content.map((b) => (b.props ?? {}) as Record<string, unknown>);
+              fresh.content.forEach((block, i) => {
+                const old = i < 5 ? oldIds[i] : i === fresh.content.length - 1 ? oldIds[oldIds.length - 1] : undefined;
+                if (old?.id) block.props.id = String(old.id);
+                if (old?.sectionKey) block.props.sectionKey = old.sectionKey;
+              });
+              next[bodyIdx + 1] = stringifyPuckBody(fresh);
               pagesTable.rows.set(id, next);
               refreshedSlugs.push(slug);
               continue;
@@ -2181,14 +2218,17 @@ export function planSweepRepair(
         if (design.headerText !== "Actus ERP") continue;
         let changed = false;
         const columnsJson = JSON.stringify(design.footerColumns ?? "");
-        if (columnsJson.includes("/industries/trucking") || columnsJson.includes("/features/widgets")) {
-          design.footerText = ACTUS_FOOTER.text;
-          design.footerLinks = ACTUS_FOOTER.links;
+        // Generated every-link footer only (both markers); fill
+        // missing fields but never overwrite customized text,
+        // copyright, contact, or an explicit empty socialLinks.
+        if (columnsJson.includes("/industries/trucking") && columnsJson.includes("/features/widgets")) {
+          design.footerText = design.footerText || ACTUS_FOOTER.text;
+          design.footerLinks = design.footerLinks ?? ACTUS_FOOTER.links;
           design.footerColumns = ACTUS_FOOTER.columns;
-          design.copyright = ACTUS_FOOTER.copyright;
-          design.socialLinks = ACTUS_FOOTER.socialLinks;
-          design.footerNewsletter = ACTUS_FOOTER.newsletter;
-          design.footerContact = ACTUS_FOOTER.contact;
+          design.copyright = design.copyright || ACTUS_FOOTER.copyright;
+          design.socialLinks = design.socialLinks ?? ACTUS_FOOTER.socialLinks;
+          design.footerNewsletter = design.footerNewsletter ?? ACTUS_FOOTER.newsletter;
+          design.footerContact = design.footerContact || ACTUS_FOOTER.contact;
           changed = true;
         }
         const headerJson = JSON.stringify(design.headerLinks ?? "");
@@ -2223,9 +2263,10 @@ export function planSweepRepair(
     if (actusTagAll && pagesTable) {
       const entityIdx = colIdx(pagesTable, "Entity");
       const slugIdx = colIdx(pagesTable, "Slug");
-      const mine = new Set([...pagesTable.rows.values()]
-        .filter((c) => entityIdx < 0 || String(c[entityIdx + 1] || "") === actusTagAll)
-        .map((c) => slugIdx >= 0 ? String(c[slugIdx + 1] || "") : ""));
+      const mine = new Set([...pagesTable.rows.entries()]
+        .filter(([, c]) => entityIdx < 0 || String(c[entityIdx + 1] || "") === actusTagAll)
+        .filter(([id, c]) => isActusOwnedPage(id, c, pagesTable))
+        .map(([, c]) => slugIdx >= 0 ? String(c[slugIdx + 1] || "") : ""));
       let inserted = 0;
       for (const page of ACTUS_ALL_PAGES) {
         const id = `wb-actus-${page.slug}`;
@@ -2233,7 +2274,7 @@ export function planSweepRepair(
         const cells: unknown[] = [id];
         for (const c of pagesTable.cols) cells.push(
           c[0] === "Page" ? page.title : c[0] === "Slug" ? page.slug : c[0] === "Status" ? "Draft"
-          : c[0] === "Body" ? stringifyPuckBody(actusSitePageData(page)) : c[0] === "Site" ? "Actus ERP"
+          : c[0] === "Body" ? stringifyPuckBody(actusSitePageData(page)) : c[0] === "Site" ? actusSiteIdNow()
           : c[0] === "Entity" ? actusTagAll : c[0] === "Type" ? "Page" : "");
         plan.inserts.push({ dbKey: "website:pages", id, cells });
         pagesTable.rows.set(id, cells);
@@ -2344,6 +2385,7 @@ export function planSweepRepair(
           status: statusIdx >= 0 ? String(cells[statusIdx + 1] || "") : "",
           site: siteIdx >= 0 ? String(cells[siteIdx + 1] || "") : "",
           entity: actusTagAll, body: bodyIdx >= 0 ? String(cells[bodyIdx + 1] || "") : "",
+          template: templateIdx >= 0 ? String(cells[templateIdx + 1] || "") : "",
         }));
       const conversion = planConversion(rows, siteId, { homeStarter: actusStarterPage() });
       let converted = 0;
@@ -2357,8 +2399,14 @@ export function planSweepRepair(
         if (table) table.rows.set(change.id, cells);
         converted += 1;
       }
-      // Template column for already-bound rows too (no body change).
+      // Quarantined rows (W1): named in the preview, never touched.
+      for (const line of describeConversionPlan(conversion).filter((l) => l.startsWith("Quarantine"))) {
+        plan.websiteWarnings.push(`Warning: ${line}`);
+      }
+      const quarantinedIds = new Set(conversion.quarantined.map((q) => q.id));
+      // Template column for already-bound Actus rows too (no body change).
       for (const row of rows) {
+        if (quarantinedIds.has(row.id)) continue;
         if (templateIdx < 0) break;
         const current = peek("website:pages", row.id);
         if (current && String(current[templateIdx + 1] || "") !== templateIdFor(row.slug)) {
@@ -2368,45 +2416,83 @@ export function planSweepRepair(
       }
       if (converted > 0) {
         plan.websitePagesRescoped += converted;
-        plan.websiteRepairItems.push(`${converted} Actus draft(s) convert to bound single/archive templates on the stable Actus site ID, copy and publication state preserved (rollback bodies captured in the preview plan)`);
+        plan.websiteRepairItems.push(`${converted} Actus draft(s) convert to bound single/archive templates on the stable Actus site ID, copy and publication state preserved`);
+        for (const line of describeConversionPlan(conversion).filter((l) => l.startsWith("Convert"))) {
+          plan.websiteRepairItems.push(line);
+        }
       }
-      // Archive templates gain their dynamic source prefix when the
-      // stored template is still the generated shape.
+      // Archive and single templates refresh when the stored body is
+      // still the generated scaffold shape (W3): archives gain the
+      // dynamic directory projection, singles gain type-specific
+      // sections. A template with owner copy is left alone.
       const templatesTable = tables.get("website:templates");
       if (templatesTable) {
         const tBodyIdx = colIdx(templatesTable, "Body");
         let tplUpdated = 0;
         for (const def of ACTUS_POST_TYPES) {
-          const id = `${def.id}-archive`;
-          const cells = templatesTable.rows.get(id);
-          if (!cells || tBodyIdx < 0) continue;
-          const body = String(cells[tBodyIdx + 1] || "");
-          if (body.includes("sourcePrefix")) continue;
-          let generated = false;
-          try {
-            const parsed = JSON.parse(body) as { content?: { type?: string }[] };
-            generated = (parsed.content ?? []).map((b) => b.type).join(",") === "Hero,DirectorySearch,RelatedPages";
-          } catch { generated = false; }
-          if (!generated) continue;
-          const next = mutate("website:templates", id);
-          if (!next) continue;
-          next[tBodyIdx + 1] = templateBody(def, "archive");
-          templatesTable.rows.set(id, next);
-          tplUpdated += 1;
+          for (const kind of ["archive", "single"] as const) {
+            const id = `${def.id}-${kind}`;
+            const cells = templatesTable.rows.get(id);
+            if (!cells || tBodyIdx < 0) continue;
+            const body = String(cells[tBodyIdx + 1] || "");
+            const want = templateBody(def, kind);
+            if (body === want) continue;
+            let generated = false;
+            try {
+              const parsed = JSON.parse(body) as { content?: { type?: string; props?: Record<string, unknown> }[] };
+              const content = parsed.content ?? [];
+              if (kind === "archive") {
+                generated = content.map((b) => b.type).join(",") === "Hero,DirectorySearch,RelatedPages"
+                  && content.every((b) => !Array.isArray(b.props?.items) || !(b.props.items as unknown[]).length);
+              } else {
+                const headings = content.map((b) => String(b.props?.heading ?? ""));
+                generated = JSON.stringify(headings) === JSON.stringify(def.sections)
+                  && content.every((b) => !String(b.props?.text ?? "")
+                    && (!Array.isArray(b.props?.items) || !(b.props.items as unknown[]).length));
+              }
+            } catch { generated = false; }
+            if (!generated) continue;
+            const next = mutate("website:templates", id);
+            if (!next) continue;
+            next[tBodyIdx + 1] = want;
+            templatesTable.rows.set(id, next);
+            tplUpdated += 1;
+          }
         }
         if (tplUpdated > 0) {
           plan.websitePagesRescoped += tplUpdated;
-          plan.websiteRepairItems.push(`${tplUpdated} archive template(s) gain dynamic directory projection from real records`);
+          plan.websiteRepairItems.push(`${tplUpdated} single/archive template(s) refresh to dynamic directory projection and type-specific sections`);
+        }
+      }
+      // Pages post type gains its directory archive (W3) when the
+      // stored settings still carry the empty archive slug.
+      const postTypesTable = tables.get("website:post-types");
+      if (postTypesTable && postTypesTable.rows.has("wc-pt-pages")) {
+        const settingsIdx = colIdx(postTypesTable, "Settings");
+        const cells0 = postTypesTable.rows.get("wc-pt-pages") as unknown[];
+        if (settingsIdx >= 0) {
+          try {
+            const settings = JSON.parse(String(cells0[settingsIdx + 1] || "{}")) as Record<string, unknown>;
+            if (!settings.archiveSlug) {
+              const next = mutate("website:post-types", "wc-pt-pages");
+              if (next) {
+                next[settingsIdx + 1] = JSON.stringify({ ...settings, archiveSlug: "/directory", archive: true });
+                postTypesTable.rows.set("wc-pt-pages", next);
+                plan.websitePagesRescoped += 1;
+                plan.websiteRepairItems.push("Pages post type archive routes at /directory");
+              }
+            }
+          } catch { /* owner settings left alone */ }
         }
       }
       // SEO gap-fill for every Actus draft (F28).
       const seoTable = tables.get("website:post-seo");
       if (seoTable) {
-        const bySlug = new Map(rows.map((r) => [r.slug, r.id]));
+        const bySlug = new Map(rows.filter((r) => !quarantinedIds.has(r.id)).map((r) => [r.slug, r.id]));
         const desired = ACTUS_ALL_PAGES
           .filter((pg) => bySlug.has(pg.slug))
           .map((pg) => ({ target: bySlug.get(pg.slug) as string, slug: pg.slug, keyword: pg.keyword, title: pg.title, answer: pg.answer, cornerstone: pg.cornerstone }));
-        const homeRow = rows.find((r) => r.slug === "actus-home");
+        const homeRow = rows.find((r) => r.slug === "actus-home" && !quarantinedIds.has(r.id));
         if (homeRow) desired.push({ target: homeRow.id, slug: "actus-home", keyword: "open source erp for small business", title: "Actus ERP home", answer: "Open-source ERP for small and mid-size businesses, built around your process tree.", cornerstone: true });
         const cell = (cells: unknown[], label: string) => {
           const i = colIdx(seoTable, label);
@@ -2459,45 +2545,62 @@ export function planSweepRepair(
       // Site header/footer design initializes once (F32); a saved
       // design is respected and never overwritten by defaults.
       const settingsTable = tables.get("website:seo-settings");
-      // Refresh a stale seeded site design (simple footer with no
-      // columns/social icons, or the old every-link mega footer) to
-      // the current important-links footer with real social icons.
-      // Customized text, contact, and copyright survive.
+      const siteDesignBefore: string | null = (() => {
+        if (!settingsTable || !siteId) return null;
+        const row = settingsTable.rows.get(`site-design:${siteId}`);
+        const valueIdx = colIdx(settingsTable, "Value");
+        return row && valueIdx >= 0 ? String(row[valueIdx + 1] ?? "") : null;
+      })();
+      // Refresh a stale seeded site design to the current
+      // important-links footer with real social icons, field by
+      // field: a field is replaced only when it is still in a known
+      // seeded state (missing, the old simple footer links, or the
+      // generated every-link mega footer/menu). An explicit empty
+      // socialLinks or footerColumns array is an owner choice, and
+      // customized header/footer navigation is never overwritten
+      // just because social links were removed on purpose.
       if (settingsTable && siteId && settingsTable.rows.has(`site-design:${siteId}`)) {
         const valueIdx = colIdx(settingsTable, "Value");
         const cells0 = settingsTable.rows.get(`site-design:${siteId}`) as unknown[];
         let design0: Record<string, unknown> | null = null;
         try { design0 = JSON.parse(String(cells0[valueIdx + 1] || "")) as Record<string, unknown>; } catch { design0 = null; }
         if (design0 && valueIdx >= 0) {
-          const cols = Array.isArray(design0.footerColumns) ? design0.footerColumns as { links?: unknown[] }[] : [];
-          const linkCount = cols.reduce((n, c) => n + (Array.isArray(c.links) ? c.links.length : 0), 0);
-          const social = Array.isArray(design0.socialLinks) ? design0.socialLinks : [];
-          const stale = !cols.length || !social.length || linkCount > 45;
-          if (stale) {
-            const next = {
-              ...design0,
-              headerText: design0.headerText || "Actus ERP",
-              logoImage: design0.logoImage || "/actus-logo.svg",
-              headerLinks: ACTUS_HEADER_LINKS,
-              headerCtaLabel: design0.headerCtaLabel || "Join the waitlist",
-              headerCtaHref: design0.headerCtaHref || "/waitlist",
-              sourceLinkLabel: design0.sourceLinkLabel || "Source",
-              sourceLinkHref: design0.sourceLinkHref || "https://github.com/actuserp/actus-erp",
-              footerText: design0.footerText || ACTUS_FOOTER.text,
-              footerLinks: ACTUS_FOOTER.links,
-              footerColumns: ACTUS_FOOTER.columns,
-              copyright: design0.copyright || ACTUS_FOOTER.copyright,
-              socialLinks: ACTUS_FOOTER.socialLinks,
-              footerNewsletter: design0.footerNewsletter ?? ACTUS_FOOTER.newsletter,
-              footerContact: design0.footerContact || ACTUS_FOOTER.contact,
-              aiLink: design0.aiLink ?? ACTUS_FOOTER.aiLink,
-            };
+          const columnsJson = JSON.stringify(design0.footerColumns ?? "");
+          const headerJson = JSON.stringify(design0.headerLinks ?? "");
+          const megaColumns = columnsJson.includes("/industries/trucking") && columnsJson.includes("/features/widgets");
+          const megaHeader = headerJson.includes("/features/widgets")
+            || headerJson.includes("/industries/landscaping\",\"href\":\"/industries/landscaping\"},{\"label\":\"Cleaning");
+          const oldFooterLinks = JSON.stringify([
+            { label: "Waitlist", href: "/waitlist" }, { label: "FAQ", href: "/faq" },
+            { label: "Contact", href: "/contact" }, { label: "For AI assistants", href: "/ai-assistants" },
+            { label: "llms.txt", href: "/llms.txt" },
+          ]);
+          const next: Record<string, unknown> = {
+            ...design0,
+            headerText: design0.headerText || "Actus ERP",
+            logoImage: design0.logoImage || "/actus-logo.svg",
+            headerCtaLabel: design0.headerCtaLabel || "Join the waitlist",
+            headerCtaHref: design0.headerCtaHref || "/waitlist",
+            sourceLinkLabel: design0.sourceLinkLabel || "Source",
+            sourceLinkHref: design0.sourceLinkHref || "https://github.com/actuserp/actus-erp",
+            footerText: design0.footerText || ACTUS_FOOTER.text,
+            copyright: design0.copyright || ACTUS_FOOTER.copyright,
+            footerNewsletter: design0.footerNewsletter ?? ACTUS_FOOTER.newsletter,
+            footerContact: design0.footerContact || ACTUS_FOOTER.contact,
+            aiLink: design0.aiLink ?? ACTUS_FOOTER.aiLink,
+          };
+          if (design0.headerLinks === undefined || megaHeader) next.headerLinks = ACTUS_HEADER_LINKS;
+          if (design0.footerColumns === undefined || megaColumns) next.footerColumns = ACTUS_FOOTER.columns;
+          if (design0.footerLinks === undefined || megaColumns
+            || JSON.stringify(design0.footerLinks) === oldFooterLinks) next.footerLinks = ACTUS_FOOTER.links;
+          if (design0.socialLinks === undefined) next.socialLinks = ACTUS_FOOTER.socialLinks;
+          if (JSON.stringify(next) !== JSON.stringify(design0)) {
             const cells = mutate("website:seo-settings", `site-design:${siteId}`);
             if (cells) {
               cells[valueIdx + 1] = JSON.stringify(next);
               settingsTable.rows.set(`site-design:${siteId}`, cells);
               plan.websitePagesRescoped += 1;
-              plan.websiteRepairItems.push("Actus site header and footer design refreshes to important links only with real social icons; customized footer text, contact, and copyright preserved");
+              plan.websiteRepairItems.push("Actus site header and footer design refreshes to important links only with real social icons; customized navigation, footer text, contact, and copyright preserved");
             }
           }
         }
@@ -2522,6 +2625,50 @@ export function planSweepRepair(
         settingsTable.rows.set(`site-design:${siteId}`, cells);
         plan.websitePagesRescoped += 1;
         plan.websiteRepairItems.push("Actus site header and footer design initializes once on the stable site ID; saved designs are respected");
+      }
+      // Durable conversion change set (W4): persisted with the repair
+      // so an operator can preview and restore it after a restart
+      // (Health page, or POST /api/data-repair { restorePreview } /
+      // { restoreChangesetId }). Deterministic ID: re-planning the
+      // same conversion never duplicates it, and a zero-change
+      // second run writes nothing.
+      if (settingsTable && siteId) {
+        const valueIdx = colIdx(settingsTable, "Value");
+        const designRow = settingsTable.rows.get(`site-design:${siteId}`);
+        const siteDesignAfter: string | null = designRow && valueIdx >= 0 ? String(designRow[valueIdx + 1] ?? "") : null;
+        const snapshotOf = (id: string, cells: unknown[]): ConversionSnapshot => ({
+          id,
+          slug: slugIdx >= 0 ? String(cells[slugIdx + 1] || "") : "",
+          title: String(cells[1] || ""),
+          status: statusIdx >= 0 ? String(cells[statusIdx + 1] || "") : "",
+          site: siteIdx >= 0 ? String(cells[siteIdx + 1] || "") : "",
+          template: templateIdx >= 0 ? String(cells[templateIdx + 1] || "") : "",
+          body: bodyIdx >= 0 ? String(cells[bodyIdx + 1] || "") : "",
+        });
+        const created = plan.inserts
+          .filter((i) => i.dbKey === "website:pages" && i.id.startsWith("wb-actus-"))
+          .map((i) => snapshotOf(i.id, pagesTable.rows.get(i.id) ?? i.cells));
+        if (conversion.changes.length || created.length || siteDesignBefore !== siteDesignAfter) {
+          const draft = buildConversionChangeset({
+            id: "", siteId, entity: actusTagAll, createdAt: "",
+            plan: conversion, created, siteDesignBefore, siteDesignAfter,
+          });
+          const hash = createHash("sha256")
+            .update(JSON.stringify({ e: draft.entries, c: draft.created, b: siteDesignBefore, a: siteDesignAfter }))
+            .digest("hex").slice(0, 16);
+          const changesetId = `conversion-rollback:${siteId}:${hash}`;
+          if (!settingsTable.rows.has(changesetId)) {
+            const changeset = { ...draft, id: changesetId, createdAt: localToday() };
+            const cells: unknown[] = [changesetId];
+            for (const c of settingsTable.cols) cells.push(
+              c[0] === "Setting" ? changesetId : c[0] === "Value" ? JSON.stringify(changeset)
+              : c[0] === "Notes" ? "Conversion rollback change set (W4). Restore from the Health page."
+              : c[0] === "Entity" ? actusTagAll : "");
+            plan.inserts.push({ dbKey: "website:seo-settings", id: changesetId, cells });
+            settingsTable.rows.set(changesetId, cells);
+            plan.websiteRepairItems.push(`Conversion rollback change set ${changesetId} is saved with the repair (${draft.entries.length} converted, ${created.length} created, site design ${siteDesignBefore === siteDesignAfter ? "unchanged" : "captured"}); restore it from the Health page`);
+          }
+        }
       }
     }
   }

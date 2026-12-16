@@ -225,6 +225,12 @@ function entityColumn(entry: CatalogEntry): DbCol | undefined {
  * (journal lines belong to their entry, audit rows name their
  * business in the change text). Totals match the row-by-row scope
  * rules in rowInScope and scopedRows exactly.
+ *
+ * Cell indexes are cast (?::int) at every jsonb array access: an
+ * untyped parameter resolves to the text-key overload of ->>, the
+ * lookup misses, and the COALESCE fallback classifies every row
+ * as Entity 1, leaking other businesses' journal lines into an
+ * Entity 1 scoped search (Codex PR #41).
  */
 async function catalogCounts(
   db: ActusDb,
@@ -269,11 +275,11 @@ async function catalogCounts(
       cases.push("WHEN db_key = ? THEN TRUE");
       params.push(e.key);
     } else if (e.key === "users:entities") {
-      cases.push("WHEN db_key = ? THEN cells::jsonb ->> ? = ?");
+      cases.push("WHEN db_key = ? THEN cells::jsonb ->> (?::int) = ?");
       params.push(e.key, cell, entity);
     } else {
       cases.push(
-        "WHEN db_key = ? THEN COALESCE(NULLIF(TRIM(cells::jsonb ->> ?), ''), 'Entity 1') = ?"
+        "WHEN db_key = ? THEN COALESCE(NULLIF(TRIM(cells::jsonb ->> (?::int)), ''), 'Entity 1') = ?"
       );
       params.push(e.key, cell, entity);
     }
@@ -299,9 +305,9 @@ async function catalogCounts(
       const rows = (await db
         .prepare(
           "SELECT COUNT(*) AS c FROM seed_rows l WHERE l.db_key = 'accounting:journal-lines' " +
-            "AND l.cells::jsonb ->> ? IN (" +
+            "AND l.cells::jsonb ->> (?::int) IN (" +
             "SELECT id FROM seed_rows WHERE db_key = 'accounting:journal-entries' " +
-            "AND COALESCE(NULLIF(TRIM(cells::jsonb ->> ?), ''), 'Entity 1') = ?)"
+            "AND COALESCE(NULLIF(TRIM(cells::jsonb ->> (?::int)), ''), 'Entity 1') = ?)"
         )
         .get(entryCell, entityCell, entity)) as { c: number };
       counts.set(lines.key, Number(rows.c));
@@ -467,6 +473,15 @@ export async function searchRecords(
     ? " OR " + markers.map(() => "cells LIKE ?").join(" OR ")
     : "";
   const markerParams = markers.map((m) => "%" + m.replace(/[\\%_]/g, (c) => "\\" + c) + "%");
+  // A custom relation column keeps its marker in custom_values,
+  // not in the row cells, so the marker prefilter checks there
+  // too or those rows never become candidates (Codex PR #41).
+  const customMarkerClause = markers.length
+    ? " OR EXISTS (SELECT 1 FROM custom_values cvm WHERE cvm.db_key = seed_rows.db_key " +
+      "AND cvm.row_id = seed_rows.id AND (" +
+      markers.map(() => "cvm.value LIKE ?").join(" OR ") +
+      "))"
+    : "";
   const crmMarkerClause = markers.length
     ? " OR " + markers.map(() => "data LIKE ?").join(" OR ")
     : "";
@@ -483,11 +498,12 @@ export async function searchRecords(
           keyPlaceholders +
           ") AND (cells ILIKE ?" +
           markerClause +
+          customMarkerClause +
           " OR EXISTS (SELECT 1 FROM custom_values cv WHERE cv.db_key = seed_rows.db_key " +
           "AND cv.row_id = seed_rows.id AND cv.value ILIKE ?)) " +
           "ORDER BY db_key ASC, position ASC"
       )
-      .all(...seedKeys, pattern, ...markerParams, pattern)) as {
+      .all(...seedKeys, pattern, ...markerParams, ...markerParams, pattern)) as {
       db_key: string; id: string; cells: string; position: number;
     }[];
     // Custom-column values for the candidate rows only.
@@ -501,10 +517,11 @@ export async function searchRecords(
             keyPlaceholders +
             ") AND (cells ILIKE ?" +
             markerClause +
+            customMarkerClause +
             " OR EXISTS (SELECT 1 FROM custom_values cv2 WHERE cv2.db_key = seed_rows.db_key " +
             "AND cv2.row_id = seed_rows.id AND cv2.value ILIKE ?)))"
         )
-        .all(...seedKeys, ...seedKeys, pattern, ...markerParams, pattern)) as {
+        .all(...seedKeys, ...seedKeys, pattern, ...markerParams, ...markerParams, pattern)) as {
         db_key: string; col_id: string; row_id: string; value: string | null;
       }[];
       for (const v of valueRows) {
@@ -535,17 +552,6 @@ export async function searchRecords(
 
   if (crmKeys.length) {
     const names = crmKeys.map((e) => e.key.slice(4));
-    const rows = (await db
-      .prepare(
-        "SELECT db, id, data, position FROM crm_records WHERE db IN (" +
-          names.map(() => "?").join(", ") +
-          ") AND (data ILIKE ?" +
-          crmMarkerClause +
-          ") ORDER BY db ASC, position ASC"
-      )
-      .all(...names, pattern, ...markerParams)) as {
-      db: string; id: string; data: string; position: number;
-    }[];
     const owners = (() => {
       try {
         return JSON.parse(
@@ -555,6 +561,35 @@ export async function searchRecords(
         return [{ name: "Ron Burgundy" }];
       }
     })();
+    // The CRM owner is stored as a numeric index into owners.json,
+    // so the raw-text prefilter can never see an owner name. Rows
+    // whose owner index names a match join the candidates, and the
+    // resolved name below does the actual matching (Codex PR #41).
+    // A missing or non-numeric owner displays as owners[0], so
+    // index 0 also matches those rows.
+    const ownerIdx = owners
+      .map((o, i) => (String(o.name ?? "").toLowerCase().includes(needle) ? i : -1))
+      .filter((i) => i >= 0);
+    const ownerClause = ownerIdx.length
+      ? " OR data::jsonb ->> 'owner' IN (" +
+        ownerIdx.map(() => "?").join(", ") +
+        ")" +
+        (ownerIdx.includes(0)
+          ? " OR data::jsonb -> 'owner' IS NULL OR jsonb_typeof(data::jsonb -> 'owner') <> 'number'"
+          : "")
+      : "";
+    const rows = (await db
+      .prepare(
+        "SELECT db, id, data, position FROM crm_records WHERE db IN (" +
+          names.map(() => "?").join(", ") +
+          ") AND (data ILIKE ?" +
+          crmMarkerClause +
+          ownerClause +
+          ") ORDER BY db ASC, position ASC"
+      )
+      .all(...names, pattern, ...markerParams, ...ownerIdx.map(String))) as {
+      db: string; id: string; data: string; position: number;
+    }[];
     for (const r of rows) {
       const entry = cat.byKey.get("crm:" + r.db);
       if (!entry) continue;
@@ -579,7 +614,7 @@ export async function searchRecords(
       const rows = (await db
         .prepare(
           "SELECT id FROM seed_rows WHERE db_key = 'accounting:journal-entries' " +
-            "AND COALESCE(NULLIF(TRIM(cells::jsonb ->> ?), ''), 'Entity 1') = ?"
+            "AND COALESCE(NULLIF(TRIM(cells::jsonb ->> (?::int)), ''), 'Entity 1') = ?"
         )
         .all(entityCell, scope.entity)) as { id: string }[];
       visibleEntries = new Set(rows.map((r) => r.id));

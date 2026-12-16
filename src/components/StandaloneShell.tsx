@@ -27,7 +27,9 @@ export type StandalonePageKey =
   | "onboarding"
   | "waitlist"
   | "templates"
-  | "widgets";
+  | "widgets"
+  | "website-admin"
+  | "website-preview";
 
 function versionLabel(): string {
   const v = versionInfo as { version?: string; buildDate?: string; commit?: string };

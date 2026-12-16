@@ -211,6 +211,30 @@ export async function middleware(request: NextRequest) {
     return response;
   }
 
+  // Carry the pathname to not-found boundaries (W5) so a missing
+  // staging/public route can render that site's branded 404 design
+  // with a real HTTP 404.
+  const nextWithPath = () => {
+    const headers = new Headers(request.headers);
+    headers.set("x-actus-pathname", path);
+    return NextResponse.next({ request: { headers } });
+  };
+  if (path.startsWith("/website-preview/") || path === "/site" || path.startsWith("/site/")) {
+    try {
+      const lookup = new URL("/api/website/redirects", request.url);
+      lookup.searchParams.set("from", path);
+      const res = await fetch(lookup, { headers: { accept: "application/json" } });
+      if (res.ok) {
+        const data = (await res.json()) as { redirect?: { to: string; type: string } | null };
+        if (data.redirect) {
+          const to = data.redirect.to.startsWith("/") ? new URL(data.redirect.to, request.url) : data.redirect.to;
+          return NextResponse.redirect(to, data.redirect.type === "302" ? 302 : 301);
+        }
+      }
+    } catch { /* a failed lookup never blocks the page */ }
+    return nextWithPath();
+  }
+
   // --- Public pages: website redirects before 404. ---
   // App pages (/erp, /onboarding, /invite, /waitlist) are not
   // public site pages; the redirect table has nothing for them.

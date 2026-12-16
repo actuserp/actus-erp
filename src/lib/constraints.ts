@@ -152,6 +152,41 @@ export type SourceStatus = {
   detail: string;
 };
 
+// F1 (Dec 16 review): freshness is judged per material input, never
+// from the newest feed. A fresh ticket feed cannot make year-old
+// orders look current, a blank date is unknown (not fresh), a
+// future date is a data problem (not negative age), and a confirmed
+// empty feed is different from a missing or failed one.
+export type SourceFreshnessState =
+  | "current" | "outdated" | "unknown" | "future" | "missing" | "error" | "empty";
+export type SourceFreshness = {
+  source: string;
+  label: string;
+  state: SourceFreshnessState;
+  status: "ok" | "missing" | "error" | "unreported";
+  count: number;
+  lastUpdated: string;
+  ageDays: number | null;
+  material: boolean;
+  capsConfidence: boolean;
+  detail: string;
+  fix: string;
+};
+
+export type ProfitScenario = {
+  id: "supply" | "demand";
+  label: string;
+  amount: number | null;
+  incrementalJobs: number;
+  contributionPerJob: number | null;
+  addedHours: number | null;
+  demandCeilingJobs: number | null;
+  changeCost: number;
+  cappedBy: string;
+  detail: string;
+  assumptions: string[];
+};
+
 export type ExperimentSummary = {
   id: string;
   title: string;
@@ -273,7 +308,11 @@ export type ConstraintAnalysis = {
   evidence: {
     sampleSize: number;
     materialAmount: number;
+    // Age in days of the OLDEST material dated input (F1). The
+    // newest feed no longer stands in for the rest.
     freshnessDays: number | null;
+    sourceFreshness: SourceFreshness[];
+    confidenceCap: "high" | "medium" | "low";
     unmappedCount: number;
     unmappedShare: number;
     notes: string[];
@@ -306,13 +345,19 @@ export type ConstraintAnalysis = {
     detail: string;
   };
   profitUnlocked: {
+    // Null when no single headline is defensible: insufficient
+    // evidence (F2), mixed evidence (see scenarios), or a supply
+    // model with no explicit capacity change entered.
     amount: number | null;
     incrementalJobs: number;
     contributionPerJob: number | null;
+    addedHours: number | null;
+    demandCeilingJobs: number | null;
     cappedBy: string;
     changeCost: number;
     detail: string;
     assumptions: string[];
+    scenarios: ProfitScenario[];
   };
   limitingStep: {
     title: string;
@@ -1214,15 +1259,115 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
   const failedSources = sourceStatus.filter((s) => s.status === "error");
   const requiredFailed = failedSources.filter((s) => ["deals", "quotes", "orders"].includes(s.source));
   const missingSources = sourceStatus.filter((s) => s.status === "missing");
-  const updatedDates = sourceStatus.map((s) => s.lastUpdated).filter((d) => d !== "");
-  const freshnessDays = updatedDates.length > 0 ? daysBetween(updatedDates.sort().slice(-1)[0], asOf) : null;
   const unmappedShare = sampleSize > 0 ? unmappedCount / sampleSize : 0;
+
+  // --- Per-input freshness (F1) -------------------------------------------
+  // Every material input is judged on its own date. Material means
+  // the input carries rows, is one of the required feeds (deals,
+  // quotes, orders), or was explicitly reported missing or failed.
+  // A confirmed empty feed (read fine, zero rows) is known coverage
+  // and does not cap confidence; missing, failed, blank-dated,
+  // future-dated, and outdated inputs each cap it below high and
+  // are named with the fix.
+  const SOURCE_LABELS: Record<string, string> = {
+    deals: "Deals", quotes: "Quotes", orders: "Orders", invoices: "Invoices",
+    tickets: "Support tickets", tasks: "Tasks", capacity: "Capacity planning",
+    jobs: "Job costing",
+  };
+  const SOURCE_FIXES: Record<string, string> = {
+    deals: "Update the deals in the CRM (or import the current pipeline), then recheck.",
+    quotes: "Update quote statuses and decision dates, then recheck.",
+    orders: "Update order statuses and delivery dates (or import current orders), then recheck.",
+    invoices: "Update invoice statuses and amounts owed, then recheck.",
+    tickets: "Update support ticket statuses and due dates, then recheck.",
+    tasks: "Update task statuses and due dates, then recheck.",
+    capacity: "Enter this week booked and available hours in Capacity planning, then recheck.",
+    jobs: "Record recent job revenue and cost in Job costing, then recheck.",
+  };
+  const inputCounts: Record<string, number> = {
+    deals: input.deals.length, quotes: input.quotes.length, orders: input.orders.length,
+    invoices: input.invoices.length, tickets: input.tickets.length, tasks: input.tasks.length,
+    capacity: (input.capacity ?? []).length, jobs: (input.jobs ?? []).length,
+  };
+  const REQUIRED_SOURCES = ["deals", "quotes", "orders"];
+  const FRESH_DAYS = 45;
+  const sourceFreshness: SourceFreshness[] = [];
+  for (const source of Object.keys(SOURCE_LABELS)) {
+    const reported = sourceStatus.find((x) => x.source === source);
+    const count = reported ? reported.count : inputCounts[source];
+    const material =
+      count > 0 || inputCounts[source] > 0 || REQUIRED_SOURCES.includes(source) ||
+      reported?.status === "missing" || reported?.status === "error";
+    if (!material && !reported) continue;
+    const label = SOURCE_LABELS[source];
+    const fix = SOURCE_FIXES[source];
+    const lastUpdated = (reported?.lastUpdated ?? "").slice(0, 10);
+    const dateValid = /^\d{4}-\d{2}-\d{2}$/.test(lastUpdated) && Number.isFinite(Date.parse(lastUpdated + "T00:00:00Z"));
+    const ageDays = dateValid ? daysBetween(lastUpdated, asOf) : null;
+    let state: SourceFreshnessState;
+    let detail: string;
+    if (!reported) {
+      state = "unknown";
+      detail = `${label} freshness was not reported, so its coverage is unknown.`;
+    } else if (reported.status === "error") {
+      state = "error";
+      detail = `${label} could not be read. A failed read is not zero activity.`;
+    } else if (reported.status === "missing") {
+      state = "missing";
+      detail = `${label} is missing. Missing is not zero activity.`;
+    } else if (count === 0 && inputCounts[source] === 0) {
+      state = "empty";
+      detail = `${label} read fine and holds no rows for this business. That empty result is confirmed, not missing.`;
+    } else if (!dateValid) {
+      state = "unknown";
+      detail = `${label} has rows but no usable last-updated date, so its freshness is unknown.`;
+    } else if ((ageDays as number) < 0) {
+      state = "future";
+      detail = `${label} is dated ${lastUpdated}, in the future. A future date cannot prove the data is current.`;
+    } else if ((ageDays as number) > FRESH_DAYS) {
+      state = "outdated";
+      detail = `${label} was last updated ${lastUpdated}, ${ageDays} days ago.`;
+    } else {
+      state = "current";
+      detail = `${label} was last updated ${lastUpdated}, ${ageDays} day${ageDays === 1 ? "" : "s"} ago.`;
+    }
+    const capsConfidence = material && state !== "current" && state !== "empty";
+    sourceFreshness.push({
+      source, label, state,
+      status: reported ? reported.status : "unreported",
+      count, lastUpdated: dateValid ? lastUpdated : "",
+      ageDays: state === "future" ? null : ageDays,
+      material, capsConfidence, detail,
+      fix: capsConfidence ? fix : "",
+    });
+  }
+  // Any reported source outside the known list still surfaces.
+  for (const reported of sourceStatus) {
+    if (SOURCE_LABELS[reported.source]) continue;
+    sourceFreshness.push({
+      source: reported.source, label: reported.source,
+      state: reported.status === "error" ? "error" : reported.status === "missing" ? "missing" : "unknown",
+      status: reported.status, count: reported.count,
+      lastUpdated: reported.lastUpdated.slice(0, 10), ageDays: null,
+      material: true, capsConfidence: reported.status !== "ok",
+      detail: reported.detail, fix: reported.status !== "ok" ? "Restore that source, then recheck." : "",
+    });
+  }
+  const freshnessIssues = sourceFreshness.filter((f) => f.capsConfidence);
+  const datedAges = sourceFreshness
+    .filter((f) => f.material && f.ageDays !== null && f.state !== "empty")
+    .map((f) => f.ageDays as number);
+  const freshnessDays = datedAges.length > 0 ? Math.max(...datedAges) : null;
+  const confidenceCap: ConstraintAnalysis["evidence"]["confidenceCap"] =
+    freshnessIssues.length > 0 ? "medium" : "high";
 
   const evidenceNotes: string[] = [];
   if (sampleSize < 3) evidenceNotes.push(`Only ${sampleSize} record${sampleSize === 1 ? "" : "s"} across deals, quotes, orders, invoices, tickets, tasks, and capacity. That is too little to name a constraint.`);
   if (materialAmount > 0 && materialAmount < 250) evidenceNotes.push(`The money behind the signals is ${money(materialAmount)}, too small to carry a verdict on its own.`);
   if (unmappedCount > 0) evidenceNotes.push(`${unmappedCount} record${unmappedCount === 1 ? " sits" : "s sit"} in unmapped stages (${unmappedStages.map((u) => `${u.source}: ${u.stage}`).join(", ")}). Map each stage to open, committed, completed, or cancelled and it will count.`);
-  if (freshnessDays !== null && freshnessDays > 45) evidenceNotes.push(`The newest source update is ${freshnessDays} days old, so the picture may be stale.`);
+  for (const issue of freshnessIssues) {
+    evidenceNotes.push(`${issue.detail} Confidence is capped below high until this is fixed. Fix: ${issue.fix}`);
+  }
   if (missingSources.length > 0) evidenceNotes.push(`Missing sources: ${missingSources.map((s) => s.source).join(", ")}. Missing is reported as missing, never as zero activity.`);
   if (cancelledOrders.length > 0) evidenceNotes.push(`${cancelledOrders.length} cancelled order${cancelledOrders.length === 1 ? " is" : "s are"} excluded from load and lateness.`);
 
@@ -1244,24 +1389,28 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     verdictReason = `The evidence is mixed: supply scores ${supplyScore} and demand scores ${demandScore}, too close to name one side honestly. There is a backlog and a thin spot at the same time. Fix the clearest jam on each side, then recheck; the side that remains is the constraint.`;
   } else if (supplyScore > demandScore) {
     verdict = "supply";
-    verdictReason = `The business has more demand than it can serve well right now (supply ${supplyScore} against demand ${demandScore}). Doubling marketing would create a mess, not double sales, because work is already stuck waiting.`;
+    // F2: no causal marketing claim. The data shows a backlog; what
+    // more marketing would do to sales is not in this data.
+    verdictReason = `The business has more demand than it can serve well right now (supply ${supplyScore} against demand ${demandScore}). Work is already stuck waiting, so clear the backlog before adding more demand. What added marketing would do to sales cannot be read from this data.`;
   } else {
     verdict = "demand";
-    verdictReason = `The business has room to serve more customers but not enough coming in (demand ${demandScore} against supply ${supplyScore}). Doubling marketing would double sales, because there is no backlog in the way.`;
+    verdictReason = `The business has room to serve more customers but not enough coming in (demand ${demandScore} against supply ${demandScore}). Whether more marketing creates more sales depends on the channel, the offer, and the close rate, so test it as an experiment and measure the result.`;
   }
 
   const confidenceReasons: string[] = [
     `Supply ${supplyScore} against demand ${demandScore} across ${sampleSize} records.`,
   ];
   if (materialAmount > 0) confidenceReasons.push(`${money(materialAmount)} sits behind the signals.`);
-  if (freshnessDays !== null) confidenceReasons.push(`Newest source update is ${freshnessDays} day${freshnessDays === 1 ? "" : "s"} old.`);
+  for (const f of sourceFreshness.filter((x) => x.material)) {
+    confidenceReasons.push(f.detail + (f.capsConfidence ? ` Fix: ${f.fix}` : ""));
+  }
   if (unmappedCount > 0) confidenceReasons.push(`${unmappedCount} records are in unmapped stages and do not count yet.`);
   let confidence: ConstraintAnalysis["confidence"];
   if (verdict === "insufficient") {
     confidence = "low";
   } else if (verdict === "mixed") {
     confidence = sampleSize >= 8 ? "medium" : "low";
-  } else if (margin >= 3 && sampleSize >= 8 && unmappedShare < 0.2 && (freshnessDays === null || freshnessDays <= 45)) {
+  } else if (margin >= 3 && sampleSize >= 8 && unmappedShare < 0.2 && confidenceCap === "high") {
     confidence = "high";
   } else if (margin >= 1.5 && sampleSize >= 5) {
     confidence = "medium";
@@ -1269,7 +1418,7 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     confidence = "low";
   }
   if (unmappedShare >= 0.34 && confidence === "high") confidence = "medium";
-  if (freshnessDays !== null && freshnessDays > 90 && confidence === "high") confidence = "medium";
+  if (confidenceCap === "medium" && confidence === "high") confidence = "medium";
 
   // --- Funnel stages ---------------------------------------------------------
   const funnel: FunnelStage[] = [
@@ -1462,66 +1611,121 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     assumptions.push("Hours per job spread booked hours across completed orders.");
   }
   const expectedWins = openDeals.length * (conversionRate ?? 0.5);
-  let profitUnlocked: ConstraintAnalysis["profitUnlocked"];
-  if (contributionPerJob === null || contributionPerJob <= 0) {
-    profitUnlocked = {
-      amount: null,
-      incrementalJobs: 0,
-      contributionPerJob: null,
-      cappedBy: "missing margin data",
-      changeCost,
-      detail: "Profit unlocked cannot be estimated yet. Record job revenue and cost, or orders with values, so contribution per job is real instead of guessed.",
-      assumptions,
+  // F2 (Dec 16 review): profit is a labeled modeled scenario, never
+  // a headline that survives an inconclusive diagnosis.
+  // - Insufficient evidence: no dollar profit figure anywhere in
+  //   this object, the dashboard answer, or the assistant handoff
+  //   built from it. Amount, margin, and scenarios are withheld.
+  // - Mixed evidence: separate labeled supply and demand scenarios,
+  //   no single headline amount.
+  // - Supply: the model runs only on an explicit capacity change
+  //   the user enters (added or freed hours). No default slice of
+  //   available hours is treated as new capacity.
+  // Every scenario exposes margin per job, added hours, the demand
+  // ceiling, and change cost beside its assumptions.
+  const backlogOrders = input.orders.filter(
+    (_, i) => orderMeaning[i] === "committed" || (orderMeaning[i] === "open" && isPast(input.orders[i].due, asOf))
+  );
+  const supplyDemandCeiling = Math.max(0, expectedWins + backlogOrders.length);
+  function supplyScenario(): ProfitScenario {
+    const label = "Supply scenario: add or free capacity";
+    if (contributionPerJob === null || contributionPerJob <= 0) {
+      return {
+        id: "supply", label, amount: null, incrementalJobs: 0, contributionPerJob: null,
+        addedHours: options.extraCapacityHours ?? null, demandCeilingJobs: round1(supplyDemandCeiling),
+        changeCost, cappedBy: "missing margin data",
+        detail: `${label}. No modeled amount yet: record job revenue and cost, or orders with values, so contribution per job is real instead of guessed. Demand ceiling from pipeline and backlog: about ${round1(supplyDemandCeiling)} jobs. change cost entered: ${money(changeCost)}.`,
+        assumptions,
+      };
+    }
+    if (options.extraCapacityHours === undefined) {
+      return {
+        id: "supply", label, amount: null, incrementalJobs: 0,
+        contributionPerJob: Math.round(contributionPerJob),
+        addedHours: null, demandCeilingJobs: round1(supplyDemandCeiling),
+        changeCost, cappedBy: "explicit capacity change required",
+        detail: `${label}. No modeled amount until you enter the added or freed hours you are considering. Margin assumption: ${money(contributionPerJob)} contribution per job. Demand ceiling from pipeline and backlog: about ${round1(supplyDemandCeiling)} jobs. change cost entered: ${money(changeCost)}. Enter added hours and the scenario will size itself from those hours, not from a default slice of the week.`,
+        assumptions,
+      };
+    }
+    const extraHours = Math.max(0, options.extraCapacityHours);
+    const hoursPerJob = avgHoursPerJob ?? 20;
+    const scenarioAssumptions = avgHoursPerJob === null
+      ? [...assumptions, "Hours per job assume 20 until booked hours per order are recorded."]
+      : assumptions;
+    const capacityJobs = extraHours / hoursPerJob;
+    const incrementalJobs = Math.min(capacityJobs, supplyDemandCeiling);
+    const amount = Math.round(incrementalJobs * contributionPerJob - changeCost);
+    const cappedBy = incrementalJobs < capacityJobs ? "demand" : "extra capacity";
+    return {
+      id: "supply", label, amount, incrementalJobs: round1(incrementalJobs),
+      contributionPerJob: Math.round(contributionPerJob),
+      addedHours: round1(extraHours), demandCeilingJobs: round1(supplyDemandCeiling),
+      changeCost, cappedBy,
+      detail: `${label} (modeled, not a forecast). ${round1(extraHours)} added or freed hours at ${round1(hoursPerJob)} hours per job complete about ${round1(incrementalJobs)} more jobs at ${money(contributionPerJob)} contribution each. Demand ceiling: about ${round1(supplyDemandCeiling)} jobs from expected pipeline wins plus backlog, so the cap is ${cappedBy === "demand" ? "demand already in the pipeline and backlog" : "the added hours themselves"}. Less change cost of ${money(changeCost)}. Modeled profit: ${money(amount)}.`,
+      assumptions: scenarioAssumptions,
     };
-  } else if (verdict === "demand") {
+  }
+  function demandScenario(): ProfitScenario {
+    const label = "Demand scenario: reach the wins target";
     const wantedJobs = Math.max(0, targetWins - windowAccepted.length) + Math.max(0, 3 - openDeals.length);
+    if (contributionPerJob === null || contributionPerJob <= 0) {
+      return {
+        id: "demand", label, amount: null, incrementalJobs: 0, contributionPerJob: null,
+        addedHours: null, demandCeilingJobs: round1(wantedJobs),
+        changeCost, cappedBy: "missing margin data",
+        detail: `${label}. No modeled amount yet: record job revenue and cost, or orders with values, so contribution per job is real instead of guessed. Demand ceiling to the target: about ${round1(wantedJobs)} jobs. change cost entered: ${money(changeCost)}.`,
+        assumptions,
+      };
+    }
+    const spareHours = availableHours > 0 ? Math.max(0, availableHours - bookedHours) : null;
     const spareJobs =
-      avgHoursPerJob !== null && availableHours > 0
-        ? Math.max(0, availableHours - bookedHours) / avgHoursPerJob
-        : wantedJobs;
+      avgHoursPerJob !== null && spareHours !== null ? spareHours / avgHoursPerJob : wantedJobs;
     const incrementalJobs = Math.min(wantedJobs, spareJobs);
     const amount = Math.round(incrementalJobs * contributionPerJob - changeCost);
-    profitUnlocked = {
-      amount,
-      incrementalJobs: round1(incrementalJobs),
+    const cappedBy = incrementalJobs < wantedJobs ? "spare capacity" : "demand target";
+    const addedHours = avgHoursPerJob !== null ? round1(incrementalJobs * avgHoursPerJob) : null;
+    return {
+      id: "demand", label, amount, incrementalJobs: round1(incrementalJobs),
       contributionPerJob: Math.round(contributionPerJob),
-      cappedBy: incrementalJobs < wantedJobs ? "spare capacity" : "demand target",
-      changeCost,
-      detail: `Reaching the target of ${targetWins} wins adds about ${round1(incrementalJobs)} completed jobs at ${money(contributionPerJob)} contribution each, capped by ${incrementalJobs < wantedJobs ? "spare booked capacity" : "the demand target"}${changeCost > 0 ? `, less ${money(changeCost)} change cost` : ""}. Estimated profit unlocked: ${money(amount)}.`,
+      addedHours, demandCeilingJobs: round1(wantedJobs),
+      changeCost, cappedBy,
+      detail: `${label} (modeled, not a forecast). Reaching the target of ${targetWins} wins adds about ${round1(incrementalJobs)} completed jobs at ${money(contributionPerJob)} contribution each. Demand ceiling to the target: about ${round1(wantedJobs)} jobs, capped by ${cappedBy === "spare capacity" ? "spare booked capacity" : "the demand target"}. Hours those jobs need: ${addedHours === null ? "unknown until hours per job are recorded" : `${addedHours} hours`}${spareHours !== null ? ` against ${round1(spareHours)} spare booked hours` : ""}. Less change cost of ${money(changeCost)}. Modeled profit: ${money(amount)}. This sizes the target; it does not claim any marketing change will produce those wins.`,
       assumptions,
     };
-  } else if (availableHours > 0 || options.extraCapacityHours !== undefined) {
-    const extraHours = options.extraCapacityHours ?? Math.max(availableHours - bookedHours, availableHours * 0.1);
-    const hoursPerJob = avgHoursPerJob ?? 20;
-    if (avgHoursPerJob === null) assumptions.push("Hours per job assume 20 until booked hours per order are recorded.");
-    const capacityJobs = extraHours / hoursPerJob;
-    // Backlog is the union of overdue and committed orders: an overdue
-    // committed order is one job, not two, so adding both lists
-    // double counted it in the demand cap.
-    const backlogOrders = input.orders.filter(
-      (_, i) => orderMeaning[i] === "committed" || ((orderMeaning[i] === "open") && isPast(input.orders[i].due, asOf))
-    );
-    const demandCap = expectedWins + backlogOrders.length;
-    const incrementalJobs = Math.min(capacityJobs, Math.max(demandCap, 0));
-    const amount = Math.round(incrementalJobs * contributionPerJob - changeCost);
+  }
+  let profitUnlocked: ConstraintAnalysis["profitUnlocked"];
+  if (verdict === "insufficient") {
     profitUnlocked = {
-      amount,
-      incrementalJobs: round1(incrementalJobs),
-      contributionPerJob: Math.round(contributionPerJob),
-      cappedBy: incrementalJobs < capacityJobs ? "demand" : "extra capacity",
-      changeCost,
-      detail: `${round1(extraHours)} extra or freed hours complete about ${round1(incrementalJobs)} more jobs at ${money(contributionPerJob)} contribution each, capped by ${incrementalJobs < capacityJobs ? "the demand already in the pipeline and backlog" : "the extra capacity itself"}${changeCost > 0 ? `, less ${money(changeCost)} change cost` : ""}. Estimated profit unlocked: ${money(amount)}.`,
+      amount: null, incrementalJobs: 0, contributionPerJob: null,
+      addedHours: null, demandCeilingJobs: null,
+      cappedBy: "insufficient evidence", changeCost,
+      detail: "No profit figure is shown while the evidence is insufficient. Fix the named source problems and record the missing leads, quotes, orders, and hours first. Once a side earns the call, a labeled modeled scenario will appear here with its margin, added hours, demand ceiling, change cost, and assumptions.",
+      assumptions: [],
+      scenarios: [],
+    };
+  } else if (verdict === "mixed") {
+    const scenarios = [supplyScenario(), demandScenario()];
+    profitUnlocked = {
+      amount: null, incrementalJobs: 0,
+      contributionPerJob: contributionPerJob !== null && contributionPerJob > 0 ? Math.round(contributionPerJob) : null,
+      addedHours: options.extraCapacityHours ?? null,
+      demandCeilingJobs: round1(supplyDemandCeiling),
+      cappedBy: "mixed evidence: separate scenarios", changeCost,
+      detail: "Mixed evidence gets no single profit headline. " + scenarios.map((x) => x.detail).join(" "),
       assumptions,
+      scenarios,
     };
   } else {
+    const scenario = verdict === "demand" ? demandScenario() : supplyScenario();
     profitUnlocked = {
-      amount: null,
-      incrementalJobs: 0,
-      contributionPerJob: Math.round(contributionPerJob),
-      cappedBy: "missing capacity hours",
-      changeCost,
-      detail: `Contribution per job is about ${money(contributionPerJob)}, but profit unlocked needs booked and available hours to size the extra capacity. Add them in Capacity planning and this estimate turns on.`,
-      assumptions,
+      amount: scenario.amount, incrementalJobs: scenario.incrementalJobs,
+      contributionPerJob: scenario.contributionPerJob,
+      addedHours: scenario.addedHours, demandCeilingJobs: scenario.demandCeilingJobs,
+      cappedBy: scenario.cappedBy, changeCost,
+      detail: scenario.detail,
+      assumptions: scenario.assumptions,
+      scenarios: [scenario],
     };
   }
 
@@ -1690,6 +1894,8 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
       sampleSize,
       materialAmount,
       freshnessDays,
+      sourceFreshness,
+      confidenceCap,
       unmappedCount,
       unmappedShare: round1(unmappedShare * 100) / 100,
       notes: evidenceNotes,

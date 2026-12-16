@@ -24,6 +24,9 @@ type Block = {
   minutes?: number;
   fields?: { key: string; label: string; kind: string; options?: string[] }[];
   targetDb?: string;
+  sourceDb?: string;
+  processMapId?: string;
+  eligibleStatuses?: string[];
 };
 type Manifest = {
   slug: string; name: string; version: string; description: string;
@@ -78,7 +81,14 @@ export default function WidgetsPage() {
   const [githubUrl, setGithubUrl] = useState("");
   const [privateUrl, setPrivateUrl] = useState("");
   const [reviewNote, setReviewNote] = useState("");
+  const [draftText, setDraftText] = useState("");
+  const [draftErrors, setDraftErrors] = useState<string[]>([]);
+  const [draftChecks, setDraftChecks] = useState<{ id: string; label: string; ok: boolean; detail: string }[]>([]);
+  const [placement, setPlacement] = useState<"main" | "subtab">("subtab");
+  const [draftParent, setDraftParent] = useState("workflows");
+  const [previewManifest, setPreviewManifest] = useState<Manifest | null>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
+  const previewRef = useRef<HTMLIFrameElement>(null);
 
   const load = useCallback(async (wantEntity: string) => {
     const res = await fetch("/api/widgets" + (wantEntity ? `?entity=${encodeURIComponent(wantEntity)}` : ""));
@@ -190,6 +200,23 @@ export default function WidgetsPage() {
           type: "data-set", ok: !!json,
           error: json ? "" : "Save failed. Your entry is still here; check the business selector matches where this widget is installed, then try again.",
         });
+      } else if (d.type === "record-create") {
+        const json = await post({ action: "record-create", ...base, values: d.values, idempotencyKey: d.idempotencyKey });
+        reply({
+          type: "record-create", ok: !!json, recordId: json?.recordId ?? "",
+          error: json ? "" : "Save failed. Your entry is still here; check the fields and try again.",
+        });
+      } else if (d.type === "approval-list" || d.type === "approval-request" || d.type === "approval-decide") {
+        const json = await post({
+          action: d.type, ...base,
+          orderId: d.orderId, processMapId: d.processMapId,
+          idempotencyKey: d.idempotencyKey, approvalId: d.approvalId,
+          approve: d.approve, reason: d.reason,
+        });
+        reply({
+          type: d.type, index: d.index, ok: !!json,
+          data: json?.data ?? { orders: [], processes: [], message: "That did not work. Reload the widget and try again." },
+        });
       } else if (d.type === "record-counts") {
         const json = await post({ action: "record-counts", ...base, source: d.source });
         reply({ type: "record-counts", index: d.index, series: json?.series ?? [] });
@@ -199,6 +226,69 @@ export default function WidgetsPage() {
     return () => window.removeEventListener("message", onMessage);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openPkg?.releaseId, openInstall?.id, entity]);
+
+  // Draft preview bridge: sample data only, nothing is saved.
+  // Form saves, record creation, and approvals answer with sample
+  // results so the author can click through the whole flow.
+  useEffect(() => {
+    function onPreviewMessage(ev: MessageEvent) {
+      if (!previewRef.current || ev.source !== previewRef.current.contentWindow) return;
+      const d = ev.data as Record<string, unknown> | null;
+      if (!d || d.widget !== true) return;
+      const reply = (payload: Record<string, unknown>) =>
+        previewRef.current?.contentWindow?.postMessage(
+          { widgetReply: true, req: d.req, ...payload }, "*");
+      const sampleOrders = {
+        orders: [
+          { id: "sample-1", title: "SO-2001", status: "Confirmed", total: 4200, due: "2026-12-22", eligible: true, approval: null },
+          { id: "sample-2", title: "SO-2002", status: "In production", total: 9800, due: "2026-12-23", eligible: false,
+            approval: { id: "sample-a1", status: "pending", requestedBy: "Sam Staff", requestedAt: "", decidedBy: "", decidedAt: "", reason: "", runId: "", processMapId: "sample-process" } },
+          { id: "sample-3", title: "SO-1998", status: "Delivered", total: 1500, due: "2026-12-10", eligible: false, approval: null },
+        ],
+        processes: [{ mapId: "sample-process", title: "Dispatch and install", versionId: "sample-v1", versionNo: 1 }],
+        canRequest: true, canDecide: true, message: "Sample data. Nothing here is saved.",
+      };
+      if (d.type === "data-get") reply({ type: "data-get", data: { entries: [{ title: "Sample entry" }] } });
+      else if (d.type === "data-set") reply({ type: "data-set", ok: true });
+      else if (d.type === "record-create") reply({ type: "record-create", ok: true, recordId: "sample-deal" });
+      else if (d.type === "record-counts") reply({ type: "record-counts", index: d.index, series: [{ label: "New lead", value: 3 }, { label: "Proposal", value: 2 }] });
+      else if (d.type === "calculate") reply({ type: "calculate", index: d.index, value: 0 });
+      else if (String(d.type).startsWith("approval-")) {
+        reply({ type: d.type, index: d.index, ok: true, data: sampleOrders });
+      }
+    }
+    window.addEventListener("message", onPreviewMessage);
+    return () => window.removeEventListener("message", onPreviewMessage);
+  }, [previewManifest]);
+
+  function parseDraft(): Manifest | null {
+    try {
+      const parsed = JSON.parse(draftText) as Record<string, unknown>;
+      const manifest = (parsed.manifest && typeof parsed.manifest === "object"
+        ? parsed.manifest : parsed) as Manifest;
+      setDraftErrors([]);
+      return manifest;
+    } catch {
+      setDraftErrors(["That is not valid JSON. Paste a widget.json manifest."]);
+      return null;
+    }
+  }
+
+  async function validateDraft() {
+    const manifest = parseDraft();
+    if (!manifest) return null;
+    const json = await post({ action: "draft-validate", manifest });
+    if (!json) return null;
+    if (!json.ok) {
+      setDraftErrors((json.errors as string[]) ?? ["Validation failed."]);
+      setDraftChecks([]);
+      return null;
+    }
+    setDraftErrors([]);
+    setDraftChecks(json.checks ?? []);
+    setDraftText(JSON.stringify(json.manifest, null, 2));
+    return json.manifest as Manifest;
+  }
 
   async function install(pkg: Pkg, scope: "business" | "user") {
     const ok = await confirm({
@@ -334,6 +424,20 @@ export default function WidgetsPage() {
                         </>
                       )}
                     </div>
+                    {inst && catalogAll
+                      .filter((v) => v.manifest.slug === pkg.manifest.slug &&
+                        v.ownerEntity === pkg.ownerEntity &&
+                        v.manifest.version !== inst.version)
+                      .map((v) => (
+                        <button key={v.releaseId} disabled={busy} style={{ marginTop: 6, marginRight: 8 }}
+                          onClick={async () => {
+                            const json = await post({ action: "update", slug: pkg.manifest.slug, scope: inst.scope, installId: inst.id, releaseId: v.releaseId });
+                            if (json) setMessage(`"${pkg.manifest.name}" reinstalled at v${v.manifest.version}. Its data and history are preserved.`);
+                            await load(entity);
+                          }}>
+                          Reinstall v{v.manifest.version} (keeps data)
+                        </button>
+                      ))}
                     {inst && (
                       <p style={{ fontSize: "0.85rem", margin: "4px 0 0" }}>
                         Installed v{inst.version} ({inst.scope}){inst.enabled ? "" : ", disabled"}.
@@ -367,9 +471,12 @@ export default function WidgetsPage() {
         <h2 style={{ marginTop: "2rem" }}>Build a widget with AI</h2>
         <section style={card}>
           <p>
-            Describe the super specific sub-tab you want. The AI builder drafts a package,
-            security checks run, and it waits in the review queue until approved. Example:
-            &ldquo;An audio-only podcast widget called Morning Show with saved episodes.&rdquo;
+            Describe the super specific sub-tab you want. The AI builder drafts a private
+            manifest into the editor below. Preview it with sample data, then Save to My
+            Library to install it just for you with no review queue. Sharing it with the
+            business or the library is a separate, explicit step. Example:
+            &ldquo;Dispatch Approval: list confirmed orders, staff request approval, a
+            manager decides, and approval starts the dispatch process.&rdquo;
           </p>
           <textarea
             aria-label="Widget prompt" value={prompt} onChange={(e) => setPrompt(e.target.value)}
@@ -379,11 +486,127 @@ export default function WidgetsPage() {
           <button disabled={busy || !prompt.trim()} onClick={async () => {
             const json = await post({ action: "ai-draft", prompt });
             if (json) {
-              setMessage(`Draft "${json.package.manifest.name}" created and waiting for review. Permissions: ${json.package.manifest.permissions.join(", ")}.`);
+              setDraftText(JSON.stringify(json.manifest, null, 2));
+              setDraftChecks(json.checks ?? []);
+              setDraftErrors([]);
+              setPreviewManifest(json.manifest as Manifest);
+              setMessage(`Private draft "${json.manifest.name}" is in the editor below. Preview it, then Save to My Library. Permissions: ${json.manifest.permissions.join(", ")}.`);
               setPrompt("");
-              await load(entity);
             }
           }}>Draft widget package</button>
+        </section>
+
+        <h2>Private draft editor</h2>
+        <section style={card}>
+          <p>
+            Paste or upload a widget.json your AI agent built, validate it, preview it with
+            sample data, and save it to your library as a main tab or a subtab. Drafts are
+            private to you in {entityName || "this business"} until you submit one for review.
+          </p>
+          <textarea
+            aria-label="Widget manifest JSON" value={draftText}
+            onChange={(e) => setDraftText(e.target.value)}
+            rows={14} style={{ width: "100%", padding: "0.6rem", borderRadius: 8, fontFamily: "monospace", fontSize: "0.8rem" }}
+            placeholder='{"slug":"dispatch-approval","name":"Dispatch Approval","version":"1.0.0", ...}'
+          />
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8, alignItems: "center" }}>
+            <label>
+              Upload widget.json{" "}
+              <input type="file" accept=".json,application/json" aria-label="Upload widget.json"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  setDraftText(await file.text());
+                  setDraftErrors([]);
+                }} />
+            </label>
+            <button disabled={busy || !draftText.trim()} onClick={() => void validateDraft()}>Validate</button>
+            <button disabled={busy || !draftText.trim()} onClick={async () => {
+              const manifest = await validateDraft();
+              if (manifest) setPreviewManifest(manifest);
+            }}>Preview with sample data</button>
+            <button disabled={busy || !draftText.trim()} onClick={async () => {
+              const manifest = parseDraft();
+              if (!manifest) return;
+              const json = await post({ action: "draft-save", manifest });
+              if (json) setMessage("Private draft saved. It is yours only until you submit it for review.");
+            }}>Save draft</button>
+            <button disabled={busy} onClick={async () => {
+              const json = await post({ action: "draft-load" });
+              if (json?.manifest) {
+                setDraftText(JSON.stringify(json.manifest, null, 2));
+                setMessage("Loaded your saved private draft.");
+              } else if (json) setMessage("No saved private draft in this business yet.");
+            }}>Load my draft</button>
+          </div>
+          {draftErrors.length > 0 && (
+            <ul role="alert" style={{ color: "#b91c1c", fontSize: "0.9rem" }}>
+              {draftErrors.map((e, i) => <li key={i}>{e}</li>)}
+            </ul>
+          )}
+          {draftChecks.length > 0 && (
+            <ul style={{ fontSize: "0.85rem" }}>
+              {draftChecks.map((c) => (
+                <li key={c.id}>{c.ok ? "Pass" : "Fail"}: {c.label}. {c.detail}</li>
+              ))}
+            </ul>
+          )}
+          {previewManifest && (
+            <iframe
+              ref={previewRef}
+              title={"Preview: " + previewManifest.name}
+              sandbox="allow-scripts"
+              srcDoc={widgetDocument(previewManifest)}
+              style={{ width: "100%", height: 460, border: "1px solid #e5e7eb", borderRadius: 12, background: "#fff", marginTop: 12 }}
+            />
+          )}
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12, alignItems: "center" }}>
+            <label>
+              Placement{" "}
+              <select aria-label="Widget placement" value={placement}
+                onChange={(e) => setPlacement(e.target.value as "main" | "subtab")}>
+                <option value="subtab">Subtab</option>
+                <option value="main">Main tab</option>
+              </select>
+            </label>
+            {placement === "subtab" && (
+              <label>
+                Under{" "}
+                <select aria-label="Subtab parent" value={draftParent}
+                  onChange={(e) => setDraftParent(e.target.value)}>
+                  {["crm", "sales", "workflows", "projects", "reporting", "databases", "accounting", "marketing", "website"].map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <button disabled={busy || !draftText.trim()} onClick={async () => {
+              const manifest = parseDraft();
+              if (!manifest) return;
+              const json = await post({
+                action: "save-to-my-library", manifest, placement,
+                parentKey: placement === "subtab" ? draftParent : "",
+              });
+              if (json) {
+                setDraftText(JSON.stringify(json.manifest, null, 2));
+                setMessage(`"${json.name}" saved to My Library as a ${placement === "main" ? "main tab" : "subtab"} (v${json.manifest.version}). Find it in the sidebar.`);
+                await load(entity);
+              }
+            }}>Save to My Library</button>
+            <button disabled={busy || !draftText.trim()} onClick={async () => {
+              const manifest = parseDraft();
+              if (!manifest) return;
+              const json = await post({ action: "submit", manifest });
+              if (json) {
+                setMessage(`"${json.package.manifest.name}" submitted for review. It stays private until approved.`);
+                await load(entity);
+              }
+            }}>Submit for review</button>
+          </div>
+          <p style={{ color: "#6b7280", fontSize: "0.85rem" }}>
+            Version history: every saved version stays in the library list above. Reinstalling
+            a prior version keeps the widget&apos;s data and approval history.
+          </p>
         </section>
 
         <h2>Offer a widget to the library</h2>

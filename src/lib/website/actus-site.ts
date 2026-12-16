@@ -95,11 +95,66 @@ P("industries/campgrounds","Campgrounds","campground management software","comme
 P("industries/financial-advisors","Financial advisors","financial advisor software","commercial","Actus for financial advisors connects clients, meetings, documents, tasks, and billing in one open-source ERP, with custom fields, custom tabs and subtabs, relational fields, and custom reporting shaped to how your team actually works.",[["Custom fields and tabs","Add fields, tabs, and subtabs for your workflow without code."],["Relational records","Link customers, jobs, staff, and invoices with two-way relations."],["Custom reporting","Dashboards and reports built from your own records."]],["What size business fits Actus?","10 to 50 people is the first audience, with templates to start from."],["industries","features/customization","pricing"]),
 P("industries/real-estate-agents","Real estate agents","real estate agent crm","commercial","Actus for real estate agents connects leads, listings, showings, transactions, and follow-up in one open-source ERP, with custom fields, custom tabs and subtabs, relational fields, and custom reporting shaped to how your team actually works.",[["Custom fields and tabs","Add fields, tabs, and subtabs for your workflow without code."],["Relational records","Link customers, jobs, staff, and invoices with two-way relations."],["Custom reporting","Dashboards and reports built from your own records."]],["What size business fits Actus?","10 to 50 people is the first audience, with templates to start from."],["industries","features/customization","pricing"]),
 P("industries/bookkeeping-firms","Bookkeeping firms","bookkeeping business software","commercial","Actus for bookkeeping firms connects clients, recurring work, deadlines, documents, and billing in one open-source ERP, with custom fields, custom tabs and subtabs, relational fields, and custom reporting shaped to how your team actually works.",[["Custom fields and tabs","Add fields, tabs, and subtabs for your workflow without code."],["Relational records","Link customers, jobs, staff, and invoices with two-way relations."],["Custom reporting","Dashboards and reports built from your own records."]],["What size business fits Actus?","10 to 50 people is the first audience, with templates to start from."],["industries","features/customization","pricing"]),
+P("directory","Directory","actus erp site directory","informational","Every Actus page in one directory: features, industries, pricing, guides, and company pages for small and mid-size businesses.",[["Features","Constraint finding, process trees, CRM, accounting, and more."],["Industries","Templates shaped by business type."],["Guides","Blog, use cases, and docs for operators."]],["Where should I start?","Start with Features, then pick your industry template."],["features","industries","pricing"],"WebPage",true),
+P("use-cases","Use cases","erp use cases small business","informational","Actus use cases show the situation, the constraint, the ordered actions, and the measured result for small and mid-size businesses.",[["Find the bottleneck","Evidence first, then one experiment."],["AI at the step","Repeatable steps with review gates."],["Website from your ERP","Records publish as pages."]],["What is a use case here?","A real operating situation, the limiting step inside it, and what changed after fixing it."],["use-cases/find-bottleneck","features/constraints","blog/how-to-find-the-constraint-holding-your-business-back"],"WebPage",true),
+P("docs","Docs","actus erp documentation","informational","Actus docs cover self-deploy, templates, the Doctor checks, and day to day operation of the open-source ERP.",[["Getting started","Deploy to your Vercel and Supabase accounts."],["Templates","Start from a setup for your trade."],["Doctor checks","Health, anchors, and repair preview."]],["What do I need to self-deploy?","A Vercel account, a Supabase project, and optionally Plaid and AI keys."],["docs/getting-started","open-source","faq"],"WebPage",true),
 P("industries","Industries","field service software for small business","commercial","Actus templates for 34 industries, each with custom fields, custom tabs and subtabs, relational fields, and custom reporting. Pick your business type to see the workflow.",[["34 industry templates","Service, trades, practices, agencies, and more."],["Custom fields and tabs","Shape records and sidebar to your trade."],["Relational fields and reporting","Two-way links and dashboards from live records."]],["My industry is not listed. Can I still use Actus?","Yes. Start from the closest template and customize fields, tabs, and reports, or request a feature."],["features","request-a-feature","pricing"],"WebPage",true),
 ];
 
 /** Derived, never hardcoded (F49): industry children in the page map. */
 export const ACTUS_INDUSTRY_COUNT = ACTUS_SITE_PAGES.filter((p) => p.slug.startsWith("industries/")).length;
+
+/** Archive directory + type-specific single sections (W3). */
+export const ACTUS_ARCHIVE_SLUGS = ["directory", "features", "industries", "blog", "use-cases", "docs"] as const;
+function archiveAndSingleBlocks(page: ActusSitePage) {
+  const children = (prefix: string) => ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith(prefix + "/"));
+  const archive = (slug: string, findHeading: string, allHeading: string, prefix: string, extra: Record<string, unknown> = {}) =>
+    page.slug === slug
+      ? [
+          makeBlock("DirectorySearch", { heading: findHeading, sectionKey: "directory", sourcePrefix: prefix, ...extra,
+            emptyText: "Nothing published here yet. Check back soon, or join the waitlist.",
+            items: (prefix ? children(prefix) : ACTUS_SITE_PAGES.filter((x) => !x.slug.includes("/")))
+              .map((x) => ({ title: x.title, text: x.keyword, href: `/site/${x.slug}` })) }),
+          makeBlock("RelatedPages", { heading: allHeading, sectionKey: "related", sourcePrefix: prefix, ...extra,
+            items: (prefix ? children(prefix) : ACTUS_SITE_PAGES.filter((x) => !x.slug.includes("/")))
+              .map((x) => ({ title: x.title, text: x.answer, href: `/site/${x.slug}` })) }),
+        ]
+      : [];
+  const blocks = [
+    ...archive("directory", "Find a page", "All pages", "", { topLevelOnly: true }),
+    ...archive("features", "Find a feature", "All features", "features"),
+    ...archive("industries", "Find your industry", "All industries", "industries"),
+    ...archive("blog", "Find an article", "Latest articles", "blog", { sort: "date-desc" }),
+    ...archive("use-cases", "Find a use case", "All use cases", "use-cases"),
+    ...archive("docs", "Find a guide", "All guides", "docs"),
+  ];
+  if (blocks.length) return blocks;
+  // Type-specific single sections, keyed to the template sections.
+  if (page.slug.startsWith("blog/")) {
+    return [
+      makeBlock("AuthorBox", { sectionKey: "author-box", name: "Actus ERP team", role: "Build in public, weekdays", bio: "One module a day for 100 days, with feature ideas from operators like you." }),
+      makeBlock("RelatedPages", { heading: "Related posts", sectionKey: "related-posts", sourcePrefix: "blog", sort: "date-desc",
+        items: children("blog").filter((x) => x.slug !== page.slug).map((x) => ({ title: x.title, text: x.answer, href: `/site/${x.slug}` })) }),
+    ];
+  }
+  if (page.slug.startsWith("use-cases/")) {
+    return [
+      makeBlock("Text", { heading: "Situation", sectionKey: "situation", text: page.answer }),
+      makeBlock("Text", { heading: "Constraint", sectionKey: "constraint", text: page.points[0]?.[1] ?? "" }),
+      makeBlock("Features", { heading: "Steps", sectionKey: "steps", items: page.points.map(([title, text]) => ({ title, text })) }),
+      makeBlock("Text", { heading: "Result", sectionKey: "result", text: page.faq[1] }),
+    ];
+  }
+  if (page.slug.startsWith("docs/")) {
+    return [
+      makeBlock("TableOfContents", { heading: "Task", sectionKey: "task", items: page.points.map(([title]) => ({ label: title, href: `#${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}` })) }),
+      makeBlock("Features", { heading: "Steps", sectionKey: "steps", items: page.points.map(([title, text]) => ({ title, text })) }),
+      makeBlock("RelatedPages", { heading: "Next steps", sectionKey: "next-steps", sourcePrefix: "docs",
+        items: page.links.map((slug) => { const t = ACTUS_SITE_PAGES.find((x) => x.slug === slug); return { title: t?.title ?? slug, text: t?.answer ?? "", href: `/site/${slug}` }; }) }),
+    ];
+  }
+  return [];
+}
 
 export function actusSitePageData(pageIn: ActusSitePage): PuckData {
   const page = pageIn.slug === "industries"
@@ -147,21 +202,7 @@ export function actusSitePageData(pageIn: ActusSitePage): PuckData {
           }),
         ]
       : []),
-    ...(page.slug === "features"
-      ? [
-          makeBlock("DirectorySearch", { heading: "Find a feature", items: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("features/")).map((x) => ({ title: x.title, text: x.keyword, href: `/site/${x.slug}` })) }),
-          makeBlock("RelatedPages", { heading: "All features", items: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("features/")).map((x) => ({ title: x.title, text: x.answer, href: `/site/${x.slug}` })) }),
-        ]
-      : []),
-    ...(page.slug === "industries"
-      ? [
-          makeBlock("DirectorySearch", { heading: "Find your industry", items: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("industries/")).map((x) => ({ title: x.title, text: x.keyword, href: `/site/${x.slug}` })) }),
-          makeBlock("RelatedPages", { heading: "All industries", items: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("industries/")).map((x) => ({
-            title: x.title, text: x.answer, href: `/site/${x.slug}`,
-            image: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#16685a"/><text x="32" y="190" font-family="sans-serif" font-size="42" fill="#ffffff">${x.title}</text></svg>`)}`,
-          })) }),
-        ]
-      : []),
+    ...archiveAndSingleBlocks(page),
     ...(page.slug === "features/widgets"
       ? [
           makeBlock("AnnouncementBar", { text: "Widget showcase: every block below is live.", label: "Join the waitlist", href: "/waitlist" }),
@@ -229,6 +270,32 @@ export function actusSitePageData(pageIn: ActusSitePage): PuckData {
       : []),
     makeBlock("Button", { label: "Join the waitlist", href: "/waitlist" }),
   ] };
+}
+
+/**
+ * True only when a stored body is still the exact generated
+ * Hero,Text,Features,Faq,Features,Button shape for this page, copy
+ * included (block IDs and section keys aside). Any owner edit, down
+ * to Text-block-only copy, makes it not unchanged, so Doctor repair
+ * must leave the whole body alone instead of replacing it with the
+ * current design. Extra design props an editor save added also
+ * count as not unchanged: repair stays conservative.
+ */
+export function isUnchangedGeneratedActusBody(page: ActusSitePage, body: unknown): boolean {
+  const data = body as { content?: { type?: unknown; props?: Record<string, unknown> }[] } | null;
+  if (!data || !Array.isArray(data.content)) return false;
+  const fresh = actusSitePageData(page).content;
+  // The old generated shape is the first five blocks plus the final
+  // Button; current extras (ProductTour, directory, author box)
+  // sit between them and are what a refresh would add.
+  const expected = [...fresh.slice(0, 5), fresh[fresh.length - 1]];
+  if (data.content.length !== expected.length) return false;
+  const strip = (props: Record<string, unknown> = {}) => {
+    const { id: _id, sectionKey: _key, ...rest } = props;
+    return JSON.stringify(rest);
+  };
+  return data.content.every((block, i) =>
+    block.type === expected[i].type && strip(block.props) === strip(expected[i].props));
 }
 
 export function actusLlmsTxt(base = "", publishedSlugs?: string[]): string {

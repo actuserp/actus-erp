@@ -17,6 +17,10 @@ import {
   snapDragCenterY,
 } from "./map-router";
 import { createClient as createSupabaseClient } from "@supabase/supabase-js";
+import {
+  appendStepTarget, createSaveSequencer, deleteStepFromGraph,
+  moveStepInGraph, orderedTaskNodes,
+} from "../../lib/workflow-graph.js";
 
 export function initCrmApp(data, session, options) {
       "use strict";
@@ -47,7 +51,9 @@ export function initCrmApp(data, session, options) {
         onboarding: { label: "Company setup", module: "reporting", sub: "my-day" },
         waitlist: { label: "Waitlist", module: "marketing", sub: "content-calendar" },
         templates: { label: "Templates", module: "databases", sub: "all-databases" },
-        widgets: { label: "Widget Library", module: "databases", sub: "all-databases" }
+        widgets: { label: "Widget Library", module: "databases", sub: "all-databases" },
+        "website-admin": { label: "Website admin", module: "website", sub: "wb-dashboard" },
+        "website-preview": { label: "Website diagnostics", module: "website", sub: "wb-dashboard" }
       };
       /* STANDALONE VISIBILITY (Dec 10, 2026, Constraints; Dec 11,
          2026, Batch 3, all six governed pages): whether the signed-in
@@ -202,10 +208,12 @@ export function initCrmApp(data, session, options) {
         setColumnHidden: function (dbKey, colId, hidden) { return apiCall("/api/columns/hidden", { dbKey: dbKey, colId: colId, hidden: hidden }); },
         setColumnOrder: function (dbKey, colIds) { return apiCall("/api/columns/order", { dbKey: dbKey, colIds: colIds }); },
         setColumnAccess: function (dbKey, colId, rule) { return apiCall("/api/columns/access", Object.assign({ dbKey: dbKey, colId: colId, actor: effectiveUserName() }, rule)); },
-        createView: function (dbKey, view) { return apiCall("/api/views", { dbKey: dbKey, view: view }); },
+        createView: function (dbKey, view) { return apiCall("/api/views", { dbKey: dbKey, view: view, entity: state.activeEntity }); },
         updateView: function (dbKey, viewId, patch) { return apiCall("/api/views/update", { dbKey: dbKey, viewId: viewId, patch: patch }); },
         deleteView: function (dbKey, viewId) { return apiCall("/api/views/delete", { dbKey: dbKey, viewId: viewId }); },
-        setActiveView: function (dbKey, viewId) { return apiCall("/api/views/active", { dbKey: dbKey, viewId: viewId }); },
+        setActiveView: function (dbKey, viewId) { return apiCall("/api/views/active", { dbKey: dbKey, viewId: viewId, entity: state.activeEntity, scope: "personal" }); },
+        setTeamDefaultView: function (dbKey, viewId) { return apiCall("/api/views/active", { dbKey: dbKey, viewId: viewId, entity: state.activeEntity, scope: "team" }); },
+        savePersonalLayout: function (entity, pins) { return apiCall("/api/personal-layout", { entity: entity, pins: pins }); },
         saveMap: function (map) { return apiCall("/api/maps", { id: map.id, title: map.title, seedKey: map.seedKey || null, current: map.current, afterA: map.afterA, afterB: map.afterB, afterC: map.afterC, entity: map.entity || "Entity 1", revision: typeof map.revision === "number" ? map.revision : null }).then(function (res) { if (res && res.ok && typeof res.revision === "number") { map.revision = res.revision; if (MAPS[map.id]) MAPS[map.id].revision = res.revision; } return res; }); },
         createSeedRow: function (dbKey, opts) { return withAutomationEffects(apiCall("/api/seed-rows", Object.assign({ dbKey: dbKey }, opts || {}))); },
         demoLoad: function (vertical) { return apiCall("/api/demo", { vertical: vertical }); },
@@ -4595,7 +4603,21 @@ export function initCrmApp(data, session, options) {
       var COLUMN_ACCESS = data.columnAccess || {}; /* dbKey -> { colId: {viewRoles, viewUsers, editRoles, editUsers} } per-column access (Dec 11, 2026) */
       var COLUMN_ORDERS = data.columnOrders || {}; /* dbKey -> [colId] in display order, persisted server-side (Dec 11, 2026) */
       var VIEW_STORE = data.views || {};   /* dbKey -> [{id,name,type,groupBy,dateBy}] */
-      var ACTIVE_VIEW = data.activeViews || {};  /* dbKey -> viewId */
+      var ACTIVE_VIEW = data.activeViews || {};  /* team default: dbKey -> viewId */
+      /* C1: my layout, separate from team defaults. My view choice
+         per business and database wins over the team default; my
+         pins are private and ordered by me. */
+      var PERSONAL_ACTIVE_VIEWS = data.personalActiveViews || {}; /* entity -> dbKey -> viewId */
+      var PERSONAL_LAYOUTS = data.personalLayouts || {}; /* entity -> [{key,label,href,icon}] */
+      function personalViewId(dbKey) {
+        var byDb = PERSONAL_ACTIVE_VIEWS[state.activeEntity] || {};
+        return byDb[dbKey] || "";
+      }
+      function setPersonalView(dbKey, viewId) {
+        if (!PERSONAL_ACTIVE_VIEWS[state.activeEntity]) PERSONAL_ACTIVE_VIEWS[state.activeEntity] = {};
+        PERSONAL_ACTIVE_VIEWS[state.activeEntity][dbKey] = viewId;
+        ACTIVE_VIEW[dbKey] = viewId;
+      }
       var SAVED_SEARCHES = data.savedSearches || []; /* [{id,kind,name,def,schedule,lastRun}] — the one definition behind charts and reports */
       var DASH_LAYOUTS = (data.dashboards || []).map(function (l) {
         if (!Array.isArray(l.blocks) || !l.blocks.length) {
@@ -5519,7 +5541,7 @@ export function initCrmApp(data, session, options) {
       }
       function activeView(dbKey) {
         var views = ensureViews(dbKey);
-        var id = ACTIVE_VIEW[dbKey];
+        var id = personalViewId(dbKey) || ACTIVE_VIEW[dbKey];
         for (var i = 0; i < views.length; i++) if (views[i].id === id) return views[i];
         ACTIVE_VIEW[dbKey] = views[0].id;
         return views[0];
@@ -7455,9 +7477,35 @@ export function initCrmApp(data, session, options) {
         }
         return null;
       }
+      /* C1 private pins: my layout only. Any employee can pin and
+         rearrange permitted pages; the shared team sidebar does
+         not move. Until I save a layout once, legacy favorites
+         (this browser, shared tab flags) show as my starting
+         pins; the first pin change saves the whole list as mine. */
+      function personalPins() {
+        if (Object.prototype.hasOwnProperty.call(PERSONAL_LAYOUTS, state.activeEntity)) {
+          return (PERSONAL_LAYOUTS[state.activeEntity] || []).slice();
+        }
+        var items = [];
+        var seen = {};
+        WORKSPACE_TABS.filter(function (t) {
+          return t.entity === state.activeEntity && t.visible && t.config && t.config.favorite;
+        }).forEach(function (t) {
+          var pin = { key: "custom:" + t.id, label: t.label, href: "/erp#/custom/" + t.id, icon: t.icon };
+          if (!seen[pin.key]) { seen[pin.key] = true; items.push(pin); }
+        });
+        var favs = tabMenuStore(tabFavKey());
+        Object.keys(favs).forEach(function (k) {
+          if (!seen[k]) { seen[k] = true; items.push(favs[k]); }
+        });
+        return items;
+      }
+      function savePersonalPins(pins) {
+        PERSONAL_LAYOUTS[state.activeEntity] = pins.slice();
+        api.savePersonalLayout(state.activeEntity, pins);
+      }
       function tabIsFavorite(desc) {
-        if (desc.tab) return !!(desc.tab.config && desc.tab.config.favorite);
-        return !!tabMenuStore(tabFavKey())[desc.key];
+        return personalPins().some(function (pin) { return pin.key === desc.key; });
       }
       function tabOfflineInfo(desc) {
         if (desc.tab && desc.tab.config && desc.tab.config.offline) {
@@ -7472,17 +7520,28 @@ export function initCrmApp(data, session, options) {
         return api.workspaceTab({ action: "update", entity: state.activeEntity, id: tab.id, config: config });
       }
       function toggleTabFavorite(desc) {
-        var on = !tabIsFavorite(desc);
-        if (desc.tab) {
-          saveCustomTabConfig(desc.tab, { favorite: on });
-        } else {
-          var favs = tabMenuStore(tabFavKey());
-          if (on) favs[desc.key] = { key: desc.key, label: desc.label, href: desc.href, icon: desc.icon };
-          else delete favs[desc.key];
-          tabMenuSave(tabFavKey(), favs);
-        }
+        var pins = personalPins();
+        var on = !pins.some(function (pin) { return pin.key === desc.key; });
+        if (on) pins.push({ key: desc.key, label: desc.label, href: desc.href, icon: desc.icon || "star" });
+        else pins = pins.filter(function (pin) { return pin.key !== desc.key; });
+        savePersonalPins(pins);
         renderPage();
-        toast(on ? "Added to Favorites: " + desc.label + "." : "Removed from Favorites: " + desc.label + ".");
+        toast(on ? "Pinned to my layout: " + desc.label + "." : "Pin removed: " + desc.label + ".");
+      }
+      function movePersonalPin(desc, dir) {
+        var pins = personalPins();
+        var idx = -1;
+        pins.forEach(function (pin, i) { if (pin.key === desc.key) idx = i; });
+        var next = idx + dir;
+        if (idx === -1 || next < 0 || next >= pins.length) {
+          toast(dir < 0 ? "That pin is already first in my layout." : "That pin is already last in my layout.");
+          return;
+        }
+        var moved = pins.splice(idx, 1)[0];
+        pins.splice(next, 0, moved);
+        savePersonalPins(pins);
+        renderPage();
+        toast("My layout reordered: " + desc.label + ".");
       }
       function toggleTabOffline(desc) {
         var info = tabOfflineInfo(desc);
@@ -7509,17 +7568,10 @@ export function initCrmApp(data, session, options) {
         } else finish();
       }
       function favoritesHtml() {
-        var items = [];
-        WORKSPACE_TABS.filter(function (t) {
-          return t.entity === state.activeEntity && t.visible && t.config && t.config.favorite;
-        }).forEach(function (t) {
-          items.push({ label: t.label, href: "/erp#/custom/" + t.id, icon: t.icon });
-        });
-        var favs = tabMenuStore(tabFavKey());
-        Object.keys(favs).forEach(function (k) { items.push(favs[k]); });
+        var items = personalPins();
         if (!items.length) return "";
-        return '<div class="sub-section">Favorites</div>' + items.map(function (f) {
-          return '<button type="button" class="side-item" data-fav-href="' + esc(f.href) + '" title="' + esc(f.label) + '" aria-label="Favorite: ' + esc(f.label) + '">' +
+        return '<div class="sub-section">My layout</div>' + items.map(function (f) {
+          return '<button type="button" class="side-item" data-fav-href="' + esc(f.href) + '" title="' + esc(f.label) + '" aria-label="Pinned: ' + esc(f.label) + '">' +
             '<span class="ic">' + smallIcon(f.icon || "star") + '</span><span class="lbl">' + esc(f.label) + "</span></button>";
         }).join("");
       }
@@ -7639,7 +7691,7 @@ export function initCrmApp(data, session, options) {
             if (desc.tab.target) {
               var views = ensureViews(desc.tab.target);
               var match = views.filter(function (v) { return v.type === view; })[0];
-              if (match) { ACTIVE_VIEW[desc.tab.target] = match.id; api.setActiveView(desc.tab.target, match.id); }
+              if (match) { setPersonalView(desc.tab.target, match.id); api.setActiveView(desc.tab.target, match.id); }
             }
             renderPage(); openCustomTab(desc.tab.id);
             toast("Turned into a " + kind + " view: " + desc.label + ".");
@@ -7701,7 +7753,8 @@ export function initCrmApp(data, session, options) {
         menu.innerHTML =
           '<div class="ctx-head"><span class="ic">' + smallIcon(desc.icon || "doc") + '</span><span class="ctx-title">' + esc(desc.label) + "</span>" +
           (locked ? '<span class="ctx-locked">Locked</span>' : "") + "</div>" +
-          item("favorite", fav ? "Remove from Favorites" : "Add to Favorites") +
+          item("favorite", fav ? "Remove pin from my layout" : "Pin to my layout") +
+          (fav ? item("pin-up", "Move pin up") + item("pin-down", "Move pin down") : "") +
           '<button type="button" class="ctx-item" data-ctx="offline" aria-pressed="' + (offline.on ? "true" : "false") + '"><span>Available offline</span><span class="ctx-toggle' + (offline.on ? " on" : "") + '" aria-hidden="true"></span></button>' +
           (offline.on ? '<div class="ctx-note">Cached in this browser' + (offline.at ? " · " + esc(new Date(offline.at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })) : "") + "</div>" : "") +
           '<div class="ctx-sep"></div>' +
@@ -7748,6 +7801,8 @@ export function initCrmApp(data, session, options) {
           }
           closeTabContextMenu();
           if (action === "favorite") toggleTabFavorite(desc);
+          else if (action === "pin-up") movePersonalPin(desc, -1);
+          else if (action === "pin-down") movePersonalPin(desc, 1);
           else if (action === "offline") toggleTabOffline(desc);
           else if (action === "copy") {
             var url = new URL(desc.href, window.location.origin).href;
@@ -10067,6 +10122,10 @@ export function initCrmApp(data, session, options) {
       }
       /* ================= Calendar view ================= */
       function calendarView(d, rows) {
+        /* Enter this calendar's scope before reading the cursor, or
+           the grid renders the previous scope's month while the
+           selector (which used to enter scope) shows the new one. */
+        calEnterScope();
         var dbKey = currentDbKey();
         var view = activeView(dbKey);
         var dateColId = view.dateBy || d.dateProp;
@@ -10400,6 +10459,7 @@ export function initCrmApp(data, session, options) {
         return html + '</div><p class="result-note" style="margin-top:10px">Drag a card to another column to change its ' + esc(gCol.label.toLowerCase()) + ". Drag a column by its ⋮⋮ handle to reorder the columns.</p>";
       }
       function seedCalendarView(dbKey, sd, rows, view) {
+        calEnterScope();
         var dCol = colById(dbKey, view.dateBy);
         if (!dCol) return seedTableView(dbKey, sd, rows);
         var y = state.calCursor.y, m = state.calCursor.m;
@@ -15789,7 +15849,7 @@ export function initCrmApp(data, session, options) {
               box.innerHTML = '<h2>Constraint <span class="count">' + esc(label) + '</span></h2>' +
                 '<p class="result-note">' + esc(a.dashboard ? a.dashboard.limitingGrowth : a.verdictReason) + '</p>' +
                 '<p class="result-note"><strong>Owner:</strong> ' + esc(a.dashboard ? a.dashboard.owner : "No owner assigned yet.") +
-                ' <strong>Profit unlocked:</strong> ' + esc(a.dashboard ? a.dashboard.profitUnlocked : "") + '</p>' +
+                ' <strong>' + (a.verdict === "insufficient" ? "Profit scenario:" : "Profit unlocked (modeled):") + '</strong> ' + esc(a.dashboard ? a.dashboard.profitUnlocked : "") + '</p>' +
                 '<p><a href="/constraints">Open Constraints</a></p>';
             })
             .catch(function () {
@@ -20675,7 +20735,7 @@ export function initCrmApp(data, session, options) {
         };
         return map[dbKey] || null;
       }
-      function fillRecordChannel(host, kind, recordId, title) {
+      function fillRecordChannel(host, kind, recordId, title, onState) {
         if (!host) return;
         var entity = state.activeEntity;
         chGet({
@@ -20685,6 +20745,7 @@ export function initCrmApp(data, session, options) {
           asUser: effectiveUserName()
         }).then(function (json) {
           if (!document.body.contains(host) || entity !== state.activeEntity) return;
+          if (onState) onState(json.channel || null);
           if (json.channel) {
             var c = json.channel;
             host.innerHTML = '<h3 class="section-title">Team channel</h3>' +
@@ -20723,6 +20784,7 @@ export function initCrmApp(data, session, options) {
           });
         }).catch(function () {
           host.innerHTML = "";
+          if (onState) onState(null);
         });
       }
       function appendRecordChannelSection(kind, recordId, title) {
@@ -20734,14 +20796,40 @@ export function initCrmApp(data, session, options) {
         body.appendChild(section);
         fillRecordChannel(section, kind, recordId, title);
       }
+      /* P3: the team channel is a collapsed toolbar action on the
+         process tree and workflow pages, not a panel occupying the
+         top of the canvas. An unlinked record shows one small
+         "Add team channel" button; the explanation and create
+         action appear only when it is opened. A linked channel
+         shows its name and unread count on the same button. */
       function injectRecordChannelStrip(kind, recordId, title) {
         var host = $("pageInner");
         if (!host || host.querySelector(".ch-record-strip")) return;
-        var strip = document.createElement("div");
+        var strip = document.createElement("span");
         strip.className = "ch-record-strip";
-        strip.innerHTML = '<p class="result-note">Loading channel...</p>';
-        host.insertBefore(strip, host.firstChild);
-        fillRecordChannel(strip, kind, recordId, title);
+        strip.innerHTML = '<button type="button" class="btn btn-small" data-ch-strip-toggle="1" aria-expanded="false">Team channel</button>';
+        var panel = document.createElement("div");
+        panel.className = "ch-record-panel";
+        panel.hidden = true;
+        panel.innerHTML = '<p class="result-note">Loading channel...</p>';
+        var toolbar = host.querySelector(".map-toolbar");
+        if (toolbar) {
+          toolbar.appendChild(strip);
+          toolbar.parentNode.insertBefore(panel, toolbar.nextSibling);
+        } else {
+          host.insertBefore(panel, host.firstChild);
+          host.insertBefore(strip, host.firstChild);
+        }
+        var toggle = strip.querySelector("[data-ch-strip-toggle]");
+        toggle.addEventListener("click", function () {
+          panel.hidden = !panel.hidden;
+          toggle.setAttribute("aria-expanded", panel.hidden ? "false" : "true");
+        });
+        fillRecordChannel(panel, kind, recordId, title, function (channel) {
+          toggle.textContent = channel
+            ? "Team channel #" + channel.name + (channel.unread ? " (" + channel.unread + " unread)" : "")
+            : "Add team channel";
+        });
       }
 
       /* ================= Team invites (Dec 13, 2026) =================
@@ -21797,7 +21885,7 @@ export function initCrmApp(data, session, options) {
         if (type === "timeline") v.dateBy = colId;
         if (extra) for (var k in extra) v[k] = extra[k];
         views.push(v);
-        ACTIVE_VIEW[dbKey] = v.id;
+        setPersonalView(dbKey, v.id);
         api.createView(dbKey, v);
         return v;
       }
@@ -22048,6 +22136,11 @@ export function initCrmApp(data, session, options) {
           renderPage(); toast("View \u201C" + v.name + "\u201D deleted. The records are unchanged.");
         };
         popHandlers.vmRegroup = function () { retargetViewFlow(dbKey, v); };
+        popHandlers.vmTeamDefault = function () {
+          api.setTeamDefaultView(dbKey, viewId).then(function (res) {
+            if (res && res.ok) { ACTIVE_VIEW[dbKey] = viewId; toast("Team default view: " + v.name + ". Your own view choice is unchanged."); }
+          });
+        };
         popHandlers.vmUngroup = function () {
           v.groupBy = null;
           api.updateView(dbKey, v.id, { groupBy: null });
@@ -22062,6 +22155,7 @@ export function initCrmApp(data, session, options) {
         if (v.type === "chart") extra = '<button type="button" class="pop-item" data-pop="vmRegroup">Chart settings</button>';
         openPopover(anchorEl,
           '<button type="button" class="pop-item" data-pop="vmRename">Rename view</button>' + extra +
+          (canChangeTabs() ? '<button type="button" class="pop-item" data-pop="vmTeamDefault">Set as team default view</button>' : "") +
           '<div class="pop-sep"></div><button type="button" class="pop-item pop-danger" data-pop="vmDelete">Delete view</button>' +
           '<div class="pop-note">Deleting a view never deletes records.</div>');
       }
@@ -22348,7 +22442,7 @@ export function initCrmApp(data, session, options) {
            discarded rather than applied stale. */
         PROPS_DRAFTS[dbKey] = [];
         Array.prototype.forEach.call(document.querySelectorAll("[data-viewid]"), function (b) {
-          b.addEventListener("click", function () { ACTIVE_VIEW[dbKey] = b.getAttribute("data-viewid"); api.setActiveView(dbKey, b.getAttribute("data-viewid")); var av = activeView(dbKey); state.view = av.type; renderPage(); });
+          b.addEventListener("click", function () { setPersonalView(dbKey, b.getAttribute("data-viewid")); api.setActiveView(dbKey, b.getAttribute("data-viewid")); var av = activeView(dbKey); state.view = av.type; renderPage(); });
         });
         Array.prototype.forEach.call(document.querySelectorAll("[data-viewmenu]"), function (b) {
           b.addEventListener("click", function (e) { e.stopPropagation(); viewMenuFlow(dbKey, b.getAttribute("data-viewmenu"), b); });
@@ -23282,7 +23376,9 @@ export function initCrmApp(data, session, options) {
       function workflowCanvasStripHtml(mp) {
         if (!mp || !mp.current) return '<p class="result-note">No process tree linked yet. Open the workflow to create one, and its steps will draw here.</p>';
         var g = mp.current;
-        var tasks = g.nodes.filter(function (n) { return n.kind === "task"; });
+        /* B1: canvas order is graph traversal order, same as the
+           step list and a published run. */
+        var tasks = orderedTaskNodes(g);
         if (!tasks.length) return '<p class="result-note">This tree has no steps on its canvas yet. Open the full canvas and place the first step.</p>';
         var colors = { person: "#7c6bd9", tool: "#dd7f2e", ai: "#c73e2c", other: "#8a8f98" };
         return '<div class="wf-canvas-strip" aria-label="Process map canvas">' +
@@ -23291,9 +23387,10 @@ export function initCrmApp(data, session, options) {
             var step = mapStepForNode(g, n);
             var kind = step ? mapStepKind(step) : "person";
             return '<span class="wf-canvas-arrow" aria-hidden="true">→</span>' +
-              '<span class="wf-canvas-node" style="border-color:' + colors[kind] + '">' +
-              '<span class="wf-canvas-kind" style="color:' + colors[kind] + '">' + kind + "</span>" +
-              esc(n.title) + (step && step.role ? '<span class="wf-canvas-role">' + esc(step.role) + "</span>" : "") + "</span>";
+              '<span class="wf-canvas-node kind-' + kind + '" style="border-color:' + colors[kind] + '">' +
+              '<span class="map-eyebrow">' + esc(kind.charAt(0).toUpperCase() + kind.slice(1)) + "</span> " +
+              "<strong>" + esc(n.title) + "</strong>" +
+              (step && (step.assigneeName || step.role) ? "<small>" + esc(step.assigneeName || step.role) + "</small>" : "") + "</span>";
           }).join("") +
           '<span class="wf-canvas-arrow" aria-hidden="true">→</span><span class="wf-canvas-node wf-canvas-end">End</span></div>';
       }
@@ -23400,21 +23497,83 @@ export function initCrmApp(data, session, options) {
         }
         return mapStepLaborHours(step) * (Number(step.hourlyRate) || 0);
       }
+      /* Estimated capacity (P2): minutes aggregate by shared person
+         over the paths a run takes. Two mandatory 30-minute steps
+         for Sam draw 60 of Sam's minutes per run, so Sam carries
+         160 runs a month at 160 hours, not 320. Two different
+         people are a pipeline at 320. Branch shares split mutually
+         exclusive alternatives (evenly when no share is recorded),
+         and a zero-share alternative never inflates the path. */
+      function mapDesignCapacity(graph) {
+        var steps = (graph && graph.steps) || [];
+        var nodes = (graph && graph.nodes) || [];
+        var edges = (graph && graph.edges) || [];
+        var byResource = {};
+        function addStep(st, visits) {
+          if (!st) return;
+          if (mapStepKind(st) !== "person" && mapStepMode(st) !== "ai-assisted") return;
+          var mins = ((Number(st.minutesPerRun) || 0) + (Number(st.reworkMinutesPerRun) || 0)) * visits;
+          if (mins <= 0) return;
+          var resource = String(st.assigneeName || "").trim() || String(st.role || "").trim() || st.title || st.id;
+          byResource[resource] = (byResource[resource] || 0) + mins;
+        }
+        if (nodes.length) {
+          var ids = {}, outgoing = {}, stepById = {};
+          nodes.forEach(function (n) { ids[n.id] = true; });
+          steps.forEach(function (st) { stepById[st.id] = st; });
+          edges.forEach(function (e) {
+            if (!ids[e.from] || !ids[e.to]) return;
+            (outgoing[e.from] = outgoing[e.from] || []).push(e);
+          });
+          var start = nodes.filter(function (n) { return n.kind === "start"; })[0];
+          var frontier = {};
+          if (start) frontier[start.id] = 1;
+          else nodes.forEach(function (n) { if (n.kind === "task" || n.kind === "sub-process") frontier[n.id] = 1; });
+          var visits = {};
+          for (var round = 0; round < 500; round++) {
+            var keys = Object.keys(frontier);
+            if (!keys.length) break;
+            var next = {};
+            keys.forEach(function (nodeId) {
+              var prob = frontier[nodeId];
+              if (prob < 1e-9) return;
+              visits[nodeId] = (visits[nodeId] || 0) + prob;
+              var outs = outgoing[nodeId] || [];
+              var totalShare = 0;
+              outs.forEach(function (e) { if (typeof e.share === "number" && isFinite(e.share)) totalShare += Math.max(0, e.share); });
+              outs.forEach(function (e) {
+                var p = outs.length === 1 ? 1
+                  : totalShare > 0 ? (typeof e.share === "number" && isFinite(e.share) ? Math.max(0, e.share) : 0) / totalShare
+                  : 1 / outs.length;
+                if (p > 0) next[e.to] = (next[e.to] || 0) + prob * p;
+              });
+            });
+            frontier = next;
+          }
+          nodes.forEach(function (n) {
+            if ((n.kind === "task" || n.kind === "sub-process") && n.stepId) addStep(stepById[n.stepId], visits[n.id] || 0);
+          });
+        } else {
+          steps.forEach(function (st) { addStep(st, 1); });
+        }
+        var capacity = null, bottleneck = null;
+        Object.keys(byResource).forEach(function (resource) {
+          var cap = Math.floor(9600 / byResource[resource]);
+          if (capacity === null || cap < capacity) { capacity = cap; bottleneck = resource; }
+        });
+        return { capacity: capacity, bottleneck: bottleneck };
+      }
       function mapDesignSummary(graph) {
         var steps = (graph && graph.steps) || [];
-        var labor = 0, cost = 0, wait = 0, handling = 0, estimates = 0, capacity = null;
+        var labor = 0, cost = 0, wait = 0, handling = 0, estimates = 0;
         steps.forEach(function (st) {
           labor += mapStepLaborHours(st); cost += mapStepCost(st);
           wait += Number(st.waitMinutesPerRun) || 0;
           handling += (Number(st.minutesPerRun) || 0) + (Number(st.reworkMinutesPerRun) || 0);
           if (!st.verified) estimates++;
-          var mins = (Number(st.minutesPerRun) || 0) + (Number(st.reworkMinutesPerRun) || 0);
-          if (mapStepKind(st) === "person" && mins > 0) {
-            var cap = Math.floor(9600 / mins);
-            capacity = capacity === null ? cap : Math.min(capacity, cap);
-          }
         });
-        return { steps: steps.length, labor: labor, cost: cost, wait: wait, handling: handling, estimates: estimates, capacity: capacity };
+        var cap = mapDesignCapacity(graph);
+        return { steps: steps.length, labor: labor, cost: cost, wait: wait, handling: handling, estimates: estimates, capacity: cap.capacity, bottleneck: cap.bottleneck };
       }
       function mapPhaseTotal(graph) {
         var t = 0;
@@ -23446,7 +23605,7 @@ export function initCrmApp(data, session, options) {
         };
       }
       function mapNewStep() {
-        return { id: mapUid("s"), title: "New step", details: "", role: "", assigneeKind: "person", assigneeName: "", executionMode: "human", queue: "", backupRole: "", responseMinutes: 0, minutesPerRun: 30, reworkMinutesPerRun: 0, waitMinutesPerRun: 0, hourlyRate: 45, timesPerMonth: 10, toolName: "", toolCostPerMonth: 0, aiInputTokens: 0, aiOutputTokens: 0, sopId: "", sopVersion: "", skillId: "", verified: false, linkDbKey: "", linkRecordId: "" };
+        return { id: mapUid("s"), title: "New step", details: "", role: "", assigneeKind: "person", assigneeName: "", assigneeUserId: "", executionMode: "human", queue: "", backupRole: "", backupUserId: "", backupName: "", responseMinutes: 0, minutesPerRun: 30, reworkMinutesPerRun: 0, waitMinutesPerRun: 0, hourlyRate: 45, timesPerMonth: 10, toolName: "", toolCostPerMonth: 0, aiInputTokens: 0, aiOutputTokens: 0, sopId: "", sopVersion: "", skillId: "", verified: false, linkDbKey: "", linkRecordId: "" };
       }
       /* The link a step shows on the canvas: the database label, the linked
          record when one is picked, and the live record count otherwise. */
@@ -23481,7 +23640,8 @@ export function initCrmApp(data, session, options) {
         var endNode = g.nodes.filter(function (x) { return x.kind === "end"; })[0];
         var perRow = 7, gapX = 220, gapY = 180;
         var baseY = ALIGN_ROW_MIDDLE - 48;
-        var prev = tasks[tasks.length - 1] || startNode;
+        var orderedPrev = orderedTaskNodes(g);
+        var prev = orderedPrev[orderedPrev.length - 1] || startNode;
         /* Drop the edge from the last block to End so the new blocks insert
            before End instead of after it. */
         if (prev && endNode) g.edges = g.edges.filter(function (e) { return !(e.from === prev.id && e.to === endNode.id); });
@@ -23504,19 +23664,21 @@ export function initCrmApp(data, session, options) {
         }
         MB.dirty = true;
         renderMapBuilder();
-        mapFit();
+        mapReadableDefault();
         toast(remaining + " steps placed on the canvas. Rename them to match the recorded steps, then save.");
       }
       /* Add one step after the last task block (or after Start when the map
          has none), keeping End at the end of the line. */
       function mapAddStep() {
         var g = mapActiveGraph();
+        /* B1: append after the last step in traversal order; a
+           branched tail needs a branch choice on the canvas. */
+        var target = appendStepTarget(g);
+        if (!target.ok) { toast(target.error); return; }
         var step = mapNewStep();
         g.steps.push(step);
-        var tasks = g.nodes.filter(function (n) { return n.kind === "task"; });
-        var startNode = g.nodes.filter(function (n) { return n.kind === "start"; })[0];
         var endNode = g.nodes.filter(function (n) { return n.kind === "end"; })[0];
-        var from = tasks[tasks.length - 1] || startNode;
+        var from = g.nodes.filter(function (n) { return n.id === target.fromId; })[0];
         var node;
         if (from) {
           var cx = from.x + 220 + 100;
@@ -23781,18 +23943,51 @@ export function initCrmApp(data, session, options) {
         MB.fitDone = false;
         renderMapBuilder();
       }
+      /* B2: one save sequencer per map, shared by the canvas and
+         the workflow builder. Saves run in edit order, each with
+         the last server-confirmed revision; Saved is announced only
+         after that confirmation, and a conflict keeps the draft. */
+      var MAP_SAVE_SEQUENCERS = {};
+      var WF_FIELD_SAVE_CHAINS = {};
+      function chainedFieldSave(key, fn) {
+        var prev = WF_FIELD_SAVE_CHAINS[key] || Promise.resolve();
+        var task = prev.then(fn, fn);
+        WF_FIELD_SAVE_CHAINS[key] = task.catch(function () { return undefined; });
+        return task;
+      }
+      function mapSaveSequencer(map) {
+        var seq = MAP_SAVE_SEQUENCERS[map.id];
+        if (!seq) {
+          seq = createSaveSequencer(function (payload) { return api.saveMap(payload); });
+          MAP_SAVE_SEQUENCERS[map.id] = seq;
+        }
+        if (typeof map.revision === "number") seq.setConfirmedRevision(map.revision);
+        return seq;
+      }
+      function mapSaveState(mapId) {
+        var seq = MAP_SAVE_SEQUENCERS[mapId];
+        return seq ? seq.getState() : { status: "idle", draft: null, error: null };
+      }
       function mapSave(showToast) {
-        MB.map.updatedAt = new Date().toISOString().slice(0, 10);
-        var saved = JSON.parse(JSON.stringify(MB.map));
-        api.saveMap(MB.map).then(function (res) {
-          if (!res || res.ok === false || res.error) { if (MB) MB.dirty = true; return; }
-          if (!MB || MB.map.id !== saved.id) return;
-          saved.revision = res.revision;
-          MAPS[MB.map.id] = saved;
+        var map = MB.map;
+        map.updatedAt = new Date().toISOString().slice(0, 10);
+        return mapSaveSequencer(map).save(map).then(function (res) {
+          if (!MB || MB.map.id !== map.id) return res;
+          if (!res.ok) {
+            MB.dirty = true;
+            MB.notice = "Not saved: " + res.error + " Your draft is kept on this screen.";
+            toast("Not saved. Your draft is kept; reload the tree to see the newer version, then reapply.");
+            renderMapBuilder();
+            return res;
+          }
+          if (MB.notice && MB.notice.indexOf("Not saved:") === 0) MB.notice = "";
           MB.map.revision = res.revision;
-          MB.dirty = false;
-          if (showToast) toast("Process tree saved.");
+          if (MAPS[map.id]) MAPS[map.id].revision = res.revision;
+          var st = mapSaveState(map.id);
+          MB.dirty = st.status !== "saved";
+          if (showToast && st.status === "saved") toast("Process tree saved.");
           renderMapBuilder();
+          return res;
         });
       }
       function mapNodeHtml(n) {
@@ -23843,18 +24038,25 @@ export function initCrmApp(data, session, options) {
           var chosen = MB.chosenPhase === ph[0];
           return "<tr><td><strong>" + ph[1] + "</strong>" + (chosen ? ' <span class="map-badge">Chosen</span>' : "") + "</td><td>" + d.steps + "</td><td>" +
             d.labor.toFixed(1) + " h/mo</td><td>" + money(d.cost) + "/mo</td><td>" + d.wait + " min</td><td>" + d.handling +
-            " min</td><td>" + (d.capacity === null ? "No human bottleneck" : d.capacity + " runs/mo") + "</td><td>" +
+            " min</td><td>" + (d.capacity === null ? "No human bottleneck" : "about " + d.capacity + " runs/mo" + (d.bottleneck ? " (" + esc(d.bottleneck) + ")" : "")) + "</td><td>" +
             (d.steps === 0 ? "Not designed yet" : d.estimates ? d.estimates + " estimate(s), not verified" : "Verified") +
             '</td><td><button type="button" class="btn btn-small" data-choose-phase="' + ph[0] + '">Choose</button></td></tr>';
         }).join("");
         return '<section class="map-run-panel"><h3>Compare designs</h3>' +
-          '<p class="result-note">Labor, cost, wait, and capacity for Current and each future. A design with unverified steps is an estimate, so savings from it are estimates too.</p>' +
+          '<p class="result-note">Labor, cost, wait, and estimated capacity for Current and each future. Capacity assumes 160 hours per person per month and adds up the minutes each shared person spends on the paths a run takes, so two steps owned by one person draw on one month. It is an estimate from step times, not measured throughput. A design with unverified steps is an estimate, so savings from it are estimates too.</p>' +
           '<table class="map-compare"><thead><tr><th>Design</th><th>Steps</th><th>Labor</th><th>Cost</th><th>Wait/run</th><th>Handling/run</th><th>Capacity</th><th>Evidence</th><th></th></tr></thead><tbody>' + rows + "</tbody></table>" +
           '<h3>Run this process</h3>' +
           '<p class="result-note">Publish the design on screen as an immutable version, then start a run bound to one job or order. Each step queues for its role, and waiting, handling, and rework are timed from the step events.</p>' +
           '<div class="map-run-actions">' +
           '<button type="button" class="btn" id="mapPublishBtn">Publish ' + esc(MB.phase === "current" ? "Current" : "Future " + MB.phase.slice(-1)) + ' version</button>' +
-          '<input id="mapRunLinked" type="text" placeholder="Job or order title" aria-label="Job or order title">' +
+          /* B3 record picker: database + record id fields, with an
+             optional job title. Two same-named jobs stay distinct
+             because each intentional start mints a fresh request id. */
+          '<label class="map-f-lbl">Record database<select class="map-f" id="mapRunDb"><option value="">No linked record</option>' +
+          allDatabases().map(function (db) { return '<option value="' + esc(db.dbKey) + '">' + esc(db.module + " · " + db.label) + "</option>"; }).join("") +
+          "</select></label>" +
+          '<label class="map-f-lbl">Record<select class="map-f" id="mapRunRecord" disabled><option value="">Pick a database first</option></select></label>' +
+          '<input id="mapRunLinked" type="text" placeholder="Job or order title (optional with a record)" aria-label="Job or order title">' +
           '<button type="button" class="btn btn-primary" id="mapStartRunBtn">Start run</button>' +
           "</div>" +
           "<div id=\"mapRunsList\"><p class=\"result-note\">Loading versions and runs...</p></div></section>";
@@ -23883,8 +24085,19 @@ export function initCrmApp(data, session, options) {
             if (runs.length) h += '<h4>Runs (' + runs.length + ')</h4>';
             runs.forEach(function (run, runIdx) {
               var runLabel = run.linked_title || ("Run " + (runIdx + 1) + " of " + esc(MB.map.title));
+              var cs = run.currentStep || null;
+              var sopHtml = "";
+              if (run.sop && run.status !== "completed") {
+                sopHtml = '<span class="result-note">SOP: ' + esc(run.sop.title) + " " + esc(run.sop.sopVersion) +
+                  (run.sopAcked ? " (acknowledged)" : " (acknowledgement needed before starting)") + "</span> " +
+                  (run.sopAcked ? "" : '<button type="button" class="btn btn-small" data-run-ack="' + run.id + '">Acknowledge SOP ' + esc(run.sop.sopVersion) + "</button>");
+              }
+              var ownerHtml = cs ? '<span class="result-note">Current step: ' + esc(cs.title || run.currentNodeTitle || "") +
+                (cs.assigneeName ? " · " + esc(cs.assigneeName) : cs.role ? " · " + esc(cs.role) + " queue" : "") +
+                (run.mayTakeStep === false ? " · not your queue" : "") + "</span> " : "";
               h += '<div class="map-run-row"><strong>' + esc(runLabel) + "</strong> <span>" + esc(run.status) + "</span> " +
                 '<span class="result-note">started ' + esc(String(run.started_at || "").slice(0, 16).replace("T", " ")) + " by " + esc(run.started_by || "") + "</span> " +
+                ownerHtml + sopHtml +
                 (run.status !== "completed" ? (function () {
                   var branches = run.branches || [];
                   var controls = "";
@@ -23938,10 +24151,10 @@ export function initCrmApp(data, session, options) {
            or every refresh stacks another click handler and one
            click fires the action several times. Fresh list buttons
            are new elements and bind normally. */
-        function bindOnce(el, fn) {
+        function bindOnce(el, fn, eventName) {
           if (!el || el.dataset.runBound) return;
           el.dataset.runBound = "1";
-          el.addEventListener("click", fn);
+          el.addEventListener(eventName || "click", fn);
         }
         Array.prototype.forEach.call(document.querySelectorAll("[data-choose-phase]"), function (b) {
           bindOnce(b, function () {
@@ -23958,17 +24171,62 @@ export function initCrmApp(data, session, options) {
             MB.latestVersionId = res.id; toast("Published version " + res.versionNo + ". It cannot be edited; publish again for changes."); loadMapRuns();
           });
         });
+        var runDb = $("mapRunDb");
+        bindOnce(runDb, function () {
+            var recSel = $("mapRunRecord");
+            if (!recSel) return;
+            var recs = runDb.value ? recordsForTarget(runDb.value) : [];
+            recSel.disabled = !runDb.value;
+            recSel.innerHTML = '<option value="">Pick a record</option>' + recs.map(function (r) {
+              return '<option value="' + esc(r.id) + '">' + esc(r.name) + "</option>";
+            }).join("");
+        }, "change");
         var start = $("mapStartRunBtn");
         bindOnce(start, function () {
           if (!MB.latestVersionId) { toast("Publish this design first, then start a run from it."); return; }
           var title = ($("mapRunLinked") && $("mapRunLinked").value.trim()) || "";
-          if (!title) { toast("Name the job or order for this run first, so runs stay labeled."); return; }
+          var linkedDbKey = ($("mapRunDb") && $("mapRunDb").value) || "";
+          var linkedRecordId = ($("mapRunRecord") && $("mapRunRecord").value) || "";
+          if (linkedDbKey && !linkedRecordId) { toast("Pick the record for this run, or clear the database."); return; }
+          if (!title && !linkedRecordId) { toast("Name the job or order for this run first, or pick a record."); return; }
           if (start.disabled) return;
+          /* B3: a fresh request id per intentional start. It is
+             kept only while this exact start is unconfirmed, so a
+             double-click or a retry after a network failure reuses
+             it and starts one run; the next intentional start, even
+             with the same title, mints a new one. */
+          var signature = [MB.latestVersionId, linkedDbKey, linkedRecordId, title].join("|");
+          if (!MB.pendingRunStart || MB.pendingRunStart.signature !== signature) {
+            MB.pendingRunStart = {
+              signature: signature,
+              requestId: "run-" + Date.now() + "-" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2),
+            };
+          }
           start.disabled = true;
-          mapRunApi({ action: "start-run", versionId: MB.latestVersionId, phase: MB.phase, linkedTitle: title, idempotencyKey: "ui-" + MB.map.id + "-" + title.toLowerCase().replace(/[^a-z0-9]+/g, "-") }).then(function (res) {
+          mapRunApi({
+            action: "start-run", versionId: MB.latestVersionId, phase: MB.phase,
+            linkedDbKey: linkedDbKey, linkedRecordId: linkedRecordId, linkedTitle: title,
+            idempotencyKey: MB.pendingRunStart.requestId,
+          }).then(function (res) {
             start.disabled = false;
-            if (res.error) { toast(res.error); return; }
-            toast("Run started" + (title ? " for " + title : "") + "."); loadMapRuns();
+            if (res.error) { toast(res.error + " Retrying Start reuses the same request, so it cannot double-start."); return; }
+            MB.pendingRunStart = null;
+            toast(res.created === false ? "That start was already recorded; showing the existing run." : "Run started" + (title ? " for " + title : "") + ".");
+            loadMapRuns();
+          }).catch(function () {
+            start.disabled = false;
+            toast("Start was not confirmed. Retrying reuses the same request, so it cannot double-start.");
+          });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-run-ack]"), function (b) {
+          bindOnce(b, function () {
+            /* B4: name only the run; the server reads the SOP from
+               the run's frozen current step. */
+            mapRunApi({ action: "ack-sop", runId: b.getAttribute("data-run-ack") }).then(function (res) {
+              if (res.error) { toast(res.error); return; }
+              toast("SOP " + res.sopVersion + " acknowledged. You can start the step now.");
+              loadMapRuns();
+            });
           });
         });
         Array.prototype.forEach.call(document.querySelectorAll("[data-run-act]"), function (b) {
@@ -23981,9 +24239,10 @@ export function initCrmApp(data, session, options) {
         });
         Array.prototype.forEach.call(document.querySelectorAll("[data-run-skill]"), function (b) {
           bindOnce(b, function () {
-            var g = mapActiveGraph();
-            var step = (g.steps || []).filter(function (st) { return st.skillId; })[0];
-            mapRunApi({ action: "run-skill", runId: b.getAttribute("data-run-skill"), skillId: step ? step.skillId : "", stepId: step ? step.id : "", input: MB.map.title, minutesSaved: step ? Number(step.minutesPerRun) || 0 : 0, idempotencyKey: "ui-skill-" + Date.now() }).then(function (res) {
+            /* B4: the server resolves the skill from the run's
+               frozen current step and its linked record. The
+               editable canvas is never consulted. */
+            mapRunApi({ action: "run-skill", runId: b.getAttribute("data-run-skill"), idempotencyKey: "ui-skill-" + Date.now() + "-" + Math.random().toString(36).slice(2) }).then(function (res) {
               if (res.error && !res.proposal) { toast(res.error); return; }
               toast("AI draft saved for review."); loadMapRuns();
             });
@@ -24052,7 +24311,7 @@ export function initCrmApp(data, session, options) {
           '<button type="button" class="btn" id="mapZoomOut" aria-label="Zoom out">−</button>' +
           '<span class="map-zoom-lbl" id="mapZoomLbl">' + Math.round(MB.zoom * 100) + '%</span>' +
           '<button type="button" class="btn" id="mapZoomIn" aria-label="Zoom in">+</button>' +
-          '<button type="button" class="btn" id="mapFitBtn">Fit</button>' +
+          '<button type="button" class="btn" id="mapFitBtn" title="Fit the whole tree in view">Fit whole tree</button>' +
           '<button type="button" class="btn" id="mapAlignBtn">Align</button>' +
           '<button type="button" class="btn" id="mapAddStepBtn">+ Add step</button>' +
           '<button type="button" class="btn btn-primary" id="mapSaveBtn">Save process tree</button>' +
@@ -24082,7 +24341,7 @@ export function initCrmApp(data, session, options) {
             for (var ei = 0; ei < routedEa.length; ei++) if (routedEa[ei].id === MB.selEdge) { ea.style.left = routedEa[ei].mid.x + "px"; ea.style.top = routedEa[ei].mid.y + "px"; }
           }
         }
-        if (!MB.fitDone) { MB.fitDone = true; mapFit(); }
+        if (!MB.fitDone) { MB.fitDone = true; mapReadableDefault(); }
         /* AUTO-PLACE (Stream 3): the first open of a seeded tree lands
            its recorded steps on the canvas, then saves, so the tree
            never sits at Start and End with steps unmapped. Runs after
@@ -24207,6 +24466,28 @@ export function initCrmApp(data, session, options) {
         if ((maxY - minY) * z <= ch - 2 * margin) MB.pan.y = Math.max(margin - minY * z, Math.min(ch - margin - maxY * z, MB.pan.y));
         else MB.pan.y = Math.max(ch - margin - maxY * z, Math.min(margin - minY * z, MB.pan.y));
         mapApplyTransform();
+      }
+      /* P3: the canvas opens readable, not fitted. Cards render at
+         100% (never shrunk to fit the whole tree into the laptop
+         viewport) panned so Start and the first task, its assignee,
+         timing, and editing controls are legible at once. Fit stays
+         as the secondary toolbar command for the whole-tree view. */
+      function mapReadableDefault() {
+        var g = mapActiveGraph();
+        var canvas = $("mapCanvas");
+        if (!canvas || !g.nodes.length) return;
+        MB.zoom = 1;
+        var anchor = g.nodes.filter(function (n) { return n.kind === "start"; })[0] ||
+          g.nodes.filter(function (n) { return n.kind === "task"; })[0] || g.nodes[0];
+        var firstTask = g.nodes.filter(function (n) { return n.kind === "task"; })[0];
+        var focus = firstTask && anchor.kind === "start" && firstTask.x - anchor.x < canvas.clientWidth - 260
+          ? anchor : (firstTask || anchor);
+        MB.pan.x = 24 - focus.x;
+        var focusH = MB.heights[focus.id] || PLACEMENT_NODE_HEIGHT[focus.kind] || 96;
+        MB.pan.y = Math.max(16, Math.min(canvas.clientHeight - focusH - 16,
+          (canvas.clientHeight - focusH) / 2 - focus.y));
+        mapApplyTransform();
+        drawMapEdges();
       }
       function mapFit() {
         var g = mapActiveGraph();
@@ -24697,11 +24978,15 @@ export function initCrmApp(data, session, options) {
               '<label class="map-f-lbl">Role<input class="map-f" id="mapStepRole" type="text" value="' + esc(step ? step.role : "") + '" placeholder="Who does this step"></label>' +
               '<label class="map-f-lbl">Done by<select class="map-f" data-step-field="assigneeKind">' +
               [["person","Person (purple)"],["tool","Tool (orange)"],["ai","AI (red)"],["other","Other"]].map(function (o) { return '<option value="' + o[0] + '"' + (mapStepKind(step) === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select></label>" +
-              '<label class="map-f-lbl">Name (person, tool, or AI)<input class="map-f" data-step-field="assigneeName" type="text" value="' + esc(step ? step.assigneeName || "" : "") + '"></label>' +
+              '<label class="map-f-lbl">Assignee (person)<select class="map-f" id="mapStepAssignee"><option value="">Role queue (no named person)</option>' +
+              usersList().map(function (u) { return '<option value="' + esc(u[0]) + '"' + (step && step.assigneeUserId === u[0] ? " selected" : "") + ">" + esc(cellText(u[1])) + " (" + esc(cellText(u[2])) + ")</option>"; }).join("") + "</select></label>" +
+              '<label class="map-f-lbl">Name (tool or AI)<input class="map-f" data-step-field="assigneeName" type="text" value="' + esc(step ? step.assigneeName || "" : "") + '"></label>' +
               '<label class="map-f-lbl">Execution mode<select class="map-f" data-step-field="executionMode">' +
               [["human","Human"],["ai-assisted","AI-assisted (draft, human approves)"],["ai-executed","AI-executed"],["automated","Automated"]].map(function (o) { return '<option value="' + o[0] + '"' + (mapStepMode(step) === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select></label>" +
               '<label class="map-f-lbl">Queue<input class="map-f" data-step-field="queue" type="text" value="' + esc(step ? step.queue || "" : "") + '" placeholder="Defaults to the role"></label>' +
               '<label class="map-f-lbl">Backup role<input class="map-f" data-step-field="backupRole" type="text" value="' + esc(step ? step.backupRole || "" : "") + '"></label>' +
+              '<label class="map-f-lbl">Backup person<select class="map-f" id="mapStepBackup"><option value="">Backup role queue</option>' +
+              usersList().map(function (u) { return '<option value="' + esc(u[0]) + '"' + (step && step.backupUserId === u[0] ? " selected" : "") + ">" + esc(cellText(u[1])) + " (" + esc(cellText(u[2])) + ")</option>"; }).join("") + "</select></label>" +
               '<label class="map-f-lbl">Response time (minutes)<input class="map-f" data-step-field="responseMinutes" type="number" min="0" value="' + (step ? Number(step.responseMinutes) || 0 : 0) + '"></label>' +
               '<label class="map-f-lbl">Rework minutes per run<input class="map-f" data-step-field="reworkMinutesPerRun" type="number" min="0" value="' + (step ? Number(step.reworkMinutesPerRun) || 0 : 0) + '"></label>' +
               '<label class="map-f-lbl">Wait minutes per run<input class="map-f" data-step-field="waitMinutesPerRun" type="number" min="0" value="' + (step ? Number(step.waitMinutesPerRun) || 0 : 0) + '"></label>' +
@@ -24808,6 +25093,28 @@ export function initCrmApp(data, session, options) {
             MB.dirty = true;
             renderMapBuilder();
           });
+        });
+        var assigneeSel = $("mapStepAssignee");
+        if (assigneeSel) assigneeSel.addEventListener("change", function () {
+          var g = mapActiveGraph();
+          var step = mapStepForNode(g, mapNodeById(g, MB.inspector.id));
+          if (!step) return;
+          var user = usersList().filter(function (u) { return u[0] === assigneeSel.value; })[0];
+          step.assigneeUserId = assigneeSel.value;
+          if (user) step.assigneeName = cellText(user[1]);
+          MB.dirty = true;
+          renderMapBuilder();
+        });
+        var backupSel = $("mapStepBackup");
+        if (backupSel) backupSel.addEventListener("change", function () {
+          var g = mapActiveGraph();
+          var step = mapStepForNode(g, mapNodeById(g, MB.inspector.id));
+          if (!step) return;
+          var user = usersList().filter(function (u) { return u[0] === backupSel.value; })[0];
+          step.backupUserId = backupSel.value;
+          step.backupName = user ? cellText(user[1]) : "";
+          MB.dirty = true;
+          renderMapBuilder();
         });
         var linkDb = $("mapStepLinkDb");
         if (linkDb) linkDb.addEventListener("change", function () {
@@ -24980,13 +25287,14 @@ export function initCrmApp(data, session, options) {
           mapRemoveBranch(id);
           return;
         }
-        var incoming = g.edges.filter(function (e) { return e.to === id; });
-        var outgoing = g.edges.filter(function (e) { return e.from === id; });
-        g.nodes = g.nodes.filter(function (x) { return x.id !== id; });
-        if (n.stepId) g.steps = g.steps.filter(function (s) { return s.id !== n.stepId; });
-        g.edges = g.edges.filter(function (e) { return e.from !== id && e.to !== id; });
-        if (incoming.length === 1 && outgoing.length === 1) {
-          g.edges.push({ id: mapUid("e"), from: incoming[0].from, to: outgoing[0].to });
+        /* B1: deleting reconnects every incoming edge to every
+           outgoing target, preserving branches and merges. */
+        var deleted = deleteStepFromGraph(g, n.stepId);
+        if (deleted.ok) {
+          g.nodes = deleted.graph.nodes; g.edges = deleted.graph.edges; g.steps = deleted.graph.steps;
+        } else {
+          g.nodes = g.nodes.filter(function (x) { return x.id !== id; });
+          g.edges = g.edges.filter(function (e) { return e.from !== id && e.to !== id; });
         }
         MB.selNode = null; MB.inspector = null; MB.dirty = true;
         renderMapBuilder();
@@ -25074,20 +25382,36 @@ export function initCrmApp(data, session, options) {
           MB = prevMB;
           placed.updatedAt = new Date().toISOString().slice(0, 10);
           MAPS[mapId] = placed;
-          api.saveMap(placed);
+          mapSaveSequencer(placed).save(placed);
         }
         return MAPS[mapId];
       }
       /* Persist a tree edited from the workflow builder, keeping the
          in-memory copy in step so the canvas shows the same steps. */
+      /* B2: await the revision-confirmed save. The draft object
+         stays the in-memory map either way, so a conflict or a
+         rejected save never discards the edit on screen, and no
+         caller may announce Saved before this resolves ok. */
       function wfSaveTree(mp) {
         mp.updatedAt = new Date().toISOString().slice(0, 10);
-        var saved = JSON.parse(JSON.stringify(mp));
-        api.saveMap(mp).then(function (res) {
-          if (!res || res.ok === false || res.error) return;
-          saved.revision = res.revision;
-          MAPS[mp.id] = saved;
+        MAPS[mp.id] = mp;
+        return mapSaveSequencer(mp).save(mp).then(function (res) {
+          if (res.ok) {
+            mp.revision = res.revision;
+            if (MAPS[mp.id]) MAPS[mp.id].revision = res.revision;
+          }
+          return res;
         });
+      }
+      function wfSaveNoticeHtml(mp) {
+        if (!mp) return "";
+        var st = mapSaveState(mp.id);
+        if (st.status === "conflict" || st.status === "error") {
+          return '<p class="result-note wf-save-state" role="alert">Not saved: ' + esc(st.error || "the server did not confirm the save") +
+            " Your unsaved draft is kept below. Reload to see the newer version, then reapply your change.</p>";
+        }
+        if (st.status === "saving") return '<p class="result-note wf-save-state">Saving...</p>';
+        return "";
       }
       function renderWorkflowBuilder() {
         var wfId = state.workflowId;
@@ -25105,7 +25429,9 @@ export function initCrmApp(data, session, options) {
         var mapId = String(seedCustomValue(dbKey, "map", wfId) || "");
         var mp = mapId ? materializeTree(mapId) : null;
         var g = mp ? mp.current : null;
-        var taskNodes = g ? g.nodes.filter(function (n) { return n.kind === "task"; }) : [];
+        /* B1: the list is derived from graph traversal, so it
+           agrees with the canvas, a reload, and a published run. */
+        var taskNodes = g ? orderedTaskNodes(g) : [];
         var total = g ? mapPhaseTotal(g) : 0;
         var entityOpts = entityList().map(function (e) { return '<option value="' + esc(e.tag) + '"' + (entity === e.tag ? " selected" : "") + ">" + esc(e.legalName) + "</option>"; }).join("");
         var stepsHtml = "";
@@ -25143,9 +25469,10 @@ export function initCrmApp(data, session, options) {
           (mp ? '<button type="button" class="btn" id="wfOpenTree">Open process tree</button>' : "") +
           "</div>" +
           (readOnly ? '<p class="result-note role-readonly-note">Read-only for your role. You can view this workflow but not change it.</p>' : "") +
+          '<div id="wfSaveNotice">' + wfSaveNoticeHtml(mp) + "</div>" +
           '<section class="wf-section wf-canvas-first"><h3>Process map</h3>' + workflowCanvasStripHtml(mp) + "</section>" +
           '<div class="wf-fields">' +
-          '<label class="map-f-lbl">Trigger<input class="map-f" id="wfTrigger" type="text" value="' + esc(trigger) + '"' + dis + '></label>' +
+          '<label class="map-f-lbl">Trigger<span class="map-f-static" id="wfTriggerLabel">' + esc(trigger || "Manual") + "</span></label>" +
           '<label class="map-f-lbl">Status<select class="map-f" id="wfStatus"' + dis + '>' + ["Active", "Paused"].map(function (s) { return '<option value="' + s + '"' + (status === s ? " selected" : "") + ">" + s + "</option>"; }).join("") + "</select></label>" +
           '<label class="map-f-lbl">Due<input class="map-f" id="wfDue" type="date" value="' + esc(due) + '"' + dis + '></label>' +
           '<label class="map-f-lbl">Role<input class="map-f" id="wfRole" type="text" value="' + esc(role) + '"' + dis + '></label>' +
@@ -25153,6 +25480,10 @@ export function initCrmApp(data, session, options) {
           '<label class="map-f-lbl">Business<span class="map-f-static">' + esc(entityDisplayName(entity)) + "</span></label>" +
           '<label class="map-f-lbl">Category' + categorySelectHtml("wfCategory", processCategoryOf("workflows:workflows", wfId)).replace("<select ", '<select class="map-f" ') + "</label>" +
           "</div>" +
+          /* B6: typed trigger contract + observed runs, loaded from
+             the engine. Free text no longer pretends to execute. */
+          '<section class="wf-section" id="wfTriggerSection"><h3>Trigger and runs</h3>' +
+          '<p class="result-note">Loading trigger, published versions, and runs...</p></section>' +
           '<section class="wf-section"><h3>Process tree</h3>' +
           '<p class="result-note">The workflow\'s steps live on its tree. Open the tree to move blocks on the canvas; edit the steps below to change what they say and cost.</p>' +
           '<div class="wf-tree-row"><select class="map-f wf-tree-select" id="wfTreeSelect" aria-label="Linked process tree"' + dis + '><option value="">No process tree</option>' + mapSelectOptions(mapId) + "</select>" +
@@ -25171,13 +25502,51 @@ export function initCrmApp(data, session, options) {
       }
       function bindWorkflowBuilder(wfId, mp, g) {
         var dbKey = "workflows:workflows";
-        var sd = seedDb("workflows", "workflows");
         var row = seedRow("workflows", "workflows", wfId);
+        var readOnly = !canEditDb(dbKey);
+        /* B2: every field save awaits the server. Saved is announced
+           only on confirmation; on failure the typed draft stays in
+           the field and in the row, with a not-saved notice. */
         function saveCell(idx, val) {
-          if (!row) return;
+          if (!row) return Promise.resolve({ ok: false, error: "Workflow not found." });
+          var previous = row[idx + 1];
           row[idx + 1] = val;
-          api.saveSeedCell(dbKey, wfId, idx, val);
-          renderCrumb();
+          return chainedFieldSave(wfId + ":cell:" + idx, function () {
+            return api.saveSeedCell(dbKey, wfId, idx, val);
+          }).then(function (res) {
+            if (!res || res.ok === false || res.error) {
+              row[idx + 1] = val; /* draft preserved, not reverted */
+              return { ok: false, error: (res && res.error) || "Save was not confirmed.", previous: previous };
+            }
+            renderCrumb();
+            return { ok: true };
+          });
+        }
+        function saveCustom(colId, val) {
+          setSeedCustomValue(dbKey, colId, wfId, val);
+          return chainedFieldSave(wfId + ":custom:" + colId, function () {
+            return api.saveSeedCustomValue(dbKey, colId, wfId, val);
+          }).then(function (res) {
+            return (!res || res.ok === false || res.error)
+              ? { ok: false, error: (res && res.error) || "Save was not confirmed." }
+              : { ok: true };
+          });
+        }
+        function announce(res, okMsg) {
+          if (res.ok) toast(okMsg || "Saved.");
+          else toast("Not saved: " + res.error + " Your draft is kept on this screen.");
+          return res;
+        }
+        function announceTree(res, okMsg) {
+          refreshSaveNotice();
+          if (!res.ok) { announce(res); return; }
+          if (mp && mapSaveState(mp.id).status === "saved") toast(okMsg || "Saved.");
+          /* A later edit is still saving; its confirmation will
+             announce Saved, never this older response. */
+        }
+        function refreshSaveNotice() {
+          var el = $("wfSaveNotice");
+          if (el) el.innerHTML = wfSaveNoticeHtml(mp);
         }
         var back = $("wfBack");
         if (back) back.addEventListener("click", function () { goToSub("workflows", "workflows"); });
@@ -25187,28 +25556,32 @@ export function initCrmApp(data, session, options) {
           if (b) b.addEventListener("click", openTree);
         });
         var ti = $("wfTitleInput");
-        if (ti) ti.addEventListener("change", function () { saveCell(0, ti.value.trim() || "Untitled workflow"); renderWorkflowBuilder(); toast("Saved. Every view now shows the update."); });
-        var trg = $("wfTrigger");
-        if (trg) trg.addEventListener("change", function () { saveCell(1, trg.value); toast("Saved."); });
+        if (ti) ti.addEventListener("change", function () {
+          saveCell(0, ti.value.trim() || "Untitled workflow").then(function (res) {
+            announce(res, "Saved. Every view now shows the update.");
+            if (res.ok) renderWorkflowBuilder();
+          });
+        });
         var st = $("wfStatus");
-        if (st) st.addEventListener("change", function () { saveCell(3, st.value); renderWorkflowBuilder(); toast("Saved."); });
+        if (st) st.addEventListener("change", function () {
+          saveCell(3, st.value).then(function (res) {
+            announce(res);
+            if (res.ok) renderWorkflowBuilder();
+          });
+        });
         var due = $("wfDue");
-        if (due) due.addEventListener("change", function () { saveCell(4, due.value); toast("Saved."); });
+        if (due) due.addEventListener("change", function () { saveCell(4, due.value).then(function (r) { announce(r); }); });
         var role = $("wfRole");
-        if (role) role.addEventListener("change", function () { saveCell(5, role.value); toast("Saved."); });
-        /* Business is implied by the active business; no Entity
-           picker here (Batch E). Moving a workflow to another
-           business is an admin-only audited change. */
+        if (role) role.addEventListener("change", function () { saveCell(5, role.value).then(function (r) { announce(r); }); });
         var wcat = $("wfCategory");
         if (wcat) wcat.addEventListener("change", function () {
-          saveProcessCategory(dbKey, wfId, wcat.value);
-          toast("Saved.");
+          Promise.resolve(saveProcessCategory(dbKey, wfId, wcat.value)).then(function (res) {
+            announce(!res || res.ok === false || res.error ? { ok: false, error: (res && res.error) || "Save was not confirmed." } : { ok: true });
+          });
         });
         var own = $("wfOwner");
         if (own) own.addEventListener("change", function () {
-          setSeedCustomValue(dbKey, "owner", wfId, own.value.trim());
-          api.saveSeedCustomValue(dbKey, "owner", wfId, own.value.trim());
-          toast("Saved.");
+          saveCustom("owner", own.value.trim()).then(function (r) { announce(r); });
         });
         ["wfCreateTree", "wfCreateTree2"].forEach(function (id) {
           var cb = $(id);
@@ -25226,15 +25599,15 @@ export function initCrmApp(data, session, options) {
         });
         var tsel = $("wfTreeSelect");
         if (tsel) tsel.addEventListener("change", function () {
-          setSeedCustomValue(dbKey, "map", wfId, tsel.value);
-          api.saveSeedCustomValue(dbKey, "map", wfId, tsel.value);
-          renderWorkflowBuilder();
-          toast(tsel.value ? "Linked." : "Link cleared.");
+          saveCustom("map", tsel.value).then(function (res) {
+            announce(res, tsel.value ? "Linked." : "Link cleared.");
+            if (res.ok) renderWorkflowBuilder();
+          });
         });
+        loadWorkflowTrigger(wfId, mp, readOnly);
         if (!mp || !g) return;
-        /* Step field edits save the tree in place: the cost cell and
-           the total update without a re-render, so focus stays in
-           the field being typed in. */
+        /* Step field edits: cost and total update in place; Saved
+           only after the sequenced, revision-confirmed save. */
         Array.prototype.forEach.call(document.querySelectorAll("[data-wf-step][data-wf-field]"), function (el) {
           el.addEventListener("change", function () {
             var stepId = el.getAttribute("data-wf-step");
@@ -25251,58 +25624,52 @@ export function initCrmApp(data, session, options) {
             } else {
               step[field] = Math.max(0, Number(el.value) || 0);
             }
-            wfSaveTree(mp);
             var costEl = document.querySelector('[data-wf-cost="' + stepId + '"]');
             if (costEl) costEl.textContent = money(mapStepCost(step)) + "/mo";
             var tot = $("wfTotal");
             if (tot) tot.textContent = money(mapPhaseTotal(g)) + "/mo";
-            toast("Saved.");
+            refreshSaveNotice();
+            wfSaveTree(mp).then(function (res) { announceTree(res); });
           });
         });
         Array.prototype.forEach.call(document.querySelectorAll("[data-wf-move]"), function (b) {
           b.addEventListener("click", function () {
-            var stepId = b.getAttribute("data-wf-step");
-            var dir = Number(b.getAttribute("data-wf-move"));
-            var idx = -1;
-            for (var i = 0; i < g.steps.length; i++) if (g.steps[i].id === stepId) idx = i;
-            var j = idx + dir;
-            if (idx < 0 || j < 0 || j >= g.steps.length) return;
-            var tmp = g.steps[idx]; g.steps[idx] = g.steps[j]; g.steps[j] = tmp;
-            /* Keep the canvas order with the list order: the two
-               blocks swap places. */
-            var na = g.nodes.filter(function (n) { return n.stepId === g.steps[idx].id; })[0];
-            var nb = g.nodes.filter(function (n) { return n.stepId === g.steps[j].id; })[0];
-            if (na && nb) { var tx = na.x, ty = na.y; na.x = nb.x; na.y = nb.y; nb.x = tx; nb.y = ty; }
-            wfSaveTree(mp);
+            /* B1: move rewires edges on a copy; a branch-adjacent
+               move refuses and changes nothing, sibling included. */
+            var moved = moveStepInGraph(g, b.getAttribute("data-wf-step"), Number(b.getAttribute("data-wf-move")));
+            if (!moved.ok) { toast(moved.error); return; }
+            g.nodes = moved.graph.nodes; g.edges = moved.graph.edges; g.steps = moved.graph.steps;
+            mp.current = g;
             renderWorkflowBuilder();
+            wfSaveTree(mp).then(function (res) {
+              announceTree(res, "Step moved and saved. List, canvas, and the next published run use the new order.");
+              if (!res.ok) renderWorkflowBuilder();
+            });
           });
         });
         Array.prototype.forEach.call(document.querySelectorAll("[data-wf-del-step]"), function (b) {
           b.addEventListener("click", function () {
-            var stepId = b.getAttribute("data-wf-del-step");
-            var node = g.nodes.filter(function (n) { return n.stepId === stepId; })[0];
-            if (!node) return;
-            var incoming = g.edges.filter(function (e) { return e.to === node.id; });
-            var outgoing = g.edges.filter(function (e) { return e.from === node.id; });
-            g.nodes = g.nodes.filter(function (x) { return x.id !== node.id; });
-            g.steps = g.steps.filter(function (s) { return s.id !== stepId; });
-            g.edges = g.edges.filter(function (e) { return e.from !== node.id && e.to !== node.id; });
-            if (incoming.length === 1 && outgoing.length === 1) {
-              g.edges.push({ id: mapUid("e"), from: incoming[0].from, to: outgoing[0].to });
-            }
-            wfSaveTree(mp);
+            var deleted = deleteStepFromGraph(g, b.getAttribute("data-wf-del-step"));
+            if (!deleted.ok) { toast(deleted.error); return; }
+            g.nodes = deleted.graph.nodes; g.edges = deleted.graph.edges; g.steps = deleted.graph.steps;
+            mp.current = g;
             renderWorkflowBuilder();
-            toast("Step deleted.");
+            wfSaveTree(mp).then(function (res) {
+              announceTree(res, "Step deleted and saved.");
+              if (!res.ok) renderWorkflowBuilder();
+            });
           });
         });
         var add = $("wfAddStep");
         if (add) add.addEventListener("click", function () {
+          var target = appendStepTarget(g);
+          if (!target.ok) { toast(target.error); return; }
           var step = mapNewStep();
+          var wfRow = seedRow("workflows", "workflows", wfId);
+          if (wfRow) step.role = cellText(wfRow[6]) || "";
           g.steps.push(step);
-          var tasks = g.nodes.filter(function (n) { return n.kind === "task"; });
-          var startNode = g.nodes.filter(function (n) { return n.kind === "start"; })[0];
           var endNode = g.nodes.filter(function (n) { return n.kind === "end"; })[0];
-          var from = tasks[tasks.length - 1] || startNode;
+          var from = g.nodes.filter(function (n) { return n.id === target.fromId; })[0];
           var node;
           if (from) {
             node = mapNewTaskNode(step, from.x + 220 + 100, from.y + 52);
@@ -25323,9 +25690,129 @@ export function initCrmApp(data, session, options) {
             node = mapNewTaskNode(step, 380, ALIGN_ROW_MIDDLE);
             g.nodes.push(node);
           }
-          wfSaveTree(mp);
+          mp.current = g;
           renderWorkflowBuilder();
-          toast("Step added to the process tree.");
+          wfSaveTree(mp).then(function (res) {
+            refreshSaveNotice();
+            announce(res, "Step added to the process tree and saved.");
+            if (!res.ok) renderWorkflowBuilder();
+          });
+        });
+      }
+      /* B6 trigger section: typed event, source form, filter,
+         published version, Active/Paused from the workflow status,
+         a test preview that writes nothing, and observed runs from
+         the engine with a way to open each run. */
+      function loadWorkflowTrigger(wfId, mp, readOnly) {
+        var section = $("wfTriggerSection");
+        if (!section) return;
+        var dis = readOnly ? " disabled" : "";
+        var mapId = mp ? mp.id : "";
+        var url = "/api/process-runs?entity=" + encodeURIComponent(state.activeEntity) +
+          "&workflowId=" + encodeURIComponent(wfId) +
+          (mapId ? "&mapId=" + encodeURIComponent(mapId) : "");
+        fetch(url).then(function (r) { return r.json(); }).then(function (data) {
+          var el = $("wfTriggerSection");
+          if (!el || state.workflowId !== wfId) return;
+          var trig = data.trigger || null;
+          var versions = data.versions || [];
+          var runs = (data.runs || []).filter(function (run) {
+            return mapId ? true : run.workflow_id === wfId;
+          });
+          var wfRow = seedRow("workflows", "workflows", wfId);
+          var status = wfRow ? cellText(wfRow[4]) : "Paused";
+          var forms = recordsForTarget("website:forms");
+          var eventType = trig ? trig.event_type : "form-submitted";
+          var sourceId = trig ? trig.source_id : "";
+          var filter = (trig && trig.filter) || {};
+          var versionId = trig ? trig.version_id : (versions[0] ? versions[0].id : "");
+          el.innerHTML = "<h3>Trigger and runs</h3>" +
+            '<p class="result-note">A matching form submission starts the selected published version once. Duplicate events are ignored, and Paused suppresses new starts.</p>' +
+            '<div class="wf-fields">' +
+            '<label class="map-f-lbl">Event<select class="map-f" id="wfTrigEvent"' + dis + ">" +
+            '<option value="form-submitted"' + (eventType === "form-submitted" ? " selected" : "") + ">Form submitted</option>" +
+            '<option value="manual"' + (eventType === "manual" ? " selected" : "") + ">Manual only</option></select></label>" +
+            '<label class="map-f-lbl">Source form<select class="map-f" id="wfTrigSource"' + dis + '><option value="*">Any form</option>' +
+            forms.map(function (f) { return '<option value="' + esc(f.id) + '"' + (sourceId === f.id ? " selected" : "") + ">" + esc(f.name) + "</option>"; }).join("") +
+            "</select></label>" +
+            '<label class="map-f-lbl">Filter field<input class="map-f" id="wfTrigFilterField" type="text" value="' + esc(filter.field || "") + '" placeholder="e.g. topic"' + dis + "></label>" +
+            '<label class="map-f-lbl">Filter equals<input class="map-f" id="wfTrigFilterEquals" type="text" value="' + esc(filter.equals || "") + '" placeholder="Exact value (optional)"' + dis + "></label>" +
+            '<label class="map-f-lbl">Published version<select class="map-f" id="wfTrigVersion"' + dis + ">" +
+            (versions.length
+              ? versions.map(function (v) { return '<option value="' + esc(v.id) + '"' + (versionId === v.id ? " selected" : "") + ">" + esc(v.phase) + " v" + v.version_no + "</option>"; }).join("")
+              : '<option value="">Publish a version on the process tree first</option>') +
+            "</select></label>" +
+            '<label class="map-f-lbl">Status<span class="map-f-static">' + esc(status) + " (set above)</span></label>" +
+            "</div>" +
+            '<div class="meetings-actions" style="margin-top:10px">' +
+            '<button type="button" class="btn btn-primary" id="wfTrigSave"' + dis + ">Save trigger</button>" +
+            '<label class="map-f-lbl">Test value<input class="map-f" id="wfTrigSample" type="text" placeholder="Sample filter-field value"></label>' +
+            '<button type="button" class="btn" id="wfTrigPreview">Test preview</button>' +
+            "</div>" +
+            '<p class="result-note" id="wfTrigPreviewOut" role="status"></p>' +
+            "<h4>Observed runs (" + runs.length + ")</h4>" +
+            (runs.length
+              ? runs.map(function (run) {
+                  return '<div class="map-run-row"><strong>' + esc(run.linked_title || run.id) + "</strong> <span>" + esc(run.status) + "</span>" +
+                    '<span class="result-note">' + esc(String(run.started_at || "").slice(0, 16).replace("T", " ")) +
+                    (run.trigger_id ? " · started by trigger" : " · started manually") +
+                    (run.currentNodeTitle ? " · at " + esc(run.currentNodeTitle) : "") + "</span>" +
+                    (mp ? '<button type="button" class="btn btn-small" data-wf-open-run="' + esc(run.id) + '">Open run</button>' : "") +
+                    "</div>";
+                }).join("")
+              : '<p class="result-note">No runs yet. Save an Active trigger, then submit the source form, or start a run from the process tree.</p>');
+          function triggerBody() {
+            return {
+              workflowId: wfId, mapId: mapId,
+              eventType: $("wfTrigEvent").value,
+              sourceId: $("wfTrigSource").value,
+              filter: { field: $("wfTrigFilterField").value.trim(), equals: $("wfTrigFilterEquals").value.trim() },
+              versionId: $("wfTrigVersion").value,
+              status: status,
+            };
+          }
+          var saveBtn = $("wfTrigSave");
+          if (saveBtn) saveBtn.addEventListener("click", function () {
+            if (!mp) { toast("Link a process tree before saving a trigger."); return; }
+            saveBtn.disabled = true;
+            mapRunApi(Object.assign({ action: "save-trigger" }, triggerBody())).then(function (res) {
+              saveBtn.disabled = false;
+              if (res.error) { toast("Trigger not saved: " + res.error); return; }
+              var label = triggerBody().eventType === "form-submitted" ? "Form submitted" : "Manual";
+              var lbl = $("wfTriggerLabel");
+              if (lbl) lbl.textContent = label;
+              if (wfRow) {
+                wfRow[2] = label;
+                api.saveSeedCell("workflows:workflows", wfId, 1, label);
+              }
+              toast("Trigger saved. " + (status === "Active" ? "Matching submissions will start the selected version." : "It stays suppressed while Paused."));
+              loadWorkflowTrigger(wfId, mp, readOnly);
+            });
+          });
+          var previewBtn = $("wfTrigPreview");
+          if (previewBtn) previewBtn.addEventListener("click", function () {
+            var body = triggerBody();
+            var sample = {};
+            if (body.filter.field) sample[body.filter.field] = $("wfTrigSample").value;
+            mapRunApi(Object.assign({ action: "preview-trigger", workflowStatus: status, sample: sample }, body)).then(function (res) {
+              var out = $("wfTrigPreviewOut");
+              if (!out) return;
+              if (res.error) { out.textContent = "Preview failed: " + res.error; return; }
+              var pv = res.preview || {};
+              out.textContent = (pv.wouldStart ? "Would start" : "Would not start") + ": " + pv.reason +
+                (pv.versionNo ? " Version v" + pv.versionNo + (pv.firstStep ? ", first step " + pv.firstStep : "") + "." : "") +
+                " Preview only; nothing was written.";
+            });
+          });
+          Array.prototype.forEach.call(el.querySelectorAll("[data-wf-open-run]"), function (b) {
+            b.addEventListener("click", function () {
+              openMap(mp.id);
+              toast("Run " + b.getAttribute("data-wf-open-run") + " is in the Run this process panel below the canvas.");
+            });
+          });
+        }).catch(function () {
+          var el2 = $("wfTriggerSection");
+          if (el2) el2.innerHTML = '<h3>Trigger and runs</h3><p class="result-note">Trigger and runs could not load. The doctor applies migration 0031 on first run.</p>';
         });
       }
 

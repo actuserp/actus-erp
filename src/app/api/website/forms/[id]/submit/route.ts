@@ -13,6 +13,7 @@ import { jsonResponse } from "@/lib/crm-server";
 import crypto from "node:crypto";
 import { FormRateLimiter, guardFormSubmission } from "@/lib/website/builder";
 import { recordUploadEntitlement } from "@/lib/upload-entitlements";
+import { fireFormSubmittedTriggers } from "@/lib/process-execution";
 
 const rateLimiter = new FormRateLimiter(5, 10 * 60 * 1000);
 
@@ -98,5 +99,29 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
       dealCellIndex: 7,
     },
   });
-  return jsonResponse({ ok: true, submissionId, contactId: lead.contactId, dealId: lead.dealId, uploadUrls });
+  // Review B6: a typed Form submitted trigger starts its selected
+  // published version once for this event. The event id is the
+  // submission id, or a caller-supplied Idempotency-Key on a retry,
+  // so a duplicate event is ignored by the trigger ledger. A trigger
+  // failure never loses the submission itself.
+  const eventId = request.headers.get("idempotency-key")?.trim() || submissionId;
+  let triggerResults: unknown[] = [];
+  let triggerError = "";
+  try {
+    triggerResults = await fireFormSubmittedTriggers(db, entity, {
+      formId: id, eventId,
+      payload: {
+        ...Object.fromEntries(shown.map((f) => [f.id, values[f.id] ?? ""])),
+        name, email, form: formRow.get("Form"),
+      },
+      linkedTitle: `${formRow.get("Form")}: ${name}`,
+      linkedRecordId: submissionId,
+    });
+  } catch (err) {
+    triggerError = err instanceof Error ? err.message : "Trigger failed.";
+  }
+  return jsonResponse({
+    ok: true, submissionId, contactId: lead.contactId, dealId: lead.dealId, uploadUrls,
+    triggerResults, ...(triggerError ? { triggerError } : {}),
+  });
 }

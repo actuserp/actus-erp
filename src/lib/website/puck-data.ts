@@ -301,35 +301,122 @@ export function sectionKeyOf(block: PuckComponentData): string {
 }
 
 /**
- * Merge a template layout with a bound page's field values. Layout
- * props (spacing, responsive overrides, order) come from the
- * template; copy props the page owns (heading, text, subheading,
- * items, image) come from the page fields for that section key, then
- * from the page's own stored block with the same section key.
+ * Props the shared template owns: structure and styling. A template
+ * edit to one of these reaches every bound page on the next render.
+ * Everything else (heading, text, items, links, form wiring) is page
+ * copy and the page block is the single authoritative value (W2):
+ * the binding.fields snapshot taken at conversion time is never
+ * reapplied over a saved edit. A page may pin a layout prop locally
+ * by naming it in props.localOverrides.
+ */
+export const TEMPLATE_LAYOUT_PROPS = [
+  "paddingY", "spacing", "headingScale", "align", "background",
+  "backgroundColor", "backgroundImage", "width", "responsive",
+  "animation", "parallax", "mediaPosition", "columns", "gap",
+] as const;
+
+/** Page-owned copy props, mirrored into binding.fields on save. */
+export const PAGE_COPY_PROPS = [
+  "heading", "subheading", "text", "items", "image", "alt",
+  "ctaLabel", "ctaHref", "secondaryLabel", "secondaryHref",
+  "secondaryTargetBlockId", "secondaryStartItemId", "label", "href",
+  "buttonLabel", "formId", "mode", "plans", "tabs", "initialItemId",
+  "enableZoom", "name", "role", "bio", "url", "src", "phone",
+  "whatsapp", "rows", "sourcePrefix", "sort", "topLevelOnly",
+] as const;
+
+/**
+ * Refresh binding.fields from the page blocks (the authoritative
+ * copy) so the stored snapshot can never disagree with a save.
+ * Standalone pages return unchanged.
+ */
+export function syncTemplateBindingFields(data: PuckData): PuckData {
+  const binding = templateBindingOf(data);
+  if (binding.mode !== "bound") return data;
+  const fields: Record<string, Record<string, unknown>> = {};
+  for (const block of data.content) {
+    const owned: Record<string, unknown> = {};
+    for (const prop of PAGE_COPY_PROPS) {
+      if (block.props[prop] !== undefined) owned[prop] = block.props[prop];
+    }
+    fields[sectionKeyOf(block)] = owned;
+  }
+  return withTemplateBinding(data, { ...binding, fields });
+}
+
+/**
+ * Merge a template layout with a bound page. The template drives
+ * section order and layout props; the page block drives copy, so a
+ * saved heading renders as saved and two pages on one template keep
+ * distinct copy. Template sections the page does not have yet are
+ * inserted (a new shared section appears everywhere); page-only
+ * sections are preserved at their relative position. Explicit
+ * localOverrides on a page block win over template layout.
  */
 export function applyTemplateBinding(page: PuckData, template: PuckData): PuckData {
   const binding = templateBindingOf(page);
   if (binding.mode !== "bound") return page;
-  const tplByKey = new Map(template.content.map((b) => [sectionKeyOf(b), b]));
-  const copyProps = ["heading", "text", "subheading", "items", "image", "alt", "ctaLabel", "ctaHref", "label", "href", "buttonLabel", "formId", "mode", "plans", "tabs", "initialItemId", "enableZoom"];
-  // Page order wins; a matching template section supplies layout props
-  // (spacing, background, order-independent styling) while the page
-  // keeps its copy, block ID, type, and device overrides. Page blocks
-  // with no template section (tour, directory, forms) render as stored,
-  // so conversion never drops content (Batch 6b, F27).
-  const content = page.content.map((own) => {
+  const layout = new Set<string>(TEMPLATE_LAYOUT_PROPS as readonly string[]);
+  const pageByKey = new Map(page.content.map((b) => [sectionKeyOf(b), b]));
+  const templateKeys = new Set(template.content.map((b) => sectionKeyOf(b)));
+
+  const mergeMatched = (own: PuckComponentData, tpl: PuckComponentData): PuckComponentData => {
     const key = sectionKeyOf(own);
-    const tplBlock = tplByKey.get(key);
-    const fields = binding.fields[key] ?? {};
-    const props: Record<string, unknown> = { ...(tplBlock?.props ?? {}), ...own.props };
-    for (const prop of copyProps) {
-      if (fields[prop] !== undefined) props[prop] = fields[prop];
+    const overrides = new Set(
+      Array.isArray(own.props.localOverrides) ? (own.props.localOverrides as unknown[]).map(String) : []
+    );
+    const props: Record<string, unknown> = { ...tpl.props };
+    for (const [prop, value] of Object.entries(own.props)) {
+      if (layout.has(prop) && tpl.props[prop] !== undefined && !overrides.has(prop)) continue;
+      props[prop] = value;
     }
-    if (fields.responsive !== undefined) props.responsive = fields.responsive;
     props.id = String(own.props.id);
     props.sectionKey = key;
     return { type: own.type, props: props as PuckComponentData["props"] };
-  });
+  };
+  const templateOnly = (tpl: PuckComponentData): PuckComponentData => {
+    const key = sectionKeyOf(tpl);
+    const fields = binding.fields[key] ?? {};
+    const props: Record<string, unknown> = { ...tpl.props };
+    for (const prop of PAGE_COPY_PROPS) {
+      if (fields[prop] !== undefined) props[prop] = fields[prop];
+    }
+    props.id = String(tpl.props.id);
+    props.sectionKey = key;
+    return { type: tpl.type, props: props as PuckComponentData["props"] };
+  };
+
+  // Page-only sections anchor after the previous template-matched
+  // section (or before the first one), preserving local structure.
+  const extrasAfter = new Map<string, PuckComponentData[]>();
+  const leading: PuckComponentData[] = [];
+  let anchor = "";
+  for (const own of page.content) {
+    const key = sectionKeyOf(own);
+    if (templateKeys.has(key)) { anchor = key; continue; }
+    if (!anchor) leading.push(own);
+    else extrasAfter.set(anchor, [...(extrasAfter.get(anchor) ?? []), own]);
+  }
+  // Scaffold placeholder sections (a heading that just names the
+  // section, with no copy yet) stay out of the render until someone
+  // writes into them; a template section with real copy is a shared
+  // section and appears on every bound page.
+  const isPlaceholder = (tpl: PuckComponentData): boolean => {
+    const norm = (v: unknown) => String(v ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const empty = (v: unknown) => v === undefined || v === "" || (Array.isArray(v) && v.length === 0);
+    return norm(tpl.props.heading) === norm(sectionKeyOf(tpl))
+      && empty(tpl.props.text) && empty(tpl.props.subheading)
+      && empty(tpl.props.items) && empty(tpl.props.image)
+      && empty(tpl.props.sourcePrefix) && empty(tpl.props.ctaLabel);
+  };
+  const content: PuckComponentData[] = [...leading];
+  for (const tpl of template.content) {
+    const key = sectionKeyOf(tpl);
+    const own = pageByKey.get(key);
+    if (own) content.push(mergeMatched(own, tpl));
+    else if (!isPlaceholder(tpl)) content.push(templateOnly(tpl));
+    content.push(...(extrasAfter.get(key) ?? []));
+  }
   return {
     root: { props: { ...(template.root?.props ?? {}), ...(page.root?.props ?? {}) } },
     content,

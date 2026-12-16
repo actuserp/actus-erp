@@ -12,6 +12,13 @@ your AI coding tool for exactly what your business needs, then either:
 2. **Install it privately.** Paste your GitHub URL under "Install a
    private widget from GitHub". No library approval needed. It belongs
    to your business only and never lists for anyone else.
+3. **Draft it in Actus.** The private draft editor takes a pasted or
+   uploaded `widget.json` (or an AI-builder draft), validates it,
+   previews it with sample data, and **Save to My Library** installs
+   it just for you as a main tab or a subtab, with no review queue.
+   Submitting for review is the separate, explicit sharing step.
+   Every saved version stays listed; reinstalling a prior version
+   keeps the widget's data and approval history.
 
 ## Package format
 
@@ -44,12 +51,29 @@ enforces the permissions you declare.
 ```
 
 Block types: `heading`, `text`, `audio-player`, `chart`, `calculator`,
-`timer`, `form`, `list`, `stat`.
+`timer`, `form`, `list`, `stat`, `approval-queue`.
 
 Permissions: `data:read-own`, `data:write-own`, `records:read-counts`,
-`records:create`, `audio:play`, `timer:run`, `network:none`. Declare
-only what you use. A block that needs a permission you did not declare
-fails validation.
+`records:create`, `approvals:request`, `approvals:decide`,
+`audio:play`, `timer:run`, `network:none`. Declare only what you use.
+A block that needs a permission you did not declare fails validation.
+
+A `form` block with `"targetDb": "crm:deals"` and `records:create`
+creates one real deal per save (title, value, stage, next-step date,
+company, contact). Saves are idempotent: a retry returns the same
+deal. Other targets are refused at validation until a typed action
+exists for them. A form without `targetDb` saves to the widget's own
+list with `data:write-own`. Save is a button or Enter in the sandboxed
+frame, never a form submission, and a failed save keeps the input.
+
+An `approval-queue` block (`"sourceDb": "sales:sales-orders"`,
+optional `eligibleStatuses` and `processMapId`) lists eligible
+orders. Staff with `approvals:request` request approval and pick the
+published process to start; only a Manager or Admin with
+`approvals:decide` decides. Approval starts that process exactly
+once and records who acted; rejection requires a reason and returns
+the order to the eligible list. This is the Dispatch Approval shape
+the AI builder drafts from an approval prompt.
 
 Categories: Media, Reporting, Productivity, Forms, Finance, Operations.
 

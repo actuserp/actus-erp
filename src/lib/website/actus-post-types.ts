@@ -14,7 +14,7 @@ export type ActusPostTypeDef = {
 };
 
 export const ACTUS_POST_TYPES: ActusPostTypeDef[] = [
-  { id: "wc-pt-pages", label: "Pages", singular: "Page", slugPattern: "/:slug", archiveSlug: "", schema: "WebPage",
+  { id: "wc-pt-pages", label: "Pages", singular: "Page", slugPattern: "/:slug", archiveSlug: "/directory", schema: "WebPage",
     sections: ["Hero", "Body", "FAQ", "Call to action"] },
   { id: "wc-pt-features", label: "Features", singular: "Feature", slugPattern: "/features/:slug", archiveSlug: "/features", schema: "WebPage",
     sections: ["Hero", "Problem", "How Actus handles it", "Customization", "Widgets or examples", "FAQ", "Related industries", "Call to action"] },
@@ -55,17 +55,49 @@ export function sectionFields(section: string) {
   ];
 }
 
+const sectionKey = (section: string) =>
+  section.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+
+/** Block type for a named single section, by post type (W3). */
+function singleSectionBlock(def: ActusPostTypeDef, section: string, i: number) {
+  const key = sectionKey(section);
+  const base = { id: `Section-${i + 1}`, sectionKey: key, heading: section, text: "", items: [] as unknown[] };
+  if (section === "FAQ") return { type: "Faq", props: base };
+  if (section.startsWith("Related")) {
+    const prefix = def.id === "wc-pt-blog" ? "blog" : def.archiveSlug.replace(/^\//, "");
+    return { type: "RelatedPages", props: { ...base, sourcePrefix: prefix, ...(def.id === "wc-pt-blog" ? { sort: "date-desc" } : {}) } };
+  }
+  if (section === "Author box")
+    return { type: "AuthorBox", props: { id: base.id, sectionKey: key, name: "Actus ERP team", role: "Build in public, weekdays", bio: "One module a day for 100 days, with feature ideas from operators like you." } };
+  if (section === "Steps" || section === "Widgets or examples")
+    return { type: "Features", props: base };
+  if (section === "Task")
+    return { type: "TableOfContents", props: { ...base, items: [] } };
+  if (section === "Next steps")
+    return { type: "RelatedPages", props: { ...base, sourcePrefix: "docs" } };
+  if (section.includes("image") || section === "Screenshots")
+    return { type: "Image", props: { id: base.id, sectionKey: key, heading: section, image: "", alt: "" } };
+  if (section === "Call to action")
+    return { type: "Button", props: { id: base.id, sectionKey: key, label: "Join the waitlist", href: "/waitlist" } };
+  return { type: "Text", props: base };
+}
+
 export function templateBody(def: ActusPostTypeDef, kind: "single" | "archive"): string {
+  const prefix = def.archiveSlug.replace(/^\//, "");
   const content =
     kind === "archive"
       ? [
           { type: "Hero", props: { id: "Hero-archive", sectionKey: "hero", heading: def.label, subheading: `Browse ${def.label.toLowerCase()}.`, ctaLabel: "Join the waitlist", ctaHref: "/waitlist", align: "left", background: "dark" } },
-          { type: "DirectorySearch", props: { id: "DirectorySearch-archive", sectionKey: "directory", heading: `Find a ${def.singular.toLowerCase()}`, items: [], sourcePrefix: def.archiveSlug.replace(/^\//, "") } },
-          { type: "RelatedPages", props: { id: "RelatedPages-archive", sectionKey: "related", heading: def.label, items: [], sourcePrefix: def.archiveSlug.replace(/^\//, "") } },
+          { type: "DirectorySearch", props: { id: "DirectorySearch-archive", sectionKey: "directory", heading: `Find a ${def.singular.toLowerCase()}`, items: [],
+            sourcePrefix: def.id === "wc-pt-pages" ? "" : prefix,
+            ...(def.id === "wc-pt-pages" ? { topLevelOnly: true } : {}),
+            ...(def.id === "wc-pt-blog" ? { sort: "date-desc" } : {}),
+            emptyText: `No ${def.label.toLowerCase()} published yet. Check back soon, or join the waitlist.` } },
+          { type: "RelatedPages", props: { id: "RelatedPages-archive", sectionKey: "related", heading: def.label, items: [],
+            sourcePrefix: def.id === "wc-pt-pages" ? "" : prefix,
+            ...(def.id === "wc-pt-pages" ? { topLevelOnly: true } : {}),
+            ...(def.id === "wc-pt-blog" ? { sort: "date-desc" } : {}) } },
         ]
-      : def.sections.map((section, i) => ({
-          type: section === "FAQ" ? "Faq" : section.startsWith("Related") ? "RelatedPages" : "Text",
-          props: { id: `Section-${i + 1}`, sectionKey: section.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""), heading: section, text: "", items: [] },
-        }));
+      : def.sections.map((section, i) => singleSectionBlock(def, section, i));
   return JSON.stringify({ root: { props: { title: `${def.label} ${kind}` } }, content, zones: {} });
 }

@@ -7,6 +7,7 @@
 // SEO overrides, and publication state are preserved.
 
 import { templateBindingOf, type PuckComponentData, type PuckData } from "./puck-data";
+import { isPublicContent } from "./publication";
 import { siteUrlFor, type SiteUrlSite } from "./urls";
 
 export const TEMPLATE_VERSION = "2026-12-16";
@@ -25,17 +26,50 @@ export function bareSlug(slug: string): string {
   return slug.trim().toLowerCase().replace(/^\/+|\/+$/g, "");
 }
 
+/** Archive slug per post type (W3: all six archives route). */
+export const ARCHIVE_SLUGS: Record<PostTypeKey, string> = {
+  pages: "directory",
+  features: "features",
+  industries: "industries",
+  blog: "blog",
+  "use-cases": "use-cases",
+  docs: "docs",
+};
+
 /** Which of the six post types a slug belongs to, and single/archive. */
 export function classifySlug(slug: string): { postType: PostTypeKey; kind: "single" | "archive"; special: string } {
   const bare = bareSlug(slug);
   if ((SPECIAL_SLUGS as readonly string[]).includes(bare)) {
     return { postType: "pages", kind: "single", special: bare === "actus-home" || bare === "home" ? "home" : bare };
   }
+  if (bare === ARCHIVE_SLUGS.pages) return { postType: "pages", kind: "archive", special: "" };
   const [head, ...rest] = bare.split("/");
   if (head === "features" || head === "industries" || head === "blog" || head === "use-cases" || head === "docs") {
     return { postType: head, kind: rest.length ? "single" : "archive", special: "" };
   }
   return { postType: "pages", kind: "single", special: "" };
+}
+
+/**
+ * Stable Actus-site identity for a page row (W1). A page belongs to
+ * the Actus site only when its Site cell names that site by stable
+ * ID or by its legacy name, or (blank Site cell only) its row ID is
+ * a seeded Actus draft ID. A page naming any other site, or a blank
+ * Site cell with no seeded identity, is ambiguous: repair must
+ * quarantine it (leave it exactly as found and say so), never claim
+ * it by slug. Two sites under one business may both use about and
+ * contact; slug alone proves nothing.
+ */
+export function actusSiteOwnership(
+  row: { id: string; site: string },
+  siteId: string
+): "actus" | "other-site" | "ambiguous" {
+  const cell = String(row.site ?? "").trim();
+  if (cell) return cell === siteId || cell === "wb-site-actus" || cell === "Actus ERP" ? "actus" : "other-site";
+  return row.id.startsWith("wb-actus-") ? "actus" : "ambiguous";
+}
+export function belongsToActusSite(row: { id: string; site: string }, siteId: string): boolean {
+  return actusSiteOwnership(row, siteId) === "actus";
 }
 
 export function templateIdFor(slug: string): string {
@@ -73,7 +107,7 @@ export function assignSectionKeys(content: PuckComponentData[]): PuckComponentDa
   });
 }
 
-const COPY_PROPS = ["heading", "text", "subheading", "items", "image", "alt", "ctaLabel", "ctaHref", "secondaryLabel", "secondaryHref", "secondaryTargetBlockId", "secondaryStartItemId", "align", "background", "width", "headingScale", "enableZoom", "initialItemId", "label", "href", "buttonLabel", "formId", "mode", "plans", "tabs", "responsive"] as const;
+const COPY_PROPS = ["heading", "text", "subheading", "items", "image", "alt", "ctaLabel", "ctaHref", "secondaryLabel", "secondaryHref", "secondaryTargetBlockId", "secondaryStartItemId", "enableZoom", "initialItemId", "label", "href", "buttonLabel", "formId", "mode", "plans", "tabs", "name", "role", "bio", "sourcePrefix", "sort", "topLevelOnly"] as const;
 
 /**
  * Convert one standalone page body to a bound page: same blocks, same
@@ -115,12 +149,14 @@ export function homeNeedsRefresh(data: PuckData): boolean {
   const hero = content.find((b) => b.type === "Hero");
   const footer = content.find((b) => b.type === "Footer");
   const header = content.find((b) => b.type === "Header");
-  const simpleFooter = !!footer && (!Array.isArray(footer.props.columns) || !(footer.props.columns as unknown[]).length
-    || !Array.isArray(footer.props.socialLinks) || !(footer.props.socialLinks as unknown[]).length);
+  const simpleFooter = !!footer && !(Array.isArray(footer.props.columns) && (footer.props.columns as unknown[]).length)
+    && !(Array.isArray(footer.props.socialLinks) && (footer.props.socialLinks as unknown[]).length);
   const simpleHeader = !!header && (!Array.isArray(header.props.links) || (header.props.links as unknown[]).length <= 4);
+  const tour = content.find((b) => b.type === "ProductTour");
   return !content.some((b) => b.type === "ProductTour")
     || !hero || OLD_HOME_HEADING.test(String(hero.props.heading ?? ""))
-    || !hero.props.secondaryLabel || simpleFooter || simpleHeader;
+    || !hero.props.secondaryLabel || simpleFooter || simpleHeader
+    || hero.props.paddingY === undefined || (!!tour && tour.props.paddingY === undefined);
 }
 
 /**
@@ -128,7 +164,8 @@ export function homeNeedsRefresh(data: PuckData): boolean {
  * design (dual-button hero, ProductTour, site header/footer with
  * social icons) while preserving owner edits: a customized hero
  * heading/subheading and every non-chrome block stay byte-identical,
- * and a customized footer (columns plus social links) is kept.
+ * and a customized footer (columns or social links; removing
+ * social links on purpose is a customization) is kept.
  * Seeded simple Header/Footer blocks are dropped so the site design
  * renders. Idempotent: refreshing the result changes nothing.
  */
@@ -139,7 +176,7 @@ export function refreshActusHome(data: PuckData, starter: PuckData): PuckData {
     if (b.type === "Footer") {
       const cols = b.props.columns as unknown[] | undefined;
       const social = b.props.socialLinks as unknown[] | undefined;
-      return !!(cols?.length && social?.length);
+      return !!(cols?.length || social?.length);
     }
     if (b.type === "Header") {
       const links = b.props.links as { children?: unknown[] }[] | undefined;
@@ -165,9 +202,10 @@ export function refreshActusHome(data: PuckData, starter: PuckData): PuckData {
             ctaLabel: starterHero.props.ctaLabel,
             ctaHref: starterHero.props.ctaHref,
           } : {}),
-          secondaryLabel: hero.props.secondaryLabel ?? starterHero.props.secondaryLabel,
-          secondaryTargetBlockId: hero.props.secondaryTargetBlockId ?? starterHero.props.secondaryTargetBlockId,
-          secondaryStartItemId: hero.props.secondaryStartItemId ?? starterHero.props.secondaryStartItemId,
+          secondaryLabel: hero.props.secondaryLabel || starterHero.props.secondaryLabel,
+          secondaryTargetBlockId: hero.props.secondaryTargetBlockId || starterHero.props.secondaryTargetBlockId,
+          secondaryStartItemId: hero.props.secondaryStartItemId || starterHero.props.secondaryStartItemId,
+          paddingY: hero.props.paddingY ?? starterHero.props.paddingY,
           align: hero.props.align ?? starterHero.props.align,
           background: hero.props.background ?? starterHero.props.background,
           width: hero.props.width ?? starterHero.props.width,
@@ -179,33 +217,66 @@ export function refreshActusHome(data: PuckData, starter: PuckData): PuckData {
   if (starterTour && !content.some((b) => b.type === "ProductTour")) {
     const at = content.findIndex((b) => b.type === "Hero");
     content.splice(at + 1, 0, { type: "ProductTour", props: { ...starterTour.props } });
+  } else if (starterTour) {
+    content = content.map((b) => b.type === "ProductTour" && b.props.paddingY === undefined
+      ? { type: b.type, props: { ...b.props, paddingY: starterTour.props.paddingY } } : b);
   }
   return { root: data.root, content, zones: data.zones ?? {} };
 }
 
 export type ConversionRow = {
   id: string; slug: string; title: string; status: string;
-  site: string; entity: string; body: string;
+  site: string; entity: string; body: string; template?: string;
 };
 export type ConversionChange = {
   id: string; slug: string; templateId: string; special: string;
   nextBody: string; nextSite: string;
+  /** Preview identity (W1): owner and status before and after. */
+  fromSite: string; toSite: string; status: string;
+  fromTemplate: string;
+};
+export type ConversionQuarantine = {
+  id: string; slug: string; title: string; status: string;
+  site: string; reason: string;
+};
+export type ConversionSnapshot = {
+  id: string; slug: string; title: string; status: string;
+  site: string; template: string; body: string;
 };
 export type ConversionPlan = {
   changes: ConversionChange[];
-  /** Exact pre-conversion bodies/sites, for rollback. */
-  rollback: { id: string; body: string; site: string }[];
+  /** Rows repair refused to claim: another site's page, or ambiguous. */
+  quarantined: ConversionQuarantine[];
+  /** Exact pre-conversion rows, for rollback (W4). */
+  rollback: ConversionSnapshot[];
+  /** Exact post-conversion rows, so restore can refuse later edits. */
+  after: ConversionSnapshot[];
 };
 
 /**
- * Preview the conversion of existing records. Rows already bound to
- * the right template on the stable site ID produce no change, so a
- * second run is zero. Unparseable bodies are left untouched.
+ * Preview the conversion of existing records. Only rows that belong
+ * to the Actus site by stable identity convert (W1); another site's
+ * page with a colliding slug, and ambiguous legacy rows, are
+ * quarantined untouched and named. Rows already bound to the right
+ * template on the stable site ID produce no change, so a second run
+ * is zero. Unparseable bodies are left untouched.
  */
 export function planConversion(rows: ConversionRow[], siteId: string, opts: { homeStarter?: PuckData } = {}): ConversionPlan {
   const changes: ConversionChange[] = [];
+  const quarantined: ConversionQuarantine[] = [];
   const rollback: ConversionPlan["rollback"] = [];
+  const after: ConversionPlan["after"] = [];
   for (const row of rows) {
+    const ownership = actusSiteOwnership(row, siteId);
+    if (ownership !== "actus") {
+      quarantined.push({
+        id: row.id, slug: row.slug, title: row.title, status: row.status, site: row.site,
+        reason: ownership === "other-site"
+          ? `belongs to site "${row.site}", not the Actus site`
+          : "no site identity (blank Site cell, not a seeded Actus draft)",
+      });
+      continue;
+    }
     let data: PuckData | null = null;
     try { data = JSON.parse(row.body) as PuckData; } catch { data = null; }
     if (!data || !Array.isArray(data.content)) continue;
@@ -214,19 +285,35 @@ export function planConversion(rows: ConversionRow[], siteId: string, opts: { ho
     const bound = binding.mode === "bound" && binding.templateId === wantTemplate
       && binding.templateVersion === TEMPLATE_VERSION;
     const siteOk = !siteId || row.site === siteId;
+    const templateOk = (row.template ?? "") === wantTemplate;
     const isHome = classifySlug(row.slug).special === "home";
     const staleHome = isHome && !!opts.homeStarter && homeNeedsRefresh(data);
-    if (bound && siteOk && !staleHome) continue;
+    if (bound && siteOk && templateOk && !staleHome) continue;
     const refreshed = staleHome ? refreshActusHome(data, opts.homeStarter as PuckData) : data;
     const next = bound && !staleHome ? refreshed : convertPageData(refreshed, row.slug);
+    const nextBody = JSON.stringify(next);
+    const nextSite = siteId || row.site;
     changes.push({
       id: row.id, slug: row.slug, templateId: wantTemplate,
       special: classifySlug(row.slug).special,
-      nextBody: JSON.stringify(next), nextSite: siteId || row.site,
+      nextBody, nextSite,
+      fromSite: row.site, toSite: nextSite, status: row.status,
+      fromTemplate: row.template ?? "",
     });
-    rollback.push({ id: row.id, body: row.body, site: row.site });
+    rollback.push({ id: row.id, slug: row.slug, title: row.title, status: row.status, site: row.site, template: row.template ?? "", body: row.body });
+    after.push({ id: row.id, slug: row.slug, title: row.title, status: row.status, site: nextSite, template: wantTemplate, body: nextBody });
   }
-  return { changes, rollback };
+  return { changes, quarantined, rollback, after };
+}
+
+/** One preview line per change/quarantine, owner and status named. */
+export function describeConversionPlan(plan: ConversionPlan, siteLabel = "Actus ERP"): string[] {
+  const lines = plan.changes.map((c) =>
+    `Convert "${c.slug}" (${c.id}): site ${c.fromSite || "(blank)"} -> ${c.toSite || siteLabel}, status ${c.status || "Draft"} unchanged, template ${c.fromTemplate || "(none)"} -> ${c.templateId}`);
+  for (const q of plan.quarantined) {
+    lines.push(`Quarantine "${q.slug}" (${q.id}, ${q.status || "Draft"}): ${q.reason}; left exactly as found`);
+  }
+  return lines;
 }
 
 /** Apply a conversion plan to rows (pure; used by tests/rollback). */
@@ -234,37 +321,155 @@ export function applyConversion(rows: ConversionRow[], plan: ConversionPlan): Co
   const byId = new Map(plan.changes.map((c) => [c.id, c]));
   return rows.map((r) => {
     const c = byId.get(r.id);
-    return c ? { ...r, body: c.nextBody, site: c.nextSite } : r;
+    return c ? { ...r, body: c.nextBody, site: c.nextSite, template: c.templateId } : r;
   });
 }
 export function rollbackConversion(rows: ConversionRow[], plan: ConversionPlan): ConversionRow[] {
   const byId = new Map(plan.rollback.map((c) => [c.id, c]));
   return rows.map((r) => {
     const c = byId.get(r.id);
-    return c ? { ...r, body: c.body, site: c.site } : r;
+    return c ? { ...r, body: c.body, site: c.site, status: c.status, template: c.template, title: c.title } : r;
   });
+}
+
+// ---- Durable conversion change set + restore (W4) --------------------
+// Repair persists one versioned change set per conversion run (in
+// website:seo-settings, keyed conversion-rollback:<siteId>:<id>) so
+// an operator can preview and restore it after a restart. It holds
+// the full before/after of every touched row (body incl. custom
+// header/footer design, site, status, template, title), rows the
+// run created, and the shared site design before/after.
+
+export const CONVERSION_CHANGESET_VERSION = 1;
+export type ConversionChangeset = {
+  version: number;
+  id: string;
+  siteId: string;
+  entity: string;
+  createdAt: string;
+  entries: { before: ConversionSnapshot; after: ConversionSnapshot }[];
+  created: ConversionSnapshot[];
+  siteDesignBefore: string | null;
+  siteDesignAfter: string | null;
+};
+
+export function buildConversionChangeset(input: {
+  id: string; siteId: string; entity: string; createdAt: string;
+  plan: ConversionPlan;
+  created?: ConversionSnapshot[];
+  siteDesignBefore?: string | null;
+  siteDesignAfter?: string | null;
+}): ConversionChangeset {
+  const afterById = new Map(input.plan.after.map((a) => [a.id, a]));
+  return {
+    version: CONVERSION_CHANGESET_VERSION,
+    id: input.id, siteId: input.siteId, entity: input.entity,
+    createdAt: input.createdAt,
+    entries: input.plan.rollback
+      .filter((b) => afterById.has(b.id))
+      .map((before) => ({ before, after: afterById.get(before.id) as ConversionSnapshot })),
+    created: input.created ?? [],
+    siteDesignBefore: input.siteDesignBefore ?? null,
+    siteDesignAfter: input.siteDesignAfter ?? null,
+  };
+}
+
+export type ConversionRestorePlan = {
+  /** Rows safe to restore to their before snapshot. */
+  restores: ConversionSnapshot[];
+  /** Created rows safe to delete (unchanged since creation). */
+  deletes: string[];
+  /** Rows edited after conversion: restore refuses to overwrite. */
+  conflicts: { id: string; slug: string; reason: string }[];
+  siteDesign: { restore: string | null } | null;
+  lines: string[];
+};
+
+const sameSnapshot = (a: ConversionSnapshot, b: ConversionSnapshot): boolean =>
+  a.body === b.body && a.site === b.site && a.status === b.status
+  && a.template === b.template && a.title === b.title && a.slug === b.slug;
+
+/**
+ * Plan restoring a persisted change set against current rows.
+ * A row whose current state no longer matches the conversion's
+ * after snapshot was edited later: it conflicts and is never
+ * overwritten silently. The site design restores only when it
+ * still matches the after value.
+ */
+export function planConversionRestore(
+  current: ConversionSnapshot[],
+  changeset: ConversionChangeset,
+  currentSiteDesign: string | null = null
+): ConversionRestorePlan {
+  const byId = new Map(current.map((r) => [r.id, r]));
+  const restores: ConversionSnapshot[] = [];
+  const deletes: string[] = [];
+  const conflicts: ConversionRestorePlan["conflicts"] = [];
+  const lines: string[] = [];
+  for (const entry of changeset.entries) {
+    const now = byId.get(entry.after.id);
+    if (!now) {
+      conflicts.push({ id: entry.after.id, slug: entry.after.slug, reason: "row no longer exists" });
+      lines.push(`Conflict "${entry.after.slug}" (${entry.after.id}): row no longer exists; not restored`);
+    } else if (sameSnapshot(now, entry.before)) {
+      lines.push(`Already restored "${entry.before.slug}" (${entry.before.id}): no change`);
+    } else if (!sameSnapshot(now, entry.after)) {
+      conflicts.push({ id: entry.after.id, slug: entry.after.slug, reason: "edited after conversion" });
+      lines.push(`Conflict "${entry.after.slug}" (${entry.after.id}): edited after conversion; restore would overwrite later edits, so it is refused`);
+    } else {
+      restores.push(entry.before);
+      lines.push(`Restore "${entry.before.slug}" (${entry.before.id}): site ${entry.after.site} -> ${entry.before.site || "(blank)"}, status ${entry.before.status || "Draft"}, template ${entry.before.template || "(none)"}, original body and branding`);
+    }
+  }
+  for (const created of changeset.created) {
+    const now = byId.get(created.id);
+    if (!now) { lines.push(`Already gone "${created.slug}" (${created.id}): created by conversion, nothing to delete`); continue; }
+    if (!sameSnapshot(now, created)) {
+      conflicts.push({ id: created.id, slug: created.slug, reason: "created by conversion but edited since" });
+      lines.push(`Conflict "${created.slug}" (${created.id}): created by conversion but edited since; kept`);
+    } else {
+      deletes.push(created.id);
+      lines.push(`Delete "${created.slug}" (${created.id}): created by this conversion and unchanged since`);
+    }
+  }
+  let siteDesign: ConversionRestorePlan["siteDesign"] = null;
+  if (changeset.siteDesignBefore !== changeset.siteDesignAfter) {
+    if (currentSiteDesign === changeset.siteDesignAfter) {
+      siteDesign = { restore: changeset.siteDesignBefore };
+      lines.push("Restore the shared site header/footer design to its pre-conversion value");
+    } else if (currentSiteDesign === changeset.siteDesignBefore) {
+      lines.push("Site design already at its pre-conversion value: no change");
+    } else {
+      conflicts.push({ id: `site-design:${changeset.siteId}`, slug: "", reason: "site design edited after conversion" });
+      lines.push("Conflict site design: edited after conversion; restore refused for the design");
+    }
+  }
+  return { restores, deletes, conflicts, siteDesign, lines };
 }
 
 // ---- Dynamic directory / related projection (PR3) -------------------
 export type DirectoryPage = {
   id: string; title: string; slug: string; status: string;
   site: string; entity: string; publishAt?: string; unpublishAt?: string;
-  text?: string; image?: string;
+  text?: string; image?: string; date?: string; author?: string;
 };
-export type DirectoryItem = { title: string; text: string; href: string; image?: string };
+export type DirectoryItem = { title: string; text: string; href: string; image?: string; date?: string; author?: string };
 
 export function isLivePage(p: DirectoryPage, now = new Date()): boolean {
-  if (p.status !== "Published") return false;
-  if (p.publishAt && new Date(p.publishAt) > now) return false;
-  if (p.unpublishAt && new Date(p.unpublishAt) <= now) return false;
-  return true;
+  // Same predicate as public rendering (F13): Scheduled pages go
+  // live at publish time, and a date-only unpublish keeps the page
+  // in directories through that date instead of dropping at midnight.
+  return isPublicContent({ status: p.status, publishAt: p.publishAt, unpublishAt: p.unpublishAt }, now);
 }
 
 /**
  * Project DirectorySearch/RelatedPages items from real records:
- * same business, same site (stable ID or legacy name), children of
- * the archive prefix (or explicit related slugs), public audience
- * sees published only. Hrefs are site-aware public paths; staging
+ * same business, same site by stable ID or legacy name (a blank
+ * Site cell belongs to no site here, W1), children of the archive
+ * prefix (or explicit related slugs, or top-level pages for the
+ * Pages directory), public audience sees published only. Blog
+ * sorts by publication date, newest first (W3); other archives
+ * sort by title. Hrefs are site-aware public paths; staging
  * rewriting happens at render.
  */
 export function projectDirectory(
@@ -275,24 +480,34 @@ export function projectDirectory(
     prefix?: string;
     relatedSlugs?: string[];
     excludeSlug?: string;
+    topLevelOnly?: boolean;
+    sort?: "title" | "date-desc";
     now?: Date;
   }
 ): DirectoryItem[] {
   const prefix = bareSlug(opts.prefix ?? "");
   const related = opts.relatedSlugs?.map(bareSlug);
+  const byDate = opts.sort === "date-desc" || prefix === "blog";
+  const dateOf = (p: DirectoryPage) => p.date || p.publishAt || "";
   return pages
     .filter((p) => p.entity === opts.site.entity)
-    .filter((p) => !opts.site.id || p.site === opts.site.id || p.site === opts.site.name || p.site === "")
+    .filter((p) => (opts.site.id && p.site === opts.site.id) || (opts.site.name && p.site === opts.site.name))
     .filter((p) => opts.audience === "editor" || isLivePage(p, opts.now))
     .filter((p) => {
       const slug = bareSlug(p.slug);
       if (opts.excludeSlug && slug === bareSlug(opts.excludeSlug)) return false;
       if (related?.length) return related.includes(slug);
+      if (opts.topLevelOnly) {
+        return !!slug && !slug.includes("/")
+          && !(Object.values(ARCHIVE_SLUGS) as string[]).includes(slug)
+          && slug !== "actus-home" && slug !== "404";
+      }
       if (prefix) return slug.startsWith(prefix + "/");
       return true;
     })
     .sort((a, b) => {
       if (related?.length) return related.indexOf(bareSlug(a.slug)) - related.indexOf(bareSlug(b.slug));
+      if (byDate) return dateOf(b).localeCompare(dateOf(a)) || a.title.localeCompare(b.title);
       return a.title.localeCompare(b.title);
     })
     .map((p) => ({
@@ -300,6 +515,8 @@ export function projectDirectory(
       text: p.text ?? "",
       href: siteUrlFor(opts.site, p.slug, "public"),
       ...(p.image ? { image: p.image } : {}),
+      ...(dateOf(p) ? { date: dateOf(p).slice(0, 10) } : {}),
+      ...(p.author ? { author: p.author } : {}),
     }));
 }
 

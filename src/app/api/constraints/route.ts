@@ -51,11 +51,19 @@ function optionsFrom(params: URLSearchParams): ConstraintOptions {
     const v = Number(params.get(key));
     return Number.isFinite(v) && v > 0 ? v : undefined;
   };
+  // F2: an explicit capacity change may be zero hours, and a change
+  // cost may be zero. Presence is the signal, so these two keep 0
+  // instead of reading as "not entered".
+  const numAllowZero = (key: string) => {
+    if (!params.has(key) || params.get(key) === "") return undefined;
+    const v = Number(params.get(key));
+    return Number.isFinite(v) && v >= 0 ? v : undefined;
+  };
   return {
     windowDays: num("windowDays"),
     targetWins: num("targetWins"),
-    changeCost: num("changeCost"),
-    extraCapacityHours: num("extraCapacityHours"),
+    changeCost: numAllowZero("changeCost"),
+    extraCapacityHours: numAllowZero("extraCapacityHours"),
   };
 }
 
