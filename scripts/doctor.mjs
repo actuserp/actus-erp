@@ -54,6 +54,7 @@ import {
   resolveDatabaseTarget,
   targetLine,
 } from "./env-loader.mjs";
+import { ensureLocalWidgetSecret } from "./local-secret.mjs";
 
 export { parseEnvFile };
 
@@ -236,8 +237,8 @@ export function envVarIsSet(env, name) {
 export function widgetSigningCheck(env) {
   const raw = String((env && env.ACTUS_WIDGET_SIGNING_SECRET) || "").trim();
   const fix =
-    "Generate a dedicated key (openssl rand -hex 32), set ACTUS_WIDGET_SIGNING_SECRET " +
-    "in .env.local locally or the deploy environment in production, and restart. See docs/widgets.md.";
+    "Run the Doctor or start.bat once and it generates and saves one to .env.local for you, then restart Actus. " +
+    "Hosted installs set ACTUS_WIDGET_SIGNING_SECRET in the deploy environment instead. See docs/widgets.md.";
   if (!raw) {
     return { ok: false, line: "Widget signing key: missing (ACTUS_WIDGET_SIGNING_SECRET). Widget packages cannot be signed or verified. " + fix };
   }
@@ -1471,6 +1472,14 @@ async function main() {
   // script use. Run from the install folder wherever npm was invoked.
   process.chdir(root);
   loadEnvFiles(root, process.env);
+  // Local installs generate and persist the widget signing key
+  // once instead of failing health; the value is never printed.
+  try {
+    const secret = ensureLocalWidgetSecret(root, process.env);
+    if (secret.status === "generated") {
+      console.log("Widget signing key: generated and saved to .env.local (value not shown). Restart Actus to use it.");
+    }
+  } catch { /* env sanity below names the fix */ }
   try {
     const result = await runDoctor(opts, { root });
     process.exit(result.exitCode);

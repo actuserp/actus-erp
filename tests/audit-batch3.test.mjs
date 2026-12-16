@@ -401,3 +401,23 @@ liveTest("Move to Trash deletes a Demo Untitled tab and it stays gone", async ()
   assert.equal(remaining.length, 0);
   await assert.rejects(tabs.deleteWorkspaceTab(db, "Entity 1", tab.id, "Owner"), /does not exist/);
 });
+
+liveTest("Move to Trash deletes a legacy Untitled tab stored under the legal name", async () => {
+  const tab = await tabs.createWorkspaceTab(db, {
+    entity: "Demo Company",
+    parentKey: "",
+    kind: "page",
+    label: "Untitled",
+    icon: "table",
+    target: "",
+    config: { setup: true, blocks: [{ type: "text", text: "" }] },
+    actor: "Owner",
+  });
+  // The sidebar sends the entity tag; the stored row carries the
+  // legal name. Delete must still remove exactly this tab.
+  const out = await tabs.deleteWorkspaceTab(db, "Entity 1", tab.id, "Owner");
+  assert.equal(out.deleted.id, tab.id);
+  assert.equal(out.deleted.label, "Untitled");
+  const remaining = (await tabs.listWorkspaceTabs(db)).filter((t) => t.id === tab.id);
+  assert.equal(remaining.length, 0);
+});

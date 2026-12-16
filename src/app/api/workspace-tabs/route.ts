@@ -44,19 +44,28 @@ export const runtime = "nodejs";
 
 const EDITOR_ROLES = ["Admin", "Finance", "Manager", "Field lead"];
 
-async function knownEntity(entity: string): Promise<boolean> {
+/**
+ * Resolve a business reference to its entity tag. Tabs created by
+ * older builds can carry the legal name ("Demo Company") instead of
+ * the tag ("Entity 8"); accepting both is what lets right-click
+ * Move to Trash delete a legacy Untitled tab instead of failing
+ * with "business not recognized" and leaving it in the sidebar.
+ */
+async function resolveEntityTag(entity: string): Promise<string | null> {
   const db = getDb();
   const rows = (await db
     .prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:entities'")
     .all()) as { cells: string }[];
-  if (!rows.length) return true;
-  return rows.some((r) => {
+  if (!rows.length) return entity;
+  for (const r of rows) {
     try {
-      return String((JSON.parse(r.cells) as unknown[])[1] ?? "") === entity;
-    } catch {
-      return false;
-    }
-  });
+      const cells = JSON.parse(r.cells) as unknown[];
+      const tag = String(cells[1] ?? "");
+      const legalName = String(cells[2] ?? "");
+      if (tag === entity || (legalName && legalName === entity)) return tag;
+    } catch { /* skip unparseable row */ }
+  }
+  return null;
 }
 
 export async function GET(request: Request) {
@@ -86,9 +95,10 @@ export async function POST(request: Request) {
   if (!EDITOR_ROLES.includes(caller.role)) {
     return authJson({ error: "Your role cannot change tabs. Ask an admin or manager." }, 403);
   }
-  const entity = typeof body.entity === "string" ? body.entity.trim() : "";
-  if (!entity) return authJson({ error: "Pick an entity first." }, 400);
-  if (!(await knownEntity(entity))) return authJson({ error: "That business is not recognized." }, 400);
+  const entityRef = typeof body.entity === "string" ? body.entity.trim() : "";
+  if (!entityRef) return authJson({ error: "Pick an entity first." }, 400);
+  const entity = await resolveEntityTag(entityRef);
+  if (!entity) return authJson({ error: "That business is not recognized." }, 400);
   const action = typeof body.action === "string" ? body.action : "";
   try {
     if (action === "set-mode") {

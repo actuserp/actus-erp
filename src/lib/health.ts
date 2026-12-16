@@ -494,7 +494,10 @@ export function checkEnv(env: NodeJS.ProcessEnv = process.env): HealthCheck {
     ` · ${optionalSet} of ${OPTIONAL_ENV.length} optional set`;
   if (missing.length > 0) {
     const names = missing.map((r) => `${r.label} (${r.names.join(" or ")})`).join(", ");
-    return fail("env", "Environment configuration", `Missing required: ${names}. ${summary}.`);
+    const hint = names.includes("ACTUS_WIDGET_SIGNING_SECRET")
+      ? " For the widget signing key, run the Doctor or start.bat once: it generates and saves one to .env.local, then restart Actus. Hosted installs set it in the deploy environment."
+      : "";
+    return fail("env", "Environment configuration", `Missing required: ${names}. ${summary}.${hint}`);
   }
   return pass("env", "Environment configuration", summary);
 }

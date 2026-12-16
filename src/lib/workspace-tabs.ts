@@ -886,12 +886,36 @@ async function deleteWorkspaceTabInTx(
   deletedTargets: string[];
 }> {
   void actor;
-  const row = (await db
+  // Legacy tabs can carry the legal name instead of the entity tag;
+  // resolve by id first, then prove the row belongs to the requested
+  // business by tag or legal name, and delete under the row's own
+  // stored entity value so Move to Trash actually removes it.
+  let row = (await db
     .prepare(
       "SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by, updated_at FROM workspace_tabs WHERE id = ? AND entity = ?"
     )
     .get(id, entity)) as TabRecord | undefined;
+  if (!row) {
+    row = (await db
+      .prepare(
+        "SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by, updated_at FROM workspace_tabs WHERE id = ?"
+      )
+      .get(id)) as TabRecord | undefined;
+  }
   if (!row) throw new Error("That tab does not exist in this entity.");
+  if (row.entity !== entity) {
+    const entities = (await db
+      .prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:entities'")
+      .all()) as { cells: string }[];
+    const belongs = entities.some((r) => {
+      try {
+        const cells = JSON.parse(r.cells) as unknown[];
+        return String(cells[1] ?? "") === entity && String(cells[2] ?? "") === row.entity;
+      } catch { return false; }
+    });
+    if (!belongs) throw new Error("That tab does not exist in this entity.");
+    entity = row.entity;
+  }
   const tab = rowToTab(row);
   if (tabIsLocked(tab)) throw new Error(LOCKED_MSG);
   /* Sub-tabs can hold sub-tabs. Collect every descendant first so
