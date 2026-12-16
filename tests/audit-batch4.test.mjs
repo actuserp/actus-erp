@@ -376,7 +376,7 @@ test("F17: paused, unacknowledged, and unstarted moves write no event; concurren
   );
   await assert.rejects(
     proc.transitionRun(db, "Entity 1", run.id, { action: "start-step", idempotencyKey: "b4-sx" }, "Bo"),
-    /assigned to Ada/
+    /belongs to Ada/
   );
   assert.equal(await eventCount(), startCount, "refused moves write no event");
 

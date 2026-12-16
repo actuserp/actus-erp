@@ -184,29 +184,41 @@ async function seedTestDb(key, cols) {
   );
 }
 
+
+async function seedTestUser() {
+  await db.prepare("INSERT INTO seed_dbs (key, module, sub_key, cols) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO NOTHING").run(
+    "users:users", "users", "users", JSON.stringify([["User"], ["Role"]])
+  );
+  await db.prepare("INSERT INTO seed_rows (id, db_key, position, cells) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING").run(
+    "test-user-1", "users:users", 0, JSON.stringify(["U1", "Brendan Steele", "Admin"])
+  );
+}
+
 liveTest("POST /api/views/active returns 200 and persists the selection", async () => {
   const { POST } = await import("../src/app/api/views/active/route.ts");
+  await seedTestUser();
   await seedTestDb("test:views-db", [["Title"], ["Status", "chip"]]);
   const call = (viewId) =>
     POST(
       new Request("http://localhost/api/views/active", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dbKey: "test:views-db", viewId }),
+        body: JSON.stringify({ dbKey: "test:views-db", viewId, actor: "Brendan Steele", entity: "Entity 1" }),
       })
     );
 
   const first = await call("v-table");
   assert.equal(first.status, 200, await first.text());
-  let row = await db.prepare("SELECT view_id FROM active_views WHERE db_key = ?").get("test:views-db");
+  // C1: clicking a view tab saves only my choice, not the team row.
+  let row = await db.prepare("SELECT view_id FROM user_active_views WHERE db_key = ?").get("test:views-db");
   assert.equal(row.view_id, "v-table");
 
   // Switching views updates the same row instead of adding a second one:
   // this is the ON CONFLICT path, and the one that used to 500.
   const second = await call("v-board");
   assert.equal(second.status, 200, await second.text());
-  const rows = await db.prepare("SELECT view_id FROM active_views WHERE db_key = ?").all("test:views-db");
-  assert.equal(rows.length, 1, "active_views must hold one row per database");
+  const rows = await db.prepare("SELECT view_id FROM user_active_views WHERE db_key = ?").all("test:views-db");
+  assert.equal(rows.length, 1, "user_active_views must hold one row per user and database");
   assert.equal(rows[0].view_id, "v-board");
 
   const unknown = await POST(
@@ -229,25 +241,26 @@ liveTest("POST /api/views/active returns 200 and persists the selection", async 
 
 liveTest("POST /api/views saves a view and makes it the active view", async () => {
   const { POST } = await import("../src/app/api/views/route.ts");
+  await seedTestUser();
   await seedTestDb("test:views-save", [["Title"], ["Status", "chip"]]);
   const call = (view) =>
     POST(
       new Request("http://localhost/api/views", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dbKey: "test:views-save", view }),
+        body: JSON.stringify({ dbKey: "test:views-save", view, actor: "Brendan Steele", entity: "Entity 1" }),
       })
     );
 
   const first = await call({ id: "v-board-1", name: "Board", type: "board", groupBy: "c1" });
   assert.equal(first.status, 200, await first.text());
-  let row = await db.prepare("SELECT view_id FROM active_views WHERE db_key = ?").get("test:views-save");
+  let row = await db.prepare("SELECT view_id FROM user_active_views WHERE db_key = ?").get("test:views-save");
   assert.equal(row.view_id, "v-board-1");
 
   const second = await call({ id: "v-cal-1", name: "Calendar", type: "calendar", dateBy: "c1" });
   assert.equal(second.status, 200, await second.text());
-  const rows = await db.prepare("SELECT view_id FROM active_views WHERE db_key = ?").all("test:views-save");
-  assert.equal(rows.length, 1, "active_views must hold one row per database");
+  const rows = await db.prepare("SELECT view_id FROM user_active_views WHERE db_key = ?").all("test:views-save");
+  assert.equal(rows.length, 1, "user_active_views must hold one row per user and database");
   assert.equal(rows[0].view_id, "v-cal-1");
 });
 
