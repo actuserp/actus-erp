@@ -26,6 +26,18 @@ import { logAuditEvent } from "./audit";
 import { insertMeta, localToday } from "./crm-server";
 import { startRun } from "./process-execution";
 import type { WidgetInstall, WidgetManifest } from "./widgets";
+import {
+  computeRetainerExceptions,
+  invoicesOverThreshold,
+  INVOICE_REVIEW_THRESHOLD_CENTS,
+  type RetainerAgreement,
+  type RetainerException,
+  type RetainerTimeEntry,
+  type SupplierInvoice,
+} from "./widget-apps";
+
+export { computeRetainerExceptions, invoicesOverThreshold };
+export type { RetainerException, SupplierInvoice };
 
 const newId = (p: string) => p + "-" + randomBytes(8).toString("hex");
 const nowIso = () => new Date().toISOString();
@@ -168,6 +180,8 @@ export async function createWidgetRecord(
 export type ApprovalOrder = {
   id: string;
   title: string;
+  customer: string;
+  staffing: string;
   status: string;
   total: number | null;
   due: string;
@@ -202,8 +216,14 @@ function approvalScope(install: WidgetInstall): { scope: string; ownerEmail: str
   return { scope: install.scope, ownerEmail: install.scope === "user" ? install.ownerEmail : "" };
 }
 
+export function widgetAppKind(manifest: WidgetManifest): string {
+  const block = manifest.blocks.find((b) => b.appKind);
+  if (block?.appKind) return block.appKind;
+  return manifest.blocks.some((b) => b.type === "approval-queue") ? "dispatch-approval" : "";
+}
+
 function approvalBlock(manifest: WidgetManifest) {
-  const block = manifest.blocks.find((b) => b.type === "approval-queue");
+  const block = manifest.blocks.find((b) => b.type === "approval-queue" || b.type === "record-queue");
   if (!block) throw new Error("This widget does not declare an approval queue.");
   if (!manifest.permissions.includes("approvals:request")) {
     throw new Error("This widget did not declare approvals:request.");
@@ -258,6 +278,8 @@ export async function listApprovalOrders(
   const totalI = idx("Total");
   const dueI = idx("Delivery due");
   const entityI = idx("Entity");
+  const customerI = idx("Company") >= 0 ? idx("Company") : idx("Customer");
+  const staffingI = idx("Staffing") >= 0 ? idx("Staffing") : idx("Department");
   const rows = (await db
     .prepare("SELECT id, cells FROM seed_rows WHERE db_key = 'sales:sales-orders' ORDER BY position ASC")
     .all()) as { id: string; cells: string }[];
@@ -288,6 +310,8 @@ export async function listApprovalOrders(
     orders.push({
       id: r.id,
       title: String(cell(titleI) ?? r.id),
+      customer: String(cell(customerI) ?? ""),
+      staffing: String(cell(staffingI) ?? ""),
       status,
       total: totalI >= 0 && cell(totalI) !== "" && cell(totalI) != null ? Number(cell(totalI)) : null,
       due: String(cell(dueI) ?? ""),
@@ -328,6 +352,25 @@ export async function requestWidgetApproval(
     .get(input.entity, input.install.slug, scope, ownerEmail, key)) as { id: string; status: string } | undefined;
   if (prior) return { approvalId: prior.id, status: prior.status, created: false };
 
+  if (widgetAppKind(input.manifest) === "invoice-review") {
+    const listed = await listInvoiceReview(db, input);
+    if (listed.bindingRequired) throw new Error(listed.bindingRequired);
+    const invoice = listed.invoices.find((i) => i.id === input.orderId);
+    if (!invoice) throw new Error("That invoice is not over the review threshold in this business, or is not in the bound supplier invoice source.");
+    const id = newId("approval");
+    await db.withTransaction(async (tx) => {
+      await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))")
+        .get(`widget-approval:${input.entity}:${input.install.slug}:${scope}:${ownerEmail}:${input.orderId}`);
+      const pending = (await tx.prepare(
+        "SELECT id FROM widget_approvals WHERE entity = ? AND slug = ? AND scope = ? AND owner_email = ? AND order_id = ? AND status = 'pending'"
+      ).get(input.entity, input.install.slug, scope, ownerEmail, input.orderId)) as { id: string } | undefined;
+      if (pending) throw new Error("Review is already requested for this invoice.");
+      await tx.prepare(
+        "INSERT INTO widget_approvals (id, entity, slug, scope, owner_email, order_id, order_title, status, process_map_id, process_version_id, requested_by, requested_at, request_key) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?, ?)"
+      ).run(id, input.entity, input.install.slug, scope, ownerEmail, invoice.id, invoice.title, input.actor, nowIso(), key);
+    });
+    return { approvalId: id, status: "pending", created: true };
+  }
   const { orders, processes } = await listApprovalOrders(db, input);
   const order = orders.find((o) => o.id === input.orderId);
   if (!order) throw new Error("That order is not in this business.");
@@ -385,6 +428,8 @@ export async function decideWidgetApproval(
     entity: string; install: WidgetInstall; manifest: WidgetManifest;
     actor: string; role: string; approvalId: string;
     approve: boolean; reason?: string;
+    /** Business roles (Dispatcher, Operations Lead, Accounting Reviewer). */
+    actorRoles?: string[];
   }
 ): Promise<{ approvalId: string; status: string; runId: string; decided: boolean }> {
   requireTables(await tablesExist(db));
@@ -392,9 +437,18 @@ export async function decideWidgetApproval(
   if (!input.manifest.permissions.includes("approvals:decide")) {
     throw new Error("This widget did not declare approvals:decide.");
   }
-  if (!(APPROVAL_DECIDE_ROLES as readonly string[]).includes(input.role)) {
-    throw new Error("Only a manager can decide dispatch approvals.");
+  const appKind = widgetAppKind(input.manifest);
+  const roles = new Set([input.role, ...(input.actorRoles ?? [])]);
+  const decideRoles = appKind === "invoice-review"
+    ? ["Accounting Reviewer", "Finance", "Admin", "Manager"]
+    : ["Dispatcher", "Operations Lead", "Admin", "Manager"];
+  if (!decideRoles.some((r) => roles.has(r))) {
+    throw new Error(appKind === "invoice-review"
+      ? "Only the assigned Accounting Reviewer can decide invoice reviews."
+      : "Only a Dispatcher or Operations Lead can decide dispatch approvals.");
   }
+  const hasOutbox = await db.prepare("SELECT 1 FROM notification_outbox LIMIT 1").all()
+    .then(() => true).catch(() => false);
   const reason = String(input.reason || "").trim().slice(0, 1000);
   if (!input.approve && !reason) throw new Error("Give a reason so the order can be fixed and resubmitted.");
   const { scope, ownerEmail } = approvalScope(input.install);
@@ -410,12 +464,39 @@ export async function decideWidgetApproval(
     if (row.status !== "pending") {
       return { approvalId: row.id, status: row.status, runId: row.run_id || "", decided: false };
     }
+    // Reviewer excludes the requester (W02): nobody approves their
+    // own dispatch or invoice review.
+    const decideDecl = (input.manifest.actions ?? []).find((a) => a.kind === "approval:decide");
+    if ((decideDecl?.excludeRequester || appKind) && row.requested_by &&
+      row.requested_by.trim().toLowerCase() === input.actor.trim().toLowerCase()) {
+      throw new Error("You requested this review, so someone else must decide it.");
+    }
     if (!input.approve) {
       const changed = await tx.prepare(
         "UPDATE widget_approvals SET status = 'rejected', decided_by = ?, decided_at = ?, reason = ? WHERE id = ? AND status = 'pending'"
       ).run(input.actor, nowIso(), reason, row.id);
       if (changed.changes !== 1) throw new Error("That request was just decided by someone else. Reload the queue.");
+      // Alert the requester with the reason, in the same
+      // transaction, deduped by approval id.
+      if (hasOutbox && row.requested_by) {
+        await tx.prepare(
+          "INSERT INTO notification_outbox (id, entity, recipient_user_id, kind, subject, body, payload_json, status, dedupe_key, attempts, created_at, sent_at) VALUES (?, ?, ?, 'widget-approval-rejected', ?, ?, ?, 'pending', ?, 0, ?, '') ON CONFLICT (entity, dedupe_key) DO NOTHING"
+        ).run(newId("notif"), input.entity, row.requested_by,
+          `Rejected: ${row.order_title}`,
+          `${input.actor} rejected ${row.order_title}: ${reason}`,
+          JSON.stringify({ approvalId: row.id, slug: input.install.slug }),
+          `widget-reject:${row.id}`, nowIso());
+      }
       return { approvalId: row.id, status: "rejected", runId: "", decided: true };
+    }
+    if (appKind === "invoice-review") {
+      // Review only. Approving records the review; no payment is
+      // issued and no workflow starts.
+      const changed = await tx.prepare(
+        "UPDATE widget_approvals SET status = 'approved', decided_by = ?, decided_at = ?, reason = ? WHERE id = ? AND status = 'pending'"
+      ).run(input.actor, nowIso(), reason, row.id);
+      if (changed.changes !== 1) throw new Error("That request was just decided by someone else. Reload the queue.");
+      return { approvalId: row.id, status: "approved", runId: "", decided: true };
     }
     // Resolve the process at decision time: the pinned version if
     // it still exists, else the newest published version of the
@@ -493,4 +574,358 @@ export async function loadWidgetDraft(
   } catch {
     return null;
   }
+}
+
+/* ---------------- W01: bindings + action receipts ---------------- */
+
+export type WidgetBinding = {
+  bindingKey: string;
+  sourceDb: string;
+  config: Record<string, unknown>;
+  revision: number;
+};
+
+async function contractTablesExist(db: ActusDb): Promise<boolean> {
+  try {
+    await db.prepare("SELECT 1 FROM widget_install_bindings LIMIT 1").all();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function listWidgetBindings(
+  db: ActusDb, entity: string, installId: string
+): Promise<WidgetBinding[]> {
+  if (!(await contractTablesExist(db))) return [];
+  const rows = (await db.prepare(
+    "SELECT binding_key, source_db, config_json, revision FROM widget_install_bindings WHERE entity = ? AND install_id = ? ORDER BY binding_key"
+  ).all(entity, installId)) as { binding_key: string; source_db: string; config_json: string; revision: number }[];
+  return rows.map((r) => ({
+    bindingKey: r.binding_key,
+    sourceDb: r.source_db,
+    config: (() => { try { return JSON.parse(r.config_json) as Record<string, unknown>; } catch { return {}; } })(),
+    revision: Number(r.revision) || 1,
+  }));
+}
+
+/**
+ * Choose a stable binding at installation. The source database and
+ * every mapped column must exist in this business; optimistic
+ * revision stops two managers silently overwriting each other.
+ */
+export async function saveWidgetBinding(
+  db: ActusDb,
+  input: {
+    entity: string; install: WidgetInstall; manifest: WidgetManifest;
+    actor: string; bindingKey: string; sourceDb: string;
+    config?: Record<string, unknown>; expectedRevision?: number;
+  }
+): Promise<WidgetBinding> {
+  if (!(await contractTablesExist(db))) {
+    throw new Error("Widget bindings are not migrated yet. Run the doctor, then try again.");
+  }
+  if (!input.install.enabled) throw new Error("That widget is disabled here. Enable it before changing bindings.");
+  const declared = (input.manifest.dataSources ?? []).some((s) => s.binding === input.bindingKey);
+  if (!declared) {
+    throw new Error(`This widget does not declare a "${input.bindingKey}" binding. Declared: ${(input.manifest.dataSources ?? []).map((s) => s.binding).join(", ") || "none"}.`);
+  }
+  const dbRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(input.sourceDb)) as
+    | { cols: string } | undefined;
+  if (!dbRow) throw new Error(`Source database "${input.sourceDb}" does not exist in this install. Pick an existing database for the binding.`);
+  const cols = (JSON.parse(dbRow.cols) as [string, string?][]).map((c) => c[0]);
+  const config = input.config ?? {};
+  const fieldMap = (config.fields && typeof config.fields === "object" ? config.fields : {}) as Record<string, unknown>;
+  for (const [field, label] of Object.entries(fieldMap)) {
+    if (!cols.some((c) => c.toLowerCase() === String(label).toLowerCase())) {
+      throw new Error(`Binding field "${field}" maps to column "${String(label)}", which is not in ${input.sourceDb}. Columns: ${cols.join(", ")}.`);
+    }
+  }
+  const existing = (await listWidgetBindings(db, input.entity, input.install.id))
+    .find((b) => b.bindingKey === input.bindingKey);
+  if (input.expectedRevision !== undefined && existing && existing.revision !== input.expectedRevision) {
+    throw new Error("That binding was just changed by someone else. Reload and check it before saving.");
+  }
+  const revision = (existing?.revision ?? 0) + 1;
+  await db.prepare(
+    "INSERT INTO widget_install_bindings (entity, install_id, binding_key, source_db, config_json, revision, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
+    "ON CONFLICT (entity, install_id, binding_key) DO UPDATE SET source_db = EXCLUDED.source_db, config_json = EXCLUDED.config_json, revision = EXCLUDED.revision, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at"
+  ).run(input.entity, input.install.id, input.bindingKey, input.sourceDb, JSON.stringify(config), revision, input.actor, nowIso());
+  return { bindingKey: input.bindingKey, sourceDb: input.sourceDb, config, revision };
+}
+
+export type WidgetActionReceipt = {
+  receiptId: string;
+  actionId: string;
+  status: string;
+  result: Record<string, unknown>;
+  revision: number;
+  replayed: boolean;
+};
+
+/**
+ * Privileged action through a server handler, bound to the signed
+ * release, current install, business, and actor. The receipt row
+ * commits in the same transaction as the work; an idempotent retry
+ * returns the recorded receipt and does not act twice. Callers
+ * show success only after this resolves (acknowledgement).
+ */
+export async function executeWidgetActionWithReceipt(
+  db: ActusDb,
+  input: {
+    entity: string; install: WidgetInstall; manifest: WidgetManifest;
+    actor: string; actionId: string; idempotencyKey: string;
+  },
+  work: (tx: ActusDb) => Promise<Record<string, unknown>>
+): Promise<WidgetActionReceipt> {
+  if (!(await contractTablesExist(db))) {
+    throw new Error("Widget action receipts are not migrated yet. Run the doctor, then try again.");
+  }
+  if (!input.install.enabled) throw new Error("That widget is disabled here. A disabled widget cannot execute actions.");
+  const declared = (input.manifest.actions ?? []).find((a) => a.id === input.actionId);
+  if ((input.manifest.manifestVersion ?? 1) >= 2 && !declared) {
+    throw new Error(`Action "${input.actionId}" is not declared in this widget's signed manifest. Declared: ${(input.manifest.actions ?? []).map((a) => a.id).join(", ") || "none"}.`);
+  }
+  const key = String(input.idempotencyKey || "").trim().slice(0, 160);
+  if (!key) throw new Error("This action is missing its idempotency key. Reload the widget and try again.");
+  return db.withTransaction(async (tx) => {
+    await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))")
+      .get(`widget-action:${input.entity}:${input.install.id}:${key}`);
+    const prior = (await tx.prepare(
+      "SELECT id, action_id, status, result_json, revision FROM widget_action_receipts WHERE entity = ? AND install_id = ? AND idempotency_key = ?"
+    ).get(input.entity, input.install.id, key)) as
+      | { id: string; action_id: string; status: string; result_json: string; revision: number } | undefined;
+    if (prior) {
+      return {
+        receiptId: prior.id, actionId: prior.action_id, status: prior.status,
+        result: JSON.parse(prior.result_json) as Record<string, unknown>,
+        revision: Number(prior.revision) || 1, replayed: true,
+      };
+    }
+    const result = await work(tx);
+    const receiptId = newId("receipt");
+    await tx.prepare(
+      "INSERT INTO widget_action_receipts (id, entity, install_id, release_id, action_id, idempotency_key, status, result_json, revision, actor, created_at) VALUES (?, ?, ?, ?, ?, ?, 'committed', ?, 1, ?, ?)"
+    ).run(receiptId, input.entity, input.install.id, input.install.releaseId, input.actionId, key,
+      JSON.stringify(result), input.actor, nowIso());
+    return { receiptId, actionId: input.actionId, status: "committed", result, revision: 1, replayed: false };
+  });
+}
+
+/* ---------------- W02: bound source adapters ---------------- */
+
+type SeedRecord = { id: string; values: Record<string, unknown> };
+
+async function readBoundRecords(
+  db: ActusDb, binding: WidgetBinding
+): Promise<SeedRecord[]> {
+  const dbRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(binding.sourceDb)) as
+    | { cols: string } | undefined;
+  if (!dbRow) return [];
+  const cols = (JSON.parse(dbRow.cols) as [string, string?][]).map((c) => c[0]);
+  const rows = (await db.prepare(
+    "SELECT id, cells FROM seed_rows WHERE db_key = ? ORDER BY position ASC"
+  ).all(binding.sourceDb)) as { id: string; cells: string }[];
+  return rows.flatMap((r) => {
+    try {
+      const cells = JSON.parse(r.cells) as unknown[];
+      const values: Record<string, unknown> = {};
+      cols.forEach((label, i) => { values[label] = cells[i + 1]; });
+      return [{ id: r.id, values }];
+    } catch {
+      return [];
+    }
+  });
+}
+
+function mapped(
+  record: SeedRecord, binding: WidgetBinding, field: string, fallbackLabels: string[]
+): unknown {
+  const fieldMap = (binding.config.fields && typeof binding.config.fields === "object"
+    ? binding.config.fields : {}) as Record<string, unknown>;
+  const labels = [fieldMap[field] ? String(fieldMap[field]) : "", ...fallbackLabels].filter(Boolean);
+  for (const label of labels) {
+    const key = Object.keys(record.values).find((k) => k.toLowerCase() === label.toLowerCase());
+    if (key && record.values[key] !== undefined && record.values[key] !== "") return record.values[key];
+  }
+  return undefined;
+}
+
+function moneyCents(value: unknown, binding: WidgetBinding): number {
+  const n = Number(String(value ?? "").replace(/[$,]/g, ""));
+  if (!Number.isFinite(n)) return 0;
+  return binding.config.amountUnit === "cents" ? Math.round(n) : Math.round(n * 100);
+}
+
+export type InvoiceReviewList = {
+  invoices: (SupplierInvoice & { approval: ApprovalOrder["approval"] })[];
+  thresholdCents: number;
+  currency: string;
+  bindingRequired: string;
+};
+
+/**
+ * Supplier invoices over threshold from the bound source only.
+ * No binding (or a binding to a missing source) returns the
+ * binding step. Sales orders are never substituted.
+ */
+export async function listInvoiceReview(
+  db: ActusDb,
+  input: { entity: string; install: WidgetInstall; manifest: WidgetManifest }
+): Promise<InvoiceReviewList> {
+  const block = input.manifest.blocks.find((b) => b.type === "record-queue");
+  const thresholdCents = block?.thresholdCents ?? INVOICE_REVIEW_THRESHOLD_CENTS;
+  const bindings = await listWidgetBindings(db, input.entity, input.install.id);
+  const binding = bindings.find((b) => b.bindingKey === "supplierInvoices");
+  if (!binding || !binding.sourceDb) {
+    return {
+      invoices: [], thresholdCents, currency: "USD",
+      bindingRequired: "Bind a supplier invoice source to finish setup: choose the database that holds supplier invoices and map its amount, supplier, status, and due columns. Sales orders are never substituted for supplier invoices.",
+    };
+  }
+  const currency = String(binding.config.currency || "USD");
+  const records = await readBoundRecords(db, binding);
+  const all: SupplierInvoice[] = records.map((r) => ({
+    id: r.id,
+    title: String(mapped(r, binding, "title", ["Invoice", "Title", "Name"]) ?? r.id),
+    supplier: String(mapped(r, binding, "supplier", ["Supplier", "Vendor", "Company"]) ?? ""),
+    status: String(mapped(r, binding, "status", ["Status"]) ?? ""),
+    due: String(mapped(r, binding, "due", ["Due date", "Due"]) ?? ""),
+    amountCents: moneyCents(mapped(r, binding, "amountCents", ["Amount cents", "Amount", "Total"]), binding),
+    currency: String(mapped(r, binding, "currency", ["Currency"]) ?? currency),
+    entity: String(mapped(r, binding, "entity", ["Entity"]) ?? input.entity),
+  }));
+  const over = invoicesOverThreshold(all, { thresholdCents, currency, entity: input.entity });
+  const { scope, ownerEmail } = approvalScope(input.install);
+  const approvals = (await db.prepare(
+    `SELECT ${APPROVAL_COLS} FROM widget_approvals WHERE entity = ? AND slug = ? AND scope = ? AND owner_email = ? ORDER BY requested_at DESC`
+  ).all(input.entity, input.install.slug, scope, ownerEmail)) as unknown as ApprovalRow[];
+  const latest = new Map<string, ApprovalRow>();
+  for (const a of approvals) if (!latest.has(a.order_id)) latest.set(a.order_id, a);
+  return {
+    thresholdCents, currency, bindingRequired: "",
+    invoices: over.map((inv) => {
+      const a = latest.get(inv.id);
+      return {
+        ...inv,
+        approval: a ? {
+          id: a.id, status: a.status, requestedBy: a.requested_by, requestedAt: a.requested_at,
+          decidedBy: a.decided_by, decidedAt: a.decided_at, reason: a.reason,
+          runId: a.run_id, processMapId: a.process_map_id,
+        } : null,
+      };
+    }),
+  };
+}
+
+function mondayOf(dateText: string): string {
+  const d = new Date(dateText + "T00:00:00Z");
+  if (Number.isNaN(d.getTime())) return dateText;
+  const day = d.getUTCDay();
+  d.setUTCDate(d.getUTCDate() - ((day + 6) % 7));
+  return d.toISOString().slice(0, 10);
+}
+
+export type RetainerList = {
+  exceptions: RetainerException[];
+  currency: string;
+  bindingRequired: string;
+};
+
+/** Retainer exceptions from bound time + agreement sources. Read-only. */
+export async function listRetainerExceptions(
+  db: ActusDb,
+  input: { entity: string; install: WidgetInstall; manifest: WidgetManifest }
+): Promise<RetainerList> {
+  const bindings = await listWidgetBindings(db, input.entity, input.install.id);
+  const timeBinding = bindings.find((b) => b.bindingKey === "retainerTime");
+  const agreementBinding = bindings.find((b) => b.bindingKey === "retainerAgreements");
+  if (!timeBinding?.sourceDb || !agreementBinding?.sourceDb) {
+    return {
+      exceptions: [], currency: "USD",
+      bindingRequired: "Bind the retainer time source and the client agreements source to finish setup. Approved hours join to the agreement and reporting week; unapproved time is excluded.",
+    };
+  }
+  const currency = String(timeBinding.config.currency || agreementBinding.config.currency || "USD");
+  const timeRecords = await readBoundRecords(db, timeBinding);
+  const time: RetainerTimeEntry[] = timeRecords
+    .filter((r) => {
+      const entity = String(mapped(r, timeBinding, "entity", ["Entity"]) ?? input.entity);
+      return entity === input.entity;
+    })
+    .map((r) => {
+      const approvedRaw = mapped(r, timeBinding, "approved", ["Approved", "Status"]);
+      const rateRaw = mapped(r, timeBinding, "rateCentsPerHour", ["Rate cents", "Rate", "Labor rate"]);
+      const weekRaw = String(mapped(r, timeBinding, "weekStart", ["Week start", "Week", "Date"]) ?? "");
+      return {
+        id: r.id,
+        client: String(mapped(r, timeBinding, "client", ["Client", "Customer", "Company"]) ?? ""),
+        agreementId: String(mapped(r, timeBinding, "agreementId", ["Agreement", "Agreement id"]) ?? ""),
+        weekStart: /^\d{4}-\d{2}-\d{2}$/.test(weekRaw) ? mondayOf(weekRaw) : weekRaw,
+        hours: Number(mapped(r, timeBinding, "hours", ["Hours"])) || 0,
+        approved: approvedRaw === true || /^(approved|yes|true)$/i.test(String(approvedRaw ?? "")),
+        rateCentsPerHour: rateRaw === undefined || rateRaw === ""
+          ? null
+          : timeBinding.config.rateUnit === "cents"
+            ? Math.round(Number(rateRaw))
+            : Math.round(Number(rateRaw) * 100),
+        currency: String(mapped(r, timeBinding, "currency", ["Currency"]) ?? currency),
+      };
+    });
+  const agreementRecords = await readBoundRecords(db, agreementBinding);
+  const agreements: RetainerAgreement[] = agreementRecords.map((r) => ({
+    id: String(mapped(r, agreementBinding, "id", ["Agreement", "Agreement id"]) ?? r.id),
+    client: String(mapped(r, agreementBinding, "client", ["Client", "Customer", "Company"]) ?? ""),
+    allocationCents: moneyCents(mapped(r, agreementBinding, "allocationCents", ["Allocation cents", "Allocation", "Amount"]), agreementBinding),
+    currency: String(mapped(r, agreementBinding, "currency", ["Currency"]) ?? currency),
+  }));
+  return { exceptions: computeRetainerExceptions({ time, agreements, currency }), currency, bindingRequired: "" };
+}
+
+/**
+ * One follow-up task per client + agreement + period, written only
+ * on explicit human confirmation. Deterministic task id plus the
+ * action receipt make retries safe. Existing projects/tasks rows
+ * are never modified.
+ */
+export async function createRetainerFollowUpTask(
+  db: ActusDb,
+  input: {
+    entity: string; install: WidgetInstall; manifest: WidgetManifest;
+    actor: string; role: string; confirmed: boolean;
+    exception: RetainerException; idempotencyKey: string;
+  }
+): Promise<WidgetActionReceipt> {
+  if (!input.confirmed) {
+    throw new Error("Nothing is written until a person confirms. Confirm the follow-up task first.");
+  }
+  if (!input.manifest.permissions.includes("tasks:create")) {
+    throw new Error("This widget did not declare tasks:create.");
+  }
+  return executeWidgetActionWithReceipt(db, {
+    entity: input.entity, install: input.install, manifest: input.manifest,
+    actor: input.actor, actionId: "follow-up-task", idempotencyKey: input.idempotencyKey,
+  }, async (tx) => {
+    const taskId = "wtask-" + Buffer.from(input.exception.taskKey).toString("hex").slice(0, 24);
+    const prior = (await tx.prepare(
+      "SELECT id FROM seed_rows WHERE db_key = 'projects:tasks' AND id = ?"
+    ).get(taskId)) as { id: string } | undefined;
+    if (prior) return { taskId, created: false, taskKey: input.exception.taskKey };
+    const dbRow = (await tx.prepare("SELECT cols FROM seed_dbs WHERE key = 'projects:tasks'").get()) as
+      | { cols: string } | undefined;
+    if (!dbRow) throw new Error("The tasks database does not exist in this install.");
+    const cols = (JSON.parse(dbRow.cols) as [string, string?][]).map((c) => c[0]);
+    const title = `Retainer follow-up: ${input.exception.client} ${input.exception.agreementId} week of ${input.exception.weekStart} (margin ${input.exception.marginCents} cents)`;
+    const byLabel: Record<string, unknown> = {
+      Task: title, Title: title, Status: "To do", Entity: input.entity,
+      "Assigned to": input.actor, Priority: "Medium",
+    };
+    const cells = [taskId, ...cols.map((label) => byLabel[label] ?? "")];
+    const pos = (await tx.prepare(
+      "SELECT COALESCE(MAX(position), 0) + 1 AS next FROM seed_rows WHERE db_key = 'projects:tasks'"
+    ).get()) as { next: number };
+    await tx.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES ('projects:tasks', ?, ?, ?)")
+      .run(taskId, JSON.stringify(cells), Number(pos.next) || 1);
+    return { taskId, created: true, taskKey: input.exception.taskKey };
+  });
 }

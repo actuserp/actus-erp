@@ -64,6 +64,10 @@ export async function PUT(request: Request) {
       defaultApiKeyId: typeof body.defaultApiKeyId === "string" ? body.defaultApiKeyId : undefined,
       chatbotApiKeyId: typeof body.chatbotApiKeyId === "string" ? body.chatbotApiKeyId : undefined,
       mcpEnabled: typeof body.mcpEnabled === "boolean" ? body.mcpEnabled : undefined,
+      aiEnabled: typeof body.aiEnabled === "boolean" ? body.aiEnabled : undefined,
+      mcpWritesEnabled: typeof body.mcpWritesEnabled === "boolean" ? body.mcpWritesEnabled : undefined,
+      allowedModels: typeof body.allowedModels === "string" ? body.allowedModels.slice(0, 500) : undefined,
+      dailyRequestBudget: typeof body.dailyRequestBudget === "number" ? body.dailyRequestBudget : undefined,
     });
     await logAiEvent(
       db,

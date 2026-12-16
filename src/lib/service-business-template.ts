@@ -15,6 +15,7 @@
 // it twice into one business creates nothing the second time.
 
 import type { PortableTemplate } from "./portable-templates";
+import { AGENCY_TEMPLATE } from "./agency-template";
 
 const graph = {
   nodes: [
@@ -351,6 +352,13 @@ export const SERVICE_BUSINESS_TEMPLATE: PortableTemplate = {
     { source: "tasks", stageKey: "in progress", stageLabel: "In progress", meaning: "open" },
     { source: "tasks", stageKey: "done", stageLabel: "Done", meaning: "completed" },
   ],
+  websitePostTypes: [
+    { id: "svc-pt-testimonials", label: "Testimonials", dbKey: "crm:referrals-and-reviews", slugPattern: "/testimonials/:slug", public: true, schema: "Review", showInSidebar: true },
+  ],
+  widgetBindings: [
+    { id: "svc-bind-dispatch-approval", label: "Dispatch approval", parentKey: "projects", sourceDbKey: "sales:sales-orders",
+      allowedFields: ["Order", "Company", "Delivery due", "Status"], operations: ["read", "request-approval", "start-workflow"], position: 31 },
+  ],
 };
 
-export const BUILTIN_TEMPLATES: PortableTemplate[] = [SERVICE_BUSINESS_TEMPLATE];
+export const BUILTIN_TEMPLATES: PortableTemplate[] = [SERVICE_BUSINESS_TEMPLATE, AGENCY_TEMPLATE];

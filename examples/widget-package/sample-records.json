@@ -1,0 +1,7 @@
+{
+  "supplier-invoices": [
+    { "id": "inv-1", "title": "INV-1", "supplier": "Fictional Supplier A", "status": "Open", "due": "2027-01-20", "amountCents": 99999, "currency": "USD" },
+    { "id": "inv-2", "title": "INV-2", "supplier": "Fictional Supplier B", "status": "Open", "due": "2027-01-21", "amountCents": 100000, "currency": "USD" },
+    { "id": "inv-3", "title": "INV-3", "supplier": "Fictional Supplier C", "status": "Open", "due": "2027-01-22", "amountCents": 100001, "currency": "USD" }
+  ]
+}

@@ -94,3 +94,29 @@ caller may use by name, and what the selected business carries.
 `POST /api/templates` takes `install-builtin`, `preview`, and
 `import`. Every request is session gated and scoped to a business
 the user may access; export and install need Admin or Manager.
+
+## A01 and V01 additions (December 16, 2026)
+
+Two reference configurations ship on the same build: local service
+business and agency. Both are structure only. Website post types
+and configurable widget bindings (source database, allowed fields,
+operations) travel as structure; public post types may only point
+at publishable content databases, and a binding never carries a
+widget install, records, or credentials. Preview reports conflicts
+before import, repeat installs create no duplicates, and
+undo-builtin removes only configuration the template created in
+that business, blocked while records live in its custom databases.
+The capability catalog (`src/lib/capability-catalog.ts`) maps every
+shipped module to owner, launch state, data footprint, permission
+tests, UI proof, and backup coverage, and keeps loadable
+configurations distinct from future industry research names.
+
+AI actions are explainable and permissioned (`src/lib/ai-actions.ts`,
+migration 0039): provider and model resolve from the business
+settings plus the frozen step override, a gone key or unapproved
+skill pauses visibly with a manual alternative and no silent
+fallback, answers and proposals carry evidence pointers with an
+as-of time and a before/after diff, proposal decisions recheck
+access, expiry, revision, and edits, and AI and MCP writes switch
+off independently. The business supplies its own provider; no
+hosted provider arrangement is made.

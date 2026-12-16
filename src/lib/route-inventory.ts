@@ -65,3 +65,75 @@ export const ROUTE_INVENTORY: RouteInventoryEntry[] = [
 export function routeInventoryEntry(route: string): RouteInventoryEntry | undefined {
   return ROUTE_INVENTORY.find((e) => e.route === route);
 }
+
+/* ---------------- P01 classification ----------------
+ * Every entry also carries audience, owning module, supported
+ * business scope, required permission, active section, shell type
+ * and exception reason, derived from the surface so a new route
+ * cannot be added half-classified. CI (the inventory test) flags
+ * any page route missing from ROUTE_INVENTORY. */
+
+export type RouteClassification = RouteInventoryEntry & {
+  audience: "employee" | "visitor" | "client" | "system";
+  module: string;
+  businessScope: "active-business" | "all-businesses" | "site-business" | "none";
+  permission: string;
+  activeSection: string;
+  shell: "erp" | "public" | "embedded" | "redirect";
+  exceptionReason: string;
+};
+
+const MODULE_BY_PREFIX: [string, string, string][] = [
+  // [route prefix, module, required permission]
+  ["/erp", "erp", "signed-in employee"],
+  ["/ai", "ai", "signed-in employee with AI access"],
+  ["/audit", "audit", "Admin"],
+  ["/backup", "backup", "Admin"],
+  ["/constraints", "constraints", "signed-in employee"],
+  ["/health", "health", "Admin"],
+  ["/onboarding", "onboarding", "signed-in employee"],
+  ["/settings", "settings", "Admin"],
+  ["/templates", "templates", "signed-in employee"],
+  ["/usage", "usage", "Admin"],
+  ["/waitlist", "waitlist", "Admin"],
+  ["/widgets", "widgets", "signed-in employee"],
+  ["/website-admin", "website", "website editor"],
+  ["/website-preview", "website", "website editor"],
+];
+
+export function classifyRoute(entry: RouteInventoryEntry): RouteClassification {
+  const staff = entry.surface === "staff";
+  const match = MODULE_BY_PREFIX.find(([p]) => entry.route === p || entry.route.startsWith(p + "/"));
+  const module = staff ? match?.[1] ?? "erp" : entry.route.startsWith("/site") || entry.route.startsWith("/website-preview/") ? "website" : entry.route.startsWith("/portal") || entry.route.startsWith("/proposals") || entry.route.startsWith("/sign") ? "portal" : "public";
+  return {
+    ...entry,
+    audience: staff ? "employee" : module === "portal" ? "client" : "visitor",
+    module,
+    businessScope: staff ? "active-business" : module === "website" || module === "portal" ? "site-business" : "none",
+    permission: staff ? match?.[2] ?? "signed-in employee" : "none (public)",
+    activeSection: staff ? module : "",
+    shell: staff ? "erp" : entry.surface === "redirect" ? "redirect" : entry.surface === "embedded" ? "embedded" : "public",
+    exceptionReason: staff ? "" : entry.purpose,
+  };
+}
+
+export const CLASSIFIED_ROUTES: RouteClassification[] = ROUTE_INVENTORY.map(classifyRoute);
+
+/** Page routes found in the checkout that nobody classified yet. */
+export function unclassifiedRoutes(foundRoutes: string[]): string[] {
+  const known = new Set(ROUTE_INVENTORY.map((e) => e.route));
+  return foundRoutes.filter((r) => !known.has(r)).sort();
+}
+
+/** Route-by-role report: what each role may open, shell included. */
+export function routeByRoleReport(roles: { role: string; permissions: string[] }[]): {
+  role: string;
+  routes: { route: string; shell: string; activeSection: string }[];
+}[] {
+  return roles.map(({ role, permissions }) => ({
+    role,
+    routes: CLASSIFIED_ROUTES.filter(
+      (r) => r.shell !== "erp" || permissions.includes(r.permission) || permissions.includes("*")
+    ).map((r) => ({ route: r.route, shell: r.shell, activeSection: r.activeSection })),
+  }));
+}

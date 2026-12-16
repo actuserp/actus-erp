@@ -47,6 +47,8 @@ export type WidgetRuntimeBlock = {
   sourceDb?: string;
   processMapId?: string;
   eligibleStatuses?: string[];
+  appKind?: string;
+  thresholdCents?: number;
 };
 
 export type WidgetRuntimeManifest = {
@@ -155,6 +157,8 @@ export const WIDGET_RUNTIME_SCRIPT = [
 
   "function drawApprovals(i, data) {",
   "  var host = document.getElementById('approval' + i); if (!host) return;",
+  "  if (data && data.bindingRequired) { host.innerHTML = '<p class=\"muted\">' + escHtml(data.bindingRequired) + '</p>'; return; }",
+  "  if (data && data.exceptions) { drawExceptions(host, i, data); return; }",
   "  var orders = (data && data.orders) || [], processes = (data && data.processes) || [];",
   "  var canDecide = !!(data && data.canDecide), canRequest = !!(data && data.canRequest);",
   "  var procSel = '';",
@@ -164,7 +168,7 @@ export const WIDGET_RUNTIME_SCRIPT = [
   "    procSel = '<p class=\"muted\">No published process yet. Publish a process, then approvals can start it.</p>';",
   "  }",
   "  var rows = orders.map(function (o) {",
-  "    var meta = escHtml(o.status) + (o.total != null ? ' · $' + Number(o.total).toLocaleString() : '') + (o.due ? ' · due ' + escHtml(o.due) : '');",
+  "    var meta = escHtml(o.status || '') + (o.customer ? ' · ' + escHtml(o.customer) : '') + (o.supplier ? ' · ' + escHtml(o.supplier) : '') + (o.staffing ? ' · staffing ' + escHtml(o.staffing) : '') + (o.amountCents != null ? ' · ' + escHtml(o.currency || 'USD') + ' ' + (Number(o.amountCents) / 100).toLocaleString(undefined, { minimumFractionDigits: 2 }) : (o.total != null ? ' · $' + Number(o.total).toLocaleString() : '')) + (o.due ? ' · due ' + escHtml(o.due) : '');",
   "    var action = '';",
   "    var a = o.approval;",
   "    if (a && a.status === 'pending') {",
@@ -210,6 +214,23 @@ export const WIDGET_RUNTIME_SCRIPT = [
   "    });",
   "  });",
   "}",
+  "function drawExceptions(host, i, data) {",
+  "  var rows = (data.exceptions || []).map(function (x, xi) {",
+  "    var flags = (x.flags || []).map(function (f) { return '<br><span class=\"muted\">' + escHtml(f) + '</span>'; }).join('');",
+  "    return '<li><strong>' + escHtml(x.client) + '</strong> <span class=\"muted\">' + escHtml(x.agreementId) + ' · week of ' + escHtml(x.weekStart) + ' · ' + x.approvedHours + ' approved hours · allocation ' + (x.allocationCents / 100).toFixed(2) + ' · labor ' + (x.laborCostCents / 100).toFixed(2) + ' · margin ' + (x.marginCents / 100).toFixed(2) + ' ' + escHtml(x.currency) + ' · source ' + escHtml(x.sourceLink) + '</span>' + flags + '<br><button type=\"button\" data-retainer-task=\"' + xi + '\">Create follow-up task</button></li>';",
+  "  }).join('');",
+  "  host.innerHTML = '<ul class=\"list\">' + (rows || '<li class=\"muted\">No retainer exceptions for the bound sources.</li>') + '</ul>' +",
+  "    '<p data-approval-status role=\"status\" class=\"muted\">' + escHtml(data.message || 'Nothing is written until you confirm a follow-up task.') + '</p>';",
+  "  host.querySelectorAll('[data-retainer-task]').forEach(function (btn) {",
+  "    btn.addEventListener('click', function () {",
+  "      var x = data.exceptions[Number(btn.dataset.retainerTask)];",
+  "      if (btn.dataset.confirmed !== '1') { btn.dataset.confirmed = '1'; btn.textContent = 'Confirm: create one follow-up task'; return; }",
+  "      if (btn.disabled) return; btn.disabled = true;",
+  "      var req = send('retainer-task', { index: i, exception: x, confirmed: true, idempotencyKey: x.taskKey });",
+  "      pendingApprovals[req] = i;",
+  "    });",
+  "  });",
+  "}",
   "function formSave(form) {",
   "  if (!form || form.dataset.saving === '1') return;",
   "  var data = {};",
@@ -238,7 +259,7 @@ export const WIDGET_RUNTIME_SCRIPT = [
   "    });",
   "  }",
   "  if (b.type === 'chart' && b.source) send('record-counts', { index: i, source: b.source });",
-  "  if (b.type === 'approval-queue') send('approval-list', { index: i });",
+  "  if (b.type === 'approval-queue' || b.type === 'record-queue' || b.type === 'exception-report') send('approval-list', { index: i });",
   "  if (b.type === 'chart' && b.series && b.series.length) drawChart(i, b.series);",
   "  if (b.type === 'audio-player') {",
   "    var pauseBtn = document.getElementById('audioPause' + i);",
@@ -313,7 +334,7 @@ export const WIDGET_RUNTIME_SCRIPT = [
   "      pc.status.textContent = d.error || 'Save failed. Your entry is still here; try again.';",
   "    }",
   "  }",
-  "  if (d.type === 'approval-list' || d.type === 'approval-request' || d.type === 'approval-decide') {",
+  "  if (d.type === 'approval-list' || d.type === 'approval-request' || d.type === 'approval-decide' || d.type === 'retainer-task') {",
   "    var idx = pendingApprovals[d.req];",
   "    if (idx !== undefined) delete pendingApprovals[d.req];",
   "    var at = d.index != null ? d.index : idx;",
@@ -381,7 +402,9 @@ export function widgetDocument(manifest: WidgetRuntimeManifest): string {
           return `<section><h3>${esc(b.title || "Form")}</h3><div data-widget-form="${i}"${b.targetDb ? ` data-target-db="${esc(b.targetDb)}"` : ""}>${fields}<button type="button" data-widget-save>Save</button><p data-widget-status role="status" class="muted"></p></div></section>`;
         }
         case "approval-queue":
-          return `<section><h3>${esc(b.title || "Dispatch approval")}</h3><div id="approval${i}"><p class="muted">Loading orders…</p></div></section>`;
+        case "record-queue":
+        case "exception-report":
+          return `<section><h3>${esc(b.title || "Queue")}</h3><div id="approval${i}"><p class="muted">Loading…</p></div></section>`;
         case "list":
           return `<section><h3>${esc(b.title || "List")}</h3><ul id="list${i}" class="list"></ul></section>`;
         default:

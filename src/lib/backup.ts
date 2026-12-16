@@ -486,7 +486,7 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
   user_home_preferences: { cols: [{name:"entity"},{name:"user_key"},{name:"home"},{name:"updated_at"}], orderBy: "entity, user_key" },
   process_trigger_events: { cols: [{name:"id"},{name:"entity"},{name:"trigger_id"},{name:"workflow_id"},{name:"event_id"},{name:"source_id"},{name:"status"},{name:"run_id"},{name:"payload_json"},{name:"created_at"}], orderBy: "entity, created_at" },
   ai_skill_versions: { cols: [{name:"id"},{name:"entity"},{name:"skill_id"},{name:"version_no",num:true},{name:"snapshot_json"},{name:"examples_json"},{name:"approved",num:true},{name:"created_by"},{name:"created_at"}], orderBy: "entity, skill_id, version_no" },
-  ai_step_proposals: { cols: [{name:"id"},{name:"entity"},{name:"run_id"},{name:"node_id"},{name:"step_id"},{name:"skill_id"},{name:"skill_version",num:true},{name:"model"},{name:"before_text"},{name:"after_text"},{name:"status"},{name:"reviewer"},{name:"expires_at"},{name:"cost_usd",num:true},{name:"minutes_saved",num:true},{name:"error"},{name:"idempotency_key"},{name:"created_by"},{name:"created_at"},{name:"decided_at"}], orderBy: "entity, created_at" },
+  ai_step_proposals: { cols: [{name:"id"},{name:"entity"},{name:"run_id"},{name:"node_id"},{name:"step_id"},{name:"skill_id"},{name:"skill_version",num:true},{name:"model"},{name:"before_text"},{name:"after_text"},{name:"status"},{name:"reviewer"},{name:"expires_at"},{name:"cost_usd",num:true},{name:"minutes_saved",num:true},{name:"error"},{name:"idempotency_key"},{name:"created_by"},{name:"created_at"},{name:"decided_at"},{name:"provider"},{name:"provider_key_id"},{name:"prompt_version"},{name:"evidence_json"},{name:"owner"},{name:"requested_action"},{name:"source_revision"},{name:"latency_ms",num:true},{name:"input_tokens",num:true},{name:"output_tokens",num:true}], orderBy: "entity, created_at" },
   stripe_webhook_events: {
     cols: [
       { name: "event_id" },
@@ -543,6 +543,10 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
       { name: "default_api_key_id" },
       { name: "chatbot_api_key_id" },
       { name: "mcp_enabled", num: true },
+      { name: "ai_enabled", num: true },
+      { name: "mcp_writes_enabled", num: true },
+      { name: "allowed_models" },
+      { name: "daily_request_budget", num: true },
       { name: "updated_at" },
     ],
     orderBy: "entity_id",
@@ -674,6 +678,25 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
       { name: "manifest_json", json: true }, { name: "updated_at" },
     ],
     orderBy: "entity, user_key",
+  },
+  // Widget contract v2 (migration 0039): install bindings and
+  // action receipts travel with the install they belong to.
+  widget_install_bindings: {
+    cols: [
+      { name: "entity" }, { name: "install_id" }, { name: "binding_key" },
+      { name: "source_db" }, { name: "config_json", json: true },
+      { name: "revision", num: true }, { name: "updated_by" }, { name: "updated_at" },
+    ],
+    orderBy: "entity, install_id, binding_key",
+  },
+  widget_action_receipts: {
+    cols: [
+      { name: "id" }, { name: "entity" }, { name: "install_id" },
+      { name: "release_id" }, { name: "action_id" }, { name: "idempotency_key" },
+      { name: "status" }, { name: "result_json", json: true },
+      { name: "revision", num: true }, { name: "actor" }, { name: "created_at" },
+    ],
+    orderBy: "entity, install_id, created_at",
   },
   // Team channels (Dec 13, 2026, migration 0015). A restore carries
   // channels, members, messages, reactions, and read state with the
@@ -1046,6 +1069,7 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
         "process_workflow_triggers", "process_trigger_events",
         "user_active_views", "user_layouts", "user_home_preferences",
         "widget_record_creates", "widget_approvals", "widget_drafts",
+        "widget_install_bindings", "widget_action_receipts",
         "referral_partners", "referrals", "referral_commissions",
         // Migration 0034 (process design archive), 0035 (locations,
         // grants, report layouts), and 0036 (brand kits): a backup

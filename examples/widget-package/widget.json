@@ -1,0 +1,36 @@
+{
+  "manifestVersion": 2,
+  "slug": "invoice-review-example",
+  "name": "Invoice Review Example",
+  "version": "1.0.0",
+  "description": "Supplier invoices strictly over $1,000 routed to an Accounting Reviewer. Fictional example package.",
+  "category": "Finance",
+  "icon": "doc",
+  "author": "Example Author",
+  "permissions": ["records:read", "approvals:request", "approvals:decide", "notifications:send", "data:read-own", "data:write-own", "network:none"],
+  "parentKey": "accounting",
+  "changeSummary": "First version.",
+  "dataSchemaVersion": 1,
+  "teamQueue": true,
+  "blocks": [
+    { "type": "heading", "title": "Invoice Review" },
+    { "type": "record-queue", "title": "Invoices over threshold", "appKind": "invoice-review", "thresholdCents": 100000 }
+  ],
+  "dataSources": [
+    {
+      "id": "supplier-invoices",
+      "kind": "supplier-invoices",
+      "binding": "supplierInvoices",
+      "fields": ["id", "title", "supplier", "status", "due", "amountCents", "currency"],
+      "operations": ["list", "pick"],
+      "pickerLabel": "title",
+      "filter": { "field": "amountCents", "op": "gt", "value": 100000 },
+      "sort": { "field": "amountCents", "dir": "desc" },
+      "pageSize": 50
+    }
+  ],
+  "actions": [
+    { "id": "request-review", "kind": "approval:request", "sourceId": "supplier-invoices", "requireReasonOnReject": true },
+    { "id": "decide-review", "kind": "approval:decide", "role": "Accounting Reviewer", "sourceId": "supplier-invoices", "excludeRequester": true, "requireReasonOnReject": true }
+  ]
+}

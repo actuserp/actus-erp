@@ -173,6 +173,12 @@ export type AiSettings = {
   defaultApiKeyId: string;
   chatbotApiKeyId: string;
   mcpEnabled: boolean;
+  // A01: AI and MCP writes switch off independently (recovery), the
+  // business may allowlist models, and cap daily AI requests.
+  aiEnabled: boolean;
+  mcpWritesEnabled: boolean;
+  allowedModels: string;
+  dailyRequestBudget: number;
   updatedAt: string;
 };
 
@@ -526,6 +532,10 @@ export function defaultSettings(entityId: string): AiSettings {
     defaultApiKeyId: "",
     chatbotApiKeyId: "",
     mcpEnabled: false,
+    aiEnabled: true,
+    mcpWritesEnabled: true,
+    allowedModels: "",
+    dailyRequestBudget: 0,
     updatedAt: "",
   };
 }
@@ -547,6 +557,12 @@ export async function getSettings(db: ActusDb, entityId: string): Promise<AiSett
     defaultApiKeyId: text(row.default_api_key_id),
     chatbotApiKeyId: text(row.chatbot_api_key_id),
     mcpEnabled: row.mcp_enabled !== false && row.mcp_enabled !== 0 && text(row.mcp_enabled) !== "false",
+    // Pre-0039 rows have no columns: AI on, MCP writes on, no caps,
+    // which preserves the behavior those installs already had.
+    aiEnabled: row.ai_enabled === undefined ? true : row.ai_enabled !== false && row.ai_enabled !== 0 && text(row.ai_enabled) !== "false",
+    mcpWritesEnabled: row.mcp_writes_enabled === undefined ? true : row.mcp_writes_enabled !== false && row.mcp_writes_enabled !== 0 && text(row.mcp_writes_enabled) !== "false",
+    allowedModels: text(row.allowed_models),
+    dailyRequestBudget: Math.max(0, Number(row.daily_request_budget) || 0),
     updatedAt: text(row.updated_at),
   };
 }
@@ -559,6 +575,10 @@ export async function saveSettings(
     defaultApiKeyId?: string;
     chatbotApiKeyId?: string;
     mcpEnabled?: boolean;
+    aiEnabled?: boolean;
+    mcpWritesEnabled?: boolean;
+    allowedModels?: string;
+    dailyRequestBudget?: number;
   }
 ): Promise<AiSettings> {
   const current = await getSettings(db, entityId);
@@ -568,16 +588,30 @@ export async function saveSettings(
     defaultApiKeyId: input.defaultApiKeyId ?? current.defaultApiKeyId,
     chatbotApiKeyId: input.chatbotApiKeyId ?? current.chatbotApiKeyId,
     mcpEnabled: input.mcpEnabled ?? current.mcpEnabled,
+    aiEnabled: input.aiEnabled ?? current.aiEnabled,
+    mcpWritesEnabled: input.mcpWritesEnabled ?? current.mcpWritesEnabled,
+    allowedModels: input.allowedModels ?? current.allowedModels,
+    dailyRequestBudget: input.dailyRequestBudget === undefined ? current.dailyRequestBudget : Math.max(0, Math.floor(input.dailyRequestBudget) || 0),
     updatedAt: new Date().toISOString(),
   };
-  await db
-    .prepare(
-      "INSERT INTO ai_settings (entity_id, approval_mode, default_api_key_id, chatbot_api_key_id, mcp_enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?) " +
-        "ON CONFLICT(entity_id) DO UPDATE SET approval_mode = excluded.approval_mode, default_api_key_id = excluded.default_api_key_id, chatbot_api_key_id = excluded.chatbot_api_key_id, mcp_enabled = excluded.mcp_enabled, updated_at = excluded.updated_at"
-    )
-    // mcp_enabled is INTEGER 0/1 in the table (so backups carry it as
-    // a number); the boolean is converted here.
-    .run(next.entityId, next.approvalMode, next.defaultApiKeyId, next.chatbotApiKeyId, next.mcpEnabled ? 1 : 0, next.updatedAt);
+  try {
+    await db
+      .prepare(
+        "INSERT INTO ai_settings (entity_id, approval_mode, default_api_key_id, chatbot_api_key_id, mcp_enabled, ai_enabled, mcp_writes_enabled, allowed_models, daily_request_budget, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+          "ON CONFLICT(entity_id) DO UPDATE SET approval_mode = excluded.approval_mode, default_api_key_id = excluded.default_api_key_id, chatbot_api_key_id = excluded.chatbot_api_key_id, mcp_enabled = excluded.mcp_enabled, ai_enabled = excluded.ai_enabled, mcp_writes_enabled = excluded.mcp_writes_enabled, allowed_models = excluded.allowed_models, daily_request_budget = excluded.daily_request_budget, updated_at = excluded.updated_at"
+      )
+      .run(next.entityId, next.approvalMode, next.defaultApiKeyId, next.chatbotApiKeyId, next.mcpEnabled ? 1 : 0, next.aiEnabled ? 1 : 0, next.mcpWritesEnabled ? 1 : 0, next.allowedModels, next.dailyRequestBudget, next.updatedAt);
+  } catch (err) {
+    // Pre-0039 install: save the columns that exist; the A01 fields
+    // take effect once the migration is applied.
+    if (!/ai_enabled|mcp_writes_enabled|allowed_models|daily_request_budget|column .* does not exist/i.test(err instanceof Error ? err.message : String(err))) throw err;
+    await db
+      .prepare(
+        "INSERT INTO ai_settings (entity_id, approval_mode, default_api_key_id, chatbot_api_key_id, mcp_enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?) " +
+          "ON CONFLICT(entity_id) DO UPDATE SET approval_mode = excluded.approval_mode, default_api_key_id = excluded.default_api_key_id, chatbot_api_key_id = excluded.chatbot_api_key_id, mcp_enabled = excluded.mcp_enabled, updated_at = excluded.updated_at"
+      )
+      .run(next.entityId, next.approvalMode, next.defaultApiKeyId, next.chatbotApiKeyId, next.mcpEnabled ? 1 : 0, next.updatedAt);
+  }
   return next;
 }
 
@@ -585,6 +619,25 @@ export async function saveSettings(
 export async function isMcpEnabled(db: ActusDb, entityId: string): Promise<boolean> {
   const settings = await getSettings(db, entityId);
   return settings.mcpEnabled;
+}
+
+/** A01 recovery switch: MCP writes off leaves MCP reads and the
+ *  workflow itself available. */
+export async function isMcpWritesEnabled(db: ActusDb, entityId: string): Promise<boolean> {
+  const settings = await getSettings(db, entityId);
+  return settings.mcpWritesEnabled;
+}
+
+/** AI requests recorded today for one business (proposal rows are
+ *  the request ledger; chat has no table, so this counts step runs). */
+export async function aiRequestsToday(db: ActusDb, entityId: string, at = new Date()): Promise<number> {
+  try {
+    const day = at.toISOString().slice(0, 10);
+    const row = (await db.prepare(
+      "SELECT COUNT(*) AS n FROM ai_step_proposals WHERE entity = ? AND created_at LIKE ?"
+    ).get(entityId, day + "%")) as { n: number } | undefined;
+    return Number(row?.n) || 0;
+  } catch { return 0; }
 }
 
 // ---------------------------------------------------------------------------
@@ -805,7 +858,13 @@ function chatKeywords(message: string): string[] {
  * keywords, using the same read functions the MCP server uses. The
  * chatbot never sees anything outside this context.
  */
-export async function buildChatContext(db: ActusDb, message: string, scope: ReadScope): Promise<string> {
+export type ChatSource = { dbKey: string; recordId: string; title: string };
+export type ChatContext = { context: string; sources: ChatSource[]; asOf: string; missingEvidence: string[] };
+
+/** A01: the same scoped context, plus linked source records and an
+ *  as-of time so an answer can show what it rests on. No matches
+ *  names the missing evidence instead of guessing. */
+export async function buildChatContextWithSources(db: ActusDb, message: string, scope: ReadScope): Promise<ChatContext> {
   // Batch A P0: retrieval is scoped to the asking user, their
   // business, and the fields their role may see. Nothing outside
   // that scope enters the provider payload.
@@ -817,6 +876,7 @@ export async function buildChatContext(db: ActusDb, message: string, scope: Read
   for (const d of dbs) lines.push(`- ${d.label} (${d.key}): ${d.rowCount} rows`);
   const keywords = chatKeywords(message);
   const matches: string[] = [];
+  const sources: ChatSource[] = [];
   for (const kw of keywords) {
     const found = await searchRecords(db, kw, undefined, scope, catalog);
     for (const m of found.matches.slice(0, 10)) {
@@ -824,6 +884,10 @@ export async function buildChatContext(db: ActusDb, message: string, scope: Read
         .map(([k, v]) => `${k}: ${v}`)
         .join("; ");
       matches.push(`- ${m.dbKey} / ${m.id}: ${values}`);
+      if (!sources.some((x) => x.dbKey === m.dbKey && x.recordId === m.id)) {
+        const first = Object.values(m.values)[0];
+        sources.push({ dbKey: m.dbKey, recordId: m.id, title: first ? String(first) : m.id });
+      }
     }
     if (matches.length >= 10) break;
   }
@@ -833,7 +897,16 @@ export async function buildChatContext(db: ActusDb, message: string, scope: Read
   } else {
     lines.push("", "No ERP records matched the question's keywords.");
   }
-  return lines.join("\n");
+  return {
+    context: lines.join("\n"),
+    sources: sources.slice(0, 10),
+    asOf: new Date().toISOString(),
+    missingEvidence: sources.length ? [] : ["No ERP records matched this question, so there is no evidence to cite."],
+  };
+}
+
+export async function buildChatContext(db: ActusDb, message: string, scope: ReadScope): Promise<string> {
+  return (await buildChatContextWithSources(db, message, scope)).context;
 }
 
 export function chatbotSystemPrompt(context: string): string {

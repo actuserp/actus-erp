@@ -32,7 +32,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { getDb } from "@/lib/db";
-import { isMcpEnabled } from "@/lib/ai";
+import { isMcpEnabled, isMcpWritesEnabled } from "@/lib/ai";
 import { getRecord, listDatabases, listRecords, runSavedSearchById, searchRecords } from "@/lib/mcp-tools";
 import { draftSocialPost, listSocialConnections, listSocialPosts, scheduleSocialPost } from "@/lib/mcp-social";
 import { validateMcpToken, parseBearerToken } from "@/lib/website";
@@ -71,12 +71,18 @@ function textResult(value: unknown) {
 const puckBody = z.record(z.string(), z.unknown()).optional();
 const seoSchema = z.union([z.record(z.string(), z.unknown()), z.string()]).optional();
 
-async function createSession(entity: string, auth: { scopes: string[] }): Promise<{ transport: WebStandardStreamableHTTPServerTransport }> {
+async function createSession(entity: string, auth: { scopes: string[] }, writesEnabled = true): Promise<{ transport: WebStandardStreamableHTTPServerTransport }> {
   const server = new McpServer({ name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION });
   const readOnly = { readOnlyHint: true } as const;
   const write = { readOnlyHint: false } as const;
   const scope = { entity };
   const requireRead = (extra: { authInfo?: unknown }) => requireMcpAuth(extra, "read");
+  // A01 recovery: MCP writes switch off independently of MCP reads
+  // and of AI. A disabled write refuses before any scope check.
+  const requireWrite = (extra: { authInfo?: unknown }, scope: Parameters<typeof requireMcpAuth>[1]) => {
+    if (!writesEnabled) throw new Error("MCP writes are turned off for this business. Reads still work; an admin can turn writes back on in the AI tab.");
+    return requireMcpAuth(extra, scope);
+  };
 
   server.registerTool(
     "list_databases",
@@ -183,7 +189,7 @@ async function createSession(entity: string, auth: { scopes: string[] }): Promis
       annotations: write,
     },
     async (args, extra) => {
-      const auth = requireMcpAuth(extra, "pages");
+      const auth = requireWrite(extra, "pages");
       return textResult({ page: await createPage(getDb(), args, auth) });
     }
   );
@@ -202,7 +208,7 @@ async function createSession(entity: string, auth: { scopes: string[] }): Promis
       annotations: write,
     },
     async (args, extra) => {
-      const auth = requireMcpAuth(extra, "pages");
+      const auth = requireWrite(extra, "pages");
       return textResult({ page: await updatePage(getDb(), args.id, args, auth) });
     }
   );
@@ -218,7 +224,7 @@ async function createSession(entity: string, auth: { scopes: string[] }): Promis
       annotations: write,
     },
     async (args, extra) => {
-      const auth = requireMcpAuth(extra, "publish");
+      const auth = requireWrite(extra, "publish");
       return textResult({ page: await publishPage(getDb(), args.id, auth) });
     }
   );
@@ -247,7 +253,7 @@ async function createSession(entity: string, auth: { scopes: string[] }): Promis
       annotations: write,
     },
     async (args, extra) => {
-      const auth = requireMcpAuth(extra, "posts");
+      const auth = requireWrite(extra, "posts");
       return textResult({ post: await createPost(getDb(), args, auth) });
     }
   );
@@ -268,7 +274,7 @@ async function createSession(entity: string, auth: { scopes: string[] }): Promis
       annotations: write,
     },
     async (args, extra) => {
-      const auth = requireMcpAuth(extra, "posts");
+      const auth = requireWrite(extra, "posts");
       return textResult({ post: await updatePost(getDb(), args.id, args, auth) });
     }
   );
@@ -306,7 +312,7 @@ async function createSession(entity: string, auth: { scopes: string[] }): Promis
       annotations: write,
     },
     async (args, extra) => {
-      const auth = requireMcpAuth(extra, "media");
+      const auth = requireWrite(extra, "media");
       const bytes = Buffer.from(args.data, "base64");
       return textResult({ media: await uploadWebsiteMedia(getDb(), { filename: args.filename, bytes, alt: args.alt }, auth) });
     }
@@ -340,7 +346,7 @@ async function createSession(entity: string, auth: { scopes: string[] }): Promis
       annotations: write,
     },
     async (args, extra) => {
-      const auth = requireMcpAuth(extra, "seo");
+      const auth = requireWrite(extra, "seo");
       return textResult({ seo: await updateSeo(getDb(), args.target, args, auth) });
     }
   );
@@ -395,7 +401,7 @@ async function createSession(entity: string, auth: { scopes: string[] }): Promis
       annotations: write,
     },
     async (args, extra) => {
-      const auth = requireMcpAuth(extra, "social");
+      const auth = requireWrite(extra, "social");
       return textResult({
         post: await draftSocialPost(
           getDb(),
@@ -425,7 +431,7 @@ async function createSession(entity: string, auth: { scopes: string[] }): Promis
       annotations: write,
     },
     async (args, extra) => {
-      const auth = requireMcpAuth(extra, "social");
+      const auth = requireWrite(extra, "social");
       return textResult({
         post: await scheduleSocialPost(
           getDb(),
@@ -480,7 +486,7 @@ export async function POST(request: Request) {
     );
   }
   const authInfo = await buildAuthInfo(getDb(), request);
-  const session = await createSession(entity, auth);
+  const session = await createSession(entity, auth, await isMcpWritesEnabled(getDb(), entity));
   return session.transport.handleRequest(request, { authInfo });
 }
 
