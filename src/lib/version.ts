@@ -17,12 +17,17 @@ export function readBuildVersion(root: string = process.cwd()): BuildVersion {
     // JSON.parse rejects it.
     const raw = fs.readFileSync(path.join(root, "src", "lib", "version.json"), "utf8").replace(/^\uFEFF/, "");
     const parsed = JSON.parse(raw) as Partial<BuildVersion> & { buildDate?: string };
-    if (parsed.version) {
-      return {
-        version: String(parsed.version),
-        commit: String(parsed.commit ?? "dev"),
-        date: String(parsed.date ?? parsed.buildDate ?? ""),
-      };
+    // Schema check (audit F43): a malformed generated file reads as
+    // absent, so the pill falls back instead of showing garbage.
+    const version = String(parsed.version ?? "");
+    const commit = String(parsed.commit ?? "dev");
+    const date = String(parsed.date ?? parsed.buildDate ?? "");
+    if (
+      /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version) &&
+      /^(?:[0-9a-f]{7,40}|dev)$/i.test(commit) &&
+      (date === "" || /^\d{4}-\d{2}-\d{2}$/.test(date))
+    ) {
+      return { version, commit, date };
     }
   } catch {
     // Fall through to package.json.

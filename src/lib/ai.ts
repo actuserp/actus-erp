@@ -47,7 +47,7 @@
 import crypto from "node:crypto";
 import { decryptApiKey, encryptApiKey } from "./ai-crypto";
 import type { ActusDb } from "./db";
-import { listDatabases, searchRecords, type ReadScope } from "./mcp-tools";
+import { listDatabases, loadCatalog, searchRecords, type ReadScope } from "./mcp-tools";
 import { getDbRows } from "./saved-search";
 import { logAuditEvent } from "./audit";
 
@@ -810,13 +810,15 @@ export async function buildChatContext(db: ActusDb, message: string, scope: Read
   // business, and the fields their role may see. Nothing outside
   // that scope enters the provider payload.
   const lines: string[] = [];
-  const dbs = await listDatabases(db, scope);
+  // One catalog for the counts and every keyword search (audit F37).
+  const catalog = await loadCatalog(db);
+  const dbs = await listDatabases(db, scope, catalog);
   lines.push("Databases in this ERP:");
   for (const d of dbs) lines.push(`- ${d.label} (${d.key}): ${d.rowCount} rows`);
   const keywords = chatKeywords(message);
   const matches: string[] = [];
   for (const kw of keywords) {
-    const found = await searchRecords(db, kw, undefined, scope);
+    const found = await searchRecords(db, kw, undefined, scope, catalog);
     for (const m of found.matches.slice(0, 10)) {
       const values = Object.entries(m.values)
         .map(([k, v]) => `${k}: ${v}`)

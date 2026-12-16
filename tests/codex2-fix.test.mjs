@@ -245,6 +245,8 @@ test("completing never implicitly chooses a decision branch", async () => {
   const { run } = await proc.startRun(db, "Entity 1",
     { versionId: v.id, linkedTitle: "Job", idempotencyKey: "r-decide" }, "Ada");
   await proc.ackSop(db, "Entity 1", "sop-intake", "v3", "Ada");
+  await proc.transitionRun(db, "Entity 1", run.id,
+    { action: "start-step", idempotencyKey: "k-start" }, "Ada");
   const atDecision = await proc.transitionRun(db, "Entity 1", run.id,
     { action: "complete-step", idempotencyKey: "k-complete" }, "Ada");
   assert.equal(atDecision.run.status, "waiting-decision");
@@ -278,6 +280,8 @@ test("completing never implicitly chooses a decision branch", async () => {
   const v2 = await proc.publishVersion(db, "Entity 1", "map-2", "current", branching, "Ada");
   const second = await proc.startRun(db, "Entity 1",
     { versionId: v2.id, linkedTitle: "Job 2", idempotencyKey: "r-branch-task" }, "Ada");
+  await proc.transitionRun(db, "Entity 1", second.run.id,
+    { action: "start-step", idempotencyKey: "k-start-2" }, "Ada");
   await assert.rejects(
     proc.transitionRun(db, "Entity 1", second.run.id, { action: "complete-step", idempotencyKey: "k2" }, "Ada"),
     /branches\. Pick which connection/);

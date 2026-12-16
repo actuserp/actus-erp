@@ -38,6 +38,8 @@
 //   npm run doctor -- --out <path>      write the report to <path>
 //   npm run doctor -- --expectations <path>
 //   npm run doctor -- --skip-migrations check only, apply nothing
+//   npm run doctor -- --prelaunch       before first launch: skip only
+//                                       the server listener check
 //   npm run doctor -- --port <number>   server port to probe (3000)
 
 import fs from "node:fs";
@@ -46,6 +48,14 @@ import path from "node:path";
 import readline from "node:readline";
 import { register } from "node:module";
 import { fileURLToPath } from "node:url";
+import {
+  loadEnvFiles as loadSharedEnvFiles,
+  parseEnvFile,
+  resolveDatabaseTarget,
+  targetLine,
+} from "./env-loader.mjs";
+
+export { parseEnvFile };
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_ROOT = path.join(scriptDir, "..");
@@ -60,6 +70,7 @@ export function parseArgs(argv) {
     repair: false,
     noPrompt: false,
     skipMigrations: false,
+    prelaunch: false,
     out: "",
     expectations: "",
     port: 3000,
@@ -70,6 +81,7 @@ export function parseArgs(argv) {
     if (arg === "--repair") opts.repair = true;
     else if (arg === "--no-prompt") opts.noPrompt = true;
     else if (arg === "--skip-migrations") opts.skipMigrations = true;
+    else if (arg === "--prelaunch") opts.prelaunch = true;
     else if (arg === "--help" || arg === "-h") opts.help = true;
     else if (arg === "--out") opts.out = String(argv[++i] || "");
     else if (arg === "--expectations") opts.expectations = String(argv[++i] || "");
@@ -92,6 +104,7 @@ export const HELP_TEXT = [
   "  npm run doctor -- --out <path>      write the report to <path>",
   "  npm run doctor -- --expectations <path>",
   "  npm run doctor -- --skip-migrations check only, apply nothing",
+  "  npm run doctor -- --prelaunch       before first launch: skip only the server listener check",
   "  npm run doctor -- --port <number>   server port to probe (3000)",
   "",
   "A default run applies pending migrations and changes nothing else.",
@@ -171,44 +184,9 @@ export function redactSecrets(text, env) {
 // loaded variables can be reported; values never are.
 // ---------------------------------------------------------------------------
 
-export function parseEnvFile(text) {
-  const vars = {};
-  for (const line of String(text).split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(trimmed);
-    if (!match) continue;
-    let value = match[2].trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1);
-    }
-    vars[match[1]] = value;
-  }
-  return vars;
-}
-
+/** Shared loader (audit F11): same files, same precedence as migrate and seed. */
 export function loadEnvFiles(root, env) {
-  const fromFiles = {};
-  for (const name of [".env", ".env.local"]) {
-    const file = path.join(root, name);
-    try {
-      if (fs.existsSync(file)) Object.assign(fromFiles, parseEnvFile(fs.readFileSync(file, "utf8")));
-    } catch {
-      // An unreadable environment file is reported by the health checks
-      // as missing configuration. It never stops the doctor.
-    }
-  }
-  const loaded = [];
-  for (const [name, value] of Object.entries(fromFiles)) {
-    if (env[name] === undefined) {
-      env[name] = value;
-      loaded.push(name);
-    }
-  }
-  return loaded.sort();
+  return loadSharedEnvFiles(root, env).loaded;
 }
 
 // Required and optional variable names, mirroring src/lib/health.ts.
@@ -1035,39 +1013,65 @@ export async function runDoctor(opts = {}, deps = {}) {
             files.length + " migration files are present. Nothing was applied.",
         };
       }
+      // Audit F11: resolve the explicit target through the shared
+      // loader before connecting. A deployment setup with no
+      // DATABASE_URL fails this step here instead of migrating the
+      // local default, and the report names the redacted host and
+      // database that were written to.
+      const target = resolveDatabaseTarget({ env });
       const mods = await getModules();
       const db = await getDbHandle();
-      const applied = new Set();
-      try {
-        const rows = await db.prepare("SELECT filename FROM schema_migrations").all();
-        for (const row of rows) applied.add(String(row.filename));
-      } catch {
-        // No history table yet. Everything counts as pending, and the
-        // migration runner creates the table.
-      }
-      try {
-        const rows = await db
-          .prepare("SELECT version FROM supabase_migrations.schema_migrations")
-          .all();
-        for (const row of rows) {
-          const matches = files.filter((name) => name.startsWith(String(row.version) + "_"));
-          if (matches.length === 1) applied.add(matches[0]);
+      const readApplied = async () => {
+        const applied = new Set();
+        try {
+          const rows = await db.prepare("SELECT filename FROM schema_migrations").all();
+          for (const row of rows) applied.add(String(row.filename));
+        } catch {
+          // No history table yet. Everything counts as pending, and
+          // the migration runner creates the table.
         }
-      } catch {
-        // No Supabase command line history on a plain Postgres install.
-      }
-      const pending = pendingMigrations(files, [...applied]);
+        try {
+          const rows = await db
+            .prepare("SELECT version FROM supabase_migrations.schema_migrations")
+            .all();
+          for (const row of rows) {
+            const matches = files.filter((name) => name.startsWith(String(row.version) + "_"));
+            if (matches.length === 1) applied.add(matches[0]);
+          }
+        } catch {
+          // No Supabase command line history on a plain Postgres install.
+        }
+        return applied;
+      };
+      const before = await readApplied();
+      const pending = pendingMigrations(files, [...before]);
       const appliedNow = await mods.migrate.runMigrations();
       if (appliedNow.length) changed.push("applied migrations: " + appliedNow.join(", "));
+      // Audit F44: report the actual applied count read back from
+      // both history tables, never an assumed total. Anything still
+      // pending after the run is a failure naming the files.
+      const after = await readApplied();
+      const appliedCount = files.filter((name) => after.has(name)).length;
+      const stillPending = pendingMigrations(files, [...after]);
+      const targetText = " " + targetLine(target);
+      if (stillPending.length) {
+        return {
+          status: "fail",
+          detail:
+            appliedCount + " of " + files.length + " migrations are applied. Still pending: " +
+            stillPending.join(", ") + "." + targetText,
+          items: ["Migrations: " + stillPending.length + " still pending: " + stillPending.join(", ") + "."],
+        };
+      }
       return {
         status: "pass",
-        detail: appliedNow.length
+        detail: (appliedNow.length
           ? "Applied " + appliedNow.length + " pending migration" +
             (appliedNow.length === 1 ? "" : "s") + ": " + appliedNow.join(", ") +
-            ". All " + files.length + " migrations are now applied."
-          : "No migrations were pending. All " + files.length +
+            ". " + appliedCount + " of " + files.length + " migrations are now applied."
+          : "No migrations were pending. " + appliedCount + " of " + files.length +
             " migrations were already applied" +
-            (pending.length ? " once both history tables were counted" : "") + ".",
+            (pending.length ? " once both history tables were counted" : "") + ".") + targetText,
       };
     }, env)
   );
@@ -1079,9 +1083,19 @@ export async function runDoctor(opts = {}, deps = {}) {
     await runStep("health", "Health checks", async () => {
       if (deps.healthStep) return deps.healthStep();
       const port = opts.port || 3000;
-      const listening = await probePort(port);
+      // Audit F44: before first launch there is no server yet, and
+      // that alone used to fail the run. --prelaunch skips only the
+      // listener check; every other check, anchors included, still
+      // runs and still fails the run. After launch, a stopped server
+      // is a failure and a running one passes.
+      const probe = deps.probePort || probePort;
+      const listening = opts.prelaunch ? null : await probe(port);
       let serverLine;
-      if (listening) {
+      if (opts.prelaunch) {
+        serverLine =
+          "Prelaunch mode: the server listener check on port " + port +
+          " was skipped, because the app has not launched yet. Every other check still ran.";
+      } else if (listening) {
         try {
           const res = await fetchImpl("http://127.0.0.1:" + port + "/", {
             signal: AbortSignal.timeout(3000),
@@ -1107,19 +1121,27 @@ export async function runDoctor(opts = {}, deps = {}) {
         );
       }
       const failed = report.checks.filter((check) => check.status !== "pass");
+      const serverDown = !opts.prelaunch && !listening;
       const items = [];
-      if (!listening) items.push("Server: the app is not answering on port " + port + ".");
+      if (failed.length) {
+        items.push(
+          "Health: " + failed.length + " of " + report.checks.length +
+            " checks failed: " + failed.map((check) => check.label).join(", ") + "."
+        );
+      }
+      if (serverDown) items.push("Server: the app is not answering on port " + port + ".");
       return {
-        status: failed.length ? "fail" : listening ? "pass" : "attention",
+        status: failed.length || serverDown ? "fail" : "pass",
         detail: failed.length
           ? failed.length + " of " + report.checks.length + " health checks failed: " +
             failed.map((check) => check.label).join(", ") + "."
-          : listening
-            ? "All " + report.checks.length + " health checks passed."
-            : "All " + report.checks.length +
-              " health checks passed, and the server is not answering on port " + port + ".",
+          : serverDown
+            ? "All " + report.checks.length +
+              " health checks passed, and the server is not answering on port " + port + "."
+            : "All " + report.checks.length + " health checks passed." +
+              (opts.prelaunch ? " The server listener check was skipped in prelaunch mode." : ""),
         lines,
-        items: failed.length ? items : [],
+        items,
       };
     }, env)
   );
@@ -1262,10 +1284,14 @@ export async function runDoctor(opts = {}, deps = {}) {
       lines.push(dbLine);
 
       const port = opts.port || 3000;
-      const listening = await probePort(port);
-      lines.push(
-        "Port " + port + ": " + (listening ? "listening." : "nothing is listening.")
-      );
+      if (opts.prelaunch) {
+        lines.push("Port " + port + ": not probed in prelaunch mode.");
+      } else {
+        const listening = await (deps.probePort || probePort)(port);
+        lines.push(
+          "Port " + port + ": " + (listening ? "listening." : "nothing is listening.")
+        );
+      }
 
       const logFile = findLogFile(root, env);
       let codeBlock = "";

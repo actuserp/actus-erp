@@ -9,8 +9,8 @@ npm run doctor
 ## What it checks
 
 1. **Version.** The installed commit from `src/lib/version.json` against the newest commit on GitHub main whose continuous integration check passed. When GitHub cannot be reached, the step reports unknown and the run continues.
-2. **Database migrations.** Pending files in `supabase/migrations` are applied through the same runner as `npm run db:migrate`. Applying is idempotent, so a second run reports that nothing was pending.
-3. **Health checks.** The same six checks as the health page: database connection, migration version, sign-in service, seed status, storage, and environment configuration. The doctor also reports whether the server is answering on port 3000. The checks run directly against the database, so they work while the server is down.
+2. **Database migrations.** Pending files in `supabase/migrations` are applied through the same runner as `npm run db:migrate`, against the same explicit target database the migrate and seed commands resolve from the process environment over `.env.local` over `.env`. The report names that target by host and database name only, and counts migrations from the actual history tables. Applying is idempotent, so a second run reports that nothing was pending.
+3. **Health checks.** The same six checks as the health page: database connection, migration version, sign-in service, seed status, storage, and environment configuration. The doctor also verifies the server is answering on port 3000; after launch a stopped server fails the run. Before the first launch, pass `--prelaunch` to skip only that listener check. Every other check, including anchor balance, still runs and still fails the run in prelaunch mode. The checks run directly against the database, so they work while the server is down.
 4. **Data repair preview.** The data repair runs as a dry run and the preview is saved as JSON beside the report. Nothing is applied by default.
 5. **Anchor verification.** Trial balance, current month profit and loss, balance sheet, accounts payable aging, pipeline, Demo customer relationship management counts, and bank feed counts by entity, read through the app data layer and compared with `scripts/doctor-expectations.json`. The trial balance and the balance sheet must balance on every run. Totals and counts move with time and normal use, so a mismatch there is flagged for a human to judge.
 6. **Error collection.** A server log tail when a log file exists, recent failed automation runs, environment variables by name only, database connection status, and whether port 3000 is listening.
@@ -37,6 +37,7 @@ In an interactive terminal the doctor also asks before applying, and only a type
 npm run doctor -- --out <path>            write the report to <path>
 npm run doctor -- --expectations <path>   use a different expectations file
 npm run doctor -- --skip-migrations       check only, apply nothing
+npm run doctor -- --prelaunch             before first launch: skip only the server listener check
 npm run doctor -- --port <number>         server port to probe, default 3000
 ```
 

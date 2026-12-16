@@ -3,9 +3,14 @@
 # This file configures the local stack only. It is not a hosted project:
 # `supabase start` reads it and boots Postgres, the API, Auth, Storage,
 # and Studio on your own machine. The database schema itself lives in
-# supabase/migrations/ (0001, 0002, 0003) and is applied by
+# supabase/migrations/ (0001 through 0027) and is applied by
 # `npm run db:migrate`. See docs/local-supabase-setup.md for the full
 # Windows walkthrough.
+#
+# Tested with Supabase CLI 3.6.0 (Dec 15, 2026). CLI v3 refuses a
+# config with the old inbucket section, so the local mail server is
+# [local_smtp] here, and [auth.email] uses enabled, not the removed
+# enable_signup key. Keys the CLI ignores are left out on purpose.
 #
 # Ports are fixed on purpose. They must match the app default
 # DATABASE_URL in src/lib/db.ts:
@@ -34,14 +39,13 @@ default_pool_size = 20
 
 [realtime]
 enabled = true
-port = 54321
 
 [studio]
 enabled = true
 port = 54323
 api_url = "http://127.0.0.1"
 
-[inbucket]
+[local_smtp]
 enabled = true
 port = 54324
 
@@ -54,7 +58,6 @@ enabled = true
 
 [auth]
 enabled = true
-port = 9999
 site_url = "http://127.0.0.1:3000"
 additional_redirect_urls = ["http://localhost:3000"]
 jwt_expiry = 3600
@@ -67,6 +70,6 @@ enable_anonymous_sign_ins = false
 # projects keep confirmations on; this setting is local only.
 [auth.email]
 enable_confirmations = false
-enable_signup = true
+enabled = true
 double_confirm_changes = true
 secure_password_change = true

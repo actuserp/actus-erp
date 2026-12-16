@@ -99,6 +99,7 @@ test("parseArgs reads the documented flags and rejects unknown ones", () => {
     repair: false,
     noPrompt: false,
     skipMigrations: false,
+    prelaunch: false,
     out: "",
     expectations: "",
     port: 3000,

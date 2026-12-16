@@ -53,14 +53,29 @@ function localDateString() {
   return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
 }
 
+// Package version schema (audit F43): the pill and every version
+// surface read this file, so a malformed package version fails the
+// write here instead of shipping a broken label.
+if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(String(pkg.version || ""))) {
+  console.error(
+    "package.json version " + JSON.stringify(pkg.version) +
+      " is not a valid version (expected MAJOR.MINOR.PATCH). Fix package.json, then run again."
+  );
+  process.exit(1);
+}
+
 const out = {
-  version: pkg.version || "0.1.0",
+  version: pkg.version,
   // A preserved launcher commit keeps its shipped date too, so a
   // rebuild in the install folder leaves version.json unchanged.
   buildDate: shippedBuildDate || localDateString(),
   commit,
 };
 
+if (!/^(?:[0-9a-f]{7,40}|dev)$/i.test(out.commit) || !/^\d{4}-\d{2}-\d{2}$/.test(out.buildDate)) {
+  console.error("Refusing to write a malformed version.json: " + JSON.stringify(out));
+  process.exit(1);
+}
 mkdirSync(join(root, "src", "lib"), { recursive: true });
 writeFileSync(join(root, "src", "lib", "version.json"), JSON.stringify(out, null, 2) + "\n", "utf8");
 console.log("Wrote src/lib/version.json:", JSON.stringify(out));

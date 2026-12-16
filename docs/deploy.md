@@ -98,13 +98,15 @@ Then run the three setup commands in this order:
 ```sh
 npm run db:migrate
 npm run seed
-npm run doctor -- --expectations scripts/doctor-expectations-fresh.json
+npm run doctor -- --prelaunch --expectations scripts/doctor-expectations-fresh.json
 ```
+
+All three commands read `.env.local` the same way and print the target database by host and database name before writing anything, for example `Migrating database: db.example.supabase.co:6543/postgres (from .env.local).` Check that line names your hosted project before you let the command finish. A value already set in your terminal wins over `.env.local`, and `--database-url=<url>` on the migrate and seed commands wins over both. If a hosted Supabase URL is set but `DATABASE_URL` is missing or still a placeholder, the command stops before connecting instead of writing to a local default database. The doctor run above uses `--prelaunch` because the app has not launched yet; it skips only the server listener check.
 
 What each command does:
 
 1. `npm run db:migrate` applies the migration files in
-   `supabase/migrations/`, numbered 0001 through 0019, to your
+   `supabase/migrations/`, numbered 0001 through 0028, to your
    Supabase project. Running it again is safe. It prints which
    files it applied, or it prints that all migrations were already
    applied. Migration 0003 also creates the private `actus-uploads`

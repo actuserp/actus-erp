@@ -105,30 +105,59 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
   const crmRel = readJson("crm-rel.json");
   const crmMeta = readJson<Record<string, CrmMeta>>("crm.json");
 
-  // CRM databases: metadata from the seed file, records from the database.
+  // CRM databases: metadata from the seed file, records from the
+  // database. One batched read for all three (audit F37): boot used
+  // to run one statement per database, so a 179-database install
+  // paid roughly 180 round trips before first paint.
   const dbs: Record<string, unknown> = {};
+  const crmRows = (await db
+    .prepare("SELECT db, data FROM crm_records ORDER BY db ASC, position ASC")
+    .all()) as { db: string; data: string }[];
+  const crmByDb = new Map<string, Record<string, unknown>[]>();
+  for (const r of crmRows) {
+    const list = crmByDb.get(r.db) ?? [];
+    list.push(JSON.parse(r.data) as Record<string, unknown>);
+    crmByDb.set(r.db, list);
+  }
   for (const dbName of ["deals", "contacts", "companies"]) {
     const meta = crmMeta[dbName];
-    const rows = (await db
-      .prepare("SELECT data FROM crm_records WHERE db = ? ORDER BY position ASC")
-      .all(dbName)) as { data: string }[];
     const { records: _seedRecords, ...rest } = meta;
-    const records = rows.map((r) => JSON.parse(r.data) as Record<string, unknown>);
+    const records = crmByDb.get(dbName) ?? [];
     dbs[dbName] = { ...rest, records: caller?.entities ? records.filter((r) => crmRecordVisible(r, caller.entities)) : records };
   }
 
-  // Seeded sub-databases: columns and rows from the database.
+  // Seeded sub-databases: columns and rows from the database, rows in
+  // one batched read grouped in memory. Website page and post bodies
+  // stay out of the boot payload: the editor fetches the one page it
+  // opens through /api/seed-rows, so an unopened body never ships.
+  // The Body cell reads blank in lists until that fetch, the same
+  // shape a page with no body yet already has.
+  const BODY_DEFERRED_DBS = new Set(["website:pages", "website:posts", "website:page-versions"]);
   const seed: Record<string, { cols: unknown; rows: unknown[] }> = {};
   const seedDbRows = (await db.prepare("SELECT key, cols FROM seed_dbs ORDER BY key ASC").all()) as {
     key: string;
     cols: string;
   }[];
+  const allSeedRows = (await db
+    .prepare("SELECT db_key, cells FROM seed_rows ORDER BY db_key ASC, position ASC")
+    .all()) as { db_key: string; cells: string }[];
+  const seedRowsByKey = new Map<string, unknown[][]>();
+  for (const r of allSeedRows) {
+    const list = seedRowsByKey.get(r.db_key) ?? [];
+    list.push(JSON.parse(r.cells) as unknown[]);
+    seedRowsByKey.set(r.db_key, list);
+  }
   for (const sdb of seedDbRows) {
-    const rows = (await db
-      .prepare("SELECT cells FROM seed_rows WHERE db_key = ? ORDER BY position ASC")
-      .all(sdb.key)) as { cells: string }[];
     const cols = JSON.parse(sdb.cols) as [string, string?][];
-    const parsedRows = rows.map((r) => JSON.parse(r.cells) as unknown[]);
+    const parsedRows = seedRowsByKey.get(sdb.key) ?? [];
+    if (BODY_DEFERRED_DBS.has(sdb.key)) {
+      const bodyIdx = cols.findIndex((c) => c[0] === "Body");
+      if (bodyIdx >= 0) {
+        for (const row of parsedRows) {
+          if (bodyIdx + 1 < row.length) row[bodyIdx + 1] = "";
+        }
+      }
+    }
     seed[sdb.key] = {
       cols,
       rows: scrubSecretSeedRows(
@@ -208,7 +237,12 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
 
   // Values for user-added columns on seeded rows.
   const customValues: Record<string, Record<string, Record<string, unknown>>> = {};
-  const valueRows = (await db.prepare("SELECT db_key, col_id, row_id, value FROM custom_values").all()) as {
+  const valueRows = (await db
+    .prepare(
+      "SELECT db_key, col_id, row_id, value FROM custom_values " +
+        "WHERE NOT (col_id = 'puck' AND db_key IN ('website:pages', 'website:posts'))"
+    )
+    .all()) as {
     db_key: string;
     col_id: string;
     row_id: string;

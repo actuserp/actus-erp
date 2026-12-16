@@ -359,94 +359,182 @@ export async function listRuns(db: ActusDb, entity: string, mapId = "") {
     : db.prepare("SELECT * FROM process_runs WHERE entity=? ORDER BY started_at DESC LIMIT 100").all(entity);
 }
 
+/**
+ * Run one unit of work in a transaction when the handle supports it.
+ * The in-memory test fixture has no transaction support and runs the
+ * callback directly; the real Postgres handle always does.
+ */
+async function inTransaction<T>(db: ActusDb, fn: (tx: ActusDb) => Promise<T>): Promise<T> {
+  return typeof db.withTransaction === "function" ? db.withTransaction(fn) : fn(db);
+}
+
+async function advisoryLock(db: ActusDb, key: string): Promise<void> {
+  if (typeof db.withTransaction !== "function") return;
+  await db.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get(key);
+}
+
 export async function transitionRun(
   db: ActusDb, entity: string, runId: string,
   input: { action: string; edgeId?: string; note?: string; idempotencyKey: string },
   actor: string, at = nowIso()
 ) {
-  const detail = await getRun(db, entity, runId);
-  if (!detail || !detail.graph) throw new Error("Run not found for this business.");
-  const { run, graph } = detail;
-  const dup = await db.prepare(
-    "SELECT id FROM process_step_events WHERE run_id=? AND idempotency_key=?"
-  ).get(runId, input.idempotencyKey);
-  if (dup) return { ...(await getRun(db, entity, runId))!, duplicate: true };
-  const node = graph.nodes.find((n) => n.id === run.current_node_id);
-  if (!node) throw new Error("This run has no current step.");
-  if (run.status === "completed") throw new Error("This run is already completed.");
-  const step = graph.steps.find((s) => s.id === node.stepId);
+  // Audit F17: the whole transition runs in one transaction with the
+  // run row locked, so the state check, the event, and the state
+  // change land together or not at all. Two people completing the
+  // same step at once serialize on the lock; the second one reads
+  // the moved run and is refused instead of queueing a second
+  // successor.
+  return inTransaction(db, async (tx) => {
+    if (typeof tx.withTransaction === "function") {
+      await tx.prepare("SELECT id FROM process_runs WHERE id=? AND entity=? FOR UPDATE").get(runId, entity);
+    }
+    const detail = await getRun(tx, entity, runId);
+    if (!detail || !detail.graph) throw new Error("Run not found for this business.");
+    const { run, graph } = detail;
+    const dup = await tx.prepare(
+      "SELECT id FROM process_step_events WHERE run_id=? AND idempotency_key=?"
+    ).get(runId, input.idempotencyKey);
+    if (dup) return { ...(await getRun(tx, entity, runId))!, duplicate: true };
+    const node = graph.nodes.find((n) => n.id === run.current_node_id);
+    if (!node) throw new Error("This run has no current step.");
+    const step = graph.steps.find((s) => s.id === node.stepId);
+    const status = String(run.status);
 
-  if (input.action === "start-step") {
-    if (step?.sopId && step.sopVersion) {
-      // Acks are stored per version, so a person can hold rows for
-      // v2 and v3 at once. Ask for this step's exact version:
-      // reading any row for the SOP could return the old version
-      // and block (or pass) against the wrong acknowledgment.
-      const ack = await db.prepare(
-        "SELECT sop_version FROM process_sop_acks WHERE entity=? AND sop_id=? AND sop_version=? AND person=?"
-      ).get(entity, step.sopId, step.sopVersion, actor) as { sop_version: string } | undefined;
-      if (sopAckNeeded(step, ack?.sop_version ?? null)) {
-        throw new Error(`Acknowledge SOP ${step.sopId} version ${step.sopVersion} before starting this step.`);
+    // This visit to the current node: events since it was last
+    // queued or reopened. A recorded start, an escalation, and the
+    // starter all belong to the visit, so a loop back to the same
+    // step needs a fresh start and a fresh SOP acknowledgment check.
+    const nodeEvents = detail.events.filter((e) => e.node_id === node.id);
+    let visitStart = -1;
+    nodeEvents.forEach((e, i) => {
+      if (e.event_type === "queued" || e.event_type === "reopened") visitStart = i;
+    });
+    const visit = nodeEvents.slice(visitStart + 1);
+    const startedEvent = visit.find((e) => e.event_type === "started");
+    const escalated = visit.some((e) => e.event_type === "escalated");
+
+    const requireStatus = (allowed: string[], verb: string) => {
+      if (!allowed.includes(status)) {
+        throw new Error(
+          status === "paused"
+            ? `This run is paused. Resume it before you ${verb}.`
+            : status === "completed"
+              ? "This run is already completed."
+              : `This run is ${status}, so it cannot ${verb} right now.`
+        );
       }
-    }
-    await addEvent(db, runId, entity, node, "started", actor, input.idempotencyKey, input.note ?? "", at);
-  } else if (input.action === "complete-step") {
-    // Completing must never choose a decision branch implicitly:
-    // on a decision node, or a task with several outgoing
-    // connections, the branch has to be picked explicitly.
-    if (node.kind === "gateway-if") {
-      throw new Error("This is a decision. Pick one of its branches instead of completing it.");
-    }
-    if (node.kind !== "task" && node.kind !== "sub-process") {
-      throw new Error("Only a step can be completed.");
-    }
-    const outgoing = graph.edges.filter((e) => e.from === node.id);
-    if (!outgoing.length) throw new Error("This step has no outgoing connection.");
-    let edge = outgoing[0];
-    if (outgoing.length > 1) {
-      const picked = outgoing.find((e) => e.id === input.edgeId);
-      if (!picked) throw new Error("This step branches. Pick which connection to follow (edgeId).");
-      edge = picked;
-    }
-    const next = graph.nodes.find((n) => n.id === edge.to);
-    if (!next) throw new Error("This step has no outgoing connection.");
-    await addEvent(db, runId, entity, node, "completed", actor, input.idempotencyKey, input.note ?? "", at);
-    await queueNode(db, run, graph, next, actor, input.idempotencyKey, at);
-  } else if (input.action === "reopen-step") {
-    await addEvent(db, runId, entity, node, "reopened", actor, input.idempotencyKey, input.note ?? "", at);
-    await db.prepare("UPDATE process_runs SET status='running' WHERE id=?").run(runId);
-  } else if (input.action === "choose-branch") {
-    if (node.kind !== "gateway-if") throw new Error("The current step is not a decision.");
-    const edge = graph.edges.find((e) => e.id === input.edgeId && e.from === node.id);
-    if (!edge) throw new Error("Pick one of the decision branches.");
-    await addEvent(db, runId, entity, node, "completed", actor, input.idempotencyKey, edge.label || edge.id, at);
-    const next = graph.nodes.find((n) => n.id === edge.to);
-    if (!next) throw new Error("That branch points at a missing step.");
-    await queueNode(db, run, graph, next, actor, input.idempotencyKey, at);
-  } else if (input.action === "pause") {
-    await addEvent(db, runId, entity, node, "paused", actor, input.idempotencyKey, input.note ?? "", at);
-    await db.prepare("UPDATE process_runs SET status='paused' WHERE id=?").run(runId);
-  } else if (input.action === "resume") {
-    await addEvent(db, runId, entity, node, "resumed", actor, input.idempotencyKey, input.note ?? "", at);
-    await db.prepare("UPDATE process_runs SET status=? WHERE id=?")
-      .run(node.kind === "gateway-if" ? "waiting-decision" : "running", runId);
-  } else if (input.action === "escalate-check") {
-    const queued = [...detail.events].reverse().find(
-      (e) => e.node_id === node.id && (e.event_type === "queued" || e.event_type === "reopened"));
-    if (step && queued && escalationDue(step, String(queued.created_at), at)) {
-      await db.prepare(
-        `INSERT INTO process_step_events (id,run_id,entity,node_id,step_id,event_type,actor,queue,assigned_role,note,idempotency_key,created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
-      ).run(newId("ev"), runId, entity, node.id, node.stepId ?? "", "escalated", actor,
-        step.queue || "", step.backupRole || "", `Unclaimed past ${step.responseMinutes} minutes; backup ${step.backupRole} takes it.`,
-        input.idempotencyKey, at);
+    };
+    const requireAssignment = () => {
+      // A named assignee owns the step. After an escalation the
+      // backup queue owns it, so any signed-in person may take it.
+      const assignee = (step?.assigneeName || "").trim();
+      if (assignee && actor !== assignee && !escalated) {
+        throw new Error(`This step is assigned to ${assignee}. Only they can move it.`);
+      }
+    };
+    const requireSopAck = async () => {
+      if (step?.sopId && step.sopVersion) {
+        // Acks are stored per version, so a person can hold rows for
+        // v2 and v3 at once. Ask for this step's exact version.
+        const ack = await tx.prepare(
+          "SELECT sop_version FROM process_sop_acks WHERE entity=? AND sop_id=? AND sop_version=? AND person=?"
+        ).get(entity, step.sopId, step.sopVersion, actor) as { sop_version: string } | undefined;
+        if (sopAckNeeded(step, ack?.sop_version ?? null)) {
+          throw new Error(`Acknowledge SOP ${step.sopId} version ${step.sopVersion} before starting this step.`);
+        }
+      }
+    };
+
+    // Transition table (audit F17). Every refusal throws before any
+    // event is written, so an unacknowledged, unstarted, or paused
+    // move leaves no trace in the timeline.
+    if (input.action === "start-step") {
+      requireStatus(["running"], "start this step");
+      if (node.kind !== "task" && node.kind !== "sub-process") {
+        throw new Error("Only a step can be started.");
+      }
+      if (startedEvent) throw new Error("This step is already started for this visit.");
+      requireAssignment();
+      await requireSopAck();
+      await addEvent(tx, runId, entity, node, "started", actor, input.idempotencyKey, input.note ?? "", at);
+    } else if (input.action === "complete-step") {
+      if (status === "waiting-decision" || node.kind === "gateway-if") {
+        throw new Error("This is a decision. Pick one of its branches instead of completing it.");
+      }
+      requireStatus(["running"], "complete this step");
+      // Completing must never choose a decision branch implicitly:
+      // on a decision node, or a task with several outgoing
+      // connections, the branch has to be picked explicitly.
+      if (node.kind === "gateway-if") {
+        throw new Error("This is a decision. Pick one of its branches instead of completing it.");
+      }
+      if (node.kind !== "task" && node.kind !== "sub-process") {
+        throw new Error("Only a step can be completed.");
+      }
+      if (!startedEvent) {
+        throw new Error("Start this step before completing it, so the SOP acknowledgment and the handling time are recorded.");
+      }
+      requireAssignment();
+      if (String(startedEvent.actor) !== actor && !escalated && !(step?.assigneeName || "").trim()) {
+        throw new Error(`This step was started by ${String(startedEvent.actor)}. Only they can complete it.`);
+      }
+      await requireSopAck();
+      const outgoing = graph.edges.filter((e) => e.from === node.id);
+      if (!outgoing.length) throw new Error("This step has no outgoing connection.");
+      let edge = outgoing[0];
+      if (outgoing.length > 1) {
+        const picked = outgoing.find((e) => e.id === input.edgeId);
+        if (!picked) throw new Error("This step branches. Pick which connection to follow (edgeId).");
+        edge = picked;
+      }
+      const next = graph.nodes.find((n) => n.id === edge.to);
+      if (!next) throw new Error("This step has no outgoing connection.");
+      await addEvent(tx, runId, entity, node, "completed", actor, input.idempotencyKey, input.note ?? "", at);
+      await queueNode(tx, run, graph, next, actor, input.idempotencyKey, at);
+    } else if (input.action === "reopen-step") {
+      requireStatus(["running"], "reopen this step");
+      if (!startedEvent) throw new Error("This step has not been started for this visit, so there is nothing to reopen.");
+      requireAssignment();
+      await addEvent(tx, runId, entity, node, "reopened", actor, input.idempotencyKey, input.note ?? "", at);
+      await tx.prepare("UPDATE process_runs SET status='running' WHERE id=?").run(runId);
+    } else if (input.action === "choose-branch") {
+      requireStatus(["waiting-decision"], "choose a branch");
+      if (node.kind !== "gateway-if") throw new Error("The current step is not a decision.");
+      const edge = graph.edges.find((e) => e.id === input.edgeId && e.from === node.id);
+      if (!edge) throw new Error("Pick one of the decision branches.");
+      await addEvent(tx, runId, entity, node, "completed", actor, input.idempotencyKey, edge.label || edge.id, at);
+      const next = graph.nodes.find((n) => n.id === edge.to);
+      if (!next) throw new Error("That branch points at a missing step.");
+      await queueNode(tx, run, graph, next, actor, input.idempotencyKey, at);
+    } else if (input.action === "pause") {
+      requireStatus(["running", "waiting-decision"], "pause this run");
+      await addEvent(tx, runId, entity, node, "paused", actor, input.idempotencyKey, input.note ?? "", at);
+      await tx.prepare("UPDATE process_runs SET status='paused' WHERE id=?").run(runId);
+    } else if (input.action === "resume") {
+      requireStatus(["paused"], "resume this run");
+      await addEvent(tx, runId, entity, node, "resumed", actor, input.idempotencyKey, input.note ?? "", at);
+      await tx.prepare("UPDATE process_runs SET status=? WHERE id=?")
+        .run(node.kind === "gateway-if" ? "waiting-decision" : "running", runId);
+    } else if (input.action === "escalate-check") {
+      requireStatus(["running"], "check escalation");
+      if (startedEvent) throw new Error("This step is already started, so it is claimed and cannot escalate.");
+      const queued = [...detail.events].reverse().find(
+        (e) => e.node_id === node.id && (e.event_type === "queued" || e.event_type === "reopened"));
+      if (step && queued && escalationDue(step, String(queued.created_at), at)) {
+        await tx.prepare(
+          `INSERT INTO process_step_events (id,run_id,entity,node_id,step_id,event_type,actor,queue,assigned_role,note,idempotency_key,created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
+        ).run(newId("ev"), runId, entity, node.id, node.stepId ?? "", "escalated", actor,
+          step.queue || "", step.backupRole || "", `Unclaimed past ${step.responseMinutes} minutes; backup ${step.backupRole} takes it.`,
+          input.idempotencyKey, at);
+      } else {
+        await addEvent(tx, runId, entity, node, "escalation-checked", actor, input.idempotencyKey, "Not due yet.", at);
+      }
     } else {
-      await addEvent(db, runId, entity, node, "escalation-checked", actor, input.idempotencyKey, "Not due yet.", at);
+      throw new Error("Unknown run action: " + input.action);
     }
-  } else {
-    throw new Error("Unknown run action: " + input.action);
-  }
-  return { ...(await getRun(db, entity, runId))!, duplicate: false };
+    return { ...(await getRun(tx, entity, runId))!, duplicate: false };
+  });
 }
 
 export async function ackSop(db: ActusDb, entity: string, sopId: string, sopVersion: string, person: string) {
@@ -463,17 +551,29 @@ export async function publishSkillVersion(
   db: ActusDb, entity: string, skillId: string,
   snapshot: Record<string, unknown>, examples: unknown[], approved: boolean, by: string
 ) {
-  const row = (await db.prepare(
-    "SELECT COALESCE(MAX(version_no),0) AS v FROM ai_skill_versions WHERE entity=? AND skill_id=?"
-  ).get(entity, skillId)) as { v: number };
-  const versionNo = Number(row.v) + 1;
-  const id = newId("sv");
-  await db.prepare(
-    `INSERT INTO ai_skill_versions (id,entity,skill_id,version_no,snapshot_json,examples_json,approved,created_by,created_at)
-     VALUES (?,?,?,?,?,?,?,?,?)`
-  ).run(id, entity, skillId, versionNo, JSON.stringify(snapshot), JSON.stringify(examples ?? []),
-    approved ? 1 : 0, by, nowIso());
-  return { id, skillId, versionNo, approved };
+  // Audit F42: publishing and approving are one transaction under a
+  // per-skill lock. Approving the new version clears the old one in
+  // the same unit, so there is never a moment with two approved
+  // versions or none. Publishing a deliberate draft (approved false)
+  // leaves the current approved version untouched.
+  return inTransaction(db, async (tx) => {
+    await advisoryLock(tx, "ai-skill:" + entity + ":" + skillId);
+    const row = (await tx.prepare(
+      "SELECT COALESCE(MAX(version_no),0) AS v FROM ai_skill_versions WHERE entity=? AND skill_id=?"
+    ).get(entity, skillId)) as { v: number };
+    const versionNo = Number(row.v) + 1;
+    const id = newId("sv");
+    if (approved) {
+      await tx.prepare("UPDATE ai_skill_versions SET approved=0 WHERE entity=? AND skill_id=? AND approved=1")
+        .run(entity, skillId);
+    }
+    await tx.prepare(
+      `INSERT INTO ai_skill_versions (id,entity,skill_id,version_no,snapshot_json,examples_json,approved,created_by,created_at)
+       VALUES (?,?,?,?,?,?,?,?,?)`
+    ).run(id, entity, skillId, versionNo, JSON.stringify(snapshot), JSON.stringify(examples ?? []),
+      approved ? 1 : 0, by, nowIso());
+    return { id, skillId, versionNo, approved };
+  });
 }
 export async function listSkillVersions(db: ActusDb, entity: string, skillId: string) {
   const rows = (await db.prepare(
@@ -483,12 +583,26 @@ export async function listSkillVersions(db: ActusDb, entity: string, skillId: st
 }
 /** Rollback = approve an older version again; history is never rewritten. */
 export async function approveSkillVersion(db: ActusDb, entity: string, skillId: string, versionNo: number) {
-  await db.prepare("UPDATE ai_skill_versions SET approved=0 WHERE entity=? AND skill_id=?").run(entity, skillId);
-  const res = await db.prepare(
-    "UPDATE ai_skill_versions SET approved=1 WHERE entity=? AND skill_id=? AND version_no=?"
-  ).run(entity, skillId, versionNo) as { changes?: number; rowCount?: number };
-  if ((res.changes ?? res.rowCount ?? 1) === 0) throw new Error("Skill version not found.");
-  return { skillId, approvedVersion: versionNo };
+  // Audit F42: validate the target version exists before changing
+  // anything, inside one transaction under the per-skill lock. A
+  // failed approval used to clear the approved version first and
+  // then throw, leaving the skill with nothing approved. Now an
+  // invalid version preserves the current approval, and simultaneous
+  // approvals serialize so exactly one version ends up approved.
+  return inTransaction(db, async (tx) => {
+    await advisoryLock(tx, "ai-skill:" + entity + ":" + skillId);
+    const target = await tx.prepare(
+      "SELECT id FROM ai_skill_versions WHERE entity=? AND skill_id=? AND version_no=?"
+    ).get(entity, skillId, versionNo);
+    if (!target) throw new Error("Skill version not found.");
+    await tx.prepare("UPDATE ai_skill_versions SET approved=0 WHERE entity=? AND skill_id=? AND approved=1")
+      .run(entity, skillId);
+    const res = await tx.prepare(
+      "UPDATE ai_skill_versions SET approved=1 WHERE entity=? AND skill_id=? AND version_no=?"
+    ).run(entity, skillId, versionNo) as { changes?: number; rowCount?: number };
+    if ((res.changes ?? res.rowCount ?? 1) === 0) throw new Error("Skill version not found.");
+    return { skillId, approvedVersion: versionNo };
+  });
 }
 
 export type SkillVersionRow = {
