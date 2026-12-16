@@ -13,6 +13,8 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 register("./ts-resolve-hooks.mjs", import.meta.url);
 register("./ts-alias-hooks.mjs", import.meta.url);
 
+process.env.ACTUS_WIDGET_SIGNING_SECRET =
+  process.env.ACTUS_WIDGET_SIGNING_SECRET || "test-only-widget-signing-key-0123456789abcdef";
 const widgets = await import("../src/lib/widgets.ts");
 const page = fs.readFileSync(path.join(root, "src/app/widgets/page.tsx"), "utf8");
 const route = fs.readFileSync(path.join(root, "src/app/api/widgets/route.ts"), "utf8");
@@ -116,11 +118,13 @@ test("library page: exact shell, search, categories, badges, review queue", () =
 });
 
 test("runtime is sandboxed with CSP and a permission bridge", () => {
+  const runtimeSrc = fs.readFileSync(path.join(root, "src/lib/widget-runtime.ts"), "utf8");
   assert.match(page, /sandbox="allow-scripts"/);
   assert.ok(!page.includes("allow-same-origin"));
-  assert.match(page, /Content-Security-Policy/);
-  assert.match(page, /connect-src 'none'/);
+  assert.match(runtimeSrc, /Content-Security-Policy/);
+  assert.match(runtimeSrc, /connect-src 'none'/);
   assert.match(page, /postMessage/);
+  assert.match(page, /ev\.source !== frameRef\.current\.contentWindow/);
 });
 
 test("sidebar has Add widget and search finds the library", () => {
@@ -139,7 +143,7 @@ test("API enforces session, business scope, manage role, and permissions", () =>
     "data-get", "data-set", "record-counts", "calculate"]) {
     assert.ok(route.includes(`"${action}"`), action);
   }
-  assert.match(route, /widgetMay/);
+  assert.match(route, /authorizeWidgetBridge/);
 });
 
 test("Codex ten: signature survives save, private bridge, isolation, runtime", () => {
@@ -147,13 +151,14 @@ test("Codex ten: signature survives save, private bridge, isolation, runtime", (
   assert.equal(checked.ok, true);
   const saved = JSON.parse(JSON.stringify(checked.manifest));
   assert.equal(widgets.verifyManifestSignature(saved, widgets.signManifest(checked.manifest)), true);
-  assert.match(route, /status === "private"\) \|\| library\.find/);
-  assert.match(route, /if \(flat\.some\(\(c\) => c === entity\)\)/);
+  assert.match(route, /authorizeWidgetBridge/);
+  assert.match(route, /widgetRecordCounts/);
   assert.ok(!route.includes("session.entities.includes(c)"));
   const lib = fs.readFileSync(path.join(root, "src/lib/widgets.ts"), "utf8");
-  assert.match(lib, /ON CONFLICT \(slug, version, tier, owner_entity\)/);
+  assert.match(lib, /releases are immutable/);
+  assert.match(lib, /pg_advisory_xact_lock/);
   assert.match(lib, /DELETE FROM widget_data WHERE entity = \? AND slug = \? AND scope = \? AND owner_email = \?/);
-  assert.match(lib, /ownerEmail: input\.scope === "user"/);
+  assert.match(lib, /const ownerEmail = input\.scope === "user" \? input\.ownerEmail : ""/);
   assert.ok(!lib.includes("Widget tab. Open the Widget Library"));
   assert.match(app, /\/widgets\?embed=/);
   assert.match(page, /q\.get\("embed"\)/);

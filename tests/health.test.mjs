@@ -177,6 +177,7 @@ const FULL_ENV = {
   NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321",
   NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon-key-for-test-only",
   SUPABASE_SERVICE_ROLE_KEY: "SECRET-SENTINEL-12345",
+  ACTUS_WIDGET_SIGNING_SECRET: "test-only-widget-signing-key-0123456789abcdef",
   DATABASE_URL: "postgresql://postgres:postgres@localhost:54322/postgres",
 };
 
@@ -184,7 +185,7 @@ test("env check passes when all required variables are set", () => {
   const check = checkEnv({ ...FULL_ENV });
   assert.equal(check.id, "env");
   assert.equal(check.status, "pass");
-  assert.match(check.detail, /3 of 3 required set/);
+  assert.match(check.detail, /4 of 4 required set/);
 });
 
 test("env check fails naming the missing required variable", () => {
@@ -201,6 +202,7 @@ test("env check accepts the NEXT_PUBLIC_ twin for the Supabase URL and anon key"
     SUPABASE_URL: "http://127.0.0.1:54321",
     SUPABASE_ANON_KEY: "anon-key-for-test-only",
     SUPABASE_SERVICE_ROLE_KEY: "SECRET-SENTINEL-12345",
+  ACTUS_WIDGET_SIGNING_SECRET: "test-only-widget-signing-key-0123456789abcdef",
   };
   assert.equal(checkEnv(env).status, "pass");
 });

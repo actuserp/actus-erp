@@ -53,12 +53,64 @@ fails validation.
 
 Categories: Media, Reporting, Productivity, Forms, Finance, Operations.
 
+## Releases and installs
+
+Every submitted package is an immutable release, named by slug,
+version, owner scope, and manifest checksum. A release can never be
+overwritten: submit a changed package under a new version. The
+catalog (approved and private releases) and the review queue
+(pending releases) are separate, so a pending v3 never hides an
+installable v1, and a maintainer reviews and promotes one exact
+release at a time.
+
+An install pins one exact release. Publishing a newer release
+changes nothing for existing installs; the library shows the update
+and the install moves only when someone chooses Update. A business
+install and a just-for-me install of the same widget are separate,
+with separate tabs and data. Disabling a widget keeps its install
+and data; removing it removes the tab, and its data is kept or
+deleted, the installer's choice.
+
+## Signing key
+
+Packages are signed with a dedicated deployment key,
+`ACTUS_WIDGET_SIGNING_SECRET` (at least 32 characters; generate one
+with `openssl rand -hex 32`). There is no fallback key and no shared
+development secret. Without it, widget signing and verification
+block with setup instructions and the doctor fails its environment
+check. Set it in `.env.local` locally and in the deploy environment
+in production, and keep the same key across restores: a backup's
+widget packages are revalidated against it on restore.
+
+Rotating the key:
+
+1. Set `ACTUS_WIDGET_SIGNING_SECRET` to the new key and
+   `ACTUS_WIDGET_SIGNING_SECRET_PREVIOUS` to the old key. Restart.
+   Packages signed with the old key still verify.
+2. As an Admin or Manager, run the signature revalidation action
+   (`revalidate-signatures` on the widgets API). Every release that
+   verifies under the previous key is re-signed under the new key;
+   anything that verifies under neither is named and left alone.
+3. Remove `ACTUS_WIDGET_SIGNING_SECRET_PREVIOUS` and restart.
+
+Rotating any other key (Supabase, Stripe, and so on) never affects
+widget packages.
+
 ## Security model
 
-- Signed manifests. A tampered package fails verification.
+- Signed manifests. A tampered package fails verification and
+  cannot list, install, or run.
 - Sandboxed iframe, strict CSP, no network from inside the widget.
+  The runtime script is compiled and tested as the browser receives
+  it, and a failed save keeps your typed entry in place.
 - Data is scoped to one business. A widget in one business can never
-  read another business's data.
-- Record access is counts only, and only when declared and approved.
-- Removing a widget removes its tab; its data is kept or deleted, the
-  installer's choice.
+  read another business's data. The bridge authorizes every call
+  against the exact installed release: a disabled widget, a stale
+  tab, or another user's personal widget changes nothing.
+- Record access is counts only, only for a source declared in the
+  signed manifest, and only through its authorized adapter. The
+  Pipeline Chart counts open deals by their stage column for the
+  install's business only.
+- Backups include widget packages, installs, and data. A backup
+  from before widgets restores with an explicit warning that it
+  removes the target install's widgets.

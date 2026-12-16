@@ -26,8 +26,26 @@ import type { ActusDb } from "./db";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from "node:crypto";
 import { insertMeta, localToday } from "./crm-server";
 import { migrateLegacyIntegrationSecrets, redactSecretText, scrubSecretSeedRows } from "./integration-secrets";
+import {
+  BUILTIN_WIDGETS,
+  manifestChecksumFull,
+  validateManifest,
+  verifyManifestSignature,
+  widgetReleaseId,
+  WidgetSigningKeyError,
+  type WidgetManifest,
+} from "./widgets";
 
-export const BACKUP_VERSION = 1;
+// Backup format v2 (audit F23, Dec 15, 2026) adds the widget
+// tables: packages, installs, and widget data, in dependency
+// order after workspace_tabs. A v1 backup predates widgets; it
+// still restores, explicitly: its widget tables read as empty, so
+// restoring it removes the target install's widgets, and the
+// restore warnings say so before anything is written. Package
+// signatures and checksums are revalidated on restore, so a
+// tampered package in a backup file is refused, never planted.
+export const BACKUP_VERSION = 2;
+export const LEGACY_BACKUP_VERSION = 1;
 
 // Encrypted backups (Dec 10, 2026, item 4).
 //
@@ -156,13 +174,15 @@ export type BackupData = {
   kind: "actus-backup";
   exportedAt: string;
   tables: Record<string, Record<string, unknown>[]>;
+  /** True for a v1 file that predates widgets: widget tables are empty. */
+  legacyPreWidget?: boolean;
 };
 
 type ColSpec = { name: string; json?: boolean; num?: boolean; nullable?: boolean };
 
 type TableSpec = { cols: ColSpec[]; orderBy: string };
 
-/** The 29 backed-up tables, in export order. */
+/** The backed-up tables, in dependency (export and insert) order. */
 export const BACKUP_TABLES: Record<string, TableSpec> = {
   seed_dbs: {
     cols: [{ name: "key" }, { name: "module" }, { name: "sub_key" }, { name: "cols", json: true }],
@@ -555,6 +575,42 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
     cols: [{ name: "entity" }, { name: "mode" }, { name: "updated_at" }],
     orderBy: "entity",
   },
+  // Widget Library (migrations 0025, 0026, 0029; backup v2, audit
+  // F23). Packages first, then installs pinned to a release, then
+  // widget data, after the workspace tabs installs point at.
+  // release_id and checksum are nullable in the spec so a backup
+  // taken before migration 0029 still exports; validation fills
+  // the defaults and revalidates every signature.
+  widget_packages: {
+    cols: [
+      { name: "slug" }, { name: "version" }, { name: "manifest", json: true },
+      { name: "signature" }, { name: "status" }, { name: "created_by" },
+      { name: "created_at" }, { name: "tier" }, { name: "source_url" },
+      { name: "owner_entity" }, { name: "review_note" },
+      { name: "checks_json", json: true }, { name: "screenshots_json", json: true },
+      { name: "release_id", nullable: true }, { name: "checksum", nullable: true },
+    ],
+    orderBy: "slug, owner_entity, version",
+  },
+  widget_installs: {
+    cols: [
+      { name: "id" }, { name: "entity" }, { name: "slug" }, { name: "version" },
+      { name: "scope" }, { name: "owner_email" }, { name: "enabled", num: true },
+      { name: "tab_id" }, { name: "installed_by" }, { name: "installed_at" },
+      { name: "updated_at" }, { name: "tier", nullable: true },
+      { name: "owner_entity", nullable: true }, { name: "release_id", nullable: true },
+      { name: "checksum", nullable: true },
+    ],
+    orderBy: "entity, slug, scope, owner_email",
+  },
+  widget_data: {
+    cols: [
+      { name: "entity" }, { name: "slug" }, { name: "scope" },
+      { name: "owner_email" }, { name: "key" }, { name: "value", json: true },
+      { name: "updated_at" },
+    ],
+    orderBy: "entity, slug, scope, owner_email, key",
+  },
   // Team channels (Dec 13, 2026, migration 0015). A restore carries
   // channels, members, messages, reactions, and read state with the
   // rest of the install.
@@ -709,7 +765,7 @@ async function selectTableRows(
   try {
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
-    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs" || table === "website_proposals") && isMissingTableError(err)) return [];
+    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs" || table.startsWith("widget_") || table === "website_proposals") && isMissingTableError(err)) return [];
     // A column added by a later migration (quote_id, migration 0008)
     // does not exist yet on an older database: retry without it and
     // read it as null, so export and counts keep working there. Only
@@ -781,7 +837,10 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
   }
   const obj = data as Record<string, unknown>;
   if (obj.kind !== "actus-backup") errors.push('Not an Actus backup (missing kind "actus-backup")');
-  if (obj.version !== BACKUP_VERSION) errors.push(`Unsupported backup version ${String(obj.version)} (expected ${BACKUP_VERSION})`);
+  const legacyPreWidget = obj.version === LEGACY_BACKUP_VERSION;
+  if (obj.version !== BACKUP_VERSION && !legacyPreWidget) {
+    errors.push(`Unsupported backup version ${String(obj.version)} (expected ${BACKUP_VERSION}, or legacy ${LEGACY_BACKUP_VERSION})`);
+  }
   if (typeof obj.exportedAt !== "string" || obj.exportedAt === "") errors.push("Backup is missing its export date");
   if (typeof obj.tables !== "object" || obj.tables === null || Array.isArray(obj.tables)) {
     errors.push("Backup is missing its tables");
@@ -794,6 +853,15 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
   for (const [name, spec] of Object.entries(BACKUP_TABLES)) {
     const rows = tables[name];
     if (rows === undefined) {
+      // A v1 backup predates widgets (audit F23): the omission is
+      // explicit, the tables read as empty, and restoring removes
+      // the target install's widgets with a warning first. Every
+      // other missing table, and any missing table in a v2 file,
+      // is refused.
+      if (legacyPreWidget && name.startsWith("widget_")) {
+        tables[name] = [];
+        continue;
+      }
       errors.push(`Backup is missing table "${name}"`);
       continue;
     }
@@ -824,7 +892,9 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
                 ? "Entity 1"
                 : name === "esign_envelopes" && col.name === "reminder_count"
                   ? 0
-                  : null;
+                  : name.startsWith("widget_")
+                    ? ""
+                    : null;
             continue;
           }
           errors.push(`Table "${name}" row ${i + 1} is missing column "${col.name}"`);
@@ -832,6 +902,7 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
         }
         if (v === null) {
           if (!col.nullable) errors.push(`Table "${name}" row ${i + 1} has null in required column "${col.name}"`);
+          else if (name.startsWith("widget_")) r[col.name] = "";
           continue;
         }
         if (col.num && typeof v !== "number") errors.push(`Table "${name}" row ${i + 1} column "${col.name}" must be a number`);
@@ -840,8 +911,131 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
       }
     });
   }
+  if (errors.length === 0) validateWidgetBackupTables(tables, errors);
   if (errors.length > 0) return { ok: false, errors };
-  return { ok: true, data: data as BackupData };
+  const out = data as BackupData;
+  if (legacyPreWidget) out.legacyPreWidget = true;
+  return { ok: true, data: out };
+}
+
+const WIDGET_TABLES = ["widget_packages", "widget_installs", "widget_data"] as const;
+
+/**
+ * Revalidate the widget tables in a backup (audit F23): every
+ * package manifest is well formed, its signature verifies under
+ * the deployment signing key (or the previous key during a
+ * rotation), and its stored checksum and release id agree with
+ * the manifest. Every install references a package in the file or
+ * a built-in core release, at the exact version and owner scope,
+ * so a clean restore brings back the same owner, entry, and
+ * version, disabled installs included, and nothing unrelated.
+ */
+function validateWidgetBackupTables(
+  tables: Record<string, unknown>,
+  errors: string[]
+): void {
+  const packages = (tables.widget_packages ?? []) as Record<string, unknown>[];
+  const installs = (tables.widget_installs ?? []) as Record<string, unknown>[];
+  const dataRows = (tables.widget_data ?? []) as Record<string, unknown>[];
+  const releaseKeys = new Set<string>();
+  const byIdentity = new Map<string, { checksum: string; releaseId: string }>();
+  for (const builtin of BUILTIN_WIDGETS) {
+    byIdentity.set(`${builtin.slug}@${builtin.version}#`, {
+      checksum: manifestChecksumFull(builtin),
+      releaseId: widgetReleaseId(builtin, ""),
+    });
+  }
+  packages.forEach((row, i) => {
+    const label = `Widget package row ${i + 1} (${String(row.slug)} ${String(row.version)})`;
+    const manifestRaw = typeof row.manifest === "string"
+      ? (() => { try { return JSON.parse(row.manifest as string) as unknown; } catch { return null; } })()
+      : row.manifest;
+    const checked = validateManifest(manifestRaw);
+    if (!checked.ok) {
+      errors.push(`${label} has an invalid manifest: ${checked.errors.join(" ")}`);
+      return;
+    }
+    const manifest: WidgetManifest = checked.manifest;
+    if (manifest.slug !== row.slug || manifest.version !== row.version) {
+      errors.push(`${label} does not match its manifest slug and version.`);
+      return;
+    }
+    const tier = String(row.tier || "community");
+    const ownerEntity = String(row.owner_entity || "");
+    if (!["core", "community", "private"].includes(tier)) {
+      errors.push(`${label} has unknown tier "${tier}".`);
+    }
+    if (tier === "private" && !ownerEntity) {
+      errors.push(`${label} is private but names no owning business.`);
+    }
+    if (tier !== "private" && ownerEntity) {
+      errors.push(`${label} is a library release but names an owning business.`);
+    }
+    if (!["approved", "pending-review", "rejected", "changes-requested", "private"].includes(String(row.status))) {
+      errors.push(`${label} has unknown status "${String(row.status)}".`);
+    }
+    try {
+      if (!verifyManifestSignature(manifest, String(row.signature || ""))) {
+        errors.push(`${label} failed signature verification. The backup may be tampered, or it was signed with a different widget signing key.`);
+        return;
+      }
+    } catch (err) {
+      if (err instanceof WidgetSigningKeyError) {
+        errors.push(err.message);
+        return;
+      }
+      throw err;
+    }
+    const checksum = manifestChecksumFull(manifest);
+    if (row.checksum && row.checksum !== checksum) {
+      errors.push(`${label} checksum does not match its manifest.`);
+      return;
+    }
+    const releaseId = widgetReleaseId(manifest, ownerEntity);
+    if (row.release_id && row.release_id !== releaseId) {
+      errors.push(`${label} release id does not match its manifest.`);
+      return;
+    }
+    const identity = `${manifest.slug}@${manifest.version}#${ownerEntity}`;
+    if (releaseKeys.has(identity)) {
+      errors.push(`${label} duplicates another release with the same slug, version, and owner scope.`);
+      return;
+    }
+    releaseKeys.add(identity);
+    byIdentity.set(identity, { checksum, releaseId });
+  });
+  installs.forEach((row, i) => {
+    const label = `Widget install row ${i + 1} (${String(row.slug)} ${String(row.version)} in ${String(row.entity)})`;
+    if (!["business", "user"].includes(String(row.scope))) {
+      errors.push(`${label} has unknown scope "${String(row.scope)}".`);
+    }
+    if (row.scope === "user" && !String(row.owner_email || "")) {
+      errors.push(`${label} is a personal install with no owner.`);
+    }
+    if (row.scope === "business" && String(row.owner_email || "")) {
+      errors.push(`${label} is a business install but names a personal owner.`);
+    }
+    const identity = `${String(row.slug)}@${String(row.version)}#${String(row.owner_entity || "")}`;
+    const release = byIdentity.get(identity);
+    if (!release) {
+      errors.push(`${label} references a widget release that is not in the backup.`);
+      return;
+    }
+    if (row.checksum && row.checksum !== release.checksum) {
+      errors.push(`${label} checksum does not match its release.`);
+    }
+    if (row.release_id && row.release_id !== release.releaseId) {
+      errors.push(`${label} release id does not match its release.`);
+    }
+  });
+  dataRows.forEach((row, i) => {
+    if (!["business", "user"].includes(String(row.scope))) {
+      errors.push(`Widget data row ${i + 1} has unknown scope "${String(row.scope)}".`);
+    }
+    if (row.scope === "user" && !String(row.owner_email || "")) {
+      errors.push(`Widget data row ${i + 1} is personal data with no owner.`);
+    }
+  });
 }
 
 export type BackupCounts = {
@@ -852,6 +1046,9 @@ export type BackupCounts = {
   entities: string[];
   views: number;
   importHistory: number;
+  widgetPackages: number;
+  widgetInstalls: number;
+  widgetData: number;
   totalRows: number;
 };
 
@@ -876,6 +1073,9 @@ function countsFromTables(tables: Record<string, Record<string, unknown>[]>): Ba
     entities,
     views: (tables.views ?? []).length,
     importHistory: (tables.import_history ?? []).length,
+    widgetPackages: (tables.widget_packages ?? []).length,
+    widgetInstalls: (tables.widget_installs ?? []).length,
+    widgetData: (tables.widget_data ?? []).length,
     totalRows: total,
   };
 }
@@ -930,6 +1130,21 @@ export function restoreWarnings(current: BackupCounts, backup: BackupCounts): st
       `Backup has ${backup.seedRows} seeded rows; this install has ${current.seedRows}. Restoring will remove ${current.seedRows - backup.seedRows} rows.`
     );
   }
+  if (current.widgetInstalls > 0 && backup.widgetInstalls === 0) {
+    warnings.push(
+      `Backup has no widget installs (it may predate widgets); this install has ${current.widgetInstalls}. ` +
+        `Restoring will remove those widgets, their tabs, and their saved data.`
+    );
+  } else if (backup.widgetInstalls < current.widgetInstalls) {
+    warnings.push(
+      `Backup has ${backup.widgetInstalls} widget installs; this install has ${current.widgetInstalls}. Restoring will remove ${current.widgetInstalls - backup.widgetInstalls} widget installs.`
+    );
+  }
+  if (current.widgetData > 0 && backup.widgetData === 0 && backup.widgetInstalls > 0) {
+    warnings.push(
+      `Backup has widget installs but no widget data; this install has ${current.widgetData} widget data rows. Restoring will remove that saved widget data.`
+    );
+  }
   return warnings;
 }
 
@@ -949,8 +1164,14 @@ export async function restoreBackup(db: ActusDb, data: BackupData): Promise<void
   scrubBackupSecrets(data.tables);
   await db.exec("BEGIN");
   try {
-    for (const [table, spec] of Object.entries(BACKUP_TABLES)) {
+    // Dependency order (audit F23): delete in reverse table order
+    // (widget data, installs, packages, then tabs and the rest),
+    // insert in forward order, all in one transaction.
+    const entries = Object.entries(BACKUP_TABLES);
+    for (const [table] of [...entries].reverse()) {
       await db.prepare(`DELETE FROM ${table}`).run();
+    }
+    for (const [table, spec] of entries) {
       const colList = spec.cols.map((c) => c.name).join(", ");
       const placeholders = spec.cols.map(() => "?").join(", ");
       const insert = db.prepare(`INSERT INTO ${table} (${colList}) VALUES (${placeholders})`);

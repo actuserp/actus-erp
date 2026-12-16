@@ -424,11 +424,13 @@ const REQUIRED_ENV: { label: string; names: string[] }[] = [
   { label: "Supabase URL", names: ["SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL"] },
   { label: "Supabase anon key", names: ["SUPABASE_ANON_KEY", "NEXT_PUBLIC_SUPABASE_ANON_KEY"] },
   { label: "Service-role key", names: ["SUPABASE_SERVICE_ROLE_KEY"] },
+  { label: "Widget signing key", names: ["ACTUS_WIDGET_SIGNING_SECRET"] },
 ];
 
 const OPTIONAL_ENV = [
   "DATABASE_URL",
   "ACTUS_BOOTSTRAP_SECRET",
+  "ACTUS_WIDGET_SIGNING_SECRET_PREVIOUS",
   "ACTUS_HOSTED",
   "CRON_SECRET",
   "ACTUS_SOCIAL_KEY",
@@ -462,6 +464,8 @@ const PLACEHOLDER_VALUES = new Set([
   "whsec_paste-your-stripe-webhook-secret",
   "gsk_paste-your-groq-api-key",
   "paste-your-ai-image-api-key",
+  "actus-widget-dev-secret",
+  "paste-a-long-random-secret",
 ]);
 
 export function envVarIsSet(env: NodeJS.ProcessEnv, name: string): boolean {
@@ -475,6 +479,16 @@ export function envVarIsSet(env: NodeJS.ProcessEnv, name: string): boolean {
 
 export function checkEnv(env: NodeJS.ProcessEnv = process.env): HealthCheck {
   const missing = REQUIRED_ENV.filter((r) => !r.names.some((n) => envVarIsSet(env, n)));
+  // Widget signing key strength (audit F47): a short key counts as
+  // missing, the same rule the widget signer enforces.
+  const widgetKey = String(env.ACTUS_WIDGET_SIGNING_SECRET ?? "").trim();
+  if (
+    widgetKey &&
+    widgetKey.length < 32 &&
+    !missing.some((r) => r.names.includes("ACTUS_WIDGET_SIGNING_SECRET"))
+  ) {
+    missing.push({ label: "Widget signing key (at least 32 characters)", names: ["ACTUS_WIDGET_SIGNING_SECRET"] });
+  }
   const optionalSet = OPTIONAL_ENV.filter((n) => envVarIsSet(env, n)).length;
   const summary = `${REQUIRED_ENV.length - missing.length} of ${REQUIRED_ENV.length} required set` +
     ` · ${optionalSet} of ${OPTIONAL_ENV.length} optional set`;

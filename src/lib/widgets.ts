@@ -20,8 +20,19 @@
 //   (entity). A widget installed in one business can never read
 //   another business's data; the API resolves the entity from the
 //   session, never from widget input.
-// - Manifests are signed (HMAC over the canonical manifest). A
+// - Manifests are signed (HMAC over the canonical manifest) with a
+//   dedicated deployment key, ACTUS_WIDGET_SIGNING_SECRET. There is
+//   no shared or fallback secret: without the key, widget signing
+//   and verification block with setup instructions (audit F47). A
 //   tampered package fails verification and cannot install or run.
+// - A release is immutable: slug, version, owner scope, and the
+//   manifest checksum name it (releaseId), and a submitted release
+//   can never be overwritten. The catalog (approved and private
+//   releases) and the review queue (pending releases) are separate
+//   lists, so a pending v3 never hides an installable v1 (F22).
+// - An install pins one exact release. Publishing a newer release
+//   changes nothing for existing installs; updating is an explicit
+//   action that moves the install and its tab stamp together (F21).
 // - AI-built widgets follow the same path: the AI builder drafts a
 //   package from a prompt, a person reviews the manifest and its
 //   permissions, and only an approved package enters the library.
@@ -105,6 +116,12 @@ export type WidgetPackage = {
   signature: string;
   status: "approved" | "pending-review" | "rejected" | "changes-requested" | "private";
   tier: WidgetTier;
+  /** Immutable release identity: slug@version#owner-scope:checksum. */
+  releaseId: string;
+  /** Full SHA-256 of the canonical manifest. */
+  checksum: string;
+  /** Owning business for a private release; "" for library releases. */
+  ownerEntity: string;
   sourceUrl: string;
   reviewNote: string;
   checks: WidgetCheck[];
@@ -121,6 +138,12 @@ export type WidgetInstall = {
   version: string;
   scope: "business" | "user";
   ownerEmail: string;
+  /** Tier and owner scope of the pinned release. */
+  tier: WidgetTier;
+  ownerEntity: string;
+  /** Exact release this install runs; never moves on its own. */
+  releaseId: string;
+  checksum: string;
   enabled: boolean;
   tabId: string;
   installedBy: string;
@@ -133,6 +156,36 @@ export type WidgetInstall = {
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,60}$/;
 const VERSION_RE = /^\d+\.\d+\.\d+$/;
 const UNSAFE_RE = /<script|javascript:|data:text\/html|on\w+\s*=|eval\s*\(|function\s*\(|=>/i;
+
+/** HTTPS check by URL parser, never by slash-escaped pattern (F20). */
+export function isHttpsUrl(value: unknown): boolean {
+  const text = String(value ?? "").trim();
+  if (!text.startsWith("https://")) return false;
+  try {
+    return new URL(text).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Record-count sources a chart may declare (audit F31). Each source
+ * is an authorized adapter with named owner and stage columns and
+ * explicit open rules; a widget can only ever read a source its
+ * signed manifest declares, and only through its adapter. Counts
+ * only: no record names, values, or contacts leave the adapter.
+ */
+export const WIDGET_COUNT_SOURCES = {
+  "crm:deals": {
+    table: "crm_records",
+    db: "deals",
+    ownerColumn: "entity",
+    stageColumn: "stage",
+    openStages: ["New lead", "Contacted", "Qualified", "Proposal", "Negotiation"],
+    closedStages: ["Won", "Lost"],
+  },
+} as const;
+export type WidgetCountSource = keyof typeof WIDGET_COUNT_SOURCES;
 
 export function validateManifest(input: unknown): { ok: true; manifest: WidgetManifest } | { ok: false; errors: string[] } {
   const errors: string[] = [];
@@ -169,7 +222,7 @@ export function validateManifest(input: unknown): { ok: true; manifest: WidgetMa
     if (b.body !== undefined) block.body = String(b.body).slice(0, 2000);
     if (type === "audio-player") {
       const src = String(b.src ?? "").trim();
-      if (src && !/^https:\/\//i.test(src)) errors.push("Audio source must be an https URL.");
+      if (src && !isHttpsUrl(src)) errors.push("Audio source must be an https URL.");
       block.src = src.slice(0, 500);
       if (!permissions.includes("audio:play")) errors.push("An audio player block needs the audio:play permission.");
     }
@@ -180,6 +233,12 @@ export function validateManifest(input: unknown): { ok: true; manifest: WidgetMa
       });
       if (b.source !== undefined) {
         block.source = String(b.source).slice(0, 80);
+        if (!(block.source in WIDGET_COUNT_SOURCES)) {
+          errors.push(
+            `Chart source "${block.source}" is not an authorized count source. ` +
+              `Available: ${Object.keys(WIDGET_COUNT_SOURCES).join(", ")}.`
+          );
+        }
         if (!permissions.includes("records:read-counts")) {
           errors.push("A chart reading record counts needs the records:read-counts permission.");
         }
@@ -260,23 +319,115 @@ function canonical(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-function signingSecret(): string {
-  return process.env.ACTUS_WIDGET_SIGNING_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || "actus-widget-dev-secret";
+/**
+ * Widget signing key (audit F47). One dedicated deployment key,
+ * ACTUS_WIDGET_SIGNING_SECRET, signs every package. There is no
+ * fallback to another service key and no shared development secret:
+ * rotating an unrelated key can never break approved widgets, and
+ * a missing or weak key blocks signing and verification with setup
+ * instructions instead of silently using a known value. Tests set
+ * their own throwaway key; every real deployment sets its own.
+ *
+ * Rotation: set ACTUS_WIDGET_SIGNING_SECRET to the new key and
+ * ACTUS_WIDGET_SIGNING_SECRET_PREVIOUS to the old one. Packages
+ * signed with the previous key still verify; a maintainer then
+ * runs the revalidate action to re-sign them under the new key,
+ * after which the previous key can be removed. See docs/widgets.md.
+ */
+export const WIDGET_SIGNING_ENV = "ACTUS_WIDGET_SIGNING_SECRET";
+export const WIDGET_SIGNING_PREVIOUS_ENV = "ACTUS_WIDGET_SIGNING_SECRET_PREVIOUS";
+const WIDGET_SIGNING_PLACEHOLDERS = new Set([
+  "actus-widget-dev-secret",
+  "generate-a-long-random-secret",
+  "paste-a-long-random-secret",
+]);
+
+export class WidgetSigningKeyError extends Error {}
+
+export function widgetSigningKeyProblem(env: NodeJS.ProcessEnv = process.env): string | null {
+  const raw = String(env[WIDGET_SIGNING_ENV] ?? "").trim();
+  if (!raw) {
+    return (
+      `${WIDGET_SIGNING_ENV} is not set, so widget packages cannot be signed or verified. ` +
+      `Generate a dedicated key (openssl rand -hex 32), set ${WIDGET_SIGNING_ENV} in the server ` +
+      `environment (.env.local locally, the deploy environment in production), and restart. ` +
+      `See docs/widgets.md.`
+    );
+  }
+  if (WIDGET_SIGNING_PLACEHOLDERS.has(raw) || raw.startsWith("paste-")) {
+    return (
+      `${WIDGET_SIGNING_ENV} is still a placeholder value. Generate a dedicated key ` +
+      `(openssl rand -hex 32), set it in the server environment, and restart. See docs/widgets.md.`
+    );
+  }
+  if (raw.length < 32) {
+    return (
+      `${WIDGET_SIGNING_ENV} is too short (${raw.length} characters; use at least 32). ` +
+      `Generate a dedicated key (openssl rand -hex 32), set it in the server environment, and restart.`
+    );
+  }
+  return null;
+}
+
+function signingSecret(env: NodeJS.ProcessEnv = process.env): string {
+  const problem = widgetSigningKeyProblem(env);
+  if (problem) throw new WidgetSigningKeyError(problem);
+  return String(env[WIDGET_SIGNING_ENV]).trim();
+}
+
+function previousSigningSecret(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = String(env[WIDGET_SIGNING_PREVIOUS_ENV] ?? "").trim();
+  return raw.length >= 32 && !WIDGET_SIGNING_PLACEHOLDERS.has(raw) ? raw : "";
+}
+
+function hmacWith(secret: string, manifest: WidgetManifest): string {
+  return createHmac("sha256", secret).update(canonical(manifest)).digest("hex");
 }
 
 export function signManifest(manifest: WidgetManifest): string {
-  return createHmac("sha256", signingSecret()).update(canonical(manifest)).digest("hex");
+  return hmacWith(signingSecret(), manifest);
 }
 
+/**
+ * Verify against the current key, then the previous key during a
+ * rotation. Throws WidgetSigningKeyError when no usable current
+ * key is configured, so a missing production key blocks with
+ * instructions instead of reading as a tampered package.
+ */
 export function verifyManifestSignature(manifest: WidgetManifest, signature: string): boolean {
-  const expected = signManifest(manifest);
-  const a = Buffer.from(expected);
-  const b = Buffer.from(String(signature || ""));
-  return a.length === b.length && timingSafeEqual(a, b);
+  const given = Buffer.from(String(signature || ""));
+  const candidates = [signingSecret(), previousSigningSecret()].filter(Boolean);
+  for (const secret of candidates) {
+    const expected = Buffer.from(hmacWith(secret, manifest));
+    if (expected.length === given.length && timingSafeEqual(expected, given)) return true;
+  }
+  return false;
+}
+
+/** True when the signature verifies under the current key alone. */
+export function signatureIsCurrent(manifest: WidgetManifest, signature: string): boolean {
+  const expected = Buffer.from(hmacWith(signingSecret(), manifest));
+  const given = Buffer.from(String(signature || ""));
+  return expected.length === given.length && timingSafeEqual(expected, given);
 }
 
 export function manifestChecksum(manifest: WidgetManifest): string {
   return createHash("sha256").update(canonical(manifest)).digest("hex").slice(0, 16);
+}
+
+export function manifestChecksumFull(manifest: WidgetManifest): string {
+  return createHash("sha256").update(canonical(manifest)).digest("hex");
+}
+
+/**
+ * Immutable release identity (audit F22): slug, version, owner
+ * scope (a business for private releases, "library" otherwise),
+ * and the manifest checksum. Tier is deliberately not part of it:
+ * a reviewer promoting a release from community to core promotes
+ * this exact release, and installs pinned to it stay pinned.
+ */
+export function widgetReleaseId(manifest: WidgetManifest, ownerEntity: string): string {
+  return `${manifest.slug}@${manifest.version}#${ownerEntity || "library"}:${manifestChecksum(manifest)}`;
 }
 
 export function compareVersions(a: string, b: string): number {
@@ -298,7 +449,7 @@ export function runWidgetSecurityChecks(manifest: WidgetManifest): WidgetCheck[]
     manifest.permissions.join(", ") || "No permissions declared.");
   add("network", "No network access", manifest.permissions.includes("network:none"), "Widgets cannot call the internet; audio files stream from their https source only.");
   const audio = manifest.blocks.filter((b) => b.type === "audio-player");
-  add("audio", "Audio sources are https", audio.every((b) => !b.src || /^https:\/\//i.test(b.src)), audio.length ? `${audio.length} audio block(s).` : "No audio blocks.");
+  add("audio", "Audio sources are https", audio.every((b) => !b.src || isHttpsUrl(b.src)), audio.length ? `${audio.length} audio block(s).` : "No audio blocks.");
   const calc = manifest.blocks.filter((b) => b.type === "calculator");
   add("formula", "Calculator formulas are arithmetic only", calc.every((b) => /^[a-zA-Z0-9_+\-*/()\s%]*$/.test((b.formula || "").replace(/\d+\.\d+/g, "0"))), calc.length ? `${calc.length} calculator block(s).` : "No calculators.");
   add("size", "Package size sane", json.length < 100_000, `${json.length} bytes, ${manifest.blocks.length} blocks.`);
@@ -587,69 +738,153 @@ async function tablesExist(db: ActusDb): Promise<boolean> {
   }
 }
 
-type PackageRow = { slug: string; version: string; manifest: string; signature: string; status: string; created_by: string; created_at: string; tier?: string; source_url?: string; owner_entity?: string; review_note?: string; checks_json?: string; screenshots_json?: string };
+type PackageRow = {
+  slug: string; version: string; manifest: string; signature: string; status: string;
+  created_by: string; created_at: string; tier?: string; source_url?: string;
+  owner_entity?: string; review_note?: string; checks_json?: string;
+  screenshots_json?: string; release_id?: string; checksum?: string;
+};
 type InstallRow = {
   id: string; entity: string; slug: string; version: string; scope: string;
   owner_email: string; enabled: number; tab_id: string; installed_by: string;
   installed_at: string; updated_at: string;
+  tier?: string; owner_entity?: string; release_id?: string; checksum?: string;
 };
 
+const PACKAGE_COLS =
+  "slug, version, manifest, signature, status, created_by, created_at, tier, source_url, " +
+  "owner_entity, review_note, checks_json, screenshots_json, release_id, checksum";
+const INSTALL_COLS =
+  "id, entity, slug, version, scope, owner_email, enabled, tab_id, installed_by, " +
+  "installed_at, updated_at, tier, owner_entity, release_id, checksum";
+
+function rowTier(r: { tier?: string }): WidgetTier {
+  return r.tier === "core" ? "core" : r.tier === "private" ? "private" : "community";
+}
+
 function rowToInstall(r: InstallRow): WidgetInstall {
+  const ownerEntity = r.owner_entity || "";
   return {
     id: r.id, entity: r.entity, slug: r.slug, version: r.version,
     scope: r.scope === "user" ? "user" : "business",
-    ownerEmail: r.owner_email || "", enabled: r.enabled !== 0,
+    ownerEmail: r.owner_email || "",
+    tier: rowTier(r), ownerEntity,
+    // Legacy installs predate release pinning; their release id is
+    // derived from slug, version, and owner scope until the next
+    // explicit update stamps the exact checksum.
+    releaseId: r.release_id || `${r.slug}@${r.version}#${ownerEntity || "library"}:`,
+    checksum: r.checksum || "",
+    enabled: r.enabled !== 0,
     tabId: r.tab_id || "", installedBy: r.installed_by || "",
     installedAt: r.installed_at || "", updatedAt: r.updated_at || "",
   };
 }
 
-/** Library: core widgets plus community and this business's private packages. */
-export async function listWidgetLibrary(db: ActusDb, entity = ""): Promise<WidgetPackage[]> {
-  const out: WidgetPackage[] = BUILTIN_WIDGETS.map((manifest) => ({
-    manifest, signature: signManifest(manifest), status: "approved" as const,
-    tier: "core" as const, sourceUrl: "", reviewNote: "",
+/**
+ * One stored row to a package, or null when the row does not verify:
+ * unreadable manifest, failed signature, or a stored checksum or
+ * release id that disagrees with the manifest. Tampered rows fail
+ * closed and never list, install, or run.
+ */
+function rowToPackage(r: PackageRow): WidgetPackage | null {
+  let manifest: WidgetManifest;
+  try {
+    manifest = JSON.parse(r.manifest) as WidgetManifest;
+  } catch {
+    return null;
+  }
+  if (manifest.slug !== r.slug || manifest.version !== r.version) return null;
+  if (!verifyManifestSignature(manifest, r.signature)) return null;
+  const checksum = manifestChecksumFull(manifest);
+  if (r.checksum && r.checksum !== checksum) return null;
+  const ownerEntity = r.owner_entity || "";
+  const releaseId = widgetReleaseId(manifest, ownerEntity);
+  if (r.release_id && r.release_id !== releaseId) return null;
+  const status = (["approved", "rejected", "changes-requested", "private"].includes(r.status)
+    ? r.status : "pending-review") as WidgetPackage["status"];
+  let checks: WidgetCheck[];
+  let screenshots: string[];
+  try {
+    checks = r.checks_json ? (JSON.parse(r.checks_json) as WidgetCheck[]) : runWidgetSecurityChecks(manifest);
+    screenshots = r.screenshots_json ? (JSON.parse(r.screenshots_json) as string[]) : [];
+  } catch {
+    checks = runWidgetSecurityChecks(manifest);
+    screenshots = [];
+  }
+  return {
+    manifest, signature: r.signature, status, tier: rowTier(r),
+    releaseId, checksum, ownerEntity,
+    sourceUrl: r.source_url || "", reviewNote: r.review_note || "",
+    checks, screenshots,
+    createdBy: r.created_by || "", createdAt: r.created_at || "",
+  };
+}
+
+function builtinPackage(manifest: WidgetManifest): WidgetPackage {
+  return {
+    manifest, signature: signManifest(manifest), status: "approved",
+    tier: "core", releaseId: widgetReleaseId(manifest, ""),
+    checksum: manifestChecksumFull(manifest), ownerEntity: "",
+    sourceUrl: "", reviewNote: "",
     checks: runWidgetSecurityChecks(manifest), screenshots: [],
     createdBy: "Actus", createdAt: "",
-  }));
+  };
+}
+
+/**
+ * Every release this business may see: the built-in core releases,
+ * all library releases (approved, pending, rejected), and this
+ * business's private releases. Nothing is collapsed to "latest":
+ * the catalog and the review queue are separate views over this
+ * list, so an installable v1 and reviewable v2 and v3 coexist
+ * (audit F22). Private releases never list for another business.
+ */
+export async function listWidgetLibrary(db: ActusDb, entity = ""): Promise<WidgetPackage[]> {
+  const out: WidgetPackage[] = BUILTIN_WIDGETS.map(builtinPackage);
   if (!(await tablesExist(db))) return out;
   const rows = (await db
-    .prepare("SELECT slug, version, manifest, signature, status, created_by, created_at, tier, source_url, owner_entity, review_note, checks_json, screenshots_json FROM widget_packages ORDER BY slug, version")
+    .prepare(`SELECT ${PACKAGE_COLS} FROM widget_packages ORDER BY slug, owner_entity, version`)
     .all()) as PackageRow[];
   for (const r of rows) {
-    try {
-      const manifest = JSON.parse(r.manifest) as WidgetManifest;
-      if (!verifyManifestSignature(manifest, r.signature)) continue;
-      const tier: WidgetTier = r.tier === "core" ? "core" : r.tier === "private" ? "private" : "community";
-      // Private widgets belong to one business and never list elsewhere.
-      if (tier === "private" && r.owner_entity && entity && r.owner_entity !== entity) continue;
-      if (tier === "private" && !entity) continue;
-      const status = (["approved", "rejected", "changes-requested", "private"].includes(r.status)
-        ? r.status : "pending-review") as WidgetPackage["status"];
-      const pkg: WidgetPackage = {
-        manifest, signature: r.signature, status, tier,
-        sourceUrl: r.source_url || "", reviewNote: r.review_note || "",
-        checks: r.checks_json ? JSON.parse(r.checks_json) as WidgetCheck[] : runWidgetSecurityChecks(manifest),
-        screenshots: r.screenshots_json ? JSON.parse(r.screenshots_json) as string[] : [],
-        createdBy: r.created_by || "", createdAt: r.created_at || "",
-      };
-      const existing = out.findIndex((p) => p.manifest.slug === manifest.slug && p.tier === tier && (p.status === "approved" || p.status === "private") === (status === "approved" || status === "private"));
-      if (existing >= 0) {
-        if (compareVersions(manifest.version, out[existing].manifest.version) >= 0) out[existing] = pkg;
-      } else out.push(pkg);
-    } catch {
-      // Skip unreadable package rows.
-    }
+    const pkg = rowToPackage(r);
+    if (!pkg) continue;
+    if (pkg.tier === "private" && (!entity || pkg.ownerEntity !== entity)) continue;
+    // A stored row that is the built-in release itself (same slug,
+    // version, library scope) would duplicate the core card.
+    if (out.some((p) => p.releaseId === pkg.releaseId)) continue;
+    out.push(pkg);
   }
-  return out;
+  return out.sort((a, b) =>
+    a.manifest.slug.localeCompare(b.manifest.slug) ||
+    a.ownerEntity.localeCompare(b.ownerEntity) ||
+    compareVersions(a.manifest.version, b.manifest.version));
+}
+
+/** Catalog view: installable releases (approved library, private own). */
+export function widgetCatalog(library: WidgetPackage[]): WidgetPackage[] {
+  return library.filter((p) => p.status === "approved" || p.status === "private");
+}
+
+/** Review queue view: releases waiting on a maintainer, every version. */
+export function widgetReviewQueue(library: WidgetPackage[]): WidgetPackage[] {
+  return library.filter((p) => p.status === "pending-review" || p.status === "changes-requested");
+}
+
+/** Newest installable release for a slug in one owner scope. */
+export function latestWidgetRelease(
+  library: WidgetPackage[], slug: string, ownerEntity: string
+): WidgetPackage | undefined {
+  return widgetCatalog(library)
+    .filter((p) => p.manifest.slug === slug && p.ownerEntity === ownerEntity)
+    .sort((a, b) => compareVersions(b.manifest.version, a.manifest.version))[0];
 }
 
 export async function listWidgetInstalls(db: ActusDb, entity: string, ownerEmail: string): Promise<WidgetInstall[]> {
   if (!(await tablesExist(db))) return [];
   const rows = (await db
     .prepare(
-      "SELECT id, entity, slug, version, scope, owner_email, enabled, tab_id, installed_by, installed_at, updated_at " +
-        "FROM widget_installs WHERE entity = ? AND (scope = 'business' OR owner_email = ?) ORDER BY slug"
+      `SELECT ${INSTALL_COLS} FROM widget_installs ` +
+        "WHERE entity = ? AND (scope = 'business' OR owner_email = ?) ORDER BY slug, scope"
     )
     .all(entity, ownerEmail)) as InstallRow[];
   return rows.map(rowToInstall);
@@ -661,88 +896,218 @@ function newId(prefix: string): string {
   return prefix + "-" + Date.now().toString(36) + counter.toString(36) + Math.floor(Math.random() * 1296).toString(36);
 }
 
+/** Stamp a workspace tab with the exact install it opens. */
+async function stampWidgetTab(db: ActusDb, install: WidgetInstall): Promise<void> {
+  if (!install.tabId) return;
+  const row = (await db.prepare("SELECT config FROM workspace_tabs WHERE id = ? AND entity = ?")
+    .get(install.tabId, install.entity)) as { config: string } | undefined;
+  if (!row) return;
+  let config: Record<string, unknown> = {};
+  try {
+    config = JSON.parse(row.config || "{}") as Record<string, unknown>;
+  } catch {
+    config = {};
+  }
+  config.widget = {
+    installId: install.id,
+    releaseId: install.releaseId,
+    slug: install.slug,
+    version: install.version,
+    tier: install.tier,
+    scope: install.scope,
+    ownerEmail: install.scope === "user" ? install.ownerEmail : "",
+  };
+  await db.prepare("UPDATE workspace_tabs SET config = ? WHERE id = ? AND entity = ?")
+    .run(JSON.stringify(config), install.tabId, install.entity);
+}
+
 /**
- * Install a widget into one business (or for one user in it). The
- * widget becomes a real sub-tab in the sidebar. Installing twice
- * updates in place; no duplicate tabs.
+ * Backfill tab stamps for installs made before release pinning, so
+ * a sidebar tab opens its exact install instead of a slug guess.
+ * Idempotent; called when the library loads.
+ */
+export async function backfillWidgetTabStamps(db: ActusDb, entity: string): Promise<number> {
+  if (!(await tablesExist(db))) return 0;
+  const rows = (await db
+    .prepare(`SELECT ${INSTALL_COLS} FROM widget_installs WHERE entity = ? AND tab_id <> ''`)
+    .all(entity)) as InstallRow[];
+  let stamped = 0;
+  for (const r of rows) {
+    const install = rowToInstall(r);
+    const tab = (await db.prepare("SELECT config FROM workspace_tabs WHERE id = ? AND entity = ?")
+      .get(install.tabId, entity)) as { config: string } | undefined;
+    if (!tab) continue;
+    let widget: { installId?: string; releaseId?: string } = {};
+    try {
+      widget = (JSON.parse(tab.config || "{}") as { widget?: typeof widget }).widget || {};
+    } catch {
+      widget = {};
+    }
+    if (widget.installId === install.id && widget.releaseId === install.releaseId) continue;
+    await stampWidgetTab(db, install);
+    stamped += 1;
+  }
+  return stamped;
+}
+
+async function findInstallRow(
+  db: ActusDb, entity: string, slug: string, scope: string, ownerEmail: string
+): Promise<InstallRow | undefined> {
+  return (await db
+    .prepare(
+      `SELECT ${INSTALL_COLS} FROM widget_installs ` +
+        "WHERE entity = ? AND slug = ? AND scope = ? AND owner_email = ?"
+    )
+    .get(entity, slug, scope, scope === "user" ? ownerEmail : "")) as InstallRow | undefined;
+}
+
+/**
+ * Resolve the exact release an install or update targets. With a
+ * releaseId the match is exact; without one, the newest installable
+ * release in the requested owner scope (private own business first
+ * for a bare slug, matching the old library behavior).
+ */
+function resolveRelease(
+  library: WidgetPackage[],
+  input: { entity: string; slug: string; releaseId?: string; ownerEntity?: string }
+): WidgetPackage {
+  if (input.releaseId) {
+    const pkg = widgetCatalog(library).find((p) => p.releaseId === input.releaseId);
+    if (!pkg) throw new Error("That widget release is not in the catalog. It may still be waiting for review.");
+    if (input.slug && pkg.manifest.slug !== input.slug) {
+      throw new Error("That release does not match the widget being installed.");
+    }
+    if (pkg.tier === "private" && pkg.ownerEntity !== input.entity) {
+      throw new Error("That private widget belongs to another business.");
+    }
+    return pkg;
+  }
+  const scopes = input.ownerEntity !== undefined
+    ? [input.ownerEntity]
+    : [input.entity, ""];
+  for (const ownerEntity of scopes) {
+    const pkg = latestWidgetRelease(library, input.slug, ownerEntity);
+    if (pkg) return pkg;
+  }
+  throw new Error("That widget is not in the library.");
+}
+
+/**
+ * Install one exact release into one business (or for one user in
+ * it). The widget becomes a real sub-tab pinned to that release.
+ * Installing over an existing install of a different release is
+ * refused: moving versions is the explicit update action, never a
+ * side effect of install (audit F21). Personal and business
+ * installs of the same widget are separate rows with separate
+ * tabs and data.
  */
 export async function installWidget(
   db: ActusDb,
-  input: { entity: string; slug: string; scope: "business" | "user"; ownerEmail: string; actor: string }
+  input: {
+    entity: string; slug: string; scope: "business" | "user";
+    ownerEmail: string; actor: string; releaseId?: string;
+  }
 ): Promise<{ install: WidgetInstall; manifest: WidgetManifest }> {
   if (!(await tablesExist(db))) throw new Error("Widget tables are not migrated yet. Run the doctor, then try again.");
   const library = await listWidgetLibrary(db, input.entity);
-  const pkg = library.find((p) => p.manifest.slug === input.slug && p.status === "private") || library.find((p) => p.manifest.slug === input.slug && p.status === "approved");
-  if (!pkg) throw new Error("That widget is not in the library.");
-  if (pkg.status !== "approved" && pkg.status !== "private") throw new Error("That widget is still waiting for review. Approve it before installing.");
-  if (!verifyManifestSignature(pkg.manifest, pkg.signature)) throw new Error("That widget package failed signature verification.");
+  const pkg = resolveRelease(library, input);
+  if (!verifyManifestSignature(pkg.manifest, pkg.signature)) {
+    throw new Error("That widget package failed signature verification.");
+  }
   const ownerEmail = input.scope === "user" ? input.ownerEmail : "";
-  const existing = (await db
-    .prepare("SELECT id, entity, slug, version, scope, owner_email, enabled, tab_id, installed_by, installed_at, updated_at FROM widget_installs WHERE entity = ? AND slug = ? AND scope = ? AND owner_email = ?")
-    .get(input.entity, input.slug, input.scope, ownerEmail)) as InstallRow | undefined;
   const now = new Date().toISOString();
-  if (existing) {
-    await db.prepare("UPDATE widget_installs SET version = ?, enabled = 1, updated_at = ? WHERE id = ?")
-      .run(pkg.manifest.version, now, existing.id);
-    return { install: rowToInstall({ ...existing, version: pkg.manifest.version, enabled: 1, updated_at: now }), manifest: pkg.manifest };
-  }
-  const tab = await createWorkspaceTab(db, {
-    entity: input.entity,
-    parentKey: pkg.manifest.parentKey || "",
-    kind: "page",
-    label: pkg.manifest.name,
-    icon: pkg.manifest.icon,
-    target: "",
-    config: { blocks: [] },
-    actor: input.actor,
+  const install = await db.withTransaction(async (tx) => {
+    await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))")
+      .get(`widget-install:${input.entity}:${pkg.manifest.slug}:${input.scope}:${ownerEmail}`);
+    const existing = await findInstallRow(tx, input.entity, pkg.manifest.slug, input.scope, ownerEmail);
+    if (existing) {
+      const current = rowToInstall(existing);
+      const sameRelease =
+        current.releaseId === pkg.releaseId ||
+        (current.version === pkg.manifest.version && current.ownerEntity === pkg.ownerEntity);
+      if (!sameRelease) {
+        throw new Error(
+          `"${pkg.manifest.name}" ${current.version} is already installed here. ` +
+            `Use Update to move to ${pkg.manifest.version}; installs never change version on their own.`
+        );
+      }
+      await tx.prepare(
+        "UPDATE widget_installs SET enabled = 1, tier = ?, owner_entity = ?, release_id = ?, checksum = ?, updated_at = ? WHERE id = ?"
+      ).run(pkg.tier, pkg.ownerEntity, pkg.releaseId, pkg.checksum, now, existing.id);
+      const updated: WidgetInstall = {
+        ...current, enabled: true, tier: pkg.tier, ownerEntity: pkg.ownerEntity,
+        releaseId: pkg.releaseId, checksum: pkg.checksum, updatedAt: now,
+      };
+      await stampWidgetTab(tx, updated);
+      await tx.prepare("UPDATE workspace_tabs SET visible = 1 WHERE id = ? AND entity = ?")
+        .run(updated.tabId, input.entity);
+      return updated;
+    }
+    const tab = await createWorkspaceTab(tx, {
+      entity: input.entity,
+      parentKey: pkg.manifest.parentKey || "",
+      kind: "page",
+      label: pkg.manifest.name,
+      icon: pkg.manifest.icon,
+      target: "",
+      config: { blocks: [] },
+      actor: input.actor,
+    });
+    const created: WidgetInstall = {
+      id: newId("winstall"), entity: input.entity, slug: pkg.manifest.slug,
+      version: pkg.manifest.version, scope: input.scope, ownerEmail,
+      tier: pkg.tier, ownerEntity: pkg.ownerEntity,
+      releaseId: pkg.releaseId, checksum: pkg.checksum,
+      enabled: true, tabId: tab.id, installedBy: input.actor,
+      installedAt: now, updatedAt: now,
+    };
+    await tx.prepare(
+      "INSERT INTO widget_installs (id, entity, slug, version, scope, owner_email, enabled, tab_id, " +
+        "installed_by, installed_at, updated_at, tier, owner_entity, release_id, checksum) " +
+        "VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).run(created.id, created.entity, created.slug, created.version, created.scope,
+      created.ownerEmail, created.tabId, created.installedBy, created.installedAt,
+      created.updatedAt, created.tier, created.ownerEntity, created.releaseId, created.checksum);
+    await stampWidgetTab(tx, created);
+    return created;
   });
-  // Stamp the tab config with the widget identity through a direct
-  // update, because cleanConfig only keeps known page keys.
-  try {
-    const row = (await db.prepare("SELECT config FROM workspace_tabs WHERE id = ?").get(tab.id)) as { config: string } | undefined;
-    const config = row ? JSON.parse(row.config || "{}") : {};
-    config.widget = { slug: pkg.manifest.slug, version: pkg.manifest.version, scope: input.scope, ownerEmail: input.scope === "user" ? input.ownerEmail : "" };
-    await db.prepare("UPDATE workspace_tabs SET config = ? WHERE id = ?").run(JSON.stringify(config), tab.id);
-  } catch {
-    // The install row is the record; the tab stamp is a convenience.
-  }
-  const id = newId("winstall");
-  await db.prepare(
-    "INSERT INTO widget_installs (id, entity, slug, version, scope, owner_email, enabled, tab_id, installed_by, installed_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)"
-  ).run(id, input.entity, input.slug, pkg.manifest.version, input.scope, ownerEmail, tab.id, input.actor, now, now);
   try {
     await logAuditEvent(db, {
-      dbKey: "users:entities", dbLabel: "Entities", rowId: id,
+      dbKey: "users:entities", dbLabel: "Entities", rowId: install.id,
       title: "Widget installed",
-      detail: `Installed the "${pkg.manifest.name}" widget (${pkg.manifest.slug} ${pkg.manifest.version}) in ${input.entity} (${input.scope} scope). Permissions: ${pkg.manifest.permissions.join(", ")}.`,
-      actor: input.actor, entity: input.entity, before: "", after: pkg.manifest.slug,
+      detail: `Installed the "${pkg.manifest.name}" widget (${pkg.releaseId}) in ${input.entity} (${input.scope} scope). Permissions: ${pkg.manifest.permissions.join(", ")}.`,
+      actor: input.actor, entity: input.entity, before: "", after: pkg.releaseId,
     });
   } catch { /* audit best-effort */ }
-  return {
-    install: { id, entity: input.entity, slug: input.slug, version: pkg.manifest.version, scope: input.scope, ownerEmail, enabled: true, tabId: tab.id, installedBy: input.actor, installedAt: now, updatedAt: now },
-    manifest: pkg.manifest,
-  };
+  return { install, manifest: pkg.manifest };
 }
 
 export async function setWidgetEnabled(
-  db: ActusDb, entity: string, slug: string, scope: string, ownerEmail: string, enabled: boolean, actor: string
+  db: ActusDb, entity: string, slug: string, scope: string, ownerEmail: string, enabled: boolean, actor: string,
+  installId = ""
 ): Promise<WidgetInstall> {
-  const row = (await db
-    .prepare("SELECT id, entity, slug, version, scope, owner_email, enabled, tab_id, installed_by, installed_at, updated_at FROM widget_installs WHERE entity = ? AND slug = ? AND scope = ? AND owner_email = ?")
-    .get(entity, slug, scope, scope === "user" ? ownerEmail : "")) as InstallRow | undefined;
+  const row = installId
+    ? ((await db.prepare(`SELECT ${INSTALL_COLS} FROM widget_installs WHERE id = ? AND entity = ?`)
+        .get(installId, entity)) as InstallRow | undefined)
+    : await findInstallRow(db, entity, slug, scope, ownerEmail);
   if (!row) throw new Error("That widget is not installed here.");
-  const now = new Date().toISOString();
-  await db.prepare("UPDATE widget_installs SET enabled = ?, updated_at = ? WHERE id = ?").run(enabled ? 1 : 0, now, row.id);
-  if (row.tab_id) {
-    try {
-      await db.prepare("UPDATE workspace_tabs SET visible = ? WHERE id = ? AND entity = ?").run(enabled ? 1 : 0, row.tab_id, entity);
-    } catch { /* tab may already be gone */ }
+  if (row.scope === "user" && row.owner_email !== ownerEmail) {
+    throw new Error("That personal widget belongs to another user.");
   }
+  const now = new Date().toISOString();
+  await db.withTransaction(async (tx) => {
+    await tx.prepare("UPDATE widget_installs SET enabled = ?, updated_at = ? WHERE id = ?")
+      .run(enabled ? 1 : 0, now, row.id);
+    if (row.tab_id) {
+      await tx.prepare("UPDATE workspace_tabs SET visible = ? WHERE id = ? AND entity = ?")
+        .run(enabled ? 1 : 0, row.tab_id, entity);
+    }
+  });
   try {
     await logAuditEvent(db, {
       dbKey: "users:entities", dbLabel: "Entities", rowId: row.id,
       title: enabled ? "Widget enabled" : "Widget disabled",
-      detail: `${enabled ? "Enabled" : "Disabled"} the "${slug}" widget in ${entity}.`,
+      detail: `${enabled ? "Enabled" : "Disabled"} the "${row.slug}" widget in ${entity}.`,
       actor, entity, before: row.enabled ? "enabled" : "disabled", after: enabled ? "enabled" : "disabled",
     });
   } catch { /* audit best-effort */ }
@@ -752,56 +1117,130 @@ export async function setWidgetEnabled(
 /** Uninstall: tab removed; data kept or deleted by explicit choice. */
 export async function uninstallWidget(
   db: ActusDb, entity: string, slug: string, scope: string, ownerEmail: string,
-  options: { deleteData: boolean }, actor: string
+  options: { deleteData: boolean; installId?: string }, actor: string
 ): Promise<{ slug: string; dataDeleted: boolean }> {
-  const row = (await db
-    .prepare("SELECT id, entity, slug, version, scope, owner_email, enabled, tab_id, installed_by, installed_at, updated_at FROM widget_installs WHERE entity = ? AND slug = ? AND scope = ? AND owner_email = ?")
-    .get(entity, slug, scope, scope === "user" ? ownerEmail : "")) as InstallRow | undefined;
+  const row = options.installId
+    ? ((await db.prepare(`SELECT ${INSTALL_COLS} FROM widget_installs WHERE id = ? AND entity = ?`)
+        .get(options.installId, entity)) as InstallRow | undefined)
+    : await findInstallRow(db, entity, slug, scope, ownerEmail);
   if (!row) throw new Error("That widget is not installed here.");
+  if (row.scope === "user" && row.owner_email !== ownerEmail) {
+    throw new Error("That personal widget belongs to another user.");
+  }
   if (row.tab_id) {
     try { await deleteWorkspaceTab(db, entity, row.tab_id, actor); } catch { /* already gone */ }
   }
-  if (options.deleteData) {
-    await db.prepare("DELETE FROM widget_data WHERE entity = ? AND slug = ? AND scope = ? AND owner_email = ?")
-      .run(entity, slug, scope, scope === "user" ? ownerEmail : "");
-  }
-  await db.prepare("DELETE FROM widget_installs WHERE id = ?").run(row.id);
+  await db.withTransaction(async (tx) => {
+    if (options.deleteData) {
+      await tx.prepare("DELETE FROM widget_data WHERE entity = ? AND slug = ? AND scope = ? AND owner_email = ?")
+        .run(entity, row.slug, row.scope, row.scope === "user" ? row.owner_email : "");
+    }
+    await tx.prepare("DELETE FROM widget_installs WHERE id = ?").run(row.id);
+  });
   try {
     await logAuditEvent(db, {
       dbKey: "users:entities", dbLabel: "Entities", rowId: row.id,
       title: "Widget uninstalled",
-      detail: `Uninstalled the "${slug}" widget from ${entity}. Data ${options.deleteData ? "deleted" : "kept"}.`,
-      actor, entity, before: slug, after: "",
+      detail: `Uninstalled the "${row.slug}" widget from ${entity}. Data ${options.deleteData ? "deleted" : "kept"}.`,
+      actor, entity, before: row.slug, after: "",
     });
   } catch { /* audit best-effort */ }
-  return { slug, dataDeleted: options.deleteData };
+  return { slug: row.slug, dataDeleted: options.deleteData };
 }
 
-/** Update an install to the newest approved library version. */
+/**
+ * Explicitly move one install to a newer (or named) release of the
+ * same widget in the same owner scope. The install row and its tab
+ * stamp move in one transaction; enabled state is preserved, so a
+ * disabled widget stays disabled. Nothing else ever changes an
+ * install's version (audit F21).
+ */
 export async function updateWidget(
-  db: ActusDb, entity: string, slug: string, scope: string, ownerEmail: string, actor: string
+  db: ActusDb, entity: string, slug: string, scope: string, ownerEmail: string, actor: string,
+  options: { installId?: string; releaseId?: string } = {}
 ): Promise<WidgetInstall> {
-  const library = await listWidgetLibrary(db, entity);
-  const pkg = library.find((p) => p.manifest.slug === slug && p.status === "private") || library.find((p) => p.manifest.slug === slug && p.status === "approved");
-  if (!pkg) throw new Error("That widget is not in the library.");
-  const row = (await db
-    .prepare("SELECT id, entity, slug, version, scope, owner_email, enabled, tab_id, installed_by, installed_at, updated_at FROM widget_installs WHERE entity = ? AND slug = ? AND scope = ? AND owner_email = ?")
-    .get(entity, slug, scope, scope === "user" ? ownerEmail : "")) as InstallRow | undefined;
+  const row = options.installId
+    ? ((await db.prepare(`SELECT ${INSTALL_COLS} FROM widget_installs WHERE id = ? AND entity = ?`)
+        .get(options.installId, entity)) as InstallRow | undefined)
+    : await findInstallRow(db, entity, slug, scope, ownerEmail);
   if (!row) throw new Error("That widget is not installed here.");
+  if (row.scope === "user" && row.owner_email !== ownerEmail) {
+    throw new Error("That personal widget belongs to another user.");
+  }
+  const current = rowToInstall(row);
+  const library = await listWidgetLibrary(db, entity);
+  const pkg = options.releaseId
+    ? resolveRelease(library, { entity, slug: row.slug, releaseId: options.releaseId })
+    : latestWidgetRelease(library, row.slug, current.ownerEntity);
+  if (!pkg) throw new Error("That widget is not in the library.");
+  if (pkg.ownerEntity !== current.ownerEntity) {
+    throw new Error("An update stays in the same library or private scope as the install.");
+  }
+  if (pkg.releaseId === current.releaseId || pkg.manifest.version === current.version) {
+    throw new Error(`"${pkg.manifest.name}" is already on ${current.version}.`);
+  }
+  if (!options.releaseId && compareVersions(pkg.manifest.version, current.version) <= 0) {
+    throw new Error(`"${pkg.manifest.name}" is already on the newest release, ${current.version}.`);
+  }
+  if (!verifyManifestSignature(pkg.manifest, pkg.signature)) {
+    throw new Error("That widget package failed signature verification.");
+  }
   const now = new Date().toISOString();
-  await db.prepare("UPDATE widget_installs SET version = ?, updated_at = ? WHERE id = ?").run(pkg.manifest.version, now, row.id);
+  const updated = await db.withTransaction(async (tx) => {
+    const locked = (await tx
+      .prepare(`SELECT ${INSTALL_COLS} FROM widget_installs WHERE id = ? FOR UPDATE`)
+      .get(row.id)) as InstallRow | undefined;
+    if (!locked) throw new Error("That widget is not installed here.");
+    if (locked.version !== row.version) {
+      throw new Error("That widget was just updated by someone else. Reload and check its version.");
+    }
+    let tabId = locked.tab_id || "";
+    const tab = tabId
+      ? ((await tx.prepare("SELECT id FROM workspace_tabs WHERE id = ? AND entity = ?")
+          .get(tabId, entity)) as { id: string } | undefined)
+      : undefined;
+    if (!tab) {
+      const created = await createWorkspaceTab(tx, {
+        entity, parentKey: pkg.manifest.parentKey || "", kind: "page",
+        label: pkg.manifest.name, icon: pkg.manifest.icon, target: "",
+        config: { blocks: [] }, actor,
+      });
+      tabId = created.id;
+    }
+    await tx.prepare(
+      "UPDATE widget_installs SET version = ?, tier = ?, owner_entity = ?, release_id = ?, " +
+        "checksum = ?, tab_id = ?, updated_at = ? WHERE id = ?"
+    ).run(pkg.manifest.version, pkg.tier, pkg.ownerEntity, pkg.releaseId, pkg.checksum, tabId, now, row.id);
+    const next: WidgetInstall = {
+      ...rowToInstall(locked), version: pkg.manifest.version, tier: pkg.tier,
+      ownerEntity: pkg.ownerEntity, releaseId: pkg.releaseId, checksum: pkg.checksum,
+      tabId, updatedAt: now,
+    };
+    await stampWidgetTab(tx, next);
+    return next;
+  });
   try {
     await logAuditEvent(db, {
       dbKey: "users:entities", dbLabel: "Entities", rowId: row.id,
       title: "Widget updated",
-      detail: `Updated the "${slug}" widget in ${entity} from ${row.version} to ${pkg.manifest.version}.`,
+      detail: `Updated the "${row.slug}" widget in ${entity} from ${row.version} to ${pkg.manifest.version} (${pkg.releaseId}).`,
       actor, entity, before: row.version, after: pkg.manifest.version,
     });
   } catch { /* audit best-effort */ }
-  return rowToInstall({ ...row, version: pkg.manifest.version, updated_at: now });
+  return updated;
 }
 
-/** Save an AI-drafted, uploaded, or GitHub-submitted package for review. */
+/**
+ * Save an AI-drafted, uploaded, or GitHub-submitted package as a
+ * new immutable release for review (or private to one business).
+ * A release that already exists is never overwritten: an identical
+ * resubmission by its owner returns the existing release, and any
+ * different manifest, approved release, or foreign submission with
+ * the same slug, version, and owner scope is refused with a bump
+ * instruction. The check and insert run under an advisory lock in
+ * one transaction, so concurrent submissions cannot replace each
+ * other (audit F22).
+ */
 export async function submitWidgetPackage(
   db: ActusDb, manifestInput: unknown, actor: string,
   options: { sourceUrl?: string; screenshots?: string[]; tier?: WidgetTier; ownerEntity?: string; status?: WidgetPackage["status"] } = {}
@@ -810,31 +1249,73 @@ export async function submitWidgetPackage(
   const checked = validateManifest(manifestInput);
   if (!checked.ok) throw new Error(checked.errors.join(" "));
   const manifest = checked.manifest;
-  if (BUILTIN_WIDGETS.some((w) => w.slug === manifest.slug) && options.tier !== "private") {
+  const tier = options.tier || "community";
+  const ownerEntity = tier === "private" ? (options.ownerEntity || "") : "";
+  if (tier === "private" && !ownerEntity) {
+    throw new Error("A private widget needs the business it belongs to.");
+  }
+  if (BUILTIN_WIDGETS.some((w) => w.slug === manifest.slug) && tier !== "private") {
     throw new Error("That slug belongs to a core widget. Pick another name.");
   }
   const checks = runWidgetSecurityChecks(manifest);
   const failed = checks.filter((c) => !c.ok);
   if (failed.length) throw new Error("Security checks failed: " + failed.map((c) => c.label).join(", ") + ".");
-  const signature = signManifest(manifest);
-  const now = new Date().toISOString();
-  const tier = options.tier || "community";
   const status = options.status || "pending-review";
-  const screenshots = (options.screenshots || []).filter((u) => /^https:\/\//i.test(u)).slice(0, 6);
-  const prior = (await db.prepare("SELECT status, tier, owner_entity, created_by FROM widget_packages WHERE slug = ? AND version = ? AND tier = ? AND owner_entity = ?").get(manifest.slug, manifest.version, tier, options.ownerEntity || "")) as { status: string; tier: string; owner_entity: string; created_by: string } | undefined;
-  if (prior && (prior.status === "approved" || prior.status === "private") && !(tier === "private" && prior.owner_entity === (options.ownerEntity || ""))) {
-    throw new Error("That slug and version already belongs to an approved or private package. Bump the version.");
+  if (status !== "pending-review" && status !== "private") {
+    throw new Error("A submission enters as pending-review, or private to one business.");
   }
-  if (prior && prior.created_by && prior.created_by !== actor && tier !== "private") {
-    throw new Error("That slug and version was submitted by someone else. Bump the version.");
+  if (status === "private" && tier !== "private") {
+    throw new Error("Only a private widget skips review, and it belongs to one business.");
   }
-  await db.prepare(
-    "INSERT INTO widget_packages (slug, version, manifest, signature, status, created_by, created_at, tier, source_url, owner_entity, checks_json, screenshots_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
-      "ON CONFLICT (slug, version, tier, owner_entity) DO UPDATE SET manifest = EXCLUDED.manifest, signature = EXCLUDED.signature, status = EXCLUDED.status, source_url = EXCLUDED.source_url, checks_json = EXCLUDED.checks_json, screenshots_json = EXCLUDED.screenshots_json"
-  ).run(manifest.slug, manifest.version, JSON.stringify(manifest), signature, status, actor, now,
-    tier, (options.sourceUrl || "").slice(0, 500), options.ownerEntity || "",
-    JSON.stringify(checks), JSON.stringify(screenshots));
-  return { manifest, signature, status, tier, sourceUrl: options.sourceUrl || "", reviewNote: "", checks, screenshots, createdBy: actor, createdAt: now };
+  const signature = signManifest(manifest);
+  const checksum = manifestChecksumFull(manifest);
+  const releaseId = widgetReleaseId(manifest, ownerEntity);
+  const now = new Date().toISOString();
+  const screenshots = (options.screenshots || []).filter((u) => isHttpsUrl(u)).slice(0, 6);
+  const sourceUrl = (options.sourceUrl || "").slice(0, 500);
+  if (sourceUrl && !isHttpsUrl(sourceUrl)) {
+    throw new Error("The submission source must be an https URL.");
+  }
+  const saved = await db.withTransaction(async (tx) => {
+    await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))")
+      .get(`widget-release:${manifest.slug}:${manifest.version}:${ownerEntity}`);
+    const prior = (await tx
+      .prepare(`SELECT ${PACKAGE_COLS} FROM widget_packages WHERE slug = ? AND version = ? AND owner_entity = ?`)
+      .get(manifest.slug, manifest.version, ownerEntity)) as PackageRow | undefined;
+    if (prior) {
+      const priorPkg = rowToPackage(prior);
+      const identical = priorPkg !== null && priorPkg.checksum === checksum;
+      if (identical && (tier === "private" || prior.created_by === actor)) {
+        return priorPkg;
+      }
+      if (prior.status === "approved" || prior.status === "private") {
+        throw new Error(
+          `${manifest.slug} ${manifest.version} is already an approved or private release and releases are immutable. Bump the version.`
+        );
+      }
+      if (prior.created_by && prior.created_by !== actor && tier !== "private") {
+        throw new Error(
+          `${manifest.slug} ${manifest.version} was submitted by someone else and releases are immutable. Bump the version.`
+        );
+      }
+      throw new Error(
+        `${manifest.slug} ${manifest.version} already exists and releases are immutable. Bump the version to submit a changed package.`
+      );
+    }
+    await tx.prepare(
+      "INSERT INTO widget_packages (slug, version, manifest, signature, status, created_by, created_at, " +
+        "tier, source_url, owner_entity, checks_json, screenshots_json, release_id, checksum) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).run(manifest.slug, manifest.version, JSON.stringify(manifest), signature, status, actor, now,
+      tier, sourceUrl, ownerEntity, JSON.stringify(checks), JSON.stringify(screenshots),
+      releaseId, checksum);
+    return {
+      manifest, signature, status, tier, releaseId, checksum, ownerEntity,
+      sourceUrl, reviewNote: "", checks, screenshots,
+      createdBy: actor, createdAt: now,
+    } satisfies WidgetPackage;
+  });
+  return saved;
 }
 
 /**
@@ -850,34 +1331,233 @@ export async function installPrivateWidgetFromGithub(
   const pkg = await submitWidgetPackage(db, manifestInput, input.actor, {
     sourceUrl: input.url, tier: "private", ownerEntity: input.entity, status: "private",
   });
-  return installWidget(db, { entity: input.entity, slug: pkg.manifest.slug, scope: input.scope, ownerEmail: input.ownerEmail, actor: input.actor });
+  return installWidget(db, {
+    entity: input.entity, slug: pkg.manifest.slug, scope: input.scope,
+    ownerEmail: input.ownerEmail, actor: input.actor, releaseId: pkg.releaseId,
+  });
 }
 
+/**
+ * Review one exact pending release. Only a maintainer may review,
+ * the release is locked and re-verified inside the transaction,
+ * and the transition is guarded on its pending status, so two
+ * reviewers cannot promote different releases under one name and
+ * an approved or private release can never be re-reviewed into a
+ * different state (audit F22).
+ */
 export async function reviewWidgetPackage(
   db: ActusDb, slug: string, version: string, approve: boolean, actor: string,
-  options: { core?: boolean; requestChanges?: boolean; note?: string } = {}
-): Promise<{ slug: string; status: string }> {
-  const row = (await db
-    .prepare("SELECT slug, version, manifest, signature, status, created_by, created_at FROM widget_packages WHERE slug = ? AND version = ?")
-    .get(slug, version)) as PackageRow | undefined;
-  if (!row) throw new Error("That package is not waiting for review.");
-  const manifest = JSON.parse(row.manifest) as WidgetManifest;
-  if (!verifyManifestSignature(manifest, row.signature)) {
-    throw new Error("That package failed signature verification and cannot be approved.");
+  options: { core?: boolean; requestChanges?: boolean; note?: string; releaseId?: string; maintainer?: boolean } = {}
+): Promise<{ slug: string; status: string; releaseId: string }> {
+  if (!options.maintainer) {
+    throw new Error("Only a maintainer (Admin or Manager) can review widget packages.");
   }
   const status = options.requestChanges ? "changes-requested" : approve ? "approved" : "rejected";
-  const tier = approve && options.core ? "core" : "community";
-  await db.prepare("UPDATE widget_packages SET status = ?, tier = ?, review_note = ? WHERE slug = ? AND version = ? AND tier IN ('community', 'core') AND owner_entity = ''")
-    .run(status, tier, (options.note || "").slice(0, 1000), slug, version);
+  const reviewed = await db.withTransaction(async (tx) => {
+    const rows = (await tx
+      .prepare(`SELECT ${PACKAGE_COLS} FROM widget_packages WHERE slug = ? AND version = ? AND owner_entity = '' FOR UPDATE`)
+      .all(slug, version)) as PackageRow[];
+    let row: PackageRow | undefined;
+    if (options.releaseId) {
+      row = rows.find((r) => {
+        const pkg = rowToPackage(r);
+        return pkg !== null && pkg.releaseId === options.releaseId;
+      });
+      if (!row) throw new Error("That exact release is not waiting for review.");
+    } else if (rows.length === 1) {
+      row = rows[0];
+    } else if (rows.length === 0) {
+      throw new Error("That package is not waiting for review.");
+    } else {
+      throw new Error("More than one release matches that slug and version. Review the exact release from the queue.");
+    }
+    const pkg = rowToPackage(row);
+    if (!pkg) {
+      throw new Error("That package failed signature verification and cannot be approved.");
+    }
+    if (pkg.status !== "pending-review" && pkg.status !== "changes-requested") {
+      throw new Error(`That release is already ${pkg.status} and cannot be reviewed again.`);
+    }
+    const tier = approve && options.core ? "core" : "community";
+    const changed = await tx.prepare(
+      "UPDATE widget_packages SET status = ?, tier = ?, review_note = ? " +
+        "WHERE slug = ? AND version = ? AND owner_entity = '' AND status IN ('pending-review', 'changes-requested')"
+    ).run(status, tier, (options.note || "").slice(0, 1000), slug, version);
+    if (changed.changes !== 1) {
+      throw new Error("That release was just reviewed by someone else. Reload the queue.");
+    }
+    return { pkg, tier };
+  });
   try {
     await logAuditEvent(db, {
       dbKey: "users:entities", dbLabel: "Entities", rowId: slug,
       title: options.requestChanges ? "Widget changes requested" : approve ? (options.core ? "Widget approved for core library" : "Widget package approved") : "Widget package rejected",
-      detail: `${approve ? "Approved" : "Rejected"} the "${manifest.name}" widget package (${slug} ${version}). Permissions: ${manifest.permissions.join(", ")}.`,
-      actor, entity: "", before: row.status, after: status,
+      detail: `${approve ? "Approved" : "Rejected"} the "${reviewed.pkg.manifest.name}" widget release (${reviewed.pkg.releaseId}). Permissions: ${reviewed.pkg.manifest.permissions.join(", ")}.`,
+      actor, entity: "", before: reviewed.pkg.status, after: status,
     });
   } catch { /* audit best-effort */ }
-  return { slug, status };
+  return { slug, status, releaseId: reviewed.pkg.releaseId };
+}
+
+/**
+ * Re-sign every stored release that verifies under the previous
+ * signing key, after a key rotation (audit F47). Releases that
+ * verify under neither key are named and left untouched; nothing
+ * is re-signed on trust. Maintainer only, one transaction.
+ */
+export async function revalidateWidgetSignatures(
+  db: ActusDb, actor: string, options: { maintainer?: boolean } = {}
+): Promise<{ resigned: string[]; alreadyCurrent: number; unverifiable: string[] }> {
+  if (!options.maintainer) {
+    throw new Error("Only a maintainer (Admin or Manager) can revalidate widget signatures.");
+  }
+  signingSecret();
+  const rows = (await db
+    .prepare(`SELECT ${PACKAGE_COLS} FROM widget_packages ORDER BY slug, version`)
+    .all()) as PackageRow[];
+  const resigned: string[] = [];
+  const unverifiable: string[] = [];
+  let alreadyCurrent = 0;
+  await db.withTransaction(async (tx) => {
+    for (const r of rows) {
+      let manifest: WidgetManifest;
+      try {
+        manifest = JSON.parse(r.manifest) as WidgetManifest;
+      } catch {
+        unverifiable.push(`${r.slug}@${r.version}`);
+        continue;
+      }
+      if (signatureIsCurrent(manifest, r.signature)) {
+        alreadyCurrent += 1;
+        continue;
+      }
+      if (!verifyManifestSignature(manifest, r.signature)) {
+        unverifiable.push(`${r.slug}@${r.version}`);
+        continue;
+      }
+      await tx.prepare(
+        "UPDATE widget_packages SET signature = ? WHERE slug = ? AND version = ? AND tier = ? AND owner_entity = ?"
+      ).run(signManifest(manifest), r.slug, r.version, r.tier || "community", r.owner_entity || "");
+      resigned.push(widgetReleaseId(manifest, r.owner_entity || ""));
+    }
+  });
+  try {
+    await logAuditEvent(db, {
+      dbKey: "users:entities", dbLabel: "Entities", rowId: "widget-signatures",
+      title: "Widget signatures revalidated",
+      detail: `Re-signed ${resigned.length} widget release(s) under the current signing key. ` +
+        `${alreadyCurrent} already current. Unverifiable: ${unverifiable.join(", ") || "none"}.`,
+      actor, entity: "", before: "", after: String(resigned.length),
+    });
+  } catch { /* audit best-effort */ }
+  return { resigned, alreadyCurrent, unverifiable };
+}
+
+/* ---------------- widget bridge authorization ---------------- */
+
+/**
+ * Authorize one bridge call against the exact installed release
+ * (audit F21). The install row is the authority: business, scope,
+ * owner, enabled state, version, tier, owner scope, and checksum
+ * all come from the server, never from widget input. A disabled
+ * install, a stale frame naming an older release, an unrelated
+ * slug, or another user's personal install changes nothing.
+ */
+export async function authorizeWidgetBridge(
+  db: ActusDb,
+  input: {
+    entity: string; ownerEmail: string; installId?: string;
+    slug?: string; scope?: string; releaseId?: string;
+    permission?: WidgetPermission;
+  }
+): Promise<{ install: WidgetInstall; pkg: WidgetPackage }> {
+  if (!(await tablesExist(db))) throw new Error("Widget tables are not migrated yet. Run the doctor, then try again.");
+  const row = input.installId
+    ? ((await db.prepare(`SELECT ${INSTALL_COLS} FROM widget_installs WHERE id = ?`)
+        .get(input.installId)) as InstallRow | undefined)
+    : input.slug
+      ? await findInstallRow(db, input.entity, input.slug, input.scope || "business", input.ownerEmail)
+      : undefined;
+  if (!row) throw new Error("That widget is not installed here.");
+  if (row.entity !== input.entity) {
+    throw new Error("That widget install belongs to another business.");
+  }
+  if (row.scope === "user" && row.owner_email !== input.ownerEmail) {
+    throw new Error("That personal widget belongs to another user.");
+  }
+  if (input.slug && row.slug !== input.slug) {
+    throw new Error("That message does not match the open widget.");
+  }
+  const install = rowToInstall(row);
+  if (!install.enabled) throw new Error("That widget is disabled here.");
+  const library = await listWidgetLibrary(db, input.entity);
+  const pkg = widgetCatalog(library).find((p) =>
+    p.manifest.slug === install.slug &&
+    p.manifest.version === install.version &&
+    p.ownerEntity === install.ownerEntity);
+  if (!pkg) {
+    throw new Error("The exact release this widget was installed from is no longer available or failed verification.");
+  }
+  if (install.checksum && install.checksum !== pkg.checksum) {
+    throw new Error("The installed widget release does not match its pinned checksum.");
+  }
+  if (input.releaseId && input.releaseId !== pkg.releaseId) {
+    throw new Error("This widget frame is stale. Reload the tab to use the installed release.");
+  }
+  if (!verifyManifestSignature(pkg.manifest, pkg.signature)) {
+    throw new Error("That widget package failed signature verification.");
+  }
+  if (input.permission && !widgetMay(pkg.manifest, input.permission)) {
+    throw new Error(`This widget did not declare ${input.permission}.`);
+  }
+  return { install: { ...install, tier: pkg.tier, releaseId: pkg.releaseId, checksum: pkg.checksum }, pkg };
+}
+
+/**
+ * Counts for one declared chart source through its authorized
+ * adapter (audit F31). The source must be declared in the signed
+ * manifest and known to the adapter registry. The owner column
+ * must equal the install's business exactly (a business name
+ * appearing in a deal name or any other cell counts for nothing),
+ * and only the adapter's open stages count, grouped by the stage
+ * column in stage order.
+ */
+export async function widgetRecordCounts(
+  db: ActusDb,
+  input: { entity: string; source: string; manifest: WidgetManifest }
+): Promise<{ total: number; series: { label: string; value: number }[] }> {
+  const declared = input.manifest.blocks.some(
+    (b) => b.type === "chart" && b.source === input.source
+  );
+  if (!declared) {
+    throw new Error("That count source is not declared in this widget's signed manifest.");
+  }
+  const adapter = WIDGET_COUNT_SOURCES[input.source as WidgetCountSource];
+  if (!adapter) throw new Error("That count source is not an authorized adapter.");
+  const rows = (await db
+    .prepare(`SELECT data FROM ${adapter.table} WHERE db = ?`)
+    .all(adapter.db)) as { data: string }[];
+  const counts = new Map<string, number>(adapter.openStages.map((s) => [s, 0]));
+  let total = 0;
+  for (const r of rows) {
+    let rec: Record<string, unknown>;
+    try {
+      rec = JSON.parse(r.data) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const owner = String(rec[adapter.ownerColumn] ?? "").trim() || "Entity 1";
+    if (owner !== input.entity) continue;
+    const stageRaw = String(rec[adapter.stageColumn] ?? "").trim();
+    const stage = adapter.openStages.find((s) => s.toLowerCase() === stageRaw.toLowerCase());
+    if (!stage) continue;
+    counts.set(stage, (counts.get(stage) || 0) + 1);
+    total += 1;
+  }
+  return {
+    total,
+    series: adapter.openStages.map((label) => ({ label, value: counts.get(label) || 0 })),
+  };
 }
 
 /* ---------------- widget data (permission gated) ---------------- */

@@ -195,10 +195,12 @@ export const REQUIRED_ENV_GROUPS = [
   { label: "Supabase URL", names: ["SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL"] },
   { label: "Supabase anon key", names: ["SUPABASE_ANON_KEY", "NEXT_PUBLIC_SUPABASE_ANON_KEY"] },
   { label: "Service role key", names: ["SUPABASE_SERVICE_ROLE_KEY"] },
+  { label: "Widget signing key", names: ["ACTUS_WIDGET_SIGNING_SECRET"] },
 ];
 export const OPTIONAL_ENV = [
   "DATABASE_URL",
   "ACTUS_BOOTSTRAP_SECRET",
+  "ACTUS_WIDGET_SIGNING_SECRET_PREVIOUS",
   "ACTUS_HOSTED",
   "CRON_SECRET",
   "ACTUS_SOCIAL_KEY",
@@ -225,6 +227,29 @@ export function envVarIsSet(env, name) {
   return true;
 }
 
+/**
+ * Dedicated widget signing key check (audit F47). Mirrors
+ * widgetSigningKeyProblem in src/lib/widgets.ts: no fallback to
+ * another service key, no shared development secret, at least 32
+ * characters. Names the fix; never prints the value.
+ */
+export function widgetSigningCheck(env) {
+  const raw = String((env && env.ACTUS_WIDGET_SIGNING_SECRET) || "").trim();
+  const fix =
+    "Generate a dedicated key (openssl rand -hex 32), set ACTUS_WIDGET_SIGNING_SECRET " +
+    "in .env.local locally or the deploy environment in production, and restart. See docs/widgets.md.";
+  if (!raw) {
+    return { ok: false, line: "Widget signing key: missing (ACTUS_WIDGET_SIGNING_SECRET). Widget packages cannot be signed or verified. " + fix };
+  }
+  if (raw === "actus-widget-dev-secret" || raw === "generate-a-long-random-secret" || raw.startsWith("paste-")) {
+    return { ok: false, line: "Widget signing key: placeholder value (ACTUS_WIDGET_SIGNING_SECRET). " + fix };
+  }
+  if (raw.length < 32) {
+    return { ok: false, line: `Widget signing key: too short (${raw.length} characters; use at least 32). ` + fix };
+  }
+  return { ok: true, line: "Widget signing key: set (ACTUS_WIDGET_SIGNING_SECRET)" };
+}
+
 export function envSanity(env) {
   const lines = [];
   const missing = [];
@@ -237,6 +262,14 @@ export function envSanity(env) {
       lines.push(group.label + ": set (" + setNames.join(", ") + ")");
     }
   }
+  // Widget signing key strength (audit F47): present is not
+  // enough. A placeholder, the old shared development value, or a
+  // short key counts as missing, with the fix named.
+  const widgetKey = widgetSigningCheck(env);
+  if (!widgetKey.ok && !missing.some((m) => m.includes("ACTUS_WIDGET_SIGNING_SECRET"))) {
+    missing.push("Widget signing key (ACTUS_WIDGET_SIGNING_SECRET)");
+  }
+  lines.push(widgetKey.line);
   const optionalSet = OPTIONAL_ENV.filter((name) => envVarIsSet(env, name));
   const optionalMissing = OPTIONAL_ENV.filter((name) => !envVarIsSet(env, name));
   lines.push("Optional variables set: " + (optionalSet.join(", ") || "none"));
