@@ -896,6 +896,14 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
     ],
     orderBy: "entity, created_at",
   },
+  // Hosted lab H01-H08 (migration 0041): platform metadata only,
+  // synthetic in lab. Pre-0041 backups read empty.
+  hosted_installations: { cols: [{name:"id"},{name:"request_id"},{name:"state"},{name:"phase"},{name:"region"},{name:"release_digest"},{name:"schema_level",num:true},{name:"provider_refs_json"},{name:"owner_email"},{name:"synthetic",num:true},{name:"created_at"},{name:"updated_at"}], orderBy: "id" },
+  hosted_support_grants: { cols: [{name:"id"},{name:"installation_id"},{name:"approver"},{name:"support_identity"},{name:"reason"},{name:"case_id"},{name:"resources_json"},{name:"actions_json"},{name:"approved_at"},{name:"expires_at"},{name:"revoked_at"}], orderBy: "installation_id, approved_at" },
+  hosted_billing_events: { cols: [{name:"provider"},{name:"event_id"},{name:"type"},{name:"subscription_id"},{name:"installation_id"},{name:"plan"},{name:"invoice_id"},{name:"amount_cents",num:true},{name:"created_at"}], orderBy: "provider, event_id" },
+  hosted_usage_events: { cols: [{name:"event_key"},{name:"installation_id"},{name:"metric"},{name:"quantity",num:true},{name:"unit"},{name:"period"},{name:"source"},{name:"correction_of"},{name:"created_at"}], orderBy: "installation_id, period, metric" },
+  hosted_referral_accruals: { cols: [{name:"accrual_key"},{name:"subscription_id"},{name:"invoice_id"},{name:"invoice_line"},{name:"terms_version"},{name:"basis_cents",num:true},{name:"accrued_cents",num:true},{name:"status"},{name:"created_at"}], orderBy: "subscription_id, invoice_id" },
+  hosted_pilot_decisions: { cols: [{name:"id"},{name:"decided_at"},{name:"decision"},{name:"evidence_json"},{name:"cost_per_installation_cents",num:true},{name:"decided_by"}], orderBy: "decided_at, id" },
 };
 
 function parseJsonColumn(value: unknown): unknown {
@@ -963,7 +971,7 @@ async function selectTableRows(
     if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "user_active_views" || table === "user_layouts" || table === "user_home_preferences" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs" || table.startsWith("widget_") || table === "website_proposals" || table.startsWith("referral")) && isMissingTableError(err)) return [];
     // Accounting Reports tables (migration 0035) read as empty on
     // a database that predates them, the same tolerance as above.
-    if ((table === "accounting_locations" || table === "location_access_grants" || table === "accounting_report_layouts" || table === "brand_kits" || table === "business_roles" || table === "role_assignments" || table === "business_role_events" || table === "process_run_transfers" || table === "notification_outbox") && isMissingTableError(err)) return [];
+    if ((table === "accounting_locations" || table === "location_access_grants" || table === "accounting_report_layouts" || table === "brand_kits" || table === "business_roles" || table === "role_assignments" || table === "business_role_events" || table === "process_run_transfers" || table === "notification_outbox" || table.startsWith("hosted_")) && isMissingTableError(err)) return [];
     // A column added by a later migration (quote_id, migration 0008)
     // does not exist yet on an older database: retry without it and
     // read it as null, so export and counts keep working there. Only
@@ -1083,6 +1091,8 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
         // Migration 0037 (business roles and handoff) likewise.
         "business_roles", "role_assignments", "business_role_events",
         "process_run_transfers", "notification_outbox",
+        "hosted_installations", "hosted_support_grants", "hosted_billing_events",
+        "hosted_usage_events", "hosted_referral_accruals", "hosted_pilot_decisions",
       ].includes(name)) {
         tables[name] = [];
         continue;

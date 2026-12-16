@@ -29,7 +29,8 @@ export type StandalonePageKey =
   | "templates"
   | "widgets"
   | "website-admin"
-  | "website-preview";
+  | "website-preview"
+  | "hosted-lab";
 
 function versionLabel(): string {
   const v = versionInfo as { version?: string; buildDate?: string; commit?: string };

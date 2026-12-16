@@ -63,7 +63,8 @@ test("Usage page lists all six meters that will appear", () => {
   for (const meter of ["Website transfer", "Edge requests", "Database size", "File storage", "API calls", "Bank connections"]) {
     assert.ok(usagePageSrc.includes(meter), `missing meter: ${meter}`);
   }
-  assert.ok(usagePageSrc.includes("Transparent usage is coming soon"), "the hosted panel must say usage is coming soon");
+  assert.ok(usagePageSrc.includes("Hosted lab metering"), "the hosted panel must name the synthetic lab metering");
+  assert.ok(usagePageSrc.includes("no hosted meter here is a bill"), "lab meters must not read as billing");
   assert.ok(usagePageSrc.includes("included limit"), "each meter must be shown against the tier limit");
   assert.ok(usagePageSrc.includes("next tier"), "the panel must say what triggers the next tier");
 });

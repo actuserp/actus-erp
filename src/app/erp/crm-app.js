@@ -58,7 +58,8 @@ export function initCrmApp(data, session, options) {
         templates: { label: "Templates", module: "databases", sub: "all-databases" },
         widgets: WIDGET_LIBRARY_CONTEXT,
         "website-admin": { label: "Website admin", module: "website", sub: "wb-dashboard" },
-        "website-preview": { label: "Website diagnostics", module: "website", sub: "wb-dashboard" }
+        "website-preview": { label: "Website diagnostics", module: "website", sub: "wb-dashboard" },
+        "hosted-lab": { label: "Hosted lab", module: "reporting", sub: "my-day" }
       };
       /* STANDALONE VISIBILITY (Dec 10, 2026, Constraints; Dec 11,
          2026, Batch 3, all six governed pages): whether the signed-in
