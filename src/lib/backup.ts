@@ -806,6 +806,16 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
     ],
     orderBy: "entity, user_key",
   },
+  // Brand Kit (migration 0036): one brand board per business
+  // travels with the install. A backup taken before 0036 has no
+  // brand_kits; it reads as empty in validateBackup.
+  brand_kits: {
+    cols: [
+      { name: "entity" }, { name: "data_json", json: true },
+      { name: "created_at" }, { name: "updated_at" }, { name: "updated_by" },
+    ],
+    orderBy: "entity",
+  },
 };
 
 function parseJsonColumn(value: unknown): unknown {
@@ -873,7 +883,7 @@ async function selectTableRows(
     if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "user_active_views" || table === "user_layouts" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs" || table.startsWith("widget_") || table === "website_proposals" || table.startsWith("referral")) && isMissingTableError(err)) return [];
     // Accounting Reports tables (migration 0035) read as empty on
     // a database that predates them, the same tolerance as above.
-    if ((table === "accounting_locations" || table === "location_access_grants" || table === "accounting_report_layouts") && isMissingTableError(err)) return [];
+    if ((table === "accounting_locations" || table === "location_access_grants" || table === "accounting_report_layouts" || table === "brand_kits") && isMissingTableError(err)) return [];
     // A column added by a later migration (quote_id, migration 0008)
     // does not exist yet on an older database: retry without it and
     // read it as null, so export and counts keep working there. Only
@@ -980,7 +990,7 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
         "user_active_views", "user_layouts",
         "widget_record_creates", "widget_approvals", "widget_drafts",
         "referral_partners", "referrals", "referral_commissions",
-        "accounting_locations", "location_access_grants", "accounting_report_layouts",
+        "accounting_locations", "location_access_grants", "accounting_report_layouts", "brand_kits",
       ].includes(name)) {
         tables[name] = [];
         continue;

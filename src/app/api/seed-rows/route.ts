@@ -4,7 +4,8 @@ import { insertMeta, jsonResponse, localToday, parseDbKey, seedDefaultFor } from
 import { canViewColumn, listColumnAccess, resolveActingUser } from "@/lib/column-access";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTrailDb, logAudit, seedRowEntity } from "@/lib/audit";
-import { filterSeedRows } from "@/lib/company-access";
+import { filterSeedRows, filterSeedRowsByLocation, locationGrantsByEntity } from "@/lib/company-access";
+import { listLocationGrants } from "@/lib/accounting-reports";
 import { guardSeedRowWrite } from "@/lib/write-guards";
 import { activeEntityFor } from "@/lib/active-entity";
 
@@ -33,9 +34,16 @@ export async function GET(request: Request) {
   const session = await getSessionUser(request);
   if (!session) return jsonResponse({ error: "Not signed in" }, 401);
   const caller = await resolveActingUser(db, session, null);
-  if (caller?.entities) {
+  // Location restriction: the same grant filter the boot payload
+  // applies, so a location-restricted user cannot read other
+  // locations' rows through this list API either.
+  const locationGrants = caller
+    ? locationGrantsByEntity(caller.role, await listLocationGrants(db, [caller.name, caller.email || ""]))
+    : null;
+  if (caller?.entities || locationGrants) {
     const cols = JSON.parse(dbRow.cols) as [string, string?][];
-    cells = filterSeedRows(parsed.key, cols, cells, caller.entities, caller.name);
+    if (caller?.entities) cells = filterSeedRows(parsed.key, cols, cells, caller.entities, caller.name);
+    cells = filterSeedRowsByLocation(parsed.key, cols, cells, locationGrants);
     if (parsed.key === "accounting:journal-lines") {
       const entryRows = (await db
         .prepare("SELECT cells FROM seed_rows WHERE db_key = 'accounting:journal-entries'")
@@ -44,15 +52,12 @@ export async function GET(request: Request) {
         .prepare("SELECT cols FROM seed_dbs WHERE key = 'accounting:journal-entries'")
         .get()) as { cols: string } | undefined;
       const entryCols = entryColsRow ? (JSON.parse(entryColsRow.cols) as [string, string?][]) : [];
-      const visible = new Set(
-        filterSeedRows(
-          "accounting:journal-entries",
-          entryCols,
-          entryRows.map((r) => JSON.parse(r.cells) as unknown[]),
-          caller.entities,
-          caller.name
-        ).map((r) => String(r[0]))
-      );
+      let entryCells = entryRows.map((r) => JSON.parse(r.cells) as unknown[]);
+      if (caller?.entities) {
+        entryCells = filterSeedRows("accounting:journal-entries", entryCols, entryCells, caller.entities, caller.name);
+      }
+      entryCells = filterSeedRowsByLocation("accounting:journal-entries", entryCols, entryCells, locationGrants);
+      const visible = new Set(entryCells.map((r) => String(r[0])));
       cells = cells.filter((r) => visible.has(String(r[2] ?? "")));
     }
   }

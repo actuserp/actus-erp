@@ -53,6 +53,7 @@ import { actusStarterPage } from "./website/builder";
 import { createHash } from "node:crypto";
 import { stringifyPuckBody } from "./website/puck-data";
 import { ensureDemoLocations, missingDemoLocations } from "./accounting-reports";
+import { ensureBrandKits, missingBrandKits } from "./brand-kit";
 import {
   applyProcessTreeConsolidation,
   planProcessTreeConsolidationFromDb,
@@ -2892,6 +2893,9 @@ export type DataRepairReport = {
     keptDatabases: { key: string; records: number }[];
   };
   bankFeed: { tagged: number; entity: string };
+  /** Brand Kit (Dec 16, 2026): businesses the repair adds a kit
+   *  for, named in the preview. Existing kits are never touched. */
+  brandKit: { addedFor: string[] };
   /** One process tree consolidation (collect items 10 and 11):
    *  named items, plus the branch/step/cost rollup per business. */
   processTree: {
@@ -3100,6 +3104,27 @@ export async function applyDataRepair(
   try {
     demoLocationsMissing = await missingDemoLocations(db, demoTag);
   } catch { demoLocationsMissing = []; }
+  // Brand Kit (Dec 16, 2026): every business gets one brand board
+  // under Marketing/advertising. The tab itself ships in
+  // subpages.json; the repair adds the missing kit records, named
+  // here, and never overwrites a kit that already exists. The Demo
+  // business gets the fictional Demo kit, other businesses a blank
+  // starter. A missing table names nothing: migration 0036 first.
+  let brandKitEntities: { tag: string; legalName: string }[] = [];
+  let brandKitsMissing: string[] = [];
+  try {
+    const entityRows = await readSeedRows(db, "users:entities");
+    brandKitEntities = entityRows
+      .map((r) => ({ tag: String(r.cells[1] || ""), legalName: String(r.cells[2] || "") }))
+      .filter((e) => e.tag);
+    brandKitsMissing = await missingBrandKits(db, brandKitEntities.map((e) => e.tag));
+  } catch { brandKitEntities = []; brandKitsMissing = []; }
+  const brandKitItems = brandKitsMissing.map((tag) => {
+    const legal = brandKitEntities.find((e) => e.tag === tag)?.legalName || tag;
+    return tag === demoTag
+      ? `Brand Kit tab record added for Demo Company (${tag}) with the fictional Demo brand board`
+      : `Brand Kit tab record added for ${legal} (${tag}) as a blank starter`;
+  });
   const accountingRepairItems = [
     ...sweep.accountingRepairItems,
     ...(demoLocationsMissing.length
@@ -3179,6 +3204,7 @@ export async function applyDataRepair(
     processTreePlan.changed ||
     sweepChanged ||
     demoLocationsMissing.length > 0 ||
+    brandKitsMissing.length > 0 ||
     dashboardsBackfilled > 0 ||
     savedSearchesBackfilled > 0 ||
     bankFeedTagged > 0 ||
@@ -3257,6 +3283,7 @@ export async function applyDataRepair(
       if (pipelineInsert) await insertSeedRow(db, PIPELINE_DB, String(pipelineInsert[0]), pipelineInsert, actor);
       for (const u of bugUpdates) await updateSeedRow(db, BUGS_DB, u.id, u.cells, actor);
       if (demoLocationsMissing.length) await ensureDemoLocations(db, demoTag);
+      if (brandKitsMissing.length) await ensureBrandKits(db, { entities: brandKitEntities, demoTag, actor });
       await applyProcessTreeConsolidation(db, processTreePlan, { actor, today });
       await db.exec("COMMIT");
     } catch (err) {
@@ -3304,6 +3331,7 @@ export async function applyDataRepair(
     );
   if (bankFeedTagged) parts.push(`${bankFeedTagged} pooled bank feed rows tagged ${bankFeedEntity}`);
   for (const item of accountingRepairItems) parts.push(item);
+  for (const item of brandKitItems) parts.push(item);
   if (sweep.websiteMurphyRetagged) parts.push(`${sweep.websiteMurphyRetagged} website rows scoped to Murphy Bed Plans`);
   if (sweep.websitePagesRescoped) parts.push(`${sweep.websitePagesRescoped} website pages scoped to their owning business`);
   if (dashboardsBackfilled) parts.push(`${dashboardsBackfilled} dashboards scoped to Demo Company`);
@@ -3371,6 +3399,7 @@ export async function applyDataRepair(
       keptDatabases,
     },
     bankFeed: { tagged: bankFeedTagged, entity: bankFeedEntity },
+    brandKit: { addedFor: brandKitsMissing },
     processTree: { items: processTreePlan.items, totals: processTreePlan.totals },
     items: [...(changed ? [...sweep.websiteRepairItems, ...parts.filter((part) => !part.includes("website pages scoped"))] : []), ...sweep.websiteWarnings],
     counts: { items: (changed ? [...sweep.websiteRepairItems, ...parts.filter((part) => !part.includes("website pages scoped"))].length : 0) + sweep.websiteWarnings.length, websitePagesRescoped: sweep.websitePagesRescoped, keptDatabases: keptDatabases.length },

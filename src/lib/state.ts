@@ -16,7 +16,8 @@ import type { CoaRow as AcctCoaRow, EntryRow as AcctEntryRow, LineRow as AcctLin
 import { loadDashboards, loadSavedSearches } from "./saved-search";
 import { listWorkspaceModes, listWorkspaceTabs } from "./workspace-tabs";
 import { listPersonalActiveViews, listPersonalLayouts, personalUserKey } from "./personal-layout";
-import { crmRecordVisible, filterSeedRows, normalizeEntityTag } from "./company-access";
+import { crmRecordVisible, filterSeedRows, filterSeedRowsByLocation, locationGrantsByEntity, normalizeEntityTag } from "./company-access";
+import { listLocationGrants } from "./accounting-reports";
 import { migrateLegacyIntegrationSecrets, scrubSecretSeedRows, integrationSecretStatus } from "./integration-secrets";
 
 function readJson<T>(name: string): T {
@@ -134,6 +135,14 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
   // The Body cell reads blank in lists until that fetch, the same
   // shape a page with no body yet already has.
   const BODY_DEFERRED_DBS = new Set(["website:pages", "website:posts", "website:page-versions"]);
+  // Location restriction for list views: a user narrowed to named
+  // locations inside a business never receives other locations'
+  // invoice, expense, bill, journal, quote, order, project, or job
+  // rows in the boot payload. Admin and Owner bypass; no grant rows
+  // means no narrowing, so existing users keep working.
+  const locationGrants = caller
+    ? locationGrantsByEntity(caller.role, await listLocationGrants(db, [caller.name, caller.email || ""]))
+    : null;
   const seed: Record<string, { cols: unknown; rows: unknown[] }> = {};
   const seedDbRows = (await db.prepare("SELECT key, cols FROM seed_dbs ORDER BY key ASC").all()) as {
     key: string;
@@ -163,7 +172,12 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
       cols,
       rows: scrubSecretSeedRows(
         sdb.key,
-        caller?.entities ? filterSeedRows(sdb.key, cols, parsedRows, caller.entities, caller.name) : parsedRows
+        filterSeedRowsByLocation(
+          sdb.key,
+          cols,
+          caller?.entities ? filterSeedRows(sdb.key, cols, parsedRows, caller.entities, caller.name) : parsedRows,
+          locationGrants
+        )
       ),
     };
   }
@@ -172,7 +186,7 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
   // business's data: journal lines belong to their entry, audit rows
   // name their business in the change text, and the multi-company
   // list names companies. Filter all three for a restricted caller.
-  if (caller?.entities) {
+  if (caller?.entities || locationGrants) {
     const entries = seed["accounting:journal-entries"];
     const lines = seed["accounting:journal-lines"];
     if (entries && lines) {
@@ -183,7 +197,7 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
       );
     }
     const audit = seed["users:audit-trail"];
-    if (audit) {
+    if (audit && caller?.entities) {
       audit.rows = (audit.rows as unknown[][]).filter((r) => {
         const text = r.map((c) => String(c ?? "")).join(" ");
         const tags = text.match(/Entity \d+/g) || [];
@@ -192,7 +206,7 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
     }
     const multi = seed["users:multi-company"];
     const entDb = seed["users:entities"];
-    if (multi && entDb) {
+    if (multi && entDb && caller?.entities) {
       const legalIdx = (entDb.cols as [string, string?][]).findIndex((c) => c[0] === "Legal name");
       const names = new Set((entDb.rows as unknown[][]).map((r) => String(r[legalIdx + 1] ?? "")));
       multi.rows = (multi.rows as unknown[][]).filter((r) => names.has(String(r[1] ?? "")));
@@ -613,14 +627,14 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
     plaid = { configured: false, connected: false, entity: null, institution: null, lastSyncAt: null, lastError: null, lastPullCount: 0, accounts: [] };
   }
 
-  if (caller?.entities) {
-    bankFeed = {
+  if (caller?.entities || locationGrants) {
+    if (caller?.entities) bankFeed = {
       txns: (bankFeed.txns as { entity?: string | null }[]).filter(
         (t) => !t.entity || caller.entities!.includes(normalizeEntityTag(t.entity))
       ),
       rules: bankFeed.rules,
     };
-    if (plaid.entity && !caller.entities.includes(plaid.entity)) {
+    if (plaid.entity && caller?.entities && !caller.entities.includes(plaid.entity)) {
       plaid = { configured: false, connected: false, entity: null, institution: null, lastSyncAt: null, lastError: null, lastPullCount: 0, accounts: [] };
     }
     // Custom values and record meta for rows the caller cannot see
