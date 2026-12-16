@@ -1,4 +1,4 @@
-import { getDb } from "@/lib/db";
+import { getDb, withDbTransaction } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
 import { insertMeta, jsonResponse, localToday, parseDbKey, seedDefaultFor } from "@/lib/crm-server";
 import { canViewColumn, listColumnAccess, resolveActingUser } from "@/lib/column-access";
@@ -185,16 +185,12 @@ export async function POST(request: Request) {
     }
   }
   try {
-    await guardSeedRowWrite(db, parsed.key, cols, null, cells, caller?.entities, caller?.name);
-  } catch (err) {
-    const status = (err as { status?: number }).status ?? 500;
-    return jsonResponse({ error: err instanceof Error ? err.message : "That create was refused." }, status);
-  }
-  const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = ?").get(parsed.key)) as {
-    m: number;
-  };
-  await db.exec("BEGIN");
-  try {
+    await withDbTransaction(db, async (tx) => {
+      const db = tx;
+      await guardSeedRowWrite(db, parsed.key, cols, null, cells, caller?.entities, caller?.name);
+      const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = ?").get(parsed.key)) as {
+        m: number;
+      };
     await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?)").run(
       parsed.key,
       id,
@@ -217,9 +213,13 @@ export async function POST(request: Request) {
       await insertVal.run(parsed.key, c.col_id, id, JSON.stringify(isCategory ? "" : seedDefaultFor(c.type, labels)));
     }
     await insertMeta(db, parsed.key, id, localToday(), actor);
-    await db.exec("COMMIT");
+      await guardSeedRowWrite(db, parsed.key, cols, null, cells, caller?.entities, caller?.name);
+    });
   } catch (err) {
-    await db.exec("ROLLBACK");
+    const status = (err as { status?: number }).status ?? 500;
+    if (status !== 500) {
+      return jsonResponse({ error: err instanceof Error ? err.message : "That create was refused." }, status);
+    }
     throw err;
   }
   // Flow automation: a blank new row can be a Pending approval request.

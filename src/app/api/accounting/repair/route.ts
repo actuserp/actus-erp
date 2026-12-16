@@ -28,7 +28,7 @@
 // books read under an entity the user can select. Only entries whose
 // entity actually changes are rewritten, so a second call writes
 // nothing.
-import { getDb } from "@/lib/db";
+import { getDb, withDbTransaction } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import { entityOfEntry, type CoaRow, type EntryRow, type LineRow } from "@/lib/accounting";
 import {
@@ -155,8 +155,8 @@ export async function POST(request: Request) {
   if (homeEntity && !gate.session.entities.includes(homeEntity)) {
     return authJson({ error: "You do not have access to that business." }, 403);
   }
-  await db.exec("BEGIN");
-  try {
+  await withDbTransaction(db, async (tx) => {
+    const db = tx;
     for (const e of missing) {
       await insertSeedRow(db, "accounting:journal-entries", e[0], [e[0], e[1], e[2], e[3], e[4]]);
     }
@@ -175,15 +175,7 @@ export async function POST(request: Request) {
     for (const u of openingUpdates) {
       await updateCoa.run(JSON.stringify(u.cells), u.id);
     }
-    await db.exec("COMMIT");
-  } catch (err) {
-    try {
-      await db.exec("ROLLBACK");
-    } catch {
-      // Nothing to roll back.
-    }
-    throw err;
-  }
+  });
   return jsonResponse({
     ok: true,
     repaired: missing.length,

@@ -39,7 +39,7 @@
 // rounded to cents) and the report total from its lines, so the posted
 // amounts are always the priced ones.
 
-import { getDb } from "@/lib/db";
+import { getDb, withDbTransaction } from "@/lib/db";
 import { jsonResponse, localToday } from "@/lib/crm-server";
 import { accountIdByCode, DEFAULT_ENTITY } from "@/lib/accounting";
 import { handleAutomationEvent } from "@/lib/automation";
@@ -51,7 +51,7 @@ import {
   updateSeedCell,
 } from "@/lib/automation/store";
 import { allocateJournalIds, withJournalLock } from "@/lib/journal-posting";
-import { assertPeriodOpen } from "@/lib/period-close";
+import { assertPeriodOpen, lockPeriodBusiness } from "@/lib/period-close";
 
 export const dynamic = "force-dynamic";
 
@@ -347,8 +347,9 @@ async function postToAccountingLocked(
   const today = localToday();
   let entryId = "";
   let entryNumber = "";
-  await db.exec("BEGIN");
-  try {
+  await withDbTransaction(db, async (tx) => {
+    db = tx;
+    await lockPeriodBusiness(db, DEFAULT_ENTITY);
     await assertPeriodOpen(db, DEFAULT_ENTITY, today);
     const allocated = await allocateJournalIds(db, plan.debits.length + 1);
     entryNumber = allocated.entryNumber;
@@ -412,11 +413,9 @@ async function postToAccountingLocked(
     }
     await updateSeedCell(db, REPORTS_KEY, reportId, "Status", "Posted");
     await updateSeedCell(db, REPORTS_KEY, reportId, "Journal entry", entryId);
-    await db.exec("COMMIT");
-  } catch (err) {
-    await db.exec("ROLLBACK");
-    throw err;
-  }
+    // Period recheck under the business lock before commit (F10).
+    await assertPeriodOpen(db, DEFAULT_ENTITY, today);
+  });
   return { entryId, entryNumber };
 }
 

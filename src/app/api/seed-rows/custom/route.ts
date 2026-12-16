@@ -1,4 +1,4 @@
-import { getDb } from "@/lib/db";
+import { getDb, withDbTransaction } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
 import { jsonResponse, parseDbKey, touchMeta } from "@/lib/crm-server";
 import { firstNonEditableColumn, resolveActingUser } from "@/lib/column-access";
@@ -71,18 +71,18 @@ export async function POST(request: Request) {
     if (selfError) return jsonResponse({ error: selfError }, 400);
   }
   const storedValue = normalizeCellValue(type, body.value ?? "");
+  let beforeValue: unknown = "";
   try {
+    const customRowId = body.rowId;
+    const customColId = body.colId;
+    await withDbTransaction(db, async (tx) => {
+      const db = tx;
     const cols = (await seedCols(db, parsed.key)) || [];
-    const rowCells = await seedRowCells(db, parsed.key, body.rowId);
+    const rowCells = await seedRowCells(db, parsed.key, customRowId);
     await guardSeedRowWrite(db, parsed.key, cols, rowCells, rowCells, caller?.entities, caller?.name);
-  } catch (err) {
-    const status = (err as { status?: number }).status ?? 500;
-    return jsonResponse({ error: err instanceof Error ? err.message : "That change was refused." }, status);
-  }
   const beforeRow = (await db
     .prepare("SELECT value FROM custom_values WHERE db_key = ? AND col_id = ? AND row_id = ?")
-    .get(parsed.key, body.colId, body.rowId)) as { value: string } | undefined;
-  let beforeValue: unknown = "";
+    .get(parsed.key, customColId, customRowId)) as { value: string } | undefined;
   if (beforeRow) {
     try {
       beforeValue = JSON.parse(beforeRow.value) as unknown;
@@ -93,26 +93,38 @@ export async function POST(request: Request) {
   await db.prepare(
     "INSERT INTO custom_values (db_key, col_id, row_id, value) VALUES (?, ?, ?, ?) " +
       "ON CONFLICT(db_key, col_id, row_id) DO UPDATE SET value = excluded.value"
-  ).run(parsed.key, body.colId, body.rowId, JSON.stringify(storedValue));
+  ).run(parsed.key, customColId, customRowId, JSON.stringify(storedValue));
   if (isProcessCategorySave && isProcessCategory(storedValue)) {
     const dbRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(parsed.key)) as
       | { cols: string }
       | undefined;
     const rowCells = (await db
       .prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?")
-      .get(parsed.key, body.rowId)) as { cells: string } | undefined;
+      .get(parsed.key, customRowId)) as { cells: string } | undefined;
     if (dbRow && rowCells) {
       const cols = JSON.parse(dbRow.cols) as [string, string?][];
       if (cols.some((c) => c[0] === "Category")) {
         const cells = applyCategoryToCells(cols, JSON.parse(rowCells.cells) as unknown[], storedValue);
         await db
           .prepare("UPDATE seed_rows SET cells = ? WHERE db_key = ? AND id = ?")
-          .run(JSON.stringify(cells), parsed.key, body.rowId);
+          .run(JSON.stringify(cells), parsed.key, customRowId);
       }
     }
   }
   const actor = actorName(caller, body.actor);
-  await touchMeta(db, parsed.key, body.rowId, actor);
+  await touchMeta(db, parsed.key, customRowId, actor);
+      const cols2 = (await seedCols(db, parsed.key)) || [];
+      const rowCells2 = await seedRowCells(db, parsed.key, customRowId);
+      await guardSeedRowWrite(db, parsed.key, cols2, rowCells2, rowCells2, caller?.entities, caller?.name);
+    });
+  } catch (err) {
+    const status = (err as { status?: number }).status ?? 500;
+    if (status !== 500) {
+      return jsonResponse({ error: err instanceof Error ? err.message : "That change was refused." }, status);
+    }
+    throw err;
+  }
+  const actor = actorName(caller, body.actor);
   let auditId: string | null = null;
   if (JSON.stringify(beforeValue) !== JSON.stringify(storedValue)) {
     const row = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?").get(parsed.key, body.rowId)) as

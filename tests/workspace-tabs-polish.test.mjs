@@ -185,7 +185,7 @@ test("rail active state reflects the current page only", () => {
   // Meetings microphone entry: active only on the Meetings module
   // page itself, never on Account or Add or hide tabs.
   assert.match(crm, /item\("meetings", "mic", "Meetings", "[^"]*", !state\.page && state\.module === "meetings"\)/);
-  assert.match(crm, /state\.module === "workflows" && state\.sub === "sop-library-and-knowledge-base"/);
+  assert.match(crm, /item\("library", "folder", "Library", "Widget Library", false\)/);
   // Add or hide tabs highlights on the customization sub-page;
   // the account button highlights on the account sub-page.
   assert.match(crm, /state\.page === "account" && ACCOUNT_TAB === "customization"/);

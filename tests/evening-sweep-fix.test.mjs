@@ -213,8 +213,9 @@ test("defects 10 and 12: channel polish wiring", () => {
   assert.match(app, /Marketing\/advertising/);
   assert.doesNotMatch(app, /"marketing\/advertising"/);
   assert.match(css, /\.toast \{[^}]*z-index: 1000/);
-  assert.match(app, /sop-library-and-knowledge-base/);
-  assert.match(app, /key === "library"[\s\S]{0,500}state\.sub = "sop-library-and-knowledge-base"/);
+  // Library opens the Widget Library (collect item, Dec 15 2026),
+  // not the SOP library under Processes.
+  assert.match(app, /key === "library"[\s\S]{0,500}window\.location\.href = "\/widgets\?entity="/);
   assert.match(app, /el\.innerHTML = ""; \/\* clear the Loading placeholder/);
 });
 

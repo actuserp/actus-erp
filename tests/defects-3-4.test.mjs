@@ -338,7 +338,7 @@ test("deleting a tree deletes its saved canvas and clears workflow links", async
   );
 
   const deleteRoute = fs.readFileSync(path.join(root, "src/app/api/seed-rows/delete/route.ts"), "utf8");
-  assert.match(deleteRoute, /deleteProcessTreeCanvas\(db, body\.rowId\)/);
+  assert.match(deleteRoute, /deleteProcessTreeCanvas\(db, deleteRowId\)/);
   const confirm = slice("function confirmDeleteSeedRecord", "function confirmDeleteCrmRecord");
   assert.match(confirm, /api\.deleteSeedRow\(dbKey, id\)\.then/);
   assert.match(confirm, /delete MAPS\[mapId\]/);
