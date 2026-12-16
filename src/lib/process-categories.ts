@@ -176,6 +176,11 @@ export const SEEDED_PROCESS_CATEGORIES: Record<string, Record<string, ProcessCat
     wf6: "Operations", // New hire onboarding
     wf7: "Operations", // Month-end close
     wf8: "Demand", // Quote follow-up nudge
+    "wf-tree-pm5": "Demand", // Quote to cash branch workflow
+    "wf-tree-pm6": "Supply", // Supplier onboarding branch workflow
+    "wf-tree-pm7": "Supply", // Warranty claim flow branch workflow
+    "wf-tree-pm8": "Operations", // Month end close branch workflow
+    "wf-tree-pm-e1-onboarding": "Supply", // Client onboarding branch workflow
   },
   "workflows:process-maps": {
     pm1: "Demand", // Lead to paid invoice starts on the demand side
