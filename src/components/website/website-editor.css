@@ -352,3 +352,40 @@
     padding: 8px 12px;
   }
 }
+
+/* Batch 6b F40/F41: keyboard focus visible, 44px targets, and no
+   horizontal overflow at 320, 390, or 768 px. */
+.website-editor a:focus-visible,
+.website-editor button:focus-visible,
+.website-editor input:focus-visible,
+.website-editor select:focus-visible,
+.website-editor textarea:focus-visible,
+.website-editor summary:focus-visible {
+  outline: 3px solid #096646;
+  outline-offset: 2px;
+}
+.website-editor-bar button,
+.website-editor-bar a,
+.website-editor-meta summary {
+  min-height: 44px;
+  min-width: 44px;
+}
+@media (max-width: 768px) {
+  .website-editor, .website-editor-main, .website-editor-canvas {
+    max-width: 100vw;
+    overflow-x: hidden;
+    box-sizing: border-box;
+  }
+  .website-editor-bar { flex-wrap: wrap; }
+  .website-editor-canvas [class*="_Sidebar--left"] { width: min(248px, 92vw); }
+  .website-editor-ai input[type="text"] { min-width: 0; flex: 1 1 140px; }
+}
+@media (max-width: 390px) {
+  .website-editor-title { font-size: 14px; overflow-wrap: anywhere; }
+  .website-editor-slug { overflow-wrap: anywhere; }
+  .website-editor-meta details { padding: 8px; }
+}
+@media (max-width: 320px) {
+  .website-editor-bar { padding: 6px; gap: 6px; }
+  .website-editor-canvas [class*="_Sidebar--left"] { width: 92vw; }
+}

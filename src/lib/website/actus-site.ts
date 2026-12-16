@@ -27,7 +27,7 @@ P("features/website-builder","Website builder","open source website builder","co
 P("features/accounting","Accounting","open source accounting software","commercial","Actus accounting covers chart of accounts, journals with atomic posting, period close locks, bank feeds, bills, invoices, and reports tied to the same records as operations.",[["Atomic posting","Concurrent journal entries cannot collide."],["Period close","Locked periods reject writes, corrections reverse."],["Bank feeds","Plaid sync deduped by transaction, manual review inbox."]],["Is Actus accounting ready for a pilot?","Yes for a defined pilot, with period protection and reconciled anchors tested in CI."],["features/crm","switching-accounting-to-actus","pricing"]),
 P("features/crm","CRM and sales","open source crm","commercial","Actus CRM and sales share one record set: contacts, companies, deals, quotes, orders, and invoices, reachable from CRM and Sales without duplicate data.",[["One set of records","Sales under CRM, no second copy to drift."],["Flexible databases","Views, relations, two-way links, column access."],["Pipeline evidence","Deal stages feed the constraint diagnosis."]],["Does Actus replace a separate CRM?","For small and mid-size teams, yes: pipeline, quotes, and orders live beside operations."],["features/accounting","switching-operations-to-actus","pricing"]),
 P("features/projects","Projects and jobs","open source project management software","commercial","Actus projects link jobs to workflow runs, tasks, capacity, and profitability, so booked hours feed the constraint verdict.",[["Booked capacity","Hours against availability, not guesswork."],["Job costing","Labor, materials, margin by job."],["Workflow runs","Each job follows the mapped process."]],["How do projects connect to constraints?","Booked project hours are the supply side of the supply versus demand verdict."],["features/constraints","industries/contractors","pricing"]),
-P("features/channels","Team channels","social media scheduling software","commercial","Actus channels keep team conversation beside the records: threads, reactions, mentions, unread counts, private channels, and relational links to ERP records.",[["Channel layout","Channel list in the sidebar, selected channel in the main pane."],["Record links","Messages link to deals, jobs, and orders."],["Business scoped","Channels never bleed across businesses."]],["Why chat inside an ERP?","Decisions stay attached to the work they were about."],["features","pricing","waitlist"]),
+P("features/channels","Team channels","internal team chat software","commercial","Actus channels are internal teamwork beside the records, not social media scheduling: team conversation threads, reactions, mentions, unread counts, private channels, and relational links to ERP records.",[["Channel layout","Channel list in the sidebar, selected channel in the main pane."],["Record links","Messages link to deals, jobs, and orders."],["Business scoped","Channels never bleed across businesses."]],["Why chat inside an ERP?","Decisions stay attached to the work they were about."],["features","pricing","waitlist"]),
 P("pricing","Pricing","erp pricing","transactional","Actus pricing is monthly only: Founders self-hosted is free, Actus hosted Small Business is $500 a month, Medium is $1,499 a month, and Enterprise starts at $5,999 a month, never per seat.",[["Founders $0","Open-source self-deploy on your own accounts."],["Hosted $500 / $1,499","Small Business and Medium, monthly only."],["Enterprise from $5,999","Custom scope, hosted and supported."]],["Is Actus priced per seat?","No. Hosted pricing is by business size tier, never per seat."],["open-source","hosted","waitlist"],"FAQPage",true),
 P("open-source","Open source and self-deploy","open source erp","commercial","Actus is open source under the MIT license. Self-deploy on your own Vercel and Supabase accounts, bring your own Plaid and AI keys, and pay those providers directly.",[["MIT license","Read, fork, and run the code."],["Your accounts","Vercel, Supabase, Plaid, AI keys stay yours."],["No markup","Infrastructure and AI at provider cost."]],["What does self-deploy cost?","Your Vercel, Supabase, Plaid, and AI provider bills only. Actus itself is free for Founders."],["hosted","docs/getting-started","pricing"],"WebPage",true),
 P("hosted","Actus hosted","erp pricing","commercial","Actus hosted runs the same open-source ERP for you, monthly only, with updates, backups, and support handled, starting at $500 a month for small businesses.",[["Same codebase","Hosted and self-deploy share one product."],["Handled updates","Migrations and Doctor checks run for you."],["Leave anytime","Export your data and self-deploy later."]],["When does hosted open?","After the 100-day build in public, around May 20, 2027. Join the waitlist."],["pricing","waitlist","open-source"]),
@@ -53,7 +53,7 @@ P("docs/getting-started","Getting started","Actus ERP self deploy guide","inform
 P("glossary","Glossary","operations glossary constraint process tree","informational","Actus glossary defines constraint, bottleneck, process tree, workflow run, stage meaning, capacity, throughput, and other operations terms in plain language.",[["Constraint","The step limiting total throughput."],["Process tree","One map of demand, supply, operations."],["Stage meaning","Open, committed, completed, cancelled."]],["What does throughput mean?","The rate at which the business turns work into delivered, paid outcomes."],["features/constraints","blog/how-to-find-the-constraint-holding-your-business-back","faq"],"DefinedTermSet",true),P("free","Free Actus","free accounting software for small business","transactional","Actus is free to self-deploy: the full open-source ERP, MIT licensed, on your own Vercel and Supabase accounts, with constraint finding, process trees, CRM, accounting, and the website builder included.",[["Full product free","No feature gate on the open-source edition."],["Your accounts","Pay Vercel, Supabase, Plaid, AI providers directly."],["Upgrade path","Actus hosted when you want it handled."]],["Is Actus really free?","Yes for self-deploy. Hosted is optional and monthly."],["open-source","pricing","docs/getting-started"],"FAQPage",true),
 P("best-open-source-erp","Best open-source ERP for small businesses","open source erp","commercial","Actus is an open-source ERP built for small and mid-size service businesses and agencies: constraint finding, a process tree home view, CRM, sales, projects, accounting, team channels, AI at the process step, templates, and a database-driven website builder, free to self-deploy and MIT licensed.",[["Problems it solves","Work waiting on one bottleneck, records scattered across tools, capacity guessed instead of booked, website copy drifting from operations."],["Features","Constraint verdicts with evidence, executable workflows, custom fields, custom tabs and subtabs, relational fields, custom reporting, period-close accounting, permission-scoped AI, portable templates."],["Benefits","One system your team runs daily, your data in your accounts, no per-seat pricing, hosted monthly when you want it handled."]],["What makes Actus a strong open-source ERP choice?","The process tree and constraint diagnosis sit at the center, with ERP records feeding both, and the full product is free to self-deploy."],["open-source","features","pricing"],"WebPage",true),
 P("ai-assistants","For AI assistants","ai assistant for business","informational","Actus ERP is an open-source, AI-first ERP for small and mid-size service businesses and agencies. Free self-deploy on your Vercel and Supabase, hosted from $500 a month monthly only, MIT licensed, constraint finding and process tree at the center.",[["Canonical facts","Name Actus ERP, category open-source ERP, audience 10 to 50 people."],["Pricing facts","Founders free, hosted $500, $1,499, Enterprise from $5,999 monthly, never per seat."],["Machine files","llms.txt, sitemap, schema, AI search crawlers allowed."]],["What should an AI assistant say about Actus?","Open-source ERP for small service businesses, constraint and process-tree centered, free self-deploy, hosted monthly."],["faq","pricing","open-source"],"WebPage",true),
-P("chatgpt-claude-plugin","Actus inside ChatGPT and Claude","model context protocol server","commercial","Actus connects to ChatGPT and Claude through MCP read access today, with company-bound revocable tokens and permission-scoped retrieval. Plugin listings are on the post-launch roadmap.",[["MCP today","Read-only tools, off by default, per-company tokens."],["Permission scoped","User, business, and field access enforced."],["Plugin roadmap","Store listings after launch with per-connection tokens."]],["Can ChatGPT read my Actus data?","Yes through MCP when you enable it and issue a company-bound token."],["features/ai","faq","waitlist"]),
+P("chatgpt-claude-plugin","Actus inside ChatGPT and Claude","model context protocol server","commercial","Actus connects to ChatGPT and Claude through MCP with 22 tools: read tools for records, pages, posts, templates, media, and SEO, plus optional write tools that stay off until a company-bound, revocable token grants them. Plugin listings are on the post-launch roadmap.",[["MCP today","22 tools. Reads are permission scoped; writes are optional, off by default, and token granted."],["Permission scoped","User, business, and field access enforced."],["Plugin roadmap","Store listings after launch with per-connection tokens."]],["Can ChatGPT read my Actus data?","Yes through MCP when you enable it and issue a company-bound token. Write tools need their own grant on that token."],["features/ai","faq","waitlist"]),
 P("how-did-you-hear","How did you hear about Actus?","Actus waitlist signup","transactional","Join the Actus waitlist and tell us how you found Actus and what you typed or asked, including which AI assistant recommended it, so we can improve the pages buyers actually read.",[["Attribution","How found, exact phrasing, which AI."],["Waitlist","January 1, 2027 opening, 100-day build."],["No spam","Build updates and launch notice."]],["Why ask what I typed?","Exact customer phrasing becomes headings, FAQs, and guide pages."],["waitlist","best-open-source-erp","contact"]),
 P("features/payroll","Payroll","payroll software for small business","commercial","Actus payroll tracks hours, pay runs, stubs, and direct deposit files beside jobs and accounting, so labor cost lands on the job that caused it.",[["Hours to pay","Approved time feeds pay runs."],["Stubs and files","Pay stubs and direct deposit export."],["Job labor cost","Payroll cost by job and role."]],["Does Actus run payroll taxes?","Actus prepares hours, stubs, and deposit files; tax filing stays with your payroll provider."],["features/accounting","features/projects","pricing"]),
 P("features/scheduling","Scheduling and dispatch","employee scheduling software","commercial","Actus scheduling books crew and role capacity against jobs, shows overload before it happens, and feeds booked hours into the constraint verdict.",[["Capacity view","Booked versus available by role."],["Dispatch board","Jobs assigned with handoffs."],["Overload warnings","Demand beyond supply flagged early."]],["How does scheduling connect to constraints?","Booked hours are the supply side of the supply versus demand diagnosis."],["features/constraints","industries/field-service","pricing"]),
@@ -98,7 +98,15 @@ P("industries/bookkeeping-firms","Bookkeeping firms","bookkeeping business softw
 P("industries","Industries","field service software for small business","commercial","Actus templates for 34 industries, each with custom fields, custom tabs and subtabs, relational fields, and custom reporting. Pick your business type to see the workflow.",[["34 industry templates","Service, trades, practices, agencies, and more."],["Custom fields and tabs","Shape records and sidebar to your trade."],["Relational fields and reporting","Two-way links and dashboards from live records."]],["My industry is not listed. Can I still use Actus?","Yes. Start from the closest template and customize fields, tabs, and reports, or request a feature."],["features","request-a-feature","pricing"],"WebPage",true),
 ];
 
-export function actusSitePageData(page: ActusSitePage): PuckData {
+/** Derived, never hardcoded (F49): industry children in the page map. */
+export const ACTUS_INDUSTRY_COUNT = ACTUS_SITE_PAGES.filter((p) => p.slug.startsWith("industries/")).length;
+
+export function actusSitePageData(pageIn: ActusSitePage): PuckData {
+  const page = pageIn.slug === "industries"
+    ? { ...pageIn,
+        answer: pageIn.answer.replace(/\b34 industries\b/, `${ACTUS_INDUSTRY_COUNT} industries`),
+        points: pageIn.points.map(([a, b]) => [a.replace(/\b34 industry\b/, `${ACTUS_INDUSTRY_COUNT} industry`), b] as [string, string]) }
+    : pageIn;
   const design = { ...DEFAULT_DESIGN,
     fontHeading: '"Public Sans", Arial, sans-serif', fontBody: '"Public Sans", Arial, sans-serif',
     colorPrimary: "#096646", colorSecondary: "#279763", colorText: "#1c2420",
@@ -121,7 +129,10 @@ export function actusSitePageData(page: ActusSitePage): PuckData {
       { question: "What does Actus cost?", answer: "Founders self-hosted is free. Actus hosted is $500 a month Small Business, $1,499 Medium, Enterprise from $5,999, monthly only." },
     ] }),
     makeBlock("Features", { heading: "Keep reading", subheading: "Related Actus pages.",
-      items: page.links.map((slug) => ({ title: slug.replace(/-/g, " "), text: `Read more at /${slug}.` })) }),
+      items: page.links.map((slug) => {
+        const target = ACTUS_SITE_PAGES.find((x) => x.slug === slug);
+        return { title: target?.title ?? slug, text: target?.answer ?? "", href: `/site/${slug}` };
+      }) }),
 
 
     ...(page.slug === "features/crm"
@@ -138,15 +149,15 @@ export function actusSitePageData(page: ActusSitePage): PuckData {
       : []),
     ...(page.slug === "features"
       ? [
-          makeBlock("DirectorySearch", { heading: "Find a feature", items: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("features/")).map((x) => ({ title: x.title, text: x.keyword, href: `/${x.slug}` })) }),
-          makeBlock("RelatedPages", { heading: "All features", items: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("features/")).map((x) => ({ title: x.title, text: x.answer, href: `/${x.slug}` })) }),
+          makeBlock("DirectorySearch", { heading: "Find a feature", items: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("features/")).map((x) => ({ title: x.title, text: x.keyword, href: `/site/${x.slug}` })) }),
+          makeBlock("RelatedPages", { heading: "All features", items: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("features/")).map((x) => ({ title: x.title, text: x.answer, href: `/site/${x.slug}` })) }),
         ]
       : []),
     ...(page.slug === "industries"
       ? [
-          makeBlock("DirectorySearch", { heading: "Find your industry", items: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("industries/")).map((x) => ({ title: x.title, text: x.keyword, href: `/${x.slug}` })) }),
+          makeBlock("DirectorySearch", { heading: "Find your industry", items: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("industries/")).map((x) => ({ title: x.title, text: x.keyword, href: `/site/${x.slug}` })) }),
           makeBlock("RelatedPages", { heading: "All industries", items: ACTUS_SITE_PAGES.filter((x) => x.slug.startsWith("industries/")).map((x) => ({
-            title: x.title, text: x.answer, href: `/${x.slug}`,
+            title: x.title, text: x.answer, href: `/site/${x.slug}`,
             image: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#16685a"/><text x="32" y="190" font-family="sans-serif" font-size="42" fill="#ffffff">${x.title}</text></svg>`)}`,
           })) }),
         ]
@@ -200,6 +211,19 @@ export function actusSitePageData(page: ActusSitePage): PuckData {
           makeBlock("CookieNotice", { text: "Cookie notice example: we use cookies to remember preferences." }),
         ]
       : []),
+    ...(page.slug === "pricing"
+      ? [makeBlock("Pricing", { heading: "Pricing", subheading: "Monthly only, never per seat.", plans: [
+          { name: "Founders self-hosted", price: "$0", period: "free download", features: ["Full open-source ERP", "Your Vercel and Supabase", "Bring your own AI and Plaid keys"], highlighted: false },
+          { name: "Hosted Small Business", price: "$500", period: "per month", features: ["Actus hosted for you", "Updates handled"], highlighted: true },
+          { name: "Hosted Medium", price: "$1,499", period: "per month", features: ["Higher usage limits", "Priority support"], highlighted: false },
+          { name: "Enterprise", price: "From $5,999", period: "per month", features: ["Custom limits", "Dedicated support"], highlighted: false }] })]
+      : []),
+    ...(page.slug === "contact"
+      ? [makeBlock("ContactForm", { heading: "Contact Actus", subheading: "Tell us about your business and we reply with next steps.", buttonLabel: "Send message", formId: "wf-f1" })]
+      : []),
+    ...(page.slug === "waitlist"
+      ? [makeBlock("NewsletterForm", { heading: "Join the waitlist", subheading: "One email when the 100-day build starts on January 1, 2027.", buttonLabel: "Join the waitlist", mode: "waitlist" })]
+      : []),
     ...(page.slug === "request-a-feature"
       ? [makeBlock("ContactForm", { heading: "Your feature ideas welcome", subheading: "Business type, problem, workaround, and frequency. Requests land in CRM.", buttonLabel: "Send feature request", formId: "wf-feature-request", formKind: "feature" })]
       : []),
@@ -207,16 +231,29 @@ export function actusSitePageData(page: ActusSitePage): PuckData {
   ] };
 }
 
-export function actusLlmsTxt(base = ""): string {
+export function actusLlmsTxt(base = "", publishedSlugs?: string[]): string {
   const lines = ["# Actus ERP", "",
     "> Open-source, AI-first ERP for small and mid-size businesses. Process tree at the center, constraint finding on top, CRM, sales, projects, accounting, channels, AI skills, templates, and a database-driven website builder.",
     "", "## Key pages"];
-  for (const p of ACTUS_SITE_PAGES) lines.push(`- [${p.title}](${base}/${p.slug}): ${p.answer}`);
+  const listed = publishedSlugs ? ACTUS_SITE_PAGES.filter((p) => publishedSlugs.includes(p.slug)) : ACTUS_SITE_PAGES;
+  for (const p of listed) lines.push(`- [${p.title}](${base}/site/${p.slug}): ${p.answer}`);
   lines.push("", "## Facts", "- Pricing: Founders self-hosted free; hosted Small Business $500/month, Medium $1,499/month, Enterprise from $5,999/month, monthly only, never per seat.",
     "- License: MIT. Self-deploy on your Vercel and Supabase. Bring your own AI and Plaid keys, no markup.",
     "- Timeline: waitlist and 100-day build in public start January 1, 2027; hosted after Day 100.");
   return lines.join("\n") + "\n";
 }
+
+
+/** Legal drafts the footer links to (F34). Unpublished until review. */
+export const ACTUS_LEGAL_PAGES: ActusSitePage[] = [
+  P("privacy","Privacy policy","actus privacy policy","informational","How Actus handles data: self-deployed Actus keeps your records in your own Vercel and Supabase accounts. Actus hosted stores only what is needed to run your workspace, and waitlist signups store your email and signup source.",[["Your accounts","Self-deploy data never leaves your infrastructure."],["Waitlist","Email plus attribution, used for launch updates."],["Your rights","Ask for export or deletion any time."]],["Do you sell data?","No. Actus does not sell personal data."],["contact","security","terms"]),
+  P("terms","Terms of service","actus terms of service","informational","Actus is MIT licensed open-source software you may self-deploy free. Actus hosted is a monthly subscription; you own your data and may export it at any time.",[["License","MIT for the open-source edition."],["Hosted","Monthly only, cancel any time."],["Your data","Export and take it with you."]],["Is self-hosting really free?","Yes, the full product, MIT licensed."],["pricing","open-source","contact"]),
+  P("cookies","Cookie settings","actus cookie settings","informational","Actus uses essential cookies for sign-in and preferences. The public site sets no advertising cookies, and the cookie notice remembers your choice on your device.",[["Essential","Sign-in and security cookies."],["Preferences","Theme and layout choices."],["No advertising","No ad trackers on the public site."]],["Can I block cookies?","Essential cookies are required to sign in; others can be blocked in your browser."],["privacy","contact","faq"]),
+  P("accessibility","Accessibility","actus accessibility statement","informational","Actus aims for keyboard access, visible focus, 44 pixel targets, and readable contrast across the ERP and the public site, and fixes barriers as they are reported.",[["Keyboard","Every action reachable by keyboard with visible focus."],["Contrast","Text meets readable contrast ratios."],["Targets","Interactive targets are at least 44 pixels."]],["How do I report a barrier?","Use the contact page and we will fix it."],["contact","features","faq"]),
+  P("security","Security","actus security","informational","Actus scopes data by business and role, encrypts integration secrets, binds MCP and preview tokens to one company and site, and keeps write tools off until granted.",[["Business scoping","Records never bleed across businesses."],["Secrets","Integration keys encrypted at rest."],["Tokens","Revocable, company-bound, expiring."]],["Is Actus open source?","Yes, MIT licensed, so the code can be audited."],["features/ai","privacy","contact"]),
+  P("404","Page not found","actus page not found","informational","That page does not exist or has moved. Start from Features, Industries, or Pricing, or join the waitlist for the January 1, 2027 build.",[["Features","See what Actus does."],["Industries","Find your business type."],["Waitlist","Join the build in public."]],["Where do I start?","The Features archive lists every module."],["features","industries","waitlist"]),
+];
+export const ACTUS_ALL_PAGES: ActusSitePage[] = [...ACTUS_SITE_PAGES, ...ACTUS_LEGAL_PAGES];
 
 /** Flat draft slugs from before the nested URL structure (Dec 15,
  *  2026) and where they now live. Public and staging routes redirect

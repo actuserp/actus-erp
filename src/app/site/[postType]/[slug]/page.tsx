@@ -52,7 +52,7 @@ export default async function SiteSinglePage({ params }: { params: Promise<{ pos
     if (found?.kind !== "page") notFound();
     const page = found.page;
     const data = await resolveBoundTemplate(db, parsePuckBody(page.body), (await getSite((await headers()).get("host")))?.entity);
-    const blockData = data ? await loadWebsiteBlockData(db, data, (await getSite((await headers()).get("host")))?.entity || null, { site: await getSite((await headers()).get("host")) }) : undefined;
+    const blockData = data ? await loadWebsiteBlockData(db, data, (await getSite((await headers()).get("host")))?.entity || null, { site: await getSite((await headers()).get("host")), pageSlug: `${postType}/${slug}` }) : undefined;
     const meta = await getMetaFor(page.id, db, `/site/${postType}/${slug}`);
     const base = await siteOrigin();
     const schema = absolutizeSchemaUrl(await getSchemaForTarget(page.id, db, `/site/${postType}/${slug}`), base);

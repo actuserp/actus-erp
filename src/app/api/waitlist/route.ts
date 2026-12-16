@@ -18,7 +18,10 @@ export async function POST(request: Request) {
     return jsonResponse({ error: "Enter a valid email address." }, 400);
   }
   try {
-    const result = await addWaitlistSignup(getDb(), body.email, "landing");
+    const result = await addWaitlistSignup(getDb(), body.email, {
+      source: body.source, page: body.page, referrer: body.referrer ?? request.headers.get("referer") ?? "",
+      utmSource: body.utmSource, utmMedium: body.utmMedium, utmCampaign: body.utmCampaign,
+    });
     return jsonResponse({ ok: true, email: result.email, alreadyJoined: !result.created });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Could not save your signup.";

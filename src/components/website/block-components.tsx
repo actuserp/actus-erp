@@ -38,6 +38,7 @@ export type WebsiteJob = {
 
 export type WebsiteBlockData = {
   stagingBase?: string;
+  publicBase?: string;
   jobs: WebsiteJob[];
   // DatabaseSection records keyed by block id, already entity scoped
   // and projected to declared public fields on the server.
@@ -68,15 +69,18 @@ const num = (p: Props, k: string, fallback: number): number => {
 };
 const arr = <T,>(p: Props, k: string): T[] => (Array.isArray(p[k]) ? (p[k] as T[]) : []);
 
-export function stagingHref(href: string, stagingBase?: string): string {
+export function stagingHref(href: string, stagingBase?: string, publicBase?: string): string {
   const h = safeHref(href);
-  if (!stagingBase || !h.startsWith("/") || h.startsWith("//")) return h;
+  if ((!stagingBase && !publicBase) || !h.startsWith("/") || h.startsWith("//")) return h;
   if (h.startsWith("/website-preview/") || h === "/sitemap.xml" || h === "/llms.txt" || h.startsWith("/api/")) return h;
-  if (h === "/") return stagingBase;
   const [path, hash] = h.split("#");
-  return `${stagingBase}${path}${hash ? `#${hash}` : ""}`;
+  const suffix = hash ? `#${hash}` : "";
+  const bare = path.replace(/^\/site(?=\/|$)/, "") || "/";
+  if (stagingBase) return (bare === "/" ? stagingBase : `${stagingBase}${bare}`) + suffix;
+  if (path === "/site" || path.startsWith("/site/")) return h;
+  return (bare === "/" ? String(publicBase) : `${publicBase}${bare}`) + suffix;
 }
-function useHref() { const d = useContext(WebsiteDataContext); return (h: string) => stagingHref(h, d.stagingBase); }
+function useHref() { const d = useContext(WebsiteDataContext); return (h: string) => stagingHref(h, d.stagingBase, d.publicBase); }
 
 function sectionStyle(p: Props, design: WebsiteDesign): CSSProperties {
   const pad = Math.min(200, Math.max(0, num(p, "paddingY", design.sectionPadding)));
@@ -269,8 +273,10 @@ function LeadForm({
 // ---- Widget showcase blocks (Dec 15, 2026) -------------------------------
 function DirectorySearch({ p, design }: { p: Props; design: WebsiteDesign }) {
   const data = useContext(WebsiteDataContext);
+  const resolve = useHref();
   const own = arr<{ title?: string; text?: string; href?: string }>(p, "items");
-  const items = own.length ? own : (data.directory?.[String(p.id ?? "")] ?? []);
+  const projected = data.directory?.[String(p.id ?? "")];
+  const items = projected ?? own;
   const [q, setQ] = useState("");
   const shown = items.filter((i) => !q || `${i.title} ${i.text}`.toLowerCase().includes(q.toLowerCase()));
   return (
@@ -280,7 +286,7 @@ function DirectorySearch({ p, design }: { p: Props; design: WebsiteDesign }) {
         style={{ padding: "10px 12px", border: "1px solid #c9ced4", borderRadius: 8, width: "100%", boxSizing: "border-box", marginBottom: 14 }} />
       <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 10 }}>
         {shown.map((i, n) => (<li key={n} style={{ border: "1px solid #e3e6e9", borderRadius: 10, padding: 14 }}>
-          <a href={safeHref(i.href)} style={{ fontWeight: 700, color: design.colorPrimary }}>{i.title}</a>
+          <a href={resolve(i.href ?? "#")} style={{ fontWeight: 700, color: design.colorPrimary, display: "inline-flex", alignItems: "center", minHeight: 44 }}>{i.title}</a>
           <p style={{ margin: "4px 0 0", opacity: 0.8 }}>{i.text}</p></li>))}
       </ul>
       {shown.length === 0 ? <p style={{ opacity: 0.75 }}>No matches. Try another search.</p> : null}
@@ -293,8 +299,14 @@ function NewsletterForm({ p, design, onDark = false }: { p: Props; design: Websi
     e.preventDefault(); setState("sending");
     const data = new FormData(e.currentTarget);
     try {
-      const res = await fetch("/api/website/newsletter", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: data.get("name"), email: data.get("email") }) });
+      const waitlist = str(p, "mode") === "waitlist";
+      const params = new URLSearchParams(window.location.search);
+      const res = await fetch(waitlist ? "/api/waitlist" : "/api/website/newsletter", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: data.get("name"), email: data.get("email"),
+          source: waitlist ? "website-waitlist" : undefined,
+          page: window.location.pathname, referrer: document.referrer,
+          utmSource: params.get("utm_source") ?? "", utmMedium: params.get("utm_medium") ?? "",
+          utmCampaign: params.get("utm_campaign") ?? "" }) });
       if (!res.ok) throw new Error("failed");
       setState("sent");
     } catch { setState("error"); }
@@ -312,7 +324,7 @@ function NewsletterForm({ p, design, onDark = false }: { p: Props; design: Websi
       <form onSubmit={submit} style={{ display: "flex", gap: 10, flexWrap: "wrap", maxWidth: 640 }}>
         <input name="name" placeholder="Your name" aria-label="Your name" style={{ padding: "10px 12px", border: "1px solid #c9ced4", borderRadius: 8, flex: "1 1 160px" }} />
         <input required type="email" name="email" placeholder="Email" aria-label="Email" style={{ padding: "10px 12px", border: "1px solid #c9ced4", borderRadius: 8, flex: "1 1 220px" }} />
-        <button type="submit" disabled={state === "sending"} style={{ background: onDark ? "#279763" : design.colorPrimary, color: "#ffffff", border: "none", padding: "12px 22px", minHeight: 44, borderRadius: 8, fontWeight: 700, cursor: "pointer" }}>
+        <button type="submit" disabled={state === "sending"} style={{ background: onDark ? "#16685a" : design.colorPrimary, color: "#ffffff", border: "none", padding: "12px 22px", minHeight: 44, borderRadius: 8, fontWeight: 700, cursor: "pointer" }}>
           {state === "sending" ? "Joining..." : str(p, "buttonLabel") || "Join the newsletter"}
         </button>
       </form>
@@ -717,7 +729,7 @@ export function WebsiteBlockView({
 }) {
   const p = block.props as Props;
   const data = useContext(WebsiteDataContext);
-  const resolveHref = (h: string) => stagingHref(h, data.stagingBase);
+  const resolveHref = (h: string) => stagingHref(h, data.stagingBase, data.publicBase);
   const wrap = (node: ReactNode) => {
     const animation = str(p, "animation");
     // Anchor ids from the block heading (Dec 15, 2026 live defect:
@@ -1313,14 +1325,14 @@ export function WebsiteBlockView({
     case "TableOfContents": {
       const items = arr<{ label?: string; href?: string }>(p, "items");
       return wrap(<nav aria-label="Table of contents" style={sectionStyle(p, design)}><div style={inner}><Heading p={p} design={design} />
-        <ol style={{ lineHeight: 1.9 }}>{items.map((i, n) => <li key={n}><a href={safeHref(i.href)} style={{ color: design.colorPrimary }}>{i.label}</a></li>)}</ol></div></nav>);
+        <ol style={{ lineHeight: 1.9 }}>{items.map((i, n) => <li key={n}><a href={resolveHref(i.href ?? "#")} style={{ color: design.colorPrimary, display: "inline-flex", alignItems: "center", minHeight: 44 }}>{i.label}</a></li>)}</ol></div></nav>);
     }
     case "RelatedPages": {
       const own = arr<{ title?: string; text?: string; href?: string; image?: string }>(p, "items");
-      const items = own.length ? own : (data.directory?.[String(p.id ?? "")] ?? []);
+      const items = data.directory?.[String(p.id ?? "")] ?? own;
       return wrap(<div style={sectionStyle(p, design)}><div style={inner}><Heading p={p} design={design} />
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
-          {items.map((i, n) => <a key={n} href={safeHref(i.href)} style={{ border: "1px solid #e3e6e9", borderRadius: 12, padding: 16, textDecoration: "none", color: design.colorText }}>
+          {items.map((i, n) => <a key={n} href={stagingHref(i.href ?? "#", data.stagingBase, data.publicBase)} style={{ border: "1px solid #e3e6e9", borderRadius: 12, padding: 16, textDecoration: "none", color: design.colorText }}>
             {i.image ? <img src={i.image} alt={i.title || ""} style={{ width: "100%", height: 140, objectFit: "cover", borderRadius: 8, marginBottom: 10 }} /> : null}<strong>{i.title}</strong><p style={{ opacity: 0.8, margin: "6px 0 0" }}>{i.text}</p></a>)}
         </div></div></div>);
     }
@@ -1337,7 +1349,7 @@ export function WebsiteBlockView({
       return <CookieNotice p={p} design={design} />;
     case "AnnouncementBar":
       return wrap(<div role="region" aria-label="Announcement" style={{ background: design.colorPrimary, color: "#fff", textAlign: "center", padding: "10px 16px", fontFamily: design.fontBody, fontWeight: 600 }}>
-        {str(p, "text")} {str(p, "href") ? <a href={safeHref(str(p, "href"))} style={{ color: "#fff", textDecoration: "underline" }}>{str(p, "label") || "Learn more"}</a> : null}</div>);
+        {str(p, "text")} {str(p, "href") ? <a href={resolveHref(str(p, "href"))} style={{ color: "#fff", textDecoration: "underline", display: "inline-flex", alignItems: "center", minHeight: 44 }}>{str(p, "label") || "Learn more"}</a> : null}</div>);
     case "DashboardCharts": {
       const items = arr<{ label?: string; value?: number }>(p, "items");
       const max = Math.max(1, ...items.map((i) => Number(i.value) || 0));

@@ -310,25 +310,25 @@ export function sectionKeyOf(block: PuckComponentData): string {
 export function applyTemplateBinding(page: PuckData, template: PuckData): PuckData {
   const binding = templateBindingOf(page);
   if (binding.mode !== "bound") return page;
-  const pageByKey = new Map(page.content.map((b) => [sectionKeyOf(b), b]));
-  const copyProps = ["heading", "text", "subheading", "items", "image", "alt", "ctaLabel", "ctaHref"];
-  const content = template.content.map((tplBlock) => {
-    const key = sectionKeyOf(tplBlock);
-    const own = pageByKey.get(key);
+  const tplByKey = new Map(template.content.map((b) => [sectionKeyOf(b), b]));
+  const copyProps = ["heading", "text", "subheading", "items", "image", "alt", "ctaLabel", "ctaHref", "label", "href", "buttonLabel", "formId", "mode", "plans", "tabs", "initialItemId", "enableZoom"];
+  // Page order wins; a matching template section supplies layout props
+  // (spacing, background, order-independent styling) while the page
+  // keeps its copy, block ID, type, and device overrides. Page blocks
+  // with no template section (tour, directory, forms) render as stored,
+  // so conversion never drops content (Batch 6b, F27).
+  const content = page.content.map((own) => {
+    const key = sectionKeyOf(own);
+    const tplBlock = tplByKey.get(key);
     const fields = binding.fields[key] ?? {};
-    const props: Record<string, unknown> = { ...tplBlock.props };
+    const props: Record<string, unknown> = { ...(tplBlock?.props ?? {}), ...own.props };
     for (const prop of copyProps) {
       if (fields[prop] !== undefined) props[prop] = fields[prop];
-      else if (own && own.props[prop] !== undefined && own.props[prop] !== "") props[prop] = own.props[prop];
-    }
-    // Page-level responsive overrides survive a template update.
-    if (own?.props.responsive !== undefined && fields.responsive === undefined) {
-      props.responsive = own.props.responsive;
     }
     if (fields.responsive !== undefined) props.responsive = fields.responsive;
-    props.id = own ? String(own.props.id) : String(tplBlock.props.id);
+    props.id = String(own.props.id);
     props.sectionKey = key;
-    return { type: tplBlock.type, props: props as PuckComponentData["props"] };
+    return { type: own.type, props: props as PuckComponentData["props"] };
   });
   return {
     root: { props: { ...(template.root?.props ?? {}), ...(page.root?.props ?? {}) } },

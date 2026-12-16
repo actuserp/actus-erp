@@ -115,7 +115,7 @@ test("CRM feature and Features archive carry the first slice", () => {
   assert.ok(directory, "features directory");
   const featureChildren = ACTUS_SITE_PAGES.filter((p) => p.slug.startsWith("features/"));
   assert.equal(directory.props.items.length, featureChildren.length);
-  assert.ok(directory.props.items.some((i) => i.href === "/features/crm"));
+  assert.ok(directory.props.items.some((i) => i.href === "/site/features/crm"));
 });
 
 test("seed homepage and media rows match the generators, draft and unpublished", () => {

@@ -60,8 +60,8 @@ export function templateBody(def: ActusPostTypeDef, kind: "single" | "archive"):
     kind === "archive"
       ? [
           { type: "Hero", props: { id: "Hero-archive", sectionKey: "hero", heading: def.label, subheading: `Browse ${def.label.toLowerCase()}.`, ctaLabel: "Join the waitlist", ctaHref: "/waitlist", align: "left", background: "dark" } },
-          { type: "DirectorySearch", props: { id: "DirectorySearch-archive", sectionKey: "directory", heading: `Find a ${def.singular.toLowerCase()}`, items: [] } },
-          { type: "RelatedPages", props: { id: "RelatedPages-archive", sectionKey: "related", heading: def.label, items: [] } },
+          { type: "DirectorySearch", props: { id: "DirectorySearch-archive", sectionKey: "directory", heading: `Find a ${def.singular.toLowerCase()}`, items: [], sourcePrefix: def.archiveSlug.replace(/^\//, "") } },
+          { type: "RelatedPages", props: { id: "RelatedPages-archive", sectionKey: "related", heading: def.label, items: [], sourcePrefix: def.archiveSlug.replace(/^\//, "") } },
         ]
       : def.sections.map((section, i) => ({
           type: section === "FAQ" ? "Faq" : section.startsWith("Related") ? "RelatedPages" : "Text",

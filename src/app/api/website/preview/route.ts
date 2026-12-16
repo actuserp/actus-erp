@@ -2,7 +2,7 @@
 // POST mints a token for a page/post; GET validates one. The public
 // renderer accepts ?preview=<token> and serves the draft with no login.
 import { websiteDb } from "@/lib/website/store";
-import { createPreviewToken, validatePreviewToken } from "@/lib/website/content";
+import { createPreviewToken, revokePreviewTokens, validatePreviewToken } from "@/lib/website/content";
 import type { ContentKind } from "@/lib/website/types";
 import { jsonResponse } from "@/lib/crm-server";
 import { requireWebsiteAdminAuth, websiteErrorResponse } from "@/lib/website";
@@ -40,7 +40,7 @@ export async function POST(request: Request) {
     siteId: site?.id ?? "",
     entity: entityTag(row.get("Entity")),
   });
-  return jsonResponse({ ok: true, token, param: `preview=${token}` });
+  return jsonResponse({ ok: true, token, param: `preview=${token}`, siteId: site?.id ?? "", expiresInDays: 7 });
 }
 
 export async function GET(request: Request) {
@@ -52,5 +52,28 @@ export async function GET(request: Request) {
     return jsonResponse({ ok: false }, 400);
   }
   const db = await websiteDb();
-  return jsonResponse({ ok: await validatePreviewToken(db, token, kind as ContentKind, id) });
+  const siteId = url.searchParams.get("siteId") ?? undefined;
+  const entity = url.searchParams.get("entity") ?? undefined;
+  return jsonResponse({ ok: await validatePreviewToken(db, token, kind as ContentKind, id, { siteId, entity }) });
+}
+
+export async function DELETE(request: Request) {
+  const body = (await request.json().catch(() => ({}))) as { kind?: string; id?: string };
+  if ((body.kind !== "pages" && body.kind !== "posts") || !body.id) {
+    return jsonResponse({ error: "kind (pages|posts) and id required" }, 400);
+  }
+  const db = await websiteDb();
+  let editor;
+  try {
+    editor = (await requireWebsiteAdminAuth(db, request, body.kind)).editor;
+  } catch (err) {
+    return websiteErrorResponse(err);
+  }
+  try {
+    await authorizeRow(db, editor, body.kind === "pages" ? WEBSITE_DBS.pages : WEBSITE_DBS.posts, body.id);
+  } catch (err) {
+    return websiteErrorResponse(err);
+  }
+  const revoked = await revokePreviewTokens(db, body.kind as ContentKind, body.id);
+  return jsonResponse({ ok: true, revoked });
 }

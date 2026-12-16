@@ -32,8 +32,7 @@ export function PuckBlocks({
   chrome?: boolean;
 }) {
   const page = <WebsitePageBlocks data={data} siteName={siteName} siteDesign={siteDesign} chrome={chrome} />;
-  if (!blockData) return page;
-  return <WebsiteDataProvider data={blockData}>{page}</WebsiteDataProvider>;
+  return <WebsiteDataProvider data={{ jobs: [], records: {}, ...blockData, publicBase: blockData?.publicBase ?? "/site" }}>{page}</WebsiteDataProvider>;
 }
 
 /** Short excerpt for a post card: the hero subheading, else the first section text. */

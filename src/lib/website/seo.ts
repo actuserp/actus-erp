@@ -419,7 +419,7 @@ export async function getSchemaFor(postType: string, row: Record<string, unknown
         description,
         url,
         ...(row.datePublished ? { datePublished: row.datePublished } : {}),
-        ...(type === "Article" ? { author: { "@type": "Organization", name } } : {}),
+        ...(type === "Article" || type === "TechArticle" ? { author: { "@type": "Organization", name } } : {}),
       };
     }
   }
@@ -524,10 +524,13 @@ export async function getSchemaForTarget(targetId: string, db?: ActusDb, publicP
     case "website:pages":
       // Puck pages: row[4] is the page body, not a date, so no
       // datePublished. The homepage gets the "homepage" type.
-      const pt = url.startsWith("/features/") ? "features" : url.startsWith("/industries/") ? "industries"
-        : url.startsWith("/blog/") ? "blog" : url.startsWith("/use-cases/") ? "use-cases"
-        : url.startsWith("/docs/") ? "docs" : "pages";
-      return await getSchemaFor(url === "/" ? "homepage" : pt, base, settings);
+      const bare = url.replace(/^\/site(?=\/|$)/, "") || "/";
+      const pt = bare.startsWith("/features/") || bare === "/features" ? "features"
+        : bare.startsWith("/industries/") || bare === "/industries" ? "industries"
+        : bare.startsWith("/blog/") || bare === "/blog" ? "blog"
+        : bare.startsWith("/use-cases/") || bare === "/use-cases" ? "use-cases"
+        : bare.startsWith("/docs/") || bare === "/docs" ? "docs" : "pages";
+      return await getSchemaFor(bare === "/" || bare === "/actus-home" || bare === "/home" ? "homepage" : pt, base, settings);
     case "website:posts":
       return await getSchemaFor("posts", { ...base, datePublished: String(found.row[4] ?? "") }, settings);
     case "hr:job-postings":

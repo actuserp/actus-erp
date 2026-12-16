@@ -43,7 +43,8 @@ import { bpicSeededPage, isUnchangedBpicSeedBody } from "./website/bpic-pages";
 import { actusSeoStarterBody, isUnchangedActusStarterBody } from "./website/actus-seo";
 import fs from "node:fs";
 import path from "node:path";
-import { ACTUS_SITE_PAGES, actusSitePageData } from "./website/actus-site";
+import { ACTUS_ALL_PAGES, ACTUS_SITE_PAGES, actusSitePageData } from "./website/actus-site";
+import { planConversion, planSeoUpserts, templateIdFor, type SeoExisting } from "./website/site-conversion";
 import { ACTUS_FOOTER, ACTUS_HEADER_LINKS } from "./website/actus-footer";
 import { ACTUS_MARKETING_MEDIA } from "./website/product-tour";
 import { LEGACY_ACTUS_DRAFTS } from "./website/actus-site-legacy";
@@ -916,6 +917,7 @@ export function planSweepRepair(
     const retagTarget = (dbKey: string, cells: unknown[]): string => {
       // Known BPIC pages restore into BPIC, never Demo or Murphy,
       // even though the seeded Home body names Murphy beds.
+      if (dbKey === "website:pages" && String(cells[0] || "").startsWith("wb-actus-") && actusTagAll) return actusTagAll;
       if (dbKey === "website:pages" && bpicPageMappingActive && isKnownBpicPage(cells)) return bpicTag;
       if (dbKey === "website:pages" && murphyTag && isMurphyPlansPage(cells)) {
         plan.websiteMurphyRetagged += 1;
@@ -1751,7 +1753,7 @@ export function planSweepRepair(
       for (const [id, cells] of [...table.rows]) {
         const current = String(cells[entityIdx + 1] || "");
         const siteName = siteIdx >= 0 ? String(cells[siteIdx + 1] || "") : "";
-        const isActusDraft = id === "wb-actus-home" || siteName === "Actus ERP";
+        const isActusDraft = id.startsWith("wb-actus-") || siteName === "Actus ERP" || siteName === "wb-site-actus";
         // Known seeded pages are authoritative over the ambiguous
         // Main site label: Home, Contact, Careers, and Services
         // belong to BPIC, and the Murphy bed plans page belongs to
@@ -2224,7 +2226,7 @@ export function planSweepRepair(
         .filter((c) => entityIdx < 0 || String(c[entityIdx + 1] || "") === actusTagAll)
         .map((c) => slugIdx >= 0 ? String(c[slugIdx + 1] || "") : ""));
       let inserted = 0;
-      for (const page of ACTUS_SITE_PAGES) {
+      for (const page of ACTUS_ALL_PAGES) {
         const id = `wb-actus-${page.slug}`;
         if (mine.has(page.slug) || pagesTable.rows.has(id)) continue;
         const cells: unknown[] = [id];
@@ -2296,6 +2298,186 @@ export function planSweepRepair(
       if (cptInserted > 0) {
         plan.websitePagesRescoped += cptInserted;
         plan.websiteRepairItems.push(`${cptInserted} post type, template, and section field group row(s) are inserted (Pages, Features, Industries, Blog posts, Use cases, Docs)`);
+      }
+    }
+  }
+
+
+  // Batch 6b conversion (Builder PR3/PR4, F24-F36/F39-F41/F46/F48/F49):
+  // existing Actus drafts convert to bound single/archive templates
+  // (special home/pricing/contact/request/waitlist/404 keep their
+  // blocks), Site cell moves to the stable site ID, SEO rows gap-fill
+  // only, and the site header/footer design initializes once. Every
+  // change is named in the preview; copy, IDs, ownership, slugs, SEO
+  // overrides, and publication state are preserved, and a second
+  // preview is empty. Rollback data is the pre-conversion body/site
+  // captured by planConversion.
+  {
+    const pagesTable = tables.get("website:pages");
+    const sitesTable = tables.get("website:sites");
+    if (actusTagAll && pagesTable) {
+      const entityIdx = colIdx(pagesTable, "Entity");
+      const slugIdx = colIdx(pagesTable, "Slug");
+      const bodyIdx = colIdx(pagesTable, "Body");
+      const siteIdx = colIdx(pagesTable, "Site");
+      const statusIdx = colIdx(pagesTable, "Status");
+      const templateIdx = colIdx(pagesTable, "Template");
+      let siteId = "";
+      if (sitesTable) {
+        for (const [sid, cells] of sitesTable.rows.entries()) {
+          const sEntityIdx = colIdx(sitesTable, "Entity");
+          if (String(cells[1] || "") === "Actus ERP" && (sEntityIdx < 0 || String(cells[sEntityIdx + 1] || "") === actusTagAll)) siteId = sid;
+        }
+      }
+      const mutate = (dbKey: string, id: string): unknown[] | null => {
+        const planned = plan.inserts.find((i) => i.dbKey === dbKey && i.id === id);
+        if (planned) return planned.cells;
+        return touch(dbKey, id);
+      };
+      const mappedSlugs = new Set([...ACTUS_ALL_PAGES.map((pg) => pg.slug), "actus-home"]);
+      const rows = [...pagesTable.rows.entries()]
+        .filter(([, cells]) => entityIdx < 0 || String(cells[entityIdx + 1] || "") === actusTagAll)
+        .filter(([, cells]) => slugIdx >= 0 && mappedSlugs.has(String(cells[slugIdx + 1] || "")))
+        .map(([id, cells]) => ({
+          id, slug: String(cells[slugIdx + 1] || ""), title: String(cells[1] || ""),
+          status: statusIdx >= 0 ? String(cells[statusIdx + 1] || "") : "",
+          site: siteIdx >= 0 ? String(cells[siteIdx + 1] || "") : "",
+          entity: actusTagAll, body: bodyIdx >= 0 ? String(cells[bodyIdx + 1] || "") : "",
+        }));
+      const conversion = planConversion(rows, siteId);
+      let converted = 0;
+      for (const change of conversion.changes) {
+        const cells = mutate("website:pages", change.id);
+        if (!cells) continue;
+        if (bodyIdx >= 0) cells[bodyIdx + 1] = change.nextBody;
+        if (siteIdx >= 0 && change.nextSite) cells[siteIdx + 1] = change.nextSite;
+        if (templateIdx >= 0) cells[templateIdx + 1] = change.templateId;
+        const table = tables.get("website:pages");
+        if (table) table.rows.set(change.id, cells);
+        converted += 1;
+      }
+      // Template column for already-bound rows too (no body change).
+      for (const row of rows) {
+        if (templateIdx < 0) break;
+        const current = peek("website:pages", row.id);
+        if (current && String(current[templateIdx + 1] || "") !== templateIdFor(row.slug)) {
+          const cells = mutate("website:pages", row.id);
+          if (cells) cells[templateIdx + 1] = templateIdFor(row.slug);
+        }
+      }
+      if (converted > 0) {
+        plan.websitePagesRescoped += converted;
+        plan.websiteRepairItems.push(`${converted} Actus draft(s) convert to bound single/archive templates on the stable Actus site ID, copy and publication state preserved (rollback bodies captured in the preview plan)`);
+      }
+      // Archive templates gain their dynamic source prefix when the
+      // stored template is still the generated shape.
+      const templatesTable = tables.get("website:templates");
+      if (templatesTable) {
+        const tBodyIdx = colIdx(templatesTable, "Body");
+        let tplUpdated = 0;
+        for (const def of ACTUS_POST_TYPES) {
+          const id = `${def.id}-archive`;
+          const cells = templatesTable.rows.get(id);
+          if (!cells || tBodyIdx < 0) continue;
+          const body = String(cells[tBodyIdx + 1] || "");
+          if (body.includes("sourcePrefix")) continue;
+          let generated = false;
+          try {
+            const parsed = JSON.parse(body) as { content?: { type?: string }[] };
+            generated = (parsed.content ?? []).map((b) => b.type).join(",") === "Hero,DirectorySearch,RelatedPages";
+          } catch { generated = false; }
+          if (!generated) continue;
+          const next = mutate("website:templates", id);
+          if (!next) continue;
+          next[tBodyIdx + 1] = templateBody(def, "archive");
+          templatesTable.rows.set(id, next);
+          tplUpdated += 1;
+        }
+        if (tplUpdated > 0) {
+          plan.websitePagesRescoped += tplUpdated;
+          plan.websiteRepairItems.push(`${tplUpdated} archive template(s) gain dynamic directory projection from real records`);
+        }
+      }
+      // SEO gap-fill for every Actus draft (F28).
+      const seoTable = tables.get("website:post-seo");
+      if (seoTable) {
+        const bySlug = new Map(rows.map((r) => [r.slug, r.id]));
+        const desired = ACTUS_ALL_PAGES
+          .filter((pg) => bySlug.has(pg.slug))
+          .map((pg) => ({ target: bySlug.get(pg.slug) as string, slug: pg.slug, keyword: pg.keyword, title: pg.title, answer: pg.answer, cornerstone: pg.cornerstone }));
+        const homeRow = rows.find((r) => r.slug === "actus-home");
+        if (homeRow) desired.push({ target: homeRow.id, slug: "actus-home", keyword: "open source erp for small business", title: "Actus ERP home", answer: "Open-source ERP for small and mid-size businesses, built around your process tree.", cornerstone: true });
+        const cell = (cells: unknown[], label: string) => {
+          const i = colIdx(seoTable, label);
+          return i >= 0 ? String(cells[i + 1] || "") : "";
+        };
+        const existing: SeoExisting[] = [...seoTable.rows.entries()].map(([id, cells]) => ({
+          id, target: cell(cells, "Target"), entity: cell(cells, "Entity"),
+          keyphrase: cell(cells, "Focus keyphrase"), seoTitle: cell(cells, "SEO title"),
+          metaDescription: cell(cells, "Meta description"), canonicalUrl: cell(cells, "Canonical URL"),
+          robots: cell(cells, "Robots"), cornerstone: cell(cells, "Cornerstone"), breadcrumbs: cell(cells, "Breadcrumbs"),
+        }));
+        const seoPlan = planSeoUpserts(desired, existing, actusTagAll, { id: siteId, name: "Actus ERP" });
+        let seoChanged = 0;
+        for (const ins of seoPlan.inserts) {
+          if (seoTable.rows.has(ins.id)) continue;
+          const cells: unknown[] = [ins.id];
+          for (const c of seoTable.cols) cells.push(
+            c[0] === "Target" ? ins.target : c[0] === "Focus keyphrase" ? ins.keyphrase
+            : c[0] === "SEO title" ? ins.seoTitle : c[0] === "Meta description" ? ins.metaDescription
+            : c[0] === "Canonical URL" ? ins.canonicalUrl
+            : c[0] === "Robots" ? (ins.target === "wb-actus-404" ? "noindex, follow" : ins.robots)
+            : c[0] === "Cornerstone" ? ins.cornerstone : c[0] === "Breadcrumbs" ? ins.breadcrumbs
+            : c[0] === "Entity" ? actusTagAll : "");
+          plan.inserts.push({ dbKey: "website:post-seo", id: ins.id, cells });
+          seoTable.rows.set(ins.id, cells);
+          seoChanged += 1;
+        }
+        for (const upd of seoPlan.updates) {
+          const cells = mutate("website:post-seo", upd.id);
+          if (!cells) continue;
+          const set = (label: string, value?: string) => {
+            const i = colIdx(seoTable, label);
+            if (i >= 0 && value !== undefined) cells[i + 1] = value;
+          };
+          set("Focus keyphrase", upd.fields.keyphrase);
+          set("SEO title", upd.fields.seoTitle);
+          set("Meta description", upd.fields.metaDescription);
+          set("Canonical URL", upd.fields.canonicalUrl);
+          set("Robots", upd.fields.robots);
+          set("Cornerstone", upd.fields.cornerstone);
+          set("Breadcrumbs", upd.fields.breadcrumbs);
+          seoTable.rows.set(upd.id, cells);
+          seoChanged += 1;
+        }
+        if (seoChanged > 0) {
+          plan.websitePagesRescoped += seoChanged;
+          plan.websiteRepairItems.push(`${seoChanged} Actus SEO row(s) gap-fill for ${desired.length} draft(s); owner overrides and noindex preserved`);
+        }
+      }
+      // Site header/footer design initializes once (F32); a saved
+      // design is respected and never overwritten by defaults.
+      const settingsTable = tables.get("website:seo-settings");
+      if (settingsTable && siteId && !settingsTable.rows.has(`site-design:${siteId}`)) {
+        const design = {
+          fontHeading: '"Public Sans", Arial, sans-serif', fontBody: '"Public Sans", Arial, sans-serif',
+          colorPrimary: "#096646", colorSecondary: "#279763", colorText: "#1c2420",
+          headerText: "Actus ERP", logoImage: "/actus-logo.svg", headerLinks: ACTUS_HEADER_LINKS,
+          headerCtaLabel: "Join the waitlist", headerCtaHref: "/waitlist",
+          sourceLinkLabel: "Source", sourceLinkHref: "https://github.com/actuserp/actus-erp",
+          footerText: ACTUS_FOOTER.text, footerLinks: ACTUS_FOOTER.links,
+          footerColumns: ACTUS_FOOTER.columns, copyright: ACTUS_FOOTER.copyright,
+          socialLinks: ACTUS_FOOTER.socialLinks, footerNewsletter: ACTUS_FOOTER.newsletter,
+          footerContact: ACTUS_FOOTER.contact, aiLink: ACTUS_FOOTER.aiLink,
+        };
+        const cells: unknown[] = [`site-design:${siteId}`];
+        for (const c of settingsTable.cols) cells.push(
+          c[0] === "Setting" ? `site-design:${siteId}` : c[0] === "Value" ? JSON.stringify(design)
+          : c[0] === "Notes" ? "Site design for Actus ERP" : c[0] === "Entity" ? actusTagAll : "");
+        plan.inserts.push({ dbKey: "website:seo-settings", id: `site-design:${siteId}`, cells });
+        settingsTable.rows.set(`site-design:${siteId}`, cells);
+        plan.websitePagesRescoped += 1;
+        plan.websiteRepairItems.push("Actus site header and footer design initializes once on the stable site ID; saved designs are respected");
       }
     }
   }
