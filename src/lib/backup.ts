@@ -918,8 +918,6 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
   return { ok: true, data: out };
 }
 
-const WIDGET_TABLES = ["widget_packages", "widget_installs", "widget_data"] as const;
-
 /**
  * Revalidate the widget tables in a backup (audit F23): every
  * package manifest is well formed, its signature verifies under
