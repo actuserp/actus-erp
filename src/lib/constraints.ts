@@ -20,8 +20,11 @@
 //     withholds the verdict. Confidence follows sample size,
 //     materiality, lateness, freshness, and unmapped stages. The
 //     bottleneck always comes from the winning side.
-//   - Follow-through (IDs 28, 29, 30): the limiting process or step
-//     is ranked by queued hours and missed dates, profit unlocked is
+//   - Follow-through (IDs 28, 29, 30; R04): the limiting step ranks
+//     blocked and waiting work only, lexicographically by overdue
+//     jobs affected, oldest overdue, eligible labor, then stable
+//     id. The old additive score is retired and history is context
+//     only. Profit unlocked is
 //     estimated from incremental jobs capped by demand and spare
 //     capacity, and a suggestion becomes an experiment with an
 //     owner, a target, a review date, and a retained baseline.
@@ -44,6 +47,16 @@ import {
   type CategorizedProcess,
   type CategoryCounts,
 } from "./process-categories";
+import {
+  loadWorkQueue,
+  rankConstraintCandidates,
+  type ConstraintCandidate,
+  type ConstraintRanking,
+  type WorkQueueProjection,
+} from "./work-queue";
+import { listProcessUsers, type ProcessUser } from "./process-execution";
+
+export type { ConstraintCandidate, ConstraintRanking };
 
 // ---------------------------------------------------------------------------
 // Stage meanings (ID 22)
@@ -240,6 +253,9 @@ export type ConstraintInput = {
   experiments?: ExperimentSummary[];
   override?: VerdictOverride | null;
   options?: ConstraintOptions;
+  /** R03 projection, loaded server-side by analyzeConstraints. */
+  workQueue?: WorkQueueProjection;
+  workQueueUsers?: ProcessUser[];
 };
 
 export const EMPTY_INPUT: ConstraintInput = {
@@ -364,9 +380,19 @@ export type ConstraintAnalysis = {
     href: string;
     queuedHours: number;
     overdueCount: number;
-    score: number;
     detail: string;
+    candidateId: string;
+    evidence: ConstraintCandidate["evidence"] | null;
   } | null;
+  /** R04 drilldown: ranked blocked/waiting candidates, the winner
+   *  (null on mixed, stale, or insufficient evidence), and the
+   *  queue revision the ranking was read from. */
+  constraintRanking: ConstraintRanking;
+  workQueue: {
+    revision: string;
+    generatedAt: string;
+    summary: WorkQueueProjection["summary"] | null;
+  };
   owner: string;
   experiment: ExperimentSummary | null;
   experiments: ExperimentSummary[];
@@ -627,6 +653,10 @@ export async function analyzeConstraints(
 ): Promise<ConstraintAnalysis> {
   const input = await loadConstraintInput(db, entityLabel);
   input.processes = await loadCategorizedProcesses(db, entityLabel);
+  if (entityLabel) {
+    input.workQueue = await loadWorkQueue(db, entityLabel).catch(() => undefined);
+    input.workQueueUsers = await listProcessUsers(db, entityLabel).catch(() => []);
+  }
   if (options) input.options = options;
   return analyzeConstraintInput(input, asOf);
 }
@@ -1540,46 +1570,128 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     }
   }
 
-  // --- Limiting process or step (ID 28) --------------------------------------
+  // --- Limiting step (ID 28, R04) --------------------------------------------
+  // No additive score. With a work queue, candidates are blocked or
+  // waiting visits ranked lexicographically (overdue jobs affected,
+  // oldest overdue, eligible labor, stable id); history is context
+  // only, so a clear queue with 132 completed runs never ranks.
+  // Without a queue (pure fixtures), a process carrying queued
+  // hours or missed dates synthesizes the same candidate shape;
+  // pain alone never makes a candidate.
   const processes = input.processes ?? [];
   const constrainedSide = verdict === "supply" ? "Supply" : verdict === "demand" ? "Demand" : null;
-  const constrainedProcesses = constrainedSide ? processesOnSide(processes, constrainedSide) : [];
-  const rankedProcesses = constrainedProcesses
-    .map((p) => {
-      const queuedHours = p.queuedHours ?? 0;
-      const overdueCount = p.overdueCount ?? 0;
-      const score = round1(queuedHours + overdueCount * 8 + p.pain);
-      return { process: p, queuedHours, overdueCount, score };
-    })
-    .sort((a, b) => b.score - a.score || a.process.title.localeCompare(b.process.title));
-  let limitingStep: ConstraintAnalysis["limitingStep"] = null;
-  if (rankedProcesses.length > 0 && rankedProcesses[0].score > 0) {
-    const top = rankedProcesses[0];
-    limitingStep = {
-      title: top.process.title,
-      href: top.process.href,
-      queuedHours: top.queuedHours,
-      overdueCount: top.overdueCount,
-      score: top.score,
-      detail: `${top.process.title} ranks first on the ${verdict} side with ${top.queuedHours} queued hours, ${top.overdueCount} missed due dates, and ${top.process.painLabel}. Open it and work the queued jobs behind it first.`,
+  const staleForRanking = sourceFreshness.some(
+    (f) => f.material && (f.state === "outdated" || f.state === "future" || f.state === "error")
+  );
+  let constraintRanking: ConstraintRanking;
+  if (input.workQueue) {
+    constraintRanking = rankConstraintCandidates(input.workQueue, {
+      verdict,
+      stale: staleForRanking,
+      asOf,
+      users: input.workQueueUsers ?? [],
+    });
+  } else {
+    const legacyCandidates: ConstraintCandidate[] = processes
+      .filter((proc) => (proc.overdueCount ?? 0) > 0 || (proc.queuedHours ?? 0) > 0)
+      .map((proc) => {
+        const overdueJobsAffected = proc.overdueCount ?? 0;
+        const eligibleLaborMinutes = Math.round((proc.queuedHours ?? 0) * 60);
+        const rootCauseEligible = proc.category !== "Operations";
+        return {
+          id: proc.id,
+          title: proc.title,
+          href: proc.href,
+          mapId: proc.kind === "process tree" ? proc.id : "",
+          workflowId: proc.kind === "workflow" ? proc.id : "",
+          nodeId: "",
+          stepId: "",
+          category: proc.category,
+          role: "",
+          rootCauseEligible,
+          ineligibleReason: rootCauseEligible
+            ? ""
+            : "Operations work is the root cause only when a dependency links it to the flow it supports. No dependency is linked here.",
+          waitingVisits: overdueJobsAffected,
+          blockedVisits: 0,
+          unlinkedVisits: 0,
+          overdueJobsAffected,
+          oldestOverdueMinutes: 0,
+          oldestWaitMinutes: 0,
+          eligibleLaborMinutes,
+          staffedCount: 0,
+          uncovered: false,
+          loadRatio: null,
+          linkedJobs: [],
+          visitKeys: [],
+          historyCompletedRuns: proc.pain,
+          evidence: {
+            linkedJobs: [],
+            role: "",
+            action: `Work the queued jobs behind ${proc.title} first.`,
+            defer: `Defer new starts into ${proc.title} until the queue clears.`,
+            confidence: "low" as const,
+            counterevidence: [
+              `${proc.painLabel} of history is context only and does not rank.`,
+              "No live work queue was read, so linked jobs and wait times are not shown.",
+            ],
+            experiment: {
+              baseline: overdueJobsAffected,
+              baselineLabel: `${overdueJobsAffected} missed due dates at ${proc.title}.`,
+              metric: `Overdue jobs affected at ${proc.title}`,
+              owner: "Operations lead",
+              reviewDate: addDays(asOf, 7),
+              outcome: null,
+            },
+          },
+        };
+      })
+      .sort(
+        (a, b) =>
+          b.overdueJobsAffected - a.overdueJobsAffected ||
+          b.oldestOverdueMinutes - a.oldestOverdueMinutes ||
+          b.eligibleLaborMinutes - a.eligibleLaborMinutes ||
+          a.id.localeCompare(b.id)
+      );
+    const winner =
+      verdict === "mixed" || verdict === "insufficient" || verdict === "demand" || staleForRanking
+        ? null
+        : legacyCandidates.find((c) => c.rootCauseEligible) ?? null;
+    constraintRanking = {
+      candidates: legacyCandidates,
+      winner,
+      winnerReason: winner
+        ? `${winner.title} ranks first on blocked and waiting work: ${winner.overdueJobsAffected} overdue jobs affected and ${winner.eligibleLaborMinutes} eligible labor minutes.`
+        : verdict === "mixed" || verdict === "insufficient"
+          ? `No winner while the evidence is ${verdict}.`
+          : staleForRanking
+            ? "No winner while a material source is stale."
+            : "No winner: nothing is blocked or waiting right now.",
+      queueRevision: "",
     };
-  } else if (verdict === "supply" && overdueTasks.length > 0) {
-    const byAssignee = new Map<string, { count: number; hours: number }>();
-    for (const t of overdueTasks) {
-      const who = (t.assignee ?? "").trim() || "Unassigned";
-      const g = byAssignee.get(who) ?? { count: 0, hours: 0 };
-      g.count += 1;
-      g.hours += t.hours ?? 0;
-      byAssignee.set(who, g);
-    }
-    const top = [...byAssignee.entries()].sort((a, b) => b[1].hours + b[1].count * 8 - (a[1].hours + a[1].count * 8))[0];
+  }
+  const candidateOrder = new Map(constraintRanking.candidates.map((c, i) => [c.id, i]));
+  const constrainedProcesses = (constrainedSide ? processesOnSide(processes, constrainedSide) : [])
+    .slice()
+    .sort((a, b) => {
+      const ai = candidateOrder.get(a.id);
+      const bi = candidateOrder.get(b.id);
+      if (ai !== undefined || bi !== undefined) {
+        return (ai ?? Number.MAX_SAFE_INTEGER) - (bi ?? Number.MAX_SAFE_INTEGER);
+      }
+      return 0; // keep the context order when no queue evidence names either
+    });
+  let limitingStep: ConstraintAnalysis["limitingStep"] = null;
+  if (constraintRanking.winner) {
+    const winner = constraintRanking.winner;
     limitingStep = {
-      title: `Overdue work with ${top[0]}`,
-      href: "/erp#/projects/tasks",
-      queuedHours: round1(top[1].hours),
-      overdueCount: top[1].count,
-      score: round1(top[1].hours + top[1].count * 8),
-      detail: `${top[1].count} overdue tasks sit with ${top[0]}${top[1].hours > 0 ? ` holding ${round1(top[1].hours)} queued hours` : ""}. That queue is the limiting step until it clears.`,
+      title: winner.title,
+      href: winner.href,
+      queuedHours: round1(winner.eligibleLaborMinutes / 60),
+      overdueCount: winner.overdueJobsAffected,
+      detail: `${constraintRanking.winnerReason} ${winner.evidence.action} ${winner.evidence.defer}`,
+      candidateId: winner.id,
+      evidence: winner.evidence,
     };
   }
 
@@ -1879,7 +1991,7 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     funnel,
     bottleneck,
     prescriptions: prescriptions.slice(0, 4),
-    constrainedProcesses: rankedProcesses.map((r) => r.process),
+    constrainedProcesses,
     operationsProcesses: processesOnSide(processes, "Operations"),
     categoryCounts: countCategories(processes),
     coverage: {
@@ -1906,6 +2018,12 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     conversion,
     profitUnlocked,
     limitingStep,
+    constraintRanking,
+    workQueue: {
+      revision: input.workQueue?.revision ?? "",
+      generatedAt: input.workQueue?.generatedAt ?? "",
+      summary: input.workQueue?.summary ?? null,
+    },
     owner,
     experiment: latestExperiment,
     experiments,
@@ -1919,7 +2037,7 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
       process: limitingStep
         ? limitingStep.detail
         : constrainedProcesses.length > 0
-          ? `${constrainedProcesses[0].title} is the most painful ${verdict} process. Categorize queued hours and due dates on its steps to rank the limiting step exactly.`
+          ? `${constraintRanking.winnerReason} ${constrainedProcesses[0].title} is listed first on the ${verdict} side as context.`
           : "No limiting process named yet. Categorize workflows as Demand, Supply, or Operations and the process on the constrained side will rank here.",
       profitUnlocked: profitUnlocked.detail,
       owner: owner

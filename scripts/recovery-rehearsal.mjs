@@ -6,14 +6,20 @@
 //
 //   ACTUS_REHEARSAL_DATABASE_URL=postgresql://.../blank \
 //     node scripts/recovery-rehearsal.mjs --backup backup.json \
-//       --confirm-blank [--uploads-dir path/to/copied/uploads] \
+//       --confirm-blank --expected-target <host:port/db> \
+//       [--kind internal-rehearsal|stranger-self-hosted] \
+//       [--env-label <label>] [--uploads-dir path/to/copied/uploads] \
 //       [--passphrase-env ACTUS_BACKUP_PASSPHRASE] [--out report.json]
 //
-// Safety: refuses to run when the rehearsal URL equals DATABASE_URL
-// (the live database), refuses without --confirm-blank, and refuses
-// when the target already holds seeded rows. Migrations must already
-// be applied to the blank project (npm run db:migrate against it).
-// This script never touches the live database.
+// Safety (C03): refuses when the rehearsal target is the live
+// database (compared by host, port, and database name, so a
+// different password cannot disguise it), refuses on a wrong
+// --expected-target, refuses without --confirm-blank, and refuses
+// when the target already holds seeded rows. The report labels
+// which proof ran: an internal rehearsal is not a stranger proof.
+// Migrations must already be applied to the blank project
+// (npm run db:migrate against it). Never touches the live database,
+// and never reseeds: restore into the blank target is the only write.
 
 import fs from "node:fs";
 import { register } from "node:module";
@@ -30,6 +36,13 @@ const backupPath = opt("--backup");
 const uploadsDir = opt("--uploads-dir");
 const outPath = opt("--out") || "recovery-rehearsal-report.json";
 const passphraseEnv = opt("--passphrase-env");
+const expectedTarget = opt("--expected-target");
+const rehearsalKind = opt("--kind") || "internal-rehearsal";
+const envLabel = opt("--env-label") || "";
+if (!["internal-rehearsal", "stranger-self-hosted"].includes(rehearsalKind)) {
+  console.error("Refusing: --kind must be internal-rehearsal or stranger-self-hosted.");
+  process.exit(2);
+}
 
 if (!backupPath) {
   console.error("Usage: node scripts/recovery-rehearsal.mjs --backup <file> --confirm-blank [--uploads-dir <dir>]");
@@ -44,9 +57,18 @@ if (!target) {
   console.error("Refusing: set ACTUS_REHEARSAL_DATABASE_URL to the blank project database.");
   process.exit(2);
 }
-if (process.env.DATABASE_URL && target === process.env.DATABASE_URL) {
-  console.error("Refusing: ACTUS_REHEARSAL_DATABASE_URL equals DATABASE_URL. A rehearsal never runs against the live database.");
-  process.exit(2);
+{
+  const { checkDatabaseTarget } = await import("./env-loader.mjs");
+  const check = checkDatabaseTarget({
+    databaseUrl: target,
+    expectedTarget,
+    liveDatabaseUrl: process.env.DATABASE_URL,
+  });
+  if (!check.ok) {
+    console.error(check.reason);
+    process.exit(2);
+  }
+  console.log("Rehearsal target: " + check.target + " (" + rehearsalKind + ").");
 }
 
 const startedAt = new Date();
@@ -92,11 +114,16 @@ if (Number(existing.c) > 0) {
 
 await backup.restoreBackup(db, checked.data);
 const available = uploadsDir ? fs.readdirSync(uploadsDir) : null;
-const report = await rehearsal.verifyRehearsal(db, checked.data, available, startedAt);
+const report = await rehearsal.verifyRehearsal(db, checked.data, available, startedAt, {
+  kind: rehearsalKind,
+  label: envLabel,
+  databaseUrl: target,
+});
 await rehearsal.recordRehearsal(db, report);
 fs.writeFileSync(outPath, JSON.stringify(report, null, 2) + "\n");
 console.log(`Recovery rehearsal ${report.status} in ${report.durationMs}ms. Report: ${outPath}`);
-console.log(`Counts match: ${report.countsMatch}; journal ${report.journalDebit} = ${report.journalCredit}; attachments ${report.attachmentLinks.length} link(s), ${report.missingAttachments.length} missing.`);
+console.log(`Environment: ${report.environment.label}; ${report.environment.kindLabel}; target ${report.environment.target}.`);
+console.log(`Counts match: ${report.countsMatch}; checksums match: ${report.comparison?.checksumMatch}; permissions match: ${report.comparison?.permissionsMatch}; books match: ${report.comparison?.booksMatch}; journal ${report.journalDebit} = ${report.journalCredit}; attachments ${report.attachmentLinks.length} link(s), ${report.missingAttachments.length} missing.`);
 console.log("Identities to recreate in Supabase Auth: " + (report.identities.join(", ") || "none"));
 console.log("Keys to re-enter: " + report.keysToReenter.join("; "));
 for (const problem of report.problems) console.log("PROBLEM: " + problem);

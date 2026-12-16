@@ -63,6 +63,24 @@ type Analysis = {
     scenarios?: { id: string; label: string; amount: number | null; detail: string; assumptions: string[] }[];
   };
   limitingStep: { title: string; href: string; queuedHours: number; overdueCount: number; detail: string } | null;
+  constraintRanking?: {
+    winner: { id: string; title: string } | null; winnerReason: string; queueRevision?: string;
+    candidates: {
+      id: string; title: string; category: string; href: string;
+      waitingVisits: number; blockedVisits: number; unlinkedVisits: number;
+      overdueJobsAffected: number; oldestOverdueMinutes: number; oldestWaitMinutes: number;
+      eligibleLaborMinutes: number; staffedCount: number; uncovered: boolean;
+      loadRatio: number | null; rootCauseEligible: boolean; ineligibleReason: string;
+      historyCompletedRuns: number;
+      evidence: {
+        linkedJobs: { dbKey: string; recordId: string; title: string; href: string }[];
+        role: string; action: string; defer: string; confidence: string;
+        counterevidence: string[];
+        experiment: { baseline: number; baselineLabel: string; metric: string; owner: string; reviewDate: string; outcome: string | null };
+      };
+    }[];
+  };
+  workQueue?: { revision: string; generatedAt: string; summary: Record<string, unknown> } | null;
   owner: string;
   experiments: Experiment[];
   override: { verdict: string; cause: string; evidence: string; reviewDate: string; owner: string } | null;
@@ -388,6 +406,63 @@ export default function ConstraintsPage() {
               </p>
             )}
 
+            <h2>Constraint drilldown</h2>
+            <p>
+              Ranked from the live work queue: blocked and waiting visits only, one count per job
+              and per visit. Order is overdue jobs affected, then oldest overdue, then eligible
+              labor, then a stable step id. Completed history is context beside the queue and
+              never outranks waiting work. Load ratio sits beside the ranking and never changes it.
+            </p>
+            {!analysis.constraintRanking || analysis.constraintRanking.candidates.length === 0 ? (
+              <p>{analysis.constraintRanking?.winnerReason || "No blocked or waiting work is ranked right now."}</p>
+            ) : (
+              <>
+                {analysis.constraintRanking.winner ? (
+                  <p><strong>Current winner:</strong> {analysis.constraintRanking.winner.title}. {analysis.constraintRanking.winnerReason}</p>
+                ) : (
+                  <p><strong>No winner:</strong> {analysis.constraintRanking.winnerReason}</p>
+                )}
+                <ol>
+                  {analysis.constraintRanking.candidates.map((c) => (
+                    <li key={c.id} style={{ marginBottom: "1rem" }}>
+                      <a href={c.href}>{c.title}</a> ({c.category || "Uncategorized"})
+                      {analysis.constraintRanking?.winner?.id === c.id ? " (winner)" : ""}
+                      <br />
+                      {c.overdueJobsAffected} overdue job{c.overdueJobsAffected === 1 ? "" : "s"} affected,
+                      oldest overdue {c.oldestOverdueMinutes} minutes, {c.blockedVisits} blocked and{" "}
+                      {c.waitingVisits} waiting visit{c.waitingVisits === 1 ? "" : "s"},
+                      oldest wait {c.oldestWaitMinutes} minutes, {c.eligibleLaborMinutes} eligible labor minutes.
+                      <br />
+                      Role: {c.evidence.role || "Unassigned"}. Staffed eligible people: {c.staffedCount}
+                      {c.uncovered ? " (uncovered)" : ""}. Load ratio:{" "}
+                      {c.loadRatio === null ? "not available with zero staffed people" : c.loadRatio.toFixed(2)}.
+                      History context: {c.historyCompletedRuns} completed runs passed this step before. History does not rank.
+                      {!c.rootCauseEligible && c.ineligibleReason ? <><br />{c.ineligibleReason}</> : null}
+                      <br />
+                      Linked jobs:{" "}
+                      {c.evidence.linkedJobs.length === 0
+                        ? "none linked yet"
+                        : c.evidence.linkedJobs.map((j, i) => (
+                            <span key={j.dbKey + j.recordId}>
+                              {i > 0 ? ", " : ""}<a href={j.href}>{j.title}</a>
+                            </span>
+                          ))}
+                      <br />
+                      Action: {c.evidence.action} Defer: {c.evidence.defer} Confidence: {c.evidence.confidence}.
+                      {c.evidence.counterevidence.length > 0 && (
+                        <><br />Counterevidence: {c.evidence.counterevidence.join(" ")}</>
+                      )}
+                      <br />
+                      Experiment: baseline {c.evidence.experiment.baseline} ({c.evidence.experiment.baselineLabel}),
+                      metric {c.evidence.experiment.metric}, owner {c.evidence.experiment.owner},
+                      review {c.evidence.experiment.reviewDate}, outcome{" "}
+                      {c.evidence.experiment.outcome ?? "not recorded yet"}.
+                    </li>
+                  ))}
+                </ol>
+              </>
+            )}
+
             <h2>Stage meanings</h2>
             <p>
               Every stage means open, committed, completed, or cancelled. Built-in names map on
@@ -491,7 +566,7 @@ export default function ConstraintsPage() {
             ) : analysis.constrainedProcesses.length === 0 ? (
               <p>
                 No {analysis.verdict} processes are categorized yet. Tag the {analysis.verdict} side of the process
-                tree and the processes to fix first will list here, ranked by queued hours and missed dates.
+                tree and the processes to fix first will list here, ranked by the constraint drilldown above.
               </p>
             ) : (
               <ol>

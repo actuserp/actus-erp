@@ -12,6 +12,7 @@ import {
 import { entityTag, isPublicContent, rowBelongsToSite, type SiteRecord, type WebsiteEditor } from "./access";
 import { WEBSITE_DBS, newWfId, type ContentKind, type PageContent, type RevisionRow, type SearchHit, type WebsiteBlock } from "./types";
 import type { ActusDb } from "../db";
+import { enqueueOutboxEvent, ensureOutboxTables, type OutboxEventInput } from "../event-outbox";
 
 
 // ---- Scheduling (feature 2) ----
@@ -300,6 +301,9 @@ export interface LeadInput {
    *  submission, contact, and deal land together or not at all. The
    *  CRM deal cell is filled with the new deal id before insert. */
   submission?: { id: string; cells: unknown[]; dealCellIndex: number };
+  /** R05: immutable form-submitted outbox event, enqueued inside
+   *  the same transaction as the submission, contact, and deal. */
+  outboxEvent?: OutboxEventInput;
 }
 
 export async function createCrmLead(db: ActusDb, input: LeadInput): Promise<{ contactId: string; dealId: string }> {
@@ -317,6 +321,7 @@ export async function createCrmLead(db: ActusDb, input: LeadInput): Promise<{ co
     owner: 0, entity: input.entity || "Entity 1", location: "", department: "Sales",
     project: input.message.slice(0, 200),
   };
+  if (input.outboxEvent) await ensureOutboxTables(db);
   await db.exec("BEGIN");
   try {
     if (input.submission) {
@@ -336,6 +341,9 @@ export async function createCrmLead(db: ActusDb, input: LeadInput): Promise<{ co
       await db.prepare(
         "INSERT INTO record_meta (db_key, row_id, created_at, created_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)"
       ).run("crm:" + table, rec.id, today, "Ron Burgundy", today, "Ron Burgundy");
+    }
+    if (input.outboxEvent) {
+      await enqueueOutboxEvent(db, input.outboxEvent, { alreadyInTransaction: true });
     }
     await db.exec("COMMIT");
   } catch (err) {

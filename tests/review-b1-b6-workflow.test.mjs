@@ -400,7 +400,8 @@ test("source: UI, route, form submit, and migration carry B1-B6", () => {
   }
   const submit = fs.readFileSync(
     path.join(root, "src/app/api/website/forms/[id]/submit/route.ts"), "utf8");
-  assert.ok(submit.includes("fireFormSubmittedTriggers"), "form submit fires triggers");
+  assert.ok(submit.includes("processOutbox") && submit.includes("outboxEvent"),
+    "form submit enqueues the outbox event in its transaction and dispatches after commit");
   const sql = fs.readFileSync(
     path.join(root, "supabase/migrations/0032_workflow_b1_b6.sql"), "utf8");
   for (const needle of ["process_workflow_triggers", "process_trigger_events", "actor_id", "started_by_id", "UNIQUE (entity, trigger_id, event_id)"]) {

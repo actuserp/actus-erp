@@ -49,6 +49,8 @@ import readline from "node:readline";
 import { register } from "node:module";
 import { fileURLToPath } from "node:url";
 import {
+  checkDatabaseTarget,
+  environmentLabel,
   loadEnvFiles as loadSharedEnvFiles,
   parseEnvFile,
   resolveDatabaseTarget,
@@ -74,6 +76,9 @@ export function parseArgs(argv) {
     prelaunch: false,
     out: "",
     expectations: "",
+    envLabel: "",
+    expectedTarget: "",
+    rehearsalKind: "",
     port: 3000,
     help: false,
   };
@@ -87,11 +92,30 @@ export function parseArgs(argv) {
     else if (arg === "--out") opts.out = String(argv[++i] || "");
     else if (arg === "--expectations") opts.expectations = String(argv[++i] || "");
     else if (arg === "--port") opts.port = Number(argv[++i]) || 3000;
+    else if (arg === "--env-label") opts.envLabel = String(argv[++i] || "");
+    else if (arg === "--expected-target") opts.expectedTarget = String(argv[++i] || "");
+    else if (arg === "--rehearsal-kind") opts.rehearsalKind = String(argv[++i] || "");
     else throw new Error("Unknown argument: " + arg + ". Run npm run doctor -- --help.");
   }
   if (opts.out === "" && argv.includes("--out")) throw new Error("--out needs a file path.");
   if (opts.expectations === "" && argv.includes("--expectations")) {
     throw new Error("--expectations needs a file path.");
+  }
+  for (const [flag, value] of [
+    ["--env-label", opts.envLabel],
+    ["--expected-target", opts.expectedTarget],
+    ["--rehearsal-kind", opts.rehearsalKind],
+  ]) {
+    if (value === "" && argv.includes(flag)) throw new Error(flag + " needs a value.");
+  }
+  if (
+    opts.rehearsalKind &&
+    !["internal-rehearsal", "stranger-self-hosted"].includes(opts.rehearsalKind)
+  ) {
+    throw new Error(
+      "--rehearsal-kind must be internal-rehearsal or stranger-self-hosted. " +
+        "An internal rehearsal is not a stranger proof, and the report says which one ran."
+    );
   }
   return opts;
 }
@@ -107,6 +131,9 @@ export const HELP_TEXT = [
   "  npm run doctor -- --skip-migrations check only, apply nothing",
   "  npm run doctor -- --prelaunch       before first launch: skip only the server listener check",
   "  npm run doctor -- --port <number>   server port to probe (3000)",
+  "  npm run doctor -- --env-label <label>          name this environment in the report",
+  "  npm run doctor -- --expected-target <host/db>  refuse before connecting on a wrong target",
+  "  npm run doctor -- --rehearsal-kind <kind>      internal-rehearsal or stranger-self-hosted",
   "",
   "A default run applies pending migrations and changes nothing else.",
   "The report is actus-report-YYYY-MM-DD-HHmm.md in the install folder,",
@@ -619,6 +646,14 @@ export function renderReport(result) {
   lines.push("");
   lines.push("Generated: " + result.generatedAt);
   lines.push("Install folder: " + clean(result.root));
+  if (result.environment) {
+    // C03: the report names the environment and which proof this
+    // run was. Label and target are scrubbed and redacted already;
+    // clean() is the second line of defence.
+    lines.push("Environment: " + clean(result.environment.label));
+    lines.push("Rehearsal kind: " + clean(result.environment.kindLabel));
+    lines.push("Database target: " + clean(result.environment.target));
+  }
   if (result.installed && result.installed.commit) {
     lines.push(
       "Installed version: " + clean(result.installed.version || "unknown") +
@@ -1006,6 +1041,45 @@ export async function runDoctor(opts = {}, deps = {}) {
   const changed = [];
   let preview = null;
 
+  // C03: label the environment and, when an expected target was
+  // named, refuse every database step before connecting if the
+  // resolved database is a different one. A stranger run against a
+  // hosted install is also refused: hosted is not self-hosted.
+  let resolvedTargetUrl = env.DATABASE_URL || "";
+  let targetResolveError = "";
+  try {
+    resolvedTargetUrl = resolveDatabaseTarget({ env }).url;
+  } catch (err) {
+    targetResolveError = errorDetail(err);
+  }
+  const environment = environmentLabel(env, {
+    kind: opts.rehearsalKind,
+    label: opts.envLabel,
+    databaseUrl: resolvedTargetUrl,
+  });
+  let targetRefusal = "";
+  if (opts.expectedTarget) {
+    if (targetResolveError) {
+      targetRefusal = "Refusing: " + targetResolveError;
+    } else {
+      const check = checkDatabaseTarget({
+        databaseUrl: resolvedTargetUrl,
+        expectedTarget: opts.expectedTarget,
+      });
+      if (!check.ok) targetRefusal = check.reason;
+    }
+  }
+  if (!targetRefusal && environment.kind === "stranger-self-hosted" && environment.hosted) {
+    targetRefusal =
+      "Refusing: this install is labelled hosted (ACTUS_HOSTED=1), so it cannot count " +
+      "as a stranger self-hosted deploy. Nothing was connected to and nothing was written.";
+  }
+  const refuseStep = (what) => ({
+    status: "fail",
+    detail: targetRefusal + " " + what + " did not run.",
+    items: [targetRefusal],
+  });
+
   // a. Version check.
   steps.push(
     await runStep("version", "Version", async () => {
@@ -1037,6 +1111,7 @@ export async function runDoctor(opts = {}, deps = {}) {
   // b. Migrations.
   steps.push(
     await runStep("migrations", "Database migrations", async () => {
+      if (targetRefusal) return refuseStep("Migrations");
       if (deps.migrationsStep) return deps.migrationsStep();
       const files = listMigrationFileNames(root);
       if (opts.skipMigrations) {
@@ -1115,6 +1190,7 @@ export async function runDoctor(opts = {}, deps = {}) {
   // whether the app is answering; the checks run either way.
   steps.push(
     await runStep("health", "Health checks", async () => {
+      if (targetRefusal) return refuseStep("Health checks");
       if (deps.healthStep) return deps.healthStep();
       const port = opts.port || 3000;
       // Audit F44: before first launch there is no server yet, and
@@ -1184,6 +1260,9 @@ export async function runDoctor(opts = {}, deps = {}) {
   // the flag or an interactive yes, decided by decideRepair.
   steps.push(
     await runStep("repair", "Data repair preview", async () => {
+      // Preview is a dry run by default; on a wrong target even the
+      // preview does not run, so nothing can be overwritten there.
+      if (targetRefusal) return refuseStep("The data repair preview");
       const mods = deps.repairPreview ? null : await getModules();
       const db = deps.repairPreview ? null : await getDbHandle();
       const today =
@@ -1244,6 +1323,7 @@ export async function runDoctor(opts = {}, deps = {}) {
   // e. Anchor verification.
   steps.push(
     await runStep("anchors", "Anchor verification", async () => {
+      if (targetRefusal) return refuseStep("Anchor verification");
       if (expectationsError) {
         throw new Error(
           "The expectations file could not be read: " + errorDetail(expectationsError)
@@ -1295,6 +1375,7 @@ export async function runDoctor(opts = {}, deps = {}) {
   // f. Error collection.
   steps.push(
     await runStep("errors", "Error collection", async () => {
+      if (targetRefusal) return refuseStep("Error collection");
       if (deps.errorsStep) return deps.errorsStep();
       const lines = [];
       const items = [];
@@ -1406,6 +1487,7 @@ export async function runDoctor(opts = {}, deps = {}) {
   const result = {
     root,
     env,
+    environment,
     installed,
     generatedAt: now.toISOString(),
     steps,
@@ -1436,6 +1518,7 @@ export async function runDoctor(opts = {}, deps = {}) {
   }
   return {
     steps,
+    environment,
     verdict,
     exitCode: verdict.ok ? 0 : 1,
     reportPath,

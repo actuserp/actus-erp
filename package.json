@@ -37,7 +37,9 @@
     "tauri:dev": "cargo tauri dev --manifest-path src-tauri/Cargo.toml",
     "tauri:build": "cargo tauri build --manifest-path src-tauri/Cargo.toml",
     "typecheck": "node scripts/write-version.mjs && next typegen && tsc --noEmit --skipLibCheck false",
-    "baseline": "node scripts/baseline-inventory.mjs"
+    "baseline": "node scripts/baseline-inventory.mjs",
+    "rehearsal:stranger": "node scripts/stranger-deploy-rehearsal.mjs",
+    "rehearsal:recovery": "node scripts/recovery-rehearsal.mjs"
   },
   "version": "0.1.0"
 }

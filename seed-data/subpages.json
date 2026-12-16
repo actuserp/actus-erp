@@ -575,6 +575,13 @@
    "module": "m18"
   },
   {
+   "label": "Business roles",
+   "key": "business-roles",
+   "icon": "contacts",
+   "desc": "The jobs process steps belong to, who holds each job, who backs them up, and departure handoff. Separate from login permissions.",
+   "module": "m18"
+  },
+  {
    "label": "Hiring and applicants",
    "icon": "userplus",
    "desc": "Open roles and the people applying for them.",

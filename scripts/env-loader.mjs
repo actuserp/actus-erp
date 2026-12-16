@@ -197,3 +197,103 @@ export function resolveDatabaseTarget({
 export function targetLine(resolved, verb = "Target database") {
   return verb + ": " + resolved.target + " (from " + resolved.source + ").";
 }
+
+/* ------------------------------------------------------------------ */
+/* C03: rehearsal labels and wrong-target refusal.                     */
+/*                                                                     */
+/* An internal rehearsal (maintainer or CI, synthetic data) is not a   */
+/* stranger proof. Every rehearsal and doctor report names which one   */
+/* it was, and a write command that was told its expected target       */
+/* refuses, before connecting, when the resolved database is a         */
+/* different one or is the live database. Mirrors                      */
+/* src/lib/self-hosted-rehearsal.ts; keep the two in step.             */
+/* ------------------------------------------------------------------ */
+
+export const REHEARSAL_KINDS = ["internal-rehearsal", "stranger-self-hosted"];
+
+export function rehearsalKindLabel(kind) {
+  return kind === "stranger-self-hosted"
+    ? "Stranger self-hosted deploy (fresh accounts, docs only)"
+    : "Internal rehearsal (maintainer or CI, synthetic data; not a stranger proof)";
+}
+
+/** Host, port, and database name only. "" when not a Postgres URL. */
+export function databaseTargetKey(url) {
+  try {
+    const u = new URL(String(url || ""));
+    if (u.protocol !== "postgres:" && u.protocol !== "postgresql:") return "";
+    const db = decodeURIComponent(u.pathname.replace(/^\//, ""));
+    if (!u.hostname || !db) return "";
+    return u.hostname.toLowerCase() + (u.port ? ":" + u.port : "") + "/" + db;
+  } catch {
+    return "";
+  }
+}
+
+export function scrubLabel(text) {
+  return String(text ?? "")
+    .replace(
+      /(postgres(?:ql)?):\/\/[^\s]+|\b(?:sk|pk|rk|whsec|gsk)_[A-Za-z0-9_-]{8,}\b|\bsk-[A-Za-z0-9_-]{8,}\b|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+      "[redacted]"
+    )
+    .replace(/([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|AUTH)[A-Z0-9_]*\s*[=:]\s*)\S+/g, "$1[redacted]")
+    .trim()
+    .slice(0, 120);
+}
+
+/**
+ * Label one environment for a report. No environment value other
+ * than the scrubbed label and the redacted target can reach the
+ * result, so a secret pasted into a label cannot leak into a report.
+ */
+export function environmentLabel(env = {}, opts = {}) {
+  const rawKind = opts.kind || env.ACTUS_REHEARSAL_KIND || "";
+  const kind = REHEARSAL_KINDS.includes(rawKind) ? rawKind : "internal-rehearsal";
+  const label = scrubLabel(opts.label || env.ACTUS_ENV_LABEL || "") || kind;
+  return {
+    kind,
+    kindLabel: rehearsalKindLabel(kind),
+    label,
+    target: databaseTargetKey(opts.databaseUrl ?? env.DATABASE_URL) || "(no database target)",
+    hosted: String(env.ACTUS_HOSTED || "").trim() === "1",
+  };
+}
+
+/**
+ * Wrong-target refusal, checked before any connection. Comparison
+ * is by host, port, and database name, so a different password or
+ * query string cannot disguise the same database.
+ */
+export function checkDatabaseTarget({ databaseUrl, expectedTarget, liveDatabaseUrl } = {}) {
+  const target = databaseTargetKey(databaseUrl);
+  if (!target) {
+    return {
+      ok: false,
+      target: "(unparseable database URL)",
+      reason:
+        "Refusing: the database target is missing or is not a Postgres URL. " +
+        "Nothing was connected to and nothing was written.",
+    };
+  }
+  const expected = String(expectedTarget || "").trim().toLowerCase();
+  if (expected && expected !== target) {
+    return {
+      ok: false,
+      target,
+      reason:
+        "Refusing: wrong target. Expected " + expected + " but the resolved database is " +
+        target + ". Nothing was connected to and nothing was written.",
+    };
+  }
+  const live = databaseTargetKey(liveDatabaseUrl);
+  if (live && live === target) {
+    return {
+      ok: false,
+      target,
+      reason:
+        "Refusing: the target " + target + " is the live database. " +
+        "A rehearsal or restore never runs against the live database. Nothing was written.",
+    };
+  }
+  return { ok: true, target };
+}

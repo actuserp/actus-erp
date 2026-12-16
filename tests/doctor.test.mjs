@@ -102,6 +102,9 @@ test("parseArgs reads the documented flags and rejects unknown ones", () => {
     prelaunch: false,
     out: "",
     expectations: "",
+    envLabel: "",
+    expectedTarget: "",
+    rehearsalKind: "",
     port: 3000,
     help: false,
   });

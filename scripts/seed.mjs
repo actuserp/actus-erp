@@ -1,9 +1,13 @@
 // Seed the Postgres Actus database (local Supabase model) from
 // seed-data/*.json.
-// Usage: npm run seed [-- --force]
+// Usage: npm run seed [-- --force --confirm-reseed=<host:port/db>]
 // Without --force it does nothing if the database is already seeded.
 // With --force it truncates every app table except process_maps
-// (user-edited maps survive a reseed) and seeds fresh.
+// (user-edited maps survive a reseed) and seeds fresh. C03: --force
+// is destructive, so it also needs --confirm-reseed naming the exact
+// resolved target (host and database, as printed below). A missing
+// or mismatched confirmation refuses before any connection, so a
+// rehearsal can never reseed the wrong database by accident.
 // Migrations run first (scripts/db-migrate.mjs), so this works on an
 // empty database too. Connects with a pg Pool for the migration step
 // and with getDb() for the seed itself; DATABASE_URL defaults to the
@@ -36,7 +40,8 @@ export async function resolve(specifier, context, nextResolve) {
 }`;
 register(`data:text/javascript,${encodeURIComponent(TS_RESOLVE_HOOK)}`);
 
-const { loadEnvFiles, resolveDatabaseTarget, targetLine } = await import("./env-loader.mjs");
+const { checkDatabaseTarget, loadEnvFiles, resolveDatabaseTarget, targetLine } =
+  await import("./env-loader.mjs");
 // Audit F11: seed resolves the same explicit target as db:migrate
 // and the doctor, from the process environment over .env.local over
 // .env, and prints the redacted host and database before any write.
@@ -55,6 +60,23 @@ const seedTarget = resolveDatabaseTarget({
   requireExplicit: seedArgv.includes("--force"),
 });
 console.log(targetLine(seedTarget, "Seeding database"));
+if (seedArgv.includes("--force")) {
+  const confirmArg = seedArgv.find((a) => a.startsWith("--confirm-reseed="));
+  const confirm = confirmArg ? confirmArg.slice("--confirm-reseed=".length) : "";
+  if (!confirm) {
+    console.error(
+      "Refusing: --force truncates app tables and needs " +
+        "--confirm-reseed=" + seedTarget.target + " naming this exact target. " +
+        "Nothing was connected to and nothing was written."
+    );
+    process.exit(2);
+  }
+  const check = checkDatabaseTarget({ databaseUrl: seedTarget.url, expectedTarget: confirm });
+  if (!check.ok) {
+    console.error(check.reason + " The destructive reseed did not run.");
+    process.exit(2);
+  }
+}
 process.env.DATABASE_URL = seedTarget.url;
 const { runMigrations, describeDbError } = await import("./db-migrate.mjs");
 const { seedDatabase } = await import("../src/lib/seed.ts");
@@ -98,7 +120,10 @@ async function main() {
 
   const seeded = await db.prepare("SELECT value FROM meta WHERE key = 'seeded'").get();
   if (seeded && !force) {
-    console.log("Database is already seeded. Run with --force to reseed.");
+    console.log(
+      "Database is already seeded; nothing changed. A destructive reseed needs " +
+        "--force --confirm-reseed=" + seedTarget.target + "."
+    );
     return;
   }
   if (force) {

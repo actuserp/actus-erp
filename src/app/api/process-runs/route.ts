@@ -17,7 +17,7 @@ import {
   getDesignChoice, getRun, getVersion, getWorkflowTrigger, listProposals,
   listRuns, listSkillVersions, listVersions, lookupLinkedRecord,
   publishSkillVersion, publishVersion, recordDesignChoice,
-  resolveStepOwnership, runEscalated, saveWorkflowTrigger, sopAckedFor, startRun,
+  currentVisitKey, resolveStepOwnership, runEscalated, saveWorkflowTrigger, sopAckedFor, startRun,
   transitionRun, PHASES, type Phase, type ProcessActor, type ProcessGraph,
   type ProcessStep,
 } from "@/lib/process-execution";
@@ -25,6 +25,8 @@ import {
   aiProvider, chatWithProvider, getApiKeyPublic, getDecryptedApiKey,
   getSettings, getSkill, listApiKeys,
 } from "@/lib/ai";
+import { loadWorkQueue } from "@/lib/work-queue";
+import { listDeliveries, processOutbox, replayDelivery, rerunDelivery } from "@/lib/event-outbox";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -91,6 +93,8 @@ export async function GET(request: Request) {
             .map((e) => ({ edgeId: e.id, label: e.label || e.id }))
         : [];
       const ownership = await resolveStepOwnership(db, entity, step ?? undefined);
+      ownership.holderUserId = String(run.holder_user_id ?? "");
+      ownership.holderBusinessRoleId = String(run.holder_business_role_id ?? "");
       const runEvents = (await db.prepare("SELECT * FROM process_step_events WHERE run_id=? ORDER BY created_at, id")
         .all(String(run.id)).catch(() => [])) as Record<string, unknown>[];
       const escalated = node ? runEscalated(runEvents, node.id) : false;
@@ -104,6 +108,8 @@ export async function GET(request: Request) {
         sop: await sopDetail(db, step),
         sopAcked: await sopAckedFor(db, entity, step, actor),
         ownership,
+        visitKey: node ? currentVisitKey(runEvents, node.id) : "",
+        revision: Number(run.revision ?? 1) || 1,
         escalated,
         mayTakeStep: actorMayTakeStep(actor, ownership, escalated),
       };
@@ -113,6 +119,8 @@ export async function GET(request: Request) {
       versions: mapId ? await listVersions(db, entity, mapId) : [],
       choice: mapId ? await getDesignChoice(db, entity, mapId) : null,
       trigger: workflowId ? await getWorkflowTrigger(db, entity, workflowId).catch(() => null) : null,
+      deliveries: workflowId ? await listDeliveries(db, entity, workflowId) : [],
+      workQueue: await loadWorkQueue(db, entity).catch(() => null),
       runs,
       ...(await listProposals(db, entity)),
     });
@@ -206,8 +214,14 @@ export async function POST(request: Request) {
           field: typeof filter.field === "string" ? filter.field : "",
           equals: typeof filter.equals === "string" ? filter.equals : "",
           contains: typeof filter.contains === "string" ? filter.contains : "",
+          conditions: Array.isArray(filter.conditions)
+            ? (filter.conditions as Record<string, unknown>[])
+                .filter((c) => typeof c.field === "string" && typeof c.op === "string")
+                .map((c) => ({ field: String(c.field), op: String(c.op), value: c.value }))
+            : undefined,
         },
         versionId: text(body, "versionId"), status: text(body, "status"),
+        pausedReason: text(body, "pausedReason"),
       }, actor);
       return authJson({ trigger });
     }
@@ -223,20 +237,31 @@ export async function POST(request: Request) {
         source_id: text(body, "sourceId") || saved?.source_id || "",
         status: text(body, "status") || saved?.status || "Paused",
         version_id: text(body, "versionId") || saved?.version_id || "",
+        paused_reason: text(body, "pausedReason") || saved?.paused_reason || "",
         filter: {
           field: typeof filter.field === "string" ? filter.field : "",
           equals: typeof filter.equals === "string" ? filter.equals : "",
           contains: typeof filter.contains === "string" ? filter.contains : "",
+          conditions: Array.isArray(filter.conditions)
+            ? (filter.conditions as Record<string, unknown>[])
+                .filter((c) => typeof c.field === "string" && typeof c.op === "string")
+                .map((c) => ({ field: String(c.field), op: String(c.op), value: c.value }))
+            : saved?.filter?.conditions,
         },
       };
       const sample = (body.sample ?? {}) as Record<string, unknown>;
       const verdict = evaluateTrigger(candidate, {
-        eventId: "preview", eventType: "form-submitted",
+        eventId: "preview", eventType: candidate.event_type,
         sourceId: text(body, "sampleSourceId") || candidate.source_id,
         payload: sample,
       }, text(body, "workflowStatus"));
       let firstStep = "";
       let versionNo: unknown = null;
+      let previousVersionNo: unknown = null;
+      if (saved?.previous_version_id) {
+        const prev = await getVersion(db, entity, saved.previous_version_id).catch(() => null);
+        previousVersionNo = prev?.version_no ?? null;
+      }
       if (candidate.version_id) {
         const version = await getVersion(db, entity, candidate.version_id).catch(() => null);
         if (version) {
@@ -246,7 +271,25 @@ export async function POST(request: Request) {
           firstStep = version.graph.nodes.find((n) => n.id === firstEdge?.to)?.title ?? "";
         }
       }
-      return authJson({ preview: { ...verdict, versionId: candidate.version_id, versionNo, firstStep } });
+      return authJson({
+        preview: {
+          ...verdict, versionId: candidate.version_id, versionNo,
+          previousVersionId: saved?.previous_version_id ?? "", previousVersionNo,
+          pausedReason: candidate.paused_reason, firstStep,
+          eventType: candidate.event_type, sourceId: candidate.source_id,
+          conditions: candidate.filter.conditions ?? [],
+        },
+      });
+    }
+    if (action === "rerun-delivery" || action === "replay-delivery") {
+      if (!canManage) return authJson({ error: "Admin or Manager only" }, 403);
+      const deliveryId = text(body, "deliveryId");
+      if (!deliveryId) return authJson({ error: "Pick a delivery first." }, 400);
+      const delivery = action === "rerun-delivery"
+        ? await rerunDelivery(db, entity, deliveryId, session.name)
+        : await replayDelivery(db, entity, deliveryId, session.name);
+      const dispatched = await processOutbox(db, { entity, limit: 10 }).catch(() => []);
+      return authJson({ delivery, dispatched });
     }
     if (action === "publish-skill-version") {
       if (!canManage) return authJson({ error: "Admin or Manager only" }, 403);

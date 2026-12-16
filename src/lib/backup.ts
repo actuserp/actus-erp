@@ -474,11 +474,16 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
   // Batch C executable workflows (migration 0022).
   process_versions: { cols: [{name:"id"},{name:"entity"},{name:"map_id"},{name:"phase"},{name:"version_no",num:true},{name:"graph_json"},{name:"graph_hash"},{name:"published_by"},{name:"published_at"}], orderBy: "entity, map_id, phase, version_no" },
   process_design_choices: { cols: [{name:"entity"},{name:"map_id"},{name:"chosen_phase"},{name:"chosen_by"},{name:"chosen_at"},{name:"note"}], orderBy: "entity, map_id" },
-  process_runs: { cols: [{name:"id"},{name:"entity"},{name:"version_id"},{name:"map_id"},{name:"linked_db_key"},{name:"linked_record_id"},{name:"linked_title"},{name:"status"},{name:"current_node_id"},{name:"idempotency_key"},{name:"started_by"},{name:"started_by_id",nullable:true},{name:"workflow_id",nullable:true},{name:"trigger_id",nullable:true},{name:"started_at"},{name:"completed_at"}], orderBy: "entity, started_at" },
+  process_runs: { cols: [{name:"id"},{name:"entity"},{name:"version_id"},{name:"map_id"},{name:"linked_db_key"},{name:"linked_record_id"},{name:"linked_title"},{name:"status"},{name:"current_node_id"},{name:"idempotency_key"},{name:"started_by"},{name:"started_by_id",nullable:true},{name:"workflow_id",nullable:true},{name:"trigger_id",nullable:true},{name:"started_at"},{name:"completed_at"},{name:"revision",num:true,nullable:true},{name:"holder_user_id",nullable:true},{name:"holder_business_role_id",nullable:true}], orderBy: "entity, started_at" },
   process_step_events: { cols: [{name:"id"},{name:"run_id"},{name:"entity"},{name:"node_id"},{name:"step_id"},{name:"event_type"},{name:"actor"},{name:"actor_id",nullable:true},{name:"queue"},{name:"assigned_role"},{name:"note"},{name:"idempotency_key"},{name:"created_at"}], orderBy: "run_id, created_at" },
   process_sop_acks: { cols: [{name:"entity"},{name:"sop_id"},{name:"sop_version"},{name:"person"},{name:"person_id",nullable:true},{name:"person_name",nullable:true},{name:"acked_at"}], orderBy: "entity, sop_id, person" },
   // Review B6 typed triggers (migration 0031).
-  process_workflow_triggers: { cols: [{name:"id"},{name:"entity"},{name:"workflow_id"},{name:"map_id"},{name:"event_type"},{name:"source_id"},{name:"filter_json"},{name:"version_id"},{name:"status"},{name:"created_by_id"},{name:"updated_at"}], orderBy: "entity, workflow_id" },
+  process_workflow_triggers: { cols: [{name:"id"},{name:"entity"},{name:"workflow_id"},{name:"map_id"},{name:"event_type"},{name:"source_id"},{name:"filter_json"},{name:"version_id"},{name:"status"},{name:"created_by_id"},{name:"updated_at"},{name:"previous_version_id",nullable:true},{name:"paused_reason",nullable:true}], orderBy: "entity, workflow_id" },
+  // R03 home preference (migration 0037). The R05 event outbox
+  // tables stay out of backup on purpose: source events are
+  // immutable and refuse DELETE, so the wipe-and-restore path
+  // cannot carry them without a dedicated restore design.
+  user_home_preferences: { cols: [{name:"entity"},{name:"user_key"},{name:"home"},{name:"updated_at"}], orderBy: "entity, user_key" },
   process_trigger_events: { cols: [{name:"id"},{name:"entity"},{name:"trigger_id"},{name:"workflow_id"},{name:"event_id"},{name:"source_id"},{name:"status"},{name:"run_id"},{name:"payload_json"},{name:"created_at"}], orderBy: "entity, created_at" },
   ai_skill_versions: { cols: [{name:"id"},{name:"entity"},{name:"skill_id"},{name:"version_no",num:true},{name:"snapshot_json"},{name:"examples_json"},{name:"approved",num:true},{name:"created_by"},{name:"created_at"}], orderBy: "entity, skill_id, version_no" },
   ai_step_proposals: { cols: [{name:"id"},{name:"entity"},{name:"run_id"},{name:"node_id"},{name:"step_id"},{name:"skill_id"},{name:"skill_version",num:true},{name:"model"},{name:"before_text"},{name:"after_text"},{name:"status"},{name:"reviewer"},{name:"expires_at"},{name:"cost_usd",num:true},{name:"minutes_saved",num:true},{name:"error"},{name:"idempotency_key"},{name:"created_by"},{name:"created_at"},{name:"decided_at"}], orderBy: "entity, created_at" },
@@ -816,6 +821,58 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
     ],
     orderBy: "entity",
   },
+  // Business roles + handoff (migration 0037): jobs, assignments,
+  // their audit events, the transfer ledger, and the notification
+  // outbox travel with the install. A backup taken before 0037 has
+  // none of them; they read as empty in validateBackup.
+  business_roles: {
+    cols: [
+      { name: "id" }, { name: "entity" }, { name: "name" }, { name: "description" },
+      { name: "status" }, { name: "archived_at" }, { name: "created_by_id" },
+      { name: "created_at" }, { name: "updated_at" }, { name: "revision", num: true },
+    ],
+    orderBy: "entity, name",
+  },
+  role_assignments: {
+    cols: [
+      { name: "id" }, { name: "entity" }, { name: "business_role_id" }, { name: "user_id" },
+      { name: "kind" }, { name: "effective_from" }, { name: "effective_to" },
+      { name: "allocation_percent", num: true }, { name: "reason" },
+      { name: "created_by_id" }, { name: "created_at" }, { name: "ended_by_id" },
+      { name: "ended_at" }, { name: "revision", num: true },
+    ],
+    orderBy: "entity, business_role_id, effective_from",
+  },
+  business_role_events: {
+    cols: [
+      { name: "id" }, { name: "entity" }, { name: "business_role_id" },
+      { name: "assignment_id" }, { name: "event_type" }, { name: "actor_id" },
+      { name: "detail_json", json: true }, { name: "created_at" },
+    ],
+    orderBy: "entity, created_at",
+  },
+  process_run_transfers: {
+    cols: [
+      { name: "id" }, { name: "entity" }, { name: "request_id" }, { name: "run_id" },
+      { name: "node_id" }, { name: "step_id" }, { name: "visit_key" },
+      { name: "from_user_id" }, { name: "destination_user_id" },
+      { name: "destination_business_role_id" }, { name: "reason" }, { name: "status" },
+      { name: "expected_revision", num: true }, { name: "resulting_revision", num: true },
+      { name: "intent_hash" }, { name: "accept_by" }, { name: "created_by_id" },
+      { name: "created_at" }, { name: "accepted_by_id" }, { name: "accepted_at" },
+      { name: "escalated_at" },
+    ],
+    orderBy: "entity, created_at",
+  },
+  notification_outbox: {
+    cols: [
+      { name: "id" }, { name: "entity" }, { name: "recipient_user_id" }, { name: "kind" },
+      { name: "subject" }, { name: "body" }, { name: "payload_json", json: true },
+      { name: "status" }, { name: "dedupe_key" }, { name: "attempts", num: true },
+      { name: "created_at" }, { name: "sent_at" },
+    ],
+    orderBy: "entity, created_at",
+  },
 };
 
 function parseJsonColumn(value: unknown): unknown {
@@ -880,10 +937,10 @@ async function selectTableRows(
   try {
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
-    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "user_active_views" || table === "user_layouts" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs" || table.startsWith("widget_") || table === "website_proposals" || table.startsWith("referral")) && isMissingTableError(err)) return [];
+    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "user_active_views" || table === "user_layouts" || table === "user_home_preferences" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs" || table.startsWith("widget_") || table === "website_proposals" || table.startsWith("referral")) && isMissingTableError(err)) return [];
     // Accounting Reports tables (migration 0035) read as empty on
     // a database that predates them, the same tolerance as above.
-    if ((table === "accounting_locations" || table === "location_access_grants" || table === "accounting_report_layouts" || table === "brand_kits") && isMissingTableError(err)) return [];
+    if ((table === "accounting_locations" || table === "location_access_grants" || table === "accounting_report_layouts" || table === "brand_kits" || table === "business_roles" || table === "role_assignments" || table === "business_role_events" || table === "process_run_transfers" || table === "notification_outbox") && isMissingTableError(err)) return [];
     // A column added by a later migration (quote_id, migration 0008)
     // does not exist yet on an older database: retry without it and
     // read it as null, so export and counts keep working there. Only
@@ -987,7 +1044,7 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
       // normalized, so pre-upgrade backups failed validation).
       if ([
         "process_workflow_triggers", "process_trigger_events",
-        "user_active_views", "user_layouts",
+        "user_active_views", "user_layouts", "user_home_preferences",
         "widget_record_creates", "widget_approvals", "widget_drafts",
         "referral_partners", "referrals", "referral_commissions",
         // Migration 0034 (process design archive), 0035 (locations,
@@ -999,6 +1056,9 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
         // newer tables (security review highs 1 and 11).
         "process_design_archive",
         "accounting_locations", "location_access_grants", "accounting_report_layouts", "brand_kits",
+        // Migration 0037 (business roles and handoff) likewise.
+        "business_roles", "role_assignments", "business_role_events",
+        "process_run_transfers", "notification_outbox",
       ].includes(name)) {
         tables[name] = [];
         continue;
@@ -1196,6 +1256,9 @@ export type BackupCounts = {
   locationAccessGrants: number;
   accountingReportLayouts: number;
   brandKits: number;
+  businessRoles: number;
+  roleAssignments: number;
+  processRunTransfers: number;
   totalRows: number;
 };
 
@@ -1228,6 +1291,9 @@ function countsFromTables(tables: Record<string, Record<string, unknown>[]>): Ba
     locationAccessGrants: (tables.location_access_grants ?? []).length,
     accountingReportLayouts: (tables.accounting_report_layouts ?? []).length,
     brandKits: (tables.brand_kits ?? []).length,
+    businessRoles: (tables.business_roles ?? []).length,
+    roleAssignments: (tables.role_assignments ?? []).length,
+    processRunTransfers: (tables.process_run_transfers ?? []).length,
     totalRows: total,
   };
 }
@@ -1306,6 +1372,9 @@ export function restoreWarnings(current: BackupCounts, backup: BackupCounts): st
     ["locationAccessGrants", "location access grants"],
     ["accountingReportLayouts", "saved report layouts"],
     ["brandKits", "brand kits"],
+    ["businessRoles", "business roles"],
+    ["roleAssignments", "business role assignments"],
+    ["processRunTransfers", "handoff transfers"],
   ];
   for (const [key, label] of newerTables) {
     const have = Number(current[key] ?? 0);

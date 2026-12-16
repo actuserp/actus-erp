@@ -13,7 +13,7 @@ import { jsonResponse } from "@/lib/crm-server";
 import crypto from "node:crypto";
 import { FormRateLimiter, guardFormSubmission } from "@/lib/website/builder";
 import { recordUploadEntitlement } from "@/lib/upload-entitlements";
-import { fireFormSubmittedTriggers } from "@/lib/process-execution";
+import { processOutbox } from "@/lib/event-outbox";
 
 const rateLimiter = new FormRateLimiter(5, 10 * 60 * 1000);
 
@@ -89,8 +89,14 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   // mid-write failure leaves none of the three. Uploaded files are
   // stored before the transaction; if it fails they stay unreferenced
   // in private storage under the form business entitlement.
+  // R05: the form-submitted outbox event is enqueued in that same
+  // transaction; dispatch after commit starts matching triggers
+  // once per (business, trigger, source event). A caller-supplied
+  // Idempotency-Key names the record revision, so a retried submit
+  // with the same key dedupes instead of starting a second run.
   const entity = entityTag(formRow.get("Entity"));
   const submissionId = newWfId("s");
+  const eventRevision = request.headers.get("idempotency-key")?.trim() || submissionId;
   const lead = await createCrmLead(db, {
     name, email, message, formName: formRow.get("Form"), uploadUrls, entity,
     submission: {
@@ -98,27 +104,27 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
       cells: [submissionId, id, name, email, message, today, "", "", entity],
       dealCellIndex: 7,
     },
-  });
-  // Review B6: a typed Form submitted trigger starts its selected
-  // published version once for this event. The event id is the
-  // submission id, or a caller-supplied Idempotency-Key on a retry,
-  // so a duplicate event is ignored by the trigger ledger. A trigger
-  // failure never loses the submission itself.
-  const eventId = request.headers.get("idempotency-key")?.trim() || submissionId;
-  let triggerResults: unknown[] = [];
-  let triggerError = "";
-  try {
-    triggerResults = await fireFormSubmittedTriggers(db, entity, {
-      formId: id, eventId,
+    outboxEvent: {
+      entity,
+      eventType: "form-submitted",
+      sourceId: id,
+      recordDbKey: "website:form-submissions",
+      recordId: submissionId,
+      recordRevision: eventRevision,
       payload: {
         ...Object.fromEntries(shown.map((f) => [f.id, values[f.id] ?? ""])),
         name, email, form: formRow.get("Form"),
+        title: `${formRow.get("Form")}: ${name}`,
       },
-      linkedTitle: `${formRow.get("Form")}: ${name}`,
-      linkedRecordId: submissionId,
-    });
+      origin: "form",
+    },
+  });
+  let triggerResults: unknown[] = [];
+  let triggerError = "";
+  try {
+    triggerResults = await processOutbox(db, { entity, limit: 10 });
   } catch (err) {
-    triggerError = err instanceof Error ? err.message : "Trigger failed.";
+    triggerError = err instanceof Error ? err.message : "Trigger dispatch failed.";
   }
   return jsonResponse({
     ok: true, submissionId, contactId: lead.contactId, dealId: lead.dealId, uploadUrls,

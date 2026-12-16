@@ -14,6 +14,7 @@ import {
 } from "@/lib/process-categories";
 import { guardSeedRowWrite, seedRowWriteDenial } from "@/lib/write-guards";
 import { activeEntityFor, stampEntityCell } from "@/lib/active-entity";
+import { detectSeedRowOutboxEvent, enqueueOutboxEvent, ensureOutboxTables, processOutbox } from "@/lib/event-outbox";
 
 export const dynamic = "force-dynamic";
 
@@ -81,6 +82,10 @@ export async function POST(request: Request) {
   }
   const createCells = body.cells;
   const createId = body.id;
+  const outboxEvent = detectSeedRowOutboxEvent({
+    dbKey: parsed.key, rowId: createId, cols, beforeCells: null, afterCells: createCells,
+  });
+  if (outboxEvent) await ensureOutboxTables(db);
   let duplicate = false;
   try {
     await withDbTransaction(db, async (tx) => {
@@ -121,6 +126,7 @@ export async function POST(request: Request) {
       await insertVal.run(parsed.key, "category", createId, JSON.stringify(defaultCategoryFor({ title: String(createCells[1] ?? "") })));
     }
     await insertMeta(db, parsed.key, createId, localToday(), actor);
+    if (outboxEvent) await enqueueOutboxEvent(db, outboxEvent);
       await guardSeedRowWrite(db, parsed.key, cols, null, createCells, caller?.entities, caller?.name);
     });
   } catch (err) {
@@ -131,6 +137,7 @@ export async function POST(request: Request) {
     throw err;
   }
   if (duplicate) return jsonResponse({ error: "a row with that id already exists" }, 409);
+  if (outboxEvent) await processOutbox(db, { entity: outboxEvent.entity, limit: 10 }).catch(() => []);
   // Audit trail (bug 8): the create is logged after the commit, so an
   // audit failure can never roll back the row itself.
   const auditId = await logAudit(db, {

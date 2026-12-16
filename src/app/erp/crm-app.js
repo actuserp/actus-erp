@@ -4726,6 +4726,185 @@ export function initCrmApp(data, session, options) {
       }
       /* ================= End Brand Kit ================= */
 
+      /* ================= Business roles (R01/R02, Dec 16, 2026) =================
+         The jobs process steps belong to, separate from login
+         permission roles: assigning a job grants no data access.
+         The server (/api/business-roles) proves the business and
+         computes occupant, backup, open/WIP/overdue load, vacancy,
+         and the departure preview; this view only draws it and
+         sends manager actions back through the same route. */
+      var BUSINESS_ROLES_UI = { entity: "", data: null, loading: false, error: "", preview: null, draft: null };
+      function fetchBusinessRoles() {
+        var ui = BUSINESS_ROLES_UI;
+        if (ui.loading || (ui.entity === state.activeEntity && (ui.data || ui.error))) return;
+        ui.loading = true;
+        ui.entity = state.activeEntity;
+        fetch("/api/business-roles?entity=" + encodeURIComponent(state.activeEntity))
+          .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, json: j }; }); })
+          .then(function (res) {
+            ui.loading = false;
+            if (!res.ok || !res.json || !res.json.ok) {
+              ui.error = (res.json && res.json.error) || "Business roles could not load.";
+              ui.data = null;
+            } else { ui.error = ""; ui.data = res.json; }
+            if (state.module === "hr" && state.sub === "business-roles") renderPage();
+          })
+          .catch(function () {
+            ui.loading = false;
+            ui.error = "Business roles could not load. Check your connection and reopen the tab.";
+            if (state.module === "hr" && state.sub === "business-roles") renderPage();
+          });
+      }
+      function businessRolesPost(body, done) {
+        body.entity = state.activeEntity;
+        fetch("/api/business-roles", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body)
+        }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, json: j }; }); })
+          .then(function (res) {
+            if (!res.ok || !res.json || !res.json.ok) {
+              toast((res.json && res.json.error) || "That did not work.");
+              return;
+            }
+            if (done) done(res.json);
+          })
+          .catch(function () { toast("That did not work. Check your connection and try again."); });
+      }
+      function businessRolesReload() {
+        BUSINESS_ROLES_UI.data = null;
+        BUSINESS_ROLES_UI.error = "";
+        renderBusinessRoles();
+      }
+      function renderBusinessRoles() {
+        var ui = BUSINESS_ROLES_UI;
+        if (ui.entity !== state.activeEntity) { ui.data = null; ui.error = ""; ui.preview = null; ui.draft = null; }
+        fetchBusinessRoles();
+        var head = '<div class="page-head"><span class="page-icon">' + (ICONS.contacts || ICONS.table) + "</span><div><h1>Business roles</h1>" +
+          '<p class="page-sub">The jobs process steps belong to in ' + esc(entityDisplayName(state.activeEntity)) +
+          ", who holds each job, and who backs them up. A business role is separate from login permissions: holding a job grants no data access.</p></div></div>";
+        if (!ui.data) {
+          $("pageInner").innerHTML = head + '<p class="result-note">' + esc(ui.error || "Loading business roles.") + "</p>";
+          return;
+        }
+        var data = ui.data;
+        var users = data.users || [];
+        var userOpts = users.map(function (u) {
+          return '<option value="' + esc(u.id) + '">' + esc(u.name) + " (" + esc(u.permissionRole) + ")</option>";
+        }).join("");
+        var roleOpts = (data.roles || []).filter(function (r) { return r.role.status === "active"; })
+          .map(function (r) { return '<option value="' + esc(r.role.id) + '">' + esc(r.role.name) + "</option>"; }).join("");
+        var cards = (data.roles || []).map(function (r) {
+          var load = r.load || {};
+          return '<section class="brandkit-board" aria-label="' + esc(r.role.name) + '">' +
+            "<h3>" + esc(r.role.name) + (r.role.status === "archived" ? " (archived)" : "") + "</h3>" +
+            '<p class="result-note">Role id <code>' + esc(r.role.id) + "</code>. " + esc(r.role.description || "") + "</p>" +
+            "<p>Occupant: <strong>" + esc(r.occupant ? r.occupant.name : "Vacant") + "</strong>" +
+            " · Backup: <strong>" + esc((r.backups || []).map(function (b) { return b.name; }).join(", ") || "None named") + "</strong></p>" +
+            "<p>Open " + (load.open || 0) + " · Work in progress " + (load.wip || 0) +
+            " · Overdue " + (load.overdue || 0) + " · Open tasks " + (load.openTasks || 0) +
+            " · Load " + (load.estimatedMinutes || 0) + " min · Allocation " + (load.allocationPercent || 0) + "%</p>" +
+            (r.vacant ? '<p class="result-note">Vacant. ' +
+              (r.coverageTask ? "Coverage task: " + esc(r.coverageTask.title) + "."
+                : "No coverage task yet.") + "</p>" : "") +
+            ((r.steps || []).length
+              ? '<p class="result-note">Published steps: ' + r.steps.map(function (st) { return esc(st.title); }).join(", ") + "</p>"
+              : '<p class="result-note">No published steps name this role yet.</p>') +
+            '<button type="button" class="btn btn-small" data-role-draft="' + esc(r.role.id) + '">Job description and SOP checklist draft</button>' +
+            "</section>";
+        }).join("");
+        var over = (data.overCapacity || []).map(function (r) {
+          return "<li>" + esc(r.userName) + ": " + r.totalPercent + "% allocated</li>";
+        }).join("");
+        var legacy = (data.legacySteps || []).map(function (st) {
+          return "<li>" + esc(st.title) + ' uses legacy role "' + esc(st.legacyRole) + '": ' +
+            esc(st.mapping.reason) + "</li>";
+        }).join("");
+        var preview = "";
+        if (ui.preview) {
+          var pv = ui.preview;
+          preview = '<section class="brandkit-board"><h3>Departure preview: ' + esc(pv.person.name) + "</h3>" +
+            "<p>Queued " + pv.queued.length + " · Started " + pv.started.length +
+            " · Paused " + pv.paused.length + " · Waiting on a decision " + pv.waitingDecision.length +
+            " · Pending approvals " + pv.approvals.length + " · Open tasks " + pv.tasks.length + "</p>" +
+            (pv.gaps.length ? "<ul>" + pv.gaps.map(function (g) { return "<li>" + esc(g.detail) + "</li>"; }).join("") + "</ul>"
+              : '<p class="result-note">No coverage gaps.</p>') +
+            "</section>";
+        }
+        var draft = "";
+        if (ui.draft) {
+          draft = '<section class="brandkit-board"><h3>Draft: ' + esc(ui.draft.roleName) + "</h3>" +
+            "<p>" + esc(ui.draft.purpose) + "</p><ul>" +
+            ui.draft.responsibilities.map(function (x) { return "<li>" + esc(x.title) + "</li>"; }).join("") +
+            "</ul><p>SOP checklist</p><ul>" +
+            (ui.draft.sopChecklist.length
+              ? ui.draft.sopChecklist.map(function (x) {
+                  return "<li>" + esc(x.stepTitle) + ": " + esc(x.sopId) + " " + esc(x.sopVersion) + " acknowledgment</li>";
+                }).join("")
+              : "<li>No SOPs on the published steps.</li>") +
+            '</ul><p class="result-note">' + esc(ui.draft.note) + "</p></section>";
+        }
+        $("pageInner").innerHTML = head +
+          (over ? '<section class="brandkit-board"><h3>Over capacity</h3><ul>' + over + "</ul></section>" : "") +
+          (cards || '<p class="result-note">No business roles yet. Create the first job below, then assign its occupant and backup.</p>') +
+          preview + draft +
+          (legacy ? '<section class="brandkit-board"><h3>Legacy step roles to repoint</h3><ul>' + legacy + "</ul></section>" : "") +
+          '<section class="brandkit-board"><h3>Create a business role</h3>' +
+          '<label class="map-f-lbl">Name<input class="map-f" id="brName" type="text" placeholder="Office lead"></label>' +
+          '<label class="map-f-lbl">Description<input class="map-f" id="brDesc" type="text"></label>' +
+          '<button type="button" class="btn btn-primary" id="brCreate">Create role</button></section>' +
+          '<section class="brandkit-board"><h3>Assign a person</h3>' +
+          '<label class="map-f-lbl">Role<select class="map-f" id="brAssignRole">' + roleOpts + "</select></label>" +
+          '<label class="map-f-lbl">Person<select class="map-f" id="brAssignUser">' + userOpts + "</select></label>" +
+          '<label class="map-f-lbl">Kind<select class="map-f" id="brAssignKind"><option value="primary">Primary occupant</option><option value="backup">Backup</option></select></label>' +
+          '<label class="map-f-lbl">Allocation percent<input class="map-f" id="brAssignAlloc" type="number" min="1" max="100" value="100"></label>' +
+          '<label class="map-f-lbl">Effective from<input class="map-f" id="brAssignFrom" type="date"></label>' +
+          '<label class="map-f-lbl">Effective to (optional)<input class="map-f" id="brAssignTo" type="date"></label>' +
+          '<button type="button" class="btn btn-primary" id="brAssign">Assign</button></section>' +
+          '<section class="brandkit-board"><h3>Departure preview</h3>' +
+          '<label class="map-f-lbl">Person leaving or away<select class="map-f" id="brPreviewUser">' + userOpts + "</select></label>" +
+          '<button type="button" class="btn" id="brPreview">Preview departure</button></section>';
+        var createBtn = $("brCreate");
+        if (createBtn) createBtn.addEventListener("click", function () {
+          businessRolesPost({ action: "create-role", name: $("brName").value, description: $("brDesc").value },
+            function () { toast("Business role created."); businessRolesReload(); });
+        });
+        var assignBtn = $("brAssign");
+        if (assignBtn) assignBtn.addEventListener("click", function () {
+          var from = $("brAssignFrom").value;
+          var to = $("brAssignTo").value;
+          businessRolesPost({
+            action: "assign", businessRoleId: $("brAssignRole").value,
+            userId: $("brAssignUser").value, kind: $("brAssignKind").value,
+            allocationPercent: Number($("brAssignAlloc").value) || 100,
+            effectiveFrom: from ? from + "T00:00:00.000Z" : new Date().toISOString(),
+            effectiveTo: to ? to + "T00:00:00.000Z" : ""
+          }, function (res) {
+            toast(res.overCapacity ? "Assigned. Heads up: that person is now over 100% allocated." : "Assigned.");
+            businessRolesReload();
+          });
+        });
+        var previewBtn = $("brPreview");
+        if (previewBtn) previewBtn.addEventListener("click", function () {
+          businessRolesPost({ action: "departure-preview", userId: $("brPreviewUser").value },
+            function (res) { ui.preview = res.preview; renderBusinessRoles(); });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-role-draft]"), function (el) {
+          el.addEventListener("click", function () {
+            fetch("/api/business-roles?entity=" + encodeURIComponent(state.activeEntity) +
+              "&view=job-description&roleId=" + encodeURIComponent(el.getAttribute("data-role-draft")))
+              .then(function (r) { return r.json(); })
+              .then(function (j) {
+                if (!j || !j.ok) { toast((j && j.error) || "Draft could not load."); return; }
+                ui.draft = j.draft;
+                renderBusinessRoles();
+              })
+              .catch(function () { toast("Draft could not load."); });
+          });
+        });
+      }
+      /* ================= End Business roles ================= */
+
+
 
       /* ============ Live project profitability (feature f22) ============
          Per-job revenue, cost, profit and margin, computed LIVE from the
@@ -16665,6 +16844,109 @@ export function initCrmApp(data, session, options) {
         }).join("");
         return '<section class="myday-sec"><h2>' + esc(title) + ' <span class="count">' + items.length + "</span></h2>" + rows + "</section>";
       }
+
+      /* R03: one server work-queue projection feeds My Day, the
+         process tree badges, and the constraint drilldown. The
+         client renders visits; it never re-derives queue state. */
+      var HOME_PREFERENCE = null;
+      function wqMinutes(n) {
+        n = Math.max(0, Math.round(Number(n) || 0));
+        if (n < 60) return n + " min";
+        var h = Math.floor(n / 60), m = n % 60;
+        return h + "h" + (m ? " " + m + "m" : "");
+      }
+      function wqVisitHtml(v) {
+        var sla = v.slaMinutes != null
+          ? (v.slaOverdueMinutes > 0 ? "SLA overdue by " + wqMinutes(v.slaOverdueMinutes) : "SLA " + wqMinutes(v.slaRemainingMinutes) + " left")
+          : "No SLA set";
+        var blocked = (v.blockedActions || []).map(function (b) {
+          return esc(b.action) + " blocked: " + esc(b.reason);
+        }).join(" ");
+        return '<div class="wq-visit"><div class="wq-visit-main">' +
+          '<strong>' + esc(v.stepTitle || v.title) + '</strong> ' +
+          '<span class="wq-state wq-state-' + esc(v.state) + '">' + esc(v.state) + '</span>' +
+          (v.bucket === "unlinked" ? ' <span class="wq-state">unlinked</span>' : "") +
+          (v.vacancy ? ' <span class="wq-state wq-state-blocked">vacancy</span>' : "") +
+          '<div class="result-note">' + esc(v.title) +
+          " · visit " + v.visit + " · role " + esc(v.role || "Unassigned") +
+          " · claimant " + esc(v.claimant ? v.claimant.name : "none yet") +
+          " · waiting " + wqMinutes(v.waitMinutes) + " · " + sla +
+          " · remaining work " + wqMinutes(v.remainingLaborMinutes) +
+          (v.linked ? " · linked " + esc(v.linked.title) : " · no linked job") + "</div>" +
+          '<div class="result-note">Next action: ' + esc((v.nextAction && v.nextAction.label) || "") +
+          (blocked ? " " + blocked : "") + "</div></div>" +
+          (v.workflowId ? '<button type="button" class="btn btn-small" data-wq-open="' + esc(v.workflowId) + '">Open</button>' : "") +
+          "</div>";
+      }
+      function wqSummaryHtml(q) {
+        var sum = q.summary || {};
+        function line(label, v, extra) {
+          return "<div><strong>" + label + ":</strong> " +
+            (v ? esc(v.stepTitle || v.title) + " (" + esc(v.title || "") + ")" + (extra ? ", " + extra(v) : "") : "none") + "</div>";
+        }
+        return '<div class="wq-summary">' +
+          line("Top delay", sum.topDelay, function (v) { return "waiting " + wqMinutes(v.waitMinutes); }) +
+          line("Oldest vacancy", sum.oldestVacancy, function (v) { return "role " + esc(v.role || "Unassigned") + ", waiting " + wqMinutes(v.waitMinutes); }) +
+          "<div><strong>Active next action:</strong> " +
+            (sum.activeNextAction ? esc(sum.activeNextAction.label) + " (" + esc(sum.activeNextAction.role || "Unassigned") + ")" : "none") + "</div>" +
+          "<div>" + (sum.open || 0) + " open · " + (sum.waiting || 0) + " waiting · " +
+          (sum.blocked || 0) + " blocked · " + (sum.active || 0) + " active · " +
+          (sum.paused || 0) + " paused (separate) · " + (sum.unlinked || 0) + " unlinked</div></div>";
+      }
+      function homePreferenceHtml() {
+        var cur = HOME_PREFERENCE || "my-day";
+        return '<label class="myday-person">Home page <select id="homePreference">' +
+          '<option value="my-day"' + (cur === "my-day" ? " selected" : "") + ">My Day</option>" +
+          '<option value="process-tree"' + (cur === "process-tree" ? " selected" : "") + ">Process tree</option>" +
+          "</select></label>";
+      }
+      function bindHomePreference() {
+        var sel = $("homePreference");
+        if (!sel) return;
+        sel.addEventListener("change", function () {
+          fetch("/api/work-queue", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ entity: state.activeEntity, action: "set-home", home: sel.value }),
+          }).then(function (r) { return r.json(); }).then(function (res) {
+            if (res && res.home) { HOME_PREFERENCE = res.home; toast("Home page set to " + (res.home === "process-tree" ? "the process tree." : "My Day.")); }
+            else toast("Home page could not be saved.");
+          }).catch(function () { toast("Home page could not be saved."); });
+        });
+      }
+      function bindWqOpen(root) {
+        Array.prototype.forEach.call((root || document).querySelectorAll("[data-wq-open]"), function (b) {
+          b.addEventListener("click", function () { openWorkflow(b.getAttribute("data-wq-open")); });
+        });
+      }
+      function loadMyDayQueue() {
+        var box = $("myDayQueue");
+        if (!box) return;
+        fetch("/api/work-queue?entity=" + encodeURIComponent(state.activeEntity || ""))
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (data) {
+            var el = $("myDayQueue");
+            if (!el) return;
+            if (!data || !data.queue) { el.innerHTML = '<h2>Work queue</h2><p class="result-note">Work queue unavailable right now.</p>'; return; }
+            HOME_PREFERENCE = data.home || HOME_PREFERENCE;
+            var mine = (data.mine && data.mine.mine) || [];
+            var vacancy = (data.mine && data.mine.vacancy) || [];
+            var paused = (data.mine && data.mine.paused) || [];
+            var unlinked = data.queue.unlinked || [];
+            el.innerHTML = '<h2>Work queue <span class="count">' + mine.length + "</span></h2>" +
+              wqSummaryHtml(data.queue) +
+              (mine.length ? mine.map(wqVisitHtml).join("") : '<p class="result-note">No open visits are claimed by you or waiting on your role.</p>') +
+              (vacancy.length ? "<h3>Vacancies needing cover (" + vacancy.length + ")</h3>" + vacancy.map(wqVisitHtml).join("") : "") +
+              (paused.length ? "<h3>Paused, kept separate (" + paused.length + ")</h3>" + paused.map(wqVisitHtml).join("") : "") +
+              (unlinked.length ? "<h3>Unlinked bucket (" + unlinked.length + ")</h3><p class=\"result-note\">These visits have no linked job yet, so they cannot count toward affected jobs.</p>" + unlinked.map(wqVisitHtml).join("") : "");
+            bindWqOpen(el);
+            var homeSel = $("homePreference");
+            if (homeSel && HOME_PREFERENCE) homeSel.value = HOME_PREFERENCE;
+          })
+          .catch(function () {
+            var el = $("myDayQueue");
+            if (el) el.innerHTML = '<h2>Work queue</h2><p class="result-note">Work queue unavailable right now.</p>';
+          });
+      }
       function renderMyDay() {
         var person = effectiveUserName();
         var role = currentUserRole(person);
@@ -16679,14 +16961,35 @@ export function initCrmApp(data, session, options) {
         var personOpts = usersList().map(function (u) {
           return '<option value="' + esc(u[1]) + '"' + (u[1] === person ? " selected" : "") + ">" + esc(u[1]) + " (" + esc(u[2]) + ")</option>";
         }).join("");
+        /* C04 My Day shortcuts: one tap to the active workflow (opens
+           the builder through the data-myday-open handler below) and
+           one tap to the first open BPIC issue, without scrolling to
+           their sections. Only rendered when the item exists, and
+           both come from the entity-filtered lists above. */
+        var shortcutWorkflow = items.roles.length ? items.roles[0] : null;
+        var shortcutIssue = isBpic && items.bpic.issues.length ? items.bpic.issues[0] : null;
+        var myDayShortcuts =
+          shortcutWorkflow || shortcutIssue
+            ? '<section class="myday-sec myday-shortcuts"><h2>Shortcuts</h2>' +
+              (shortcutWorkflow
+                ? '<button type="button" class="myday-row" data-myday-open="' + esc(shortcutWorkflow.open) + '"><span class="myday-kind">Workflow shortcut</span><span class="myday-title">' + esc(shortcutWorkflow.title) + "</span></button>"
+                : "") +
+              (shortcutIssue
+                ? '<button type="button" class="myday-row" data-myday-open="' + esc(shortcutIssue.open) + '"><span class="myday-kind">Issue shortcut</span><span class="myday-title">' + esc(shortcutIssue.title) + "</span></button>"
+                : "") +
+              "</section>"
+            : "";
         $("pageInner").innerHTML =
           '<div class="myday-head"><div><h2>My Day</h2><p class="result-note">' + esc(fmtDate(TODAY, "long")) + " · " + headNote + "</p></div>" +
-          '<label class="myday-person">Showing <select id="myDayPerson">' + personOpts + "</select></label></div>" +
+          '<label class="myday-person">Showing <select id="myDayPerson">' + personOpts + "</select></label>" +
+          homePreferenceHtml() + "</div>" +
+          '<section class="myday-sec" id="myDayQueue"><h2>Work queue</h2><p class="result-note">Loading the server work queue…</p></section>' +
           /* Batch B: the constraint sits at the top of My Day, above
              the task lists, so the day starts with what is limiting
              growth, who owns it, and the profit at stake. Filled
              from /api/constraints for the active business; hidden
              when Constraints is hidden for this user. */
+          myDayShortcuts +
           (CONSTRAINTS_VISIBLE ? '<section class="myday-sec" id="myDayConstraint"><h2>Constraint</h2><p class="result-note">Checking what is limiting growth…</p></section>' : "") +
           myDaySection("Overdue", items.overdue, "Nothing overdue. Nice.") +
           myDaySection("Due today", items.today, "Nothing due today.") +
@@ -16705,6 +17008,8 @@ export function initCrmApp(data, session, options) {
               '<p class="result-note">Murphy Bed Plans content and orders carry no assignee, so these sections are not filtered by the person picked above.</p>'
             : "") +
           '<p class="result-note">You are signed in as ' + esc(person) + '. Pick a different person above to see their day; switching asks for that person\u2019s password.</p>';
+        bindHomePreference();
+        loadMyDayQueue();
         if (CONSTRAINTS_VISIBLE) {
           fetch("/api/constraints?entity=" + encodeURIComponent(state.activeEntity || ""))
             .then(function (r) { return r.ok ? r.json() : null; })
@@ -16717,6 +17022,8 @@ export function initCrmApp(data, session, options) {
                 '<p class="result-note">' + esc(a.dashboard ? a.dashboard.limitingGrowth : a.verdictReason) + '</p>' +
                 '<p class="result-note"><strong>Owner:</strong> ' + esc(a.dashboard ? a.dashboard.owner : "No owner assigned yet.") +
                 ' <strong>' + (a.verdict === "insufficient" ? "Profit scenario:" : "Profit unlocked (modeled):") + '</strong> ' + esc(a.dashboard ? a.dashboard.profitUnlocked : "") + '</p>' +
+                (a.constraintRanking && !a.constraintRanking.winner && a.constraintRanking.winnerReason
+                  ? '<p class="result-note"><strong>No ranked winner:</strong> ' + esc(a.constraintRanking.winnerReason) + "</p>" : "") +
                 '<p><a href="/constraints">Open Constraints</a></p>';
             })
             .catch(function () {
@@ -21969,6 +22276,7 @@ export function initCrmApp(data, session, options) {
         if (dbKey === "accounting:reports") { renderAccountingReports(); return; }
         if (dbKey === "accounting:combined-reports") { renderCombinedReports(); return; }
         if (dbKey === "marketing:brand-kit") { renderBrandKit(); return; }
+        if (dbKey === "hr:business-roles") { renderBusinessRoles(); return; }
         if (dbKey === "reporting:my-day") { renderMyDay(); return; }
         if (dbKey === "reporting:dashboards") { renderDashboardsPage(); return; }
         /* CONSTRAINT FINDER (Dec 10, 2026): the tab in the dashboards
@@ -22121,6 +22429,41 @@ export function initCrmApp(data, session, options) {
         });
         var nm = $("newMapBtn");
         if (nm) nm.addEventListener("click", function () { createProcessTreeFlow({}); });
+        var editToggle = $("ptreeEditToggle");
+        if (editToggle) editToggle.addEventListener("click", function () {
+          PTREE_EDIT_MODE = !PTREE_EDIT_MODE;
+          renderProcessTreesPage();
+        });
+        bindHomePreference();
+        fetch("/api/work-queue?entity=" + encodeURIComponent(state.activeEntity || ""))
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (data) {
+            var box = $("ptreeQueue");
+            if (!box || !data || !data.queue) {
+              if (box) box.innerHTML = '<h2>Work on the process tree</h2><p class="result-note">Work queue unavailable right now.</p>';
+              return;
+            }
+            HOME_PREFERENCE = data.home || HOME_PREFERENCE;
+            var homeSel = $("homePreference");
+            if (homeSel && HOME_PREFERENCE) homeSel.value = HOME_PREFERENCE;
+            box.innerHTML = "<h2>Work on the process tree</h2>" + wqSummaryHtml(data.queue);
+            var byWorkflow = data.queue.badgesByWorkflow || {};
+            var byMap = data.queue.badgesByMap || {};
+            Array.prototype.forEach.call(document.querySelectorAll("[data-wq-badge]"), function (el) {
+              var key = el.getAttribute("data-wq-badge");
+              var badge = byWorkflow[key] || byMap[key];
+              if (!badge || !badge.open) { el.textContent = badge && badge.paused ? badge.paused + " paused" : ""; return; }
+              el.textContent = badge.open + " open · " + badge.waiting + " waiting · " +
+                badge.blocked + " blocked · " + badge.active + " active" +
+                (badge.paused ? " · " + badge.paused + " paused" : "") +
+                (badge.unlinked ? " · " + badge.unlinked + " unlinked" : "") +
+                (badge.slaOverdue ? " · " + badge.slaOverdue + " SLA overdue" : "");
+            });
+          })
+          .catch(function () {
+            var box = $("ptreeQueue");
+            if (box) box.innerHTML = '<h2>Work on the process tree</h2><p class="result-note">Work queue unavailable right now.</p>';
+          });
         var nsb = $("newSeedBtn");
         if (nsb) nsb.addEventListener("click", function () { addSeedRecord(dbKey); });
         var rrb = $("recurRunBtn");
@@ -23621,7 +23964,7 @@ export function initCrmApp(data, session, options) {
           else if (k === "meetings") href = "/erp#/meetings/meetings";
           else if (k === "mytasks") href = "/erp#/reporting/my-day";
           else if (k === "customize") href = "/erp#/account/customization";
-        } else if (crumb && crumb.getAttribute("data-crumb") === "home") href = "/erp#/reporting/my-day";
+        } else if (crumb && crumb.getAttribute("data-crumb") === "home") href = HOME_PREFERENCE === "process-tree" ? "/erp#/workflows/process-maps" : "/erp#/reporting/my-day";
         else if (crumb && crumb.getAttribute("data-crumb") === "module") href = "/erp#/" + (crumb.getAttribute("data-crumb-module") || "");
         if (href) { e.preventDefault(); e.stopPropagation(); window.location.href = href; }
       }, true);
@@ -24355,9 +24698,11 @@ export function initCrmApp(data, session, options) {
         return spine ? spine.id : null;
       }
       function renderProcessTreesList() { renderProcessTreesPage(); }
+      var PTREE_EDIT_MODE = false;
       function renderProcessTreesPage() {
         var branches = processTreeBranches();
         var editable = canEditDb("workflows:workflows");
+        var editMode = editable && PTREE_EDIT_MODE;
         var business = entityDisplayName(state.activeEntity);
         var totalSteps = branches.reduce(function (sum, b) { return sum + (b.steps || 0); }, 0);
         var totalCost = branches.reduce(function (sum, b) { return sum + (b.cost || 0); }, 0);
@@ -24378,7 +24723,8 @@ export function initCrmApp(data, session, options) {
               (b.cost ? " · " + money(b.cost) + "/mo" : "") +
               (b.role ? " · " + esc(b.role) : "") +
               (b.owner ? " · Owner " + esc(b.owner) : "") + "</span></button>" +
-              (editable ? '<button type="button" class="btn btn-small ptree-node-remove" data-branch-remove="' + esc(b.branchKey) + '" data-branch-label="' + esc(b.title) + '" aria-label="Remove the ' + esc(b.title) + ' branch">Remove branch</button>' : "") +
+              '<span class="ptree-badge" data-wq-badge="' + esc(b.workflowId || b.mapId || "") + '"></span>' +
+              (editMode ? '<button type="button" class="btn btn-small ptree-node-remove" data-branch-remove="' + esc(b.branchKey) + '" data-branch-label="' + esc(b.title) + '" aria-label="Remove the ' + esc(b.title) + ' branch">Remove branch</button>' : "") +
               "</div>";
           }).join("");
           return '<section class="ptree-branch" aria-label="' + c.name + ' branch">' +
@@ -24389,16 +24735,18 @@ export function initCrmApp(data, session, options) {
             "</section>";
         }).join("");
         $("pageInner").innerHTML =
-          '<div class="toolbar"><span class="spacer"></span>' +
-          (editable ? '<button type="button" class="btn btn-primary" id="newMapBtn">+ Add branch</button>' : readOnlyTagHtml()) +
+          '<div class="toolbar">' + homePreferenceHtml() + '<span class="spacer"></span>' +
+          (editable ? '<button type="button" class="btn" id="ptreeEditToggle" aria-pressed="' + (editMode ? "true" : "false") + '">' + (editMode ? "Done editing" : "Edit tree") + "</button>" : "") +
+          (editMode ? '<button type="button" class="btn btn-primary" id="newMapBtn">+ Add branch</button>' : (editable ? "" : readOnlyTagHtml())) +
           "</div>" +
+          '<section class="myday-sec" id="ptreeQueue"><h2>Work on the process tree</h2><p class="result-note">Loading the server work queue…</p></section>' +
           '<section class="ptree" aria-label="Process tree for ' + esc(business) + '">' +
           '<div class="ptree-root"><h3>Process tree</h3>' +
           '<p class="result-note">The one process tree for ' + esc(business) + ": how work flows through the business. " +
           branches.length + " workflow" + (branches.length === 1 ? "" : "s") + " · " + totalSteps + " steps · Total cost: <strong>" +
           money(totalCost) + "/mo</strong>. Click a workflow to open its builder, where steps, roles, and triggers are edited.</p></div>" +
           '<div class="ptree-branches">' + columns + "</div>" +
-          (editable && offTree.length
+          (editMode && offTree.length
             ? '<div class="ptree-add-existing"><label class="map-f-lbl">Add an existing workflow as a branch' +
               '<select class="map-f" id="ptreeExisting"><option value="">Pick a workflow</option>' +
               offTree.map(function (r) { return '<option value="' + esc(r[0]) + '">' + esc(cellText(r[1])) + "</option>"; }).join("") +
@@ -24407,6 +24755,41 @@ export function initCrmApp(data, session, options) {
           "</section>";
         var nm = $("newMapBtn");
         if (nm) nm.addEventListener("click", function () { createProcessTreeFlow({}); });
+        var editToggle = $("ptreeEditToggle");
+        if (editToggle) editToggle.addEventListener("click", function () {
+          PTREE_EDIT_MODE = !PTREE_EDIT_MODE;
+          renderProcessTreesPage();
+        });
+        bindHomePreference();
+        fetch("/api/work-queue?entity=" + encodeURIComponent(state.activeEntity || ""))
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (data) {
+            var box = $("ptreeQueue");
+            if (!box || !data || !data.queue) {
+              if (box) box.innerHTML = '<h2>Work on the process tree</h2><p class="result-note">Work queue unavailable right now.</p>';
+              return;
+            }
+            HOME_PREFERENCE = data.home || HOME_PREFERENCE;
+            var homeSel = $("homePreference");
+            if (homeSel && HOME_PREFERENCE) homeSel.value = HOME_PREFERENCE;
+            box.innerHTML = "<h2>Work on the process tree</h2>" + wqSummaryHtml(data.queue);
+            var byWorkflow = data.queue.badgesByWorkflow || {};
+            var byMap = data.queue.badgesByMap || {};
+            Array.prototype.forEach.call(document.querySelectorAll("[data-wq-badge]"), function (el) {
+              var key = el.getAttribute("data-wq-badge");
+              var badge = byWorkflow[key] || byMap[key];
+              if (!badge || !badge.open) { el.textContent = badge && badge.paused ? badge.paused + " paused" : ""; return; }
+              el.textContent = badge.open + " open · " + badge.waiting + " waiting · " +
+                badge.blocked + " blocked · " + badge.active + " active" +
+                (badge.paused ? " · " + badge.paused + " paused" : "") +
+                (badge.unlinked ? " · " + badge.unlinked + " unlinked" : "") +
+                (badge.slaOverdue ? " · " + badge.slaOverdue + " SLA overdue" : "");
+            });
+          })
+          .catch(function () {
+            var box = $("ptreeQueue");
+            if (box) box.innerHTML = '<h2>Work on the process tree</h2><p class="result-note">Work queue unavailable right now.</p>';
+          });
         Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-branch-open]"), function (el) {
           el.addEventListener("click", function () {
             var branch = branches.filter(function (b) { return b.branchKey === el.getAttribute("data-branch-open"); })[0];
@@ -24691,7 +25074,7 @@ export function initCrmApp(data, session, options) {
         };
       }
       function mapNewStep() {
-        return { id: mapUid("s"), title: "New step", details: "", role: "", assigneeKind: "person", assigneeName: "", assigneeUserId: "", executionMode: "human", queue: "", backupRole: "", backupUserId: "", backupName: "", responseMinutes: 0, minutesPerRun: 30, reworkMinutesPerRun: 0, waitMinutesPerRun: 0, hourlyRate: 45, timesPerMonth: 10, toolName: "", toolCostPerMonth: 0, aiInputTokens: 0, aiOutputTokens: 0, sopId: "", sopVersion: "", skillId: "", verified: false, linkDbKey: "", linkRecordId: "" };
+        return { id: mapUid("s"), title: "New step", details: "", role: "", assigneeKind: "person", assigneeName: "", assigneeUserId: "", executionMode: "human", queue: "", backupRole: "", backupUserId: "", backupName: "", businessRoleId: "", backupBusinessRoleId: "", responseMinutes: 0, minutesPerRun: 30, reworkMinutesPerRun: 0, waitMinutesPerRun: 0, hourlyRate: 45, timesPerMonth: 10, toolName: "", toolCostPerMonth: 0, aiInputTokens: 0, aiOutputTokens: 0, sopId: "", sopVersion: "", skillId: "", verified: false, linkDbKey: "", linkRecordId: "" };
       }
       /* The link a step shows on the canvas: the database label, the linked
          record when one is picked, and the live record count otherwise. */
@@ -26051,7 +26434,7 @@ export function initCrmApp(data, session, options) {
             var linkRecOpts = '<option value="">Whole database (' + linkRecs.length + ' records)</option>' + linkRecs.map(function (x) { return '<option value="' + x.id + '"' + (step && step.linkRecordId === x.id ? " selected" : "") + ">" + esc(x.name) + "</option>"; }).join("");
             body = "<h3>Step</h3>" +
               '<label class="map-f-lbl">Title<input class="map-f" id="mapNodeTitle" type="text" value="' + esc(n.title) + '"></label>' +
-              '<label class="map-f-lbl">Role<input class="map-f" id="mapStepRole" type="text" value="' + esc(step ? step.role : "") + '" placeholder="Who does this step"></label>' +
+              '<label class="map-f-lbl">Legacy role name<input class="map-f" id="mapStepRole" type="text" value="' + esc(step ? step.role : "") + '" placeholder="Who does this step"></label>' +
               '<label class="map-f-lbl">Done by<select class="map-f" data-step-field="assigneeKind">' +
               [["person","Person (purple)"],["tool","Tool (orange)"],["ai","AI (red)"],["other","Other"]].map(function (o) { return '<option value="' + o[0] + '"' + (mapStepKind(step) === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select></label>" +
               '<label class="map-f-lbl">Assignee (person)<select class="map-f" id="mapStepAssignee"><option value="">Role queue (no named person)</option>' +
@@ -26060,7 +26443,9 @@ export function initCrmApp(data, session, options) {
               '<label class="map-f-lbl">Execution mode<select class="map-f" data-step-field="executionMode">' +
               [["human","Human"],["ai-assisted","AI-assisted (draft, human approves)"],["ai-executed","AI-executed"],["automated","Automated"]].map(function (o) { return '<option value="' + o[0] + '"' + (mapStepMode(step) === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select></label>" +
               '<label class="map-f-lbl">Queue<input class="map-f" data-step-field="queue" type="text" value="' + esc(step ? step.queue || "" : "") + '" placeholder="Defaults to the role"></label>' +
-              '<label class="map-f-lbl">Backup role<input class="map-f" data-step-field="backupRole" type="text" value="' + esc(step ? step.backupRole || "" : "") + '"></label>' +
+              '<label class="map-f-lbl">Business role id<input class="map-f" data-step-field="businessRoleId" type="text" value="' + esc(step ? step.businessRoleId || "" : "") + '" placeholder="From HR, Business roles"></label>' +
+              '<label class="map-f-lbl">Backup business role id<input class="map-f" data-step-field="backupBusinessRoleId" type="text" value="' + esc(step ? step.backupBusinessRoleId || "" : "") + '"></label>' +
+              '<label class="map-f-lbl">Legacy backup role<input class="map-f" data-step-field="backupRole" type="text" value="' + esc(step ? step.backupRole || "" : "") + '"></label>' +
               '<label class="map-f-lbl">Backup person<select class="map-f" id="mapStepBackup"><option value="">Backup role queue</option>' +
               usersList().map(function (u) { return '<option value="' + esc(u[0]) + '"' + (step && step.backupUserId === u[0] ? " selected" : "") + ">" + esc(cellText(u[1])) + " (" + esc(cellText(u[2])) + ")</option>"; }).join("") + "</select></label>" +
               '<label class="map-f-lbl">Response time (minutes)<input class="map-f" data-step-field="responseMinutes" type="number" min="0" value="' + (step ? Number(step.responseMinutes) || 0 : 0) + '"></label>' +
@@ -26782,11 +27167,25 @@ export function initCrmApp(data, session, options) {
         var url = "/api/process-runs?entity=" + encodeURIComponent(state.activeEntity) +
           "&workflowId=" + encodeURIComponent(wfId) +
           (mapId ? "&mapId=" + encodeURIComponent(mapId) : "");
+        var EVENT_LABELS = {
+          "form-submitted": "Form submitted", "quote-accepted": "Quote accepted",
+          "invoice-overdue": "Invoice overdue", "payment-received": "Payment received",
+          "job-completed": "Job completed", manual: "Manual only",
+        };
+        var SOURCE_HINTS = {
+          "form-submitted": "Pick one form, or any form.",
+          "quote-accepted": "Source is the quotes database. Leave blank for any quote, or paste a quote id.",
+          "invoice-overdue": "Source is the invoices database. Leave blank for any invoice, or paste an invoice id.",
+          "payment-received": "Source is the payments database. Leave blank for any payment, or paste a payment id.",
+          "job-completed": "Source is the jobs database. Leave blank for any job, or paste a job id.",
+          manual: "Manual runs start from the builder canvas.",
+        };
         fetch(url).then(function (r) { return r.json(); }).then(function (data) {
           var el = $("wfTriggerSection");
           if (!el || state.workflowId !== wfId) return;
           var trig = data.trigger || null;
           var versions = data.versions || [];
+          var deliveries = data.deliveries || [];
           var runs = (data.runs || []).filter(function (run) {
             return mapId ? true : run.workflow_id === wfId;
           });
@@ -26796,31 +27195,68 @@ export function initCrmApp(data, session, options) {
           var eventType = trig ? trig.event_type : "form-submitted";
           var sourceId = trig ? trig.source_id : "";
           var filter = (trig && trig.filter) || {};
+          var conditions = (filter.conditions && filter.conditions.length)
+            ? filter.conditions
+            : (filter.field ? [{ field: filter.field, op: filter.equals ? "eq" : "contains", value: filter.equals || filter.contains || "" }] : []);
+          while (conditions.length < 3) conditions.push({ field: "", op: "eq", value: "" });
           var versionId = trig ? trig.version_id : (versions[0] ? versions[0].id : "");
+          var previousVersion = versions.filter(function (v) { return trig && v.id === trig.previous_version_id; })[0];
+          var ops = [["eq", "equals"], ["neq", "does not equal"], ["gt", "greater than"], ["gte", "at least"],
+            ["lt", "less than"], ["lte", "at most"], ["contains", "contains"], ["in", "is one of (comma list)"],
+            ["empty", "is empty"], ["not-empty", "is not empty"]];
           el.innerHTML = "<h3>Trigger and runs</h3>" +
-            '<p class="result-note">A matching form submission starts the selected published version once. Duplicate events are ignored, and Paused suppresses new starts.</p>' +
+            '<p class="result-note">A matching event is written to the outbox with its source record, then delivered once to this trigger. Paused suppresses delivery and keeps the paused reason on the delivery.</p>' +
             '<div class="wf-fields">' +
             '<label class="map-f-lbl">Event<select class="map-f" id="wfTrigEvent"' + dis + ">" +
-            '<option value="form-submitted"' + (eventType === "form-submitted" ? " selected" : "") + ">Form submitted</option>" +
-            '<option value="manual"' + (eventType === "manual" ? " selected" : "") + ">Manual only</option></select></label>" +
-            '<label class="map-f-lbl">Source form<select class="map-f" id="wfTrigSource"' + dis + '><option value="*">Any form</option>' +
+            Object.keys(EVENT_LABELS).map(function (k) {
+              return '<option value="' + k + '"' + (eventType === k ? " selected" : "") + ">" + EVENT_LABELS[k] + "</option>";
+            }).join("") + "</select></label>" +
+            '<label class="map-f-lbl" id="wfTrigFormWrap">Source form<select class="map-f" id="wfTrigSourceForm"' + dis + '><option value="*">Any form</option>' +
             forms.map(function (f) { return '<option value="' + esc(f.id) + '"' + (sourceId === f.id ? " selected" : "") + ">" + esc(f.name) + "</option>"; }).join("") +
             "</select></label>" +
-            '<label class="map-f-lbl">Filter field<input class="map-f" id="wfTrigFilterField" type="text" value="' + esc(filter.field || "") + '" placeholder="e.g. topic"' + dis + "></label>" +
-            '<label class="map-f-lbl">Filter equals<input class="map-f" id="wfTrigFilterEquals" type="text" value="' + esc(filter.equals || "") + '" placeholder="Exact value (optional)"' + dis + "></label>" +
+            '<label class="map-f-lbl" id="wfTrigSourceWrap">Typed source<input class="map-f" id="wfTrigSourceText" type="text" value="' +
+            esc(eventType === "form-submitted" ? "" : sourceId) + '" placeholder="Any record in the source database"' + dis + "></label>" +
             '<label class="map-f-lbl">Published version<select class="map-f" id="wfTrigVersion"' + dis + ">" +
             (versions.length
               ? versions.map(function (v) { return '<option value="' + esc(v.id) + '"' + (versionId === v.id ? " selected" : "") + ">Current state v" + v.version_no + "</option>"; }).join("")
               : '<option value="">Publish a Current state version first</option>') +
             "</select></label>" +
+            '<label class="map-f-lbl">Previous version<span class="map-f-static">' +
+            (previousVersion ? "Current state v" + previousVersion.version_no : "None recorded yet") + "</span></label>" +
             '<label class="map-f-lbl">Status<span class="map-f-static">' + esc(status) + " (set above)</span></label>" +
+            '<label class="map-f-lbl">Paused reason<input class="map-f" id="wfTrigPausedReason" type="text" value="' +
+            esc((trig && trig.paused_reason) || "") + '" placeholder="Why delivery is paused"' + dis + "></label>" +
             "</div>" +
+            '<p class="result-note" id="wfTrigSourceHint">' + esc(SOURCE_HINTS[eventType] || "") + "</p>" +
+            "<h4>Conditions</h4>" +
+            conditions.slice(0, 3).map(function (c, i) {
+              return '<div class="wf-fields">' +
+                '<label class="map-f-lbl">Field<input class="map-f" id="wfCondField' + i + '" type="text" value="' + esc(c.field || "") + '" placeholder="e.g. status, amount, topic"' + dis + "></label>" +
+                '<label class="map-f-lbl">Operator<select class="map-f" id="wfCondOp' + i + '"' + dis + ">" +
+                ops.map(function (o) { return '<option value="' + o[0] + '"' + (c.op === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") +
+                "</select></label>" +
+                '<label class="map-f-lbl">Value<input class="map-f" id="wfCondValue' + i + '" type="text" value="' + esc(c.value == null ? "" : String(c.value)) + '"' + dis + "></label></div>";
+            }).join("") +
             '<div class="meetings-actions" style="margin-top:10px">' +
             '<button type="button" class="btn btn-primary" id="wfTrigSave"' + dis + ">Save trigger</button>" +
-            '<label class="map-f-lbl">Test value<input class="map-f" id="wfTrigSample" type="text" placeholder="Sample filter-field value"></label>' +
+            '<label class="map-f-lbl">Test value<input class="map-f" id="wfTrigSample" type="text" placeholder="Sample value for the first condition field"></label>' +
             '<button type="button" class="btn" id="wfTrigPreview">Test preview</button>' +
             "</div>" +
             '<p class="result-note" id="wfTrigPreviewOut" role="status"></p>' +
+            "<h4>Deliveries (" + deliveries.length + ")</h4>" +
+            (deliveries.length
+              ? deliveries.map(function (d) {
+                  return '<div class="map-run-row"><strong>' + esc(EVENT_LABELS[d.event_type] || d.event_type) + "</strong> <span>" + esc(d.status) + "</span>" +
+                    '<span class="result-note">' + esc(d.origin) + " · attempts " + d.attempts +
+                    (d.paused_reason ? " · paused: " + esc(d.paused_reason) : "") +
+                    (d.last_error ? " · " + esc(d.last_error) : "") +
+                    " · " + esc(String(d.created_at || "").slice(0, 16).replace("T", " ")) + "</span>" +
+                    (d.run_id && mp ? '<button type="button" class="btn btn-small" data-wf-open-run="' + esc(d.run_id) + '">Open run</button>' : "") +
+                    (readOnly ? "" : '<button type="button" class="btn btn-small" data-delivery-rerun="' + esc(d.id) + '">Manual rerun</button>') +
+                    (!readOnly && d.status === "failed" ? '<button type="button" class="btn btn-small" data-delivery-replay="' + esc(d.id) + '">Replay failed</button>' : "") +
+                    "</div>";
+                }).join("")
+              : '<p class="result-note">No deliveries yet. Matching events will list here with their outcome.</p>') +
             "<h4>Observed runs (" + runs.length + ")</h4>" +
             (runs.length
               ? runs.map(function (run) {
@@ -26831,15 +27267,32 @@ export function initCrmApp(data, session, options) {
                     (mp ? '<button type="button" class="btn btn-small" data-wf-open-run="' + esc(run.id) + '">Open run</button>' : "") +
                     "</div>";
                 }).join("")
-              : '<p class="result-note">No runs yet. Save an Active trigger, then submit the source form, or start a run from the builder canvas.</p>');
+              : '<p class="result-note">No runs yet. Save an Active trigger, then fire the source event, or start a run from the builder canvas.</p>');
+          function syncSourceVisibility() {
+            var ev = $("wfTrigEvent").value;
+            $("wfTrigFormWrap").style.display = ev === "form-submitted" ? "" : "none";
+            $("wfTrigSourceWrap").style.display = ev === "form-submitted" || ev === "manual" ? "none" : "";
+            $("wfTrigSourceHint").textContent = SOURCE_HINTS[ev] || "";
+          }
+          syncSourceVisibility();
+          $("wfTrigEvent").addEventListener("change", syncSourceVisibility);
           function triggerBody() {
+            var ev = $("wfTrigEvent").value;
+            var conds = [0, 1, 2].map(function (i) {
+              return {
+                field: $("wfCondField" + i).value.trim(),
+                op: $("wfCondOp" + i).value,
+                value: $("wfCondValue" + i).value.trim(),
+              };
+            }).filter(function (c) { return c.field; });
             return {
               workflowId: wfId, mapId: mapId,
-              eventType: $("wfTrigEvent").value,
-              sourceId: $("wfTrigSource").value,
-              filter: { field: $("wfTrigFilterField").value.trim(), equals: $("wfTrigFilterEquals").value.trim() },
+              eventType: ev,
+              sourceId: ev === "form-submitted" ? $("wfTrigSourceForm").value : $("wfTrigSourceText").value.trim(),
+              filter: { conditions: conds },
               versionId: $("wfTrigVersion").value,
               status: status,
+              pausedReason: $("wfTrigPausedReason").value.trim(),
             };
           }
           var saveBtn = $("wfTrigSave");
@@ -26849,14 +27302,14 @@ export function initCrmApp(data, session, options) {
             mapRunApi(Object.assign({ action: "save-trigger" }, triggerBody())).then(function (res) {
               saveBtn.disabled = false;
               if (res.error) { toast("Trigger not saved: " + res.error); return; }
-              var label = triggerBody().eventType === "form-submitted" ? "Form submitted" : "Manual";
+              var label = EVENT_LABELS[triggerBody().eventType] || "Manual";
               var lbl = $("wfTriggerLabel");
               if (lbl) lbl.textContent = label;
               if (wfRow) {
                 wfRow[2] = label;
                 api.saveSeedCell("workflows:workflows", wfId, 1, label);
               }
-              toast("Trigger saved. " + (status === "Active" ? "Matching submissions will start the selected version." : "It stays suppressed while Paused."));
+              toast("Trigger saved. " + (status === "Active" ? "Matching events will start the selected version." : "Delivery stays suppressed while Paused."));
               loadWorkflowTrigger(wfId, mp, readOnly);
             });
           });
@@ -26864,14 +27317,17 @@ export function initCrmApp(data, session, options) {
           if (previewBtn) previewBtn.addEventListener("click", function () {
             var body = triggerBody();
             var sample = {};
-            if (body.filter.field) sample[body.filter.field] = $("wfTrigSample").value;
+            var first = body.filter.conditions[0];
+            if (first) sample[first.field] = $("wfTrigSample").value;
             mapRunApi(Object.assign({ action: "preview-trigger", workflowStatus: status, sample: sample }, body)).then(function (res) {
               var out = $("wfTrigPreviewOut");
               if (!out) return;
               if (res.error) { out.textContent = "Preview failed: " + res.error; return; }
               var pv = res.preview || {};
               out.textContent = (pv.wouldStart ? "Would start" : "Would not start") + ": " + pv.reason +
-                (pv.versionNo ? " Version v" + pv.versionNo + (pv.firstStep ? ", first step " + pv.firstStep : "") + "." : "") +
+                (pv.versionNo ? " Selected version v" + pv.versionNo + (pv.firstStep ? ", first step " + pv.firstStep : "") + "." : "") +
+                (pv.previousVersionNo ? " Previous version v" + pv.previousVersionNo + "." : "") +
+                (pv.pausedReason ? " Paused reason: " + pv.pausedReason + "." : "") +
                 " Preview only; nothing was written.";
             });
           });
@@ -26879,6 +27335,19 @@ export function initCrmApp(data, session, options) {
             b.addEventListener("click", function () {
               openMap(mp.id, { canvas: true });
               toast("Run " + b.getAttribute("data-wf-open-run") + " is in the Run this process panel below the canvas.");
+            });
+          });
+          [["data-delivery-rerun", "rerun-delivery", "Manual rerun queued as its own delivery."],
+           ["data-delivery-replay", "replay-delivery", "Failed delivery replayed. The replay is in the audit trail."]].forEach(function (spec) {
+            Array.prototype.forEach.call(el.querySelectorAll("[" + spec[0] + "]"), function (b) {
+              b.addEventListener("click", function () {
+                b.disabled = true;
+                mapRunApi({ action: spec[1], deliveryId: b.getAttribute(spec[0]) }).then(function (res) {
+                  if (res.error) { toast("Delivery action failed: " + res.error); b.disabled = false; return; }
+                  toast(spec[2]);
+                  loadWorkflowTrigger(wfId, mp, readOnly);
+                });
+              });
             });
           });
         }).catch(function () {
@@ -26920,8 +27389,24 @@ export function initCrmApp(data, session, options) {
         }
       });
 
+      var bootHadHash = !!(location.hash || "").replace(/^#\/?/, "");
       if (!EXTERNAL_PAGE) stateFromHash();
       renderPage();
+      /* R03 home preference: operations leads land on the process
+         tree by default; a saved choice wins. An explicit hash or
+         deep link always wins over the preference. */
+      if (!EXTERNAL_PAGE && !bootHadHash) {
+        fetch("/api/work-queue?entity=" + encodeURIComponent(state.activeEntity || ""))
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (data) {
+            if (!data) return;
+            HOME_PREFERENCE = data.home || null;
+            if (data.home === "process-tree" && state.module === "reporting" && state.sub === "my-day" && !state.page) {
+              goToSub("workflows", "process-maps");
+            }
+          })
+          .catch(function () {});
+      }
       if (window.__actusPendingAddTab) {
         window.__actusPendingAddTab = false;
         if (canChangeTabs()) addTabFlow("", state.activeEntity);
