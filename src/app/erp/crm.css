@@ -1623,3 +1623,35 @@ th.col-wrap, td.col-wrap { white-space: normal; }
   .website-list-row, .map-run-row { flex-wrap: wrap; gap: 8px; }
   .top-search-results { left: auto; right: 0; }
 }
+
+/* Brand Kit (Dec 16, 2026): brand board preview and edit form
+   under Marketing/advertising, inside the exact ERP shell. */
+.brandkit-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.brandkit-board { display: grid; gap: 16px; }
+.brandkit-hero { background: var(--card, #fff); border: 1px solid var(--border, #ddd); border-radius: 14px; padding: 22px; }
+.brandkit-hero h2 { margin: 0; font-size: 30px; }
+.brandkit-tagline { font-size: 17px; margin: 6px 0; }
+.brandkit-card h3 { margin-top: 0; }
+.brandkit-logos { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 14px; }
+.brandkit-logo-card { border: 1px solid var(--border, #ddd); border-radius: 12px; padding: 14px; }
+.brandkit-logo-art { min-height: 64px; display: flex; align-items: center; justify-content: center; background: #f6f1e7; border-radius: 8px; margin-bottom: 10px; padding: 10px; }
+.brandkit-logo-img { max-width: 100%; max-height: 72px; object-fit: contain; }
+.brandkit-logo-word { font-size: 22px; font-weight: 700; text-align: center; }
+.brandkit-swatches { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); gap: 14px; }
+.brandkit-swatch { display: grid; gap: 4px; }
+.brandkit-swatch-chip { display: block; height: 56px; border-radius: 10px; border: 1px solid var(--border, #ddd); }
+.brandkit-hex { font-family: ui-monospace, monospace; font-size: 13px; }
+.brandkit-font { padding: 10px 0; border-top: 1px solid var(--border, #eee); display: grid; gap: 2px; }
+.brandkit-font:first-of-type { border-top: 0; }
+.brandkit-specimen { font-size: 24px; margin: 4px 0 0; overflow-wrap: anywhere; }
+.brandkit-example { margin: 10px 0 0; padding: 10px 14px; border-left: 4px solid #279763; background: rgba(39, 151, 99, 0.08); border-radius: 0 8px 8px 0; }
+.brandkit-list { margin: 0; padding-left: 18px; display: grid; gap: 8px; }
+.brandkit-form { display: grid; gap: 14px; margin-bottom: 18px; }
+.brandkit-field { display: grid; gap: 5px; font-weight: 600; }
+.brandkit-field input, .brandkit-field textarea { width: 100%; box-sizing: border-box; padding: 9px 11px; border: 1px solid var(--border, #ccc); border-radius: 9px; font: inherit; font-weight: 400; background: var(--card, #fff); color: inherit; }
+.brandkit-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+@media (max-width: 720px) {
+  .brandkit-hero { padding: 16px; }
+  .brandkit-hero h2 { font-size: 24px; }
+  .brandkit-specimen { font-size: 19px; }
+}

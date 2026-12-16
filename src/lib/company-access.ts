@@ -106,3 +106,86 @@ export function resolveWriteEntity(
   const tag = typeof requested === "string" && requested.trim() ? requested.trim() : fallback || DEFAULT_ENTITY_TAG;
   return assertEntityAccess(entities, tag);
 }
+
+/* ---------------- location restriction for list views ----------------
+ *
+ * Location grants (location_access_grants, migration 0035) narrow
+ * one user inside one business to named locations. The accounting
+ * reports enforced them from the start; generic list views were
+ * entity-scoped only, so a location-restricted user could still
+ * read other locations' invoice and expense rows in the boot
+ * payload and the seed-rows list API. The filter below closes that
+ * in state.ts and /api/seed-rows.
+ *
+ * Rules mirror resolveReportScope in accounting-reports.ts: Admin
+ * and Owner bypass, no grant rows for a business means no
+ * narrowing there, and a blank Location cell reads as No location,
+ * visible to a restricted user only when a grant names it
+ * ("__none__" or "No location").
+ *
+ * Only tables whose Location cell is the business location tag are
+ * scoped. Tables where Location means something else (a menu slot,
+ * a backup destination, a warehouse address, a job posting city)
+ * stay entity-scoped, so the filter never hides rows for the wrong
+ * reason. */
+
+export const LOCATION_SCOPED_DBS = new Set([
+  "accounting:invoices-and-payments",
+  "accounting:expenses-and-receipts",
+  "accounting:vendor-bills",
+  "accounting:journal-entries",
+  "sales:quotes-and-proposals",
+  "sales:sales-orders",
+  "projects:projects",
+  "projects:jobs",
+]);
+
+export type LocationGrantLike = { entity: string; locationName: string };
+
+/** Granted location names per business tag, or null when the
+ *  caller is unrestricted (Admin, Owner, or no grants at all). */
+export function locationGrantsByEntity(
+  role: string,
+  grants: LocationGrantLike[]
+): Map<string, Set<string>> | null {
+  if (role === "Admin" || role === "Owner") return null;
+  if (!grants.length) return null;
+  const byEntity = new Map<string, Set<string>>();
+  for (const g of grants) {
+    const tag = normalizeEntityTag(g.entity);
+    if (!byEntity.has(tag)) byEntity.set(tag, new Set());
+    byEntity.get(tag)!.add(String(g.locationName || "").trim());
+  }
+  return byEntity;
+}
+
+/** Whether one seeded row survives the caller's location grants.
+ *  Rows in unscoped tables, and rows in a business with no grant
+ *  rows, always survive. */
+export function seedRowLocationVisible(
+  dbKey: string,
+  cols: [string, string?][],
+  cells: unknown[],
+  grantsByEntity: Map<string, Set<string>> | null
+): boolean {
+  if (!grantsByEntity) return true;
+  if (!LOCATION_SCOPED_DBS.has(dbKey)) return true;
+  const entity = rowEntityTag(cols, cells) ?? DEFAULT_ENTITY_TAG;
+  const granted = grantsByEntity.get(entity);
+  if (!granted) return true;
+  const idx = cols.findIndex((c) => c[0] === "Location");
+  if (idx < 0) return true;
+  const location = String(cells[idx + 1] ?? "").trim();
+  if (!location) return granted.has("__none__") || granted.has("No location");
+  return granted.has(location);
+}
+
+export function filterSeedRowsByLocation<T extends unknown[]>(
+  dbKey: string,
+  cols: [string, string?][],
+  rows: T[],
+  grantsByEntity: Map<string, Set<string>> | null
+): T[] {
+  if (!grantsByEntity || !LOCATION_SCOPED_DBS.has(dbKey)) return rows;
+  return rows.filter((r) => seedRowLocationVisible(dbKey, cols, r, grantsByEntity));
+}

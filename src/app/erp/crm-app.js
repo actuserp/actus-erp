@@ -4421,6 +4421,253 @@ export function initCrmApp(data, session, options) {
       }
       /* ================= End multi-entity (Part 3) ================= */
 
+      /* ================= Brand Kit (Dec 16, 2026) =================
+         One brand board per business under Marketing/advertising,
+         separate from Website. The kit loads from /api/brand-kit,
+         which proves on the server that the signed-in user may open
+         the active business; the preview below only draws what that
+         route returned. Edit turns the board into a form, Save
+         writes the whole kit back through the same route, and the
+         preview updates as the form changes. */
+      var BRAND_KIT_UI = { entity: "", data: null, loading: false, error: "", editing: false, saving: false };
+      function brandKitSafeUrl(url) {
+        var u = String(url || "").trim();
+        if (/^https?:\/\//i.test(u) || u.charAt(0) === "/") return u;
+        if (/^data:image\/(png|jpeg|jpg|gif|webp|svg\+xml);/i.test(u)) return u;
+        return "";
+      }
+      function brandKitFontStyle(family) {
+        var f = String(family || "").replace(/[^a-zA-Z0-9 ,\-]/g, "").trim();
+        return f ? ' style="font-family:' + esc(f) + '"' : "";
+      }
+      function fetchBrandKit() {
+        var ui = BRAND_KIT_UI;
+        if (ui.loading || (ui.entity === state.activeEntity && (ui.data || ui.error))) return;
+        ui.loading = true;
+        ui.entity = state.activeEntity;
+        fetch("/api/brand-kit?entity=" + encodeURIComponent(state.activeEntity))
+          .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, json: j }; }); })
+          .then(function (res) {
+            ui.loading = false;
+            if (!res.ok || !res.json || !res.json.ok) {
+              ui.error = (res.json && res.json.error) || "The Brand Kit could not load.";
+              ui.data = null;
+            } else {
+              ui.error = "";
+              ui.data = res.json;
+            }
+            if (state.module === "marketing" && state.sub === "brand-kit") renderPage();
+          })
+          .catch(function () {
+            ui.loading = false;
+            ui.error = "The Brand Kit could not load. Check your connection and reopen the tab.";
+            if (state.module === "marketing" && state.sub === "brand-kit") renderPage();
+          });
+      }
+      function brandKitBoardHtml(kit) {
+        var primary = (kit.colors || []).filter(function (c) { return c.hex; })[0];
+        var accent = primary ? primary.hex : "#16685a";
+        var logos = (kit.logos || []).map(function (logo) {
+          var url = brandKitSafeUrl(logo.url);
+          var art = url
+            ? '<img class="brandkit-logo-img" src="' + esc(url) + '" alt="' + esc(logo.name || "Logo") + '">'
+            : '<span class="brandkit-logo-word" style="color:' + esc(accent) + '">' + esc(kit.brandName || "Your brand") + "</span>";
+          return '<div class="brandkit-logo-card"><div class="brandkit-logo-art">' + art + "</div>" +
+            "<strong>" + esc(logo.name || "Logo") + "</strong>" +
+            (logo.usage ? '<p class="result-note">' + esc(logo.usage) + "</p>" : "") + "</div>";
+        }).join("");
+        var colors = (kit.colors || []).map(function (c) {
+          return '<div class="brandkit-swatch">' +
+            '<span class="brandkit-swatch-chip" style="background:' + esc(c.hex || "#cccccc") + '"></span>' +
+            "<strong>" + esc(c.name || "Color") + "</strong>" +
+            '<span class="brandkit-hex">' + esc(c.hex || "No hex yet") + "</span>" +
+            (c.usage ? '<p class="result-note">' + esc(c.usage) + "</p>" : "") + "</div>";
+        }).join("");
+        var fonts = (kit.fonts || []).map(function (f) {
+          return '<div class="brandkit-font"><strong>' + esc(f.name || "Font") + "</strong>" +
+            '<span class="result-note">' + esc(f.family || "") + (f.usage ? " · " + esc(f.usage) : "") + "</span>" +
+            '<p class="brandkit-specimen"' + brandKitFontStyle(f.family) + ">" +
+            esc(f.sample || kit.tagline || "The quick brown fox jumps over the lazy dog") + "</p></div>";
+        }).join("");
+        function listHtml(title, items, line) {
+          if (!items || !items.length) return "";
+          return '<section class="dash-card brandkit-card"><h3>' + esc(title) + "</h3><ul class=\"brandkit-list\">" +
+            items.map(function (item) { return "<li>" + line(item) + "</li>"; }).join("") + "</ul></section>";
+        }
+        function linkOrText(url, label) {
+          var safe = brandKitSafeUrl(url);
+          return safe ? '<a href="' + esc(safe) + '" target="_blank" rel="noreferrer">' + esc(label) + "</a>" : esc(label);
+        }
+        var voice = "";
+        if (kit.voice || kit.tone || (kit.voiceExamples || []).length) {
+          voice = '<section class="dash-card brandkit-card"><h3>Voice and tone</h3>' +
+            (kit.voice ? "<p><strong>Voice.</strong> " + esc(kit.voice) + "</p>" : "") +
+            (kit.tone ? "<p><strong>Tone.</strong> " + esc(kit.tone) + "</p>" : "") +
+            (kit.voiceExamples || []).map(function (ex) {
+              return '<blockquote class="brandkit-example">' + esc(ex) + "</blockquote>";
+            }).join("") + "</section>";
+        }
+        return '<div class="brandkit-board" id="brandKitBoard">' +
+          '<section class="brandkit-hero" style="border-top:6px solid ' + esc(accent) + '">' +
+          "<h2>" + esc(kit.brandName || entityDisplayName(state.activeEntity)) + "</h2>" +
+          (kit.tagline ? '<p class="brandkit-tagline">' + esc(kit.tagline) + "</p>" : "") +
+          '<p class="result-note">Brand board for ' + esc(entityDisplayName(state.activeEntity)) + ".</p></section>" +
+          (logos ? '<section class="dash-card brandkit-card"><h3>Logo variants</h3><div class="brandkit-logos">' + logos + "</div></section>" : "") +
+          (colors ? '<section class="dash-card brandkit-card"><h3>Colors</h3><div class="brandkit-swatches">' + colors + "</div></section>" : "") +
+          (fonts ? '<section class="dash-card brandkit-card"><h3>Fonts</h3>' + fonts + "</section>" : "") +
+          voice +
+          listHtml("Templates", kit.templates, function (t) {
+            return "<strong>" + linkOrText(t.url, t.name || "Template") + "</strong>" +
+              (t.kind ? ' <span class="result-note">' + esc(t.kind) + "</span>" : "") +
+              (t.notes ? '<div class="result-note">' + esc(t.notes) + "</div>" : "");
+          }) +
+          listHtml("Social profiles", kit.socialProfiles, function (s) {
+            return "<strong>" + esc(s.platform || "Profile") + "</strong> " + linkOrText(s.url, s.handle || s.url || "");
+          }) +
+          listHtml("Assets", kit.assets, function (a) {
+            return "<strong>" + linkOrText(a.url, a.name || "Asset") + "</strong>" +
+              (a.kind ? ' <span class="result-note">' + esc(a.kind) + "</span>" : "") +
+              (a.notes ? '<div class="result-note">' + esc(a.notes) + "</div>" : "");
+          }) +
+          (kit.guidelines
+            ? '<section class="dash-card brandkit-card"><h3>Guidelines</h3><p>' + esc(kit.guidelines) + "</p></section>"
+            : "") +
+          "</div>";
+      }
+      function brandKitLines(items, fields) {
+        return (items || []).map(function (item) {
+          return fields.map(function (f) { return item[f] || ""; }).join(" | ");
+        }).join("\n");
+      }
+      function brandKitFormHtml(kit) {
+        function field(label, id, value, hint) {
+          return '<label class="brandkit-field"><span>' + esc(label) + "</span>" +
+            '<input type="text" id="' + id + '" value="' + esc(value || "") + '">' +
+            (hint ? '<span class="result-note">' + esc(hint) + "</span>" : "") + "</label>";
+        }
+        function area(label, id, value, hint, rows) {
+          return '<label class="brandkit-field"><span>' + esc(label) + "</span>" +
+            '<textarea id="' + id + '" rows="' + (rows || 4) + '">' + esc(value || "") + "</textarea>" +
+            (hint ? '<span class="result-note">' + esc(hint) + "</span>" : "") + "</label>";
+        }
+        return '<form class="brandkit-form" id="brandKitForm">' +
+          field("Brand name", "bkBrandName", kit.brandName) +
+          field("Tagline", "bkTagline", kit.tagline) +
+          area("Logo variants", "bkLogos", brandKitLines(kit.logos, ["name", "url", "usage"]),
+            "One per line: Name | image link | where it is used. Leave the link blank to show the brand name as the logo.", 4) +
+          area("Colors", "bkColors", brandKitLines(kit.colors, ["name", "hex", "usage"]),
+            "One per line: Name | #16685a | where it is used.", 5) +
+          area("Fonts", "bkFonts", brandKitLines(kit.fonts, ["name", "family", "usage", "sample"]),
+            "One per line: Name | font family | where it is used | sample text.", 4) +
+          area("Voice", "bkVoice", kit.voice, "How the brand sounds everywhere.", 3) +
+          area("Tone", "bkTone", kit.tone, "How the voice shifts by place, such as proposals, social, and reminders.", 3) +
+          area("Voice examples", "bkExamples", (kit.voiceExamples || []).join("\n"), "One example per line.", 4) +
+          area("Templates", "bkTemplates", brandKitLines(kit.templates, ["name", "kind", "url", "notes"]),
+            "One per line: Name | kind | link | notes.", 4) +
+          area("Social profiles", "bkSocial", brandKitLines(kit.socialProfiles, ["platform", "handle", "url"]),
+            "One per line: Platform | handle | link.", 4) +
+          area("Assets", "bkAssets", brandKitLines(kit.assets, ["name", "kind", "url", "notes"]),
+            "One per line: Name | kind | link | notes.", 4) +
+          area("Guidelines", "bkGuidelines", kit.guidelines, "Clear space, sizing, and the rules that keep the brand consistent.", 5) +
+          '<div class="brandkit-actions">' +
+          '<button type="submit" class="btn btn-primary" id="bkSave"' + (BRAND_KIT_UI.saving ? " disabled" : "") + ">Save Brand Kit</button>" +
+          '<button type="button" class="btn" id="bkCancel">Cancel</button></div></form>';
+      }
+      function brandKitParseLines(id, fields) {
+        var el = $(id);
+        if (!el) return [];
+        return el.value.split("\n").map(function (line) { return line.trim(); }).filter(Boolean).map(function (line) {
+          var parts = line.split("|").map(function (p) { return p.trim(); });
+          var item = {};
+          fields.forEach(function (f, i) { item[f] = parts[i] || ""; });
+          return item;
+        });
+      }
+      function brandKitReadForm() {
+        function val(id) { var el = $(id); return el ? el.value.trim() : ""; }
+        return {
+          brandName: val("bkBrandName"),
+          tagline: val("bkTagline"),
+          logos: brandKitParseLines("bkLogos", ["name", "url", "usage"]),
+          colors: brandKitParseLines("bkColors", ["name", "hex", "usage"]),
+          fonts: brandKitParseLines("bkFonts", ["name", "family", "usage", "sample"]),
+          voice: val("bkVoice"),
+          tone: val("bkTone"),
+          voiceExamples: val("bkExamples").split("\n").map(function (s) { return s.trim(); }).filter(Boolean),
+          templates: brandKitParseLines("bkTemplates", ["name", "kind", "url", "notes"]),
+          socialProfiles: brandKitParseLines("bkSocial", ["platform", "handle", "url"]),
+          assets: brandKitParseLines("bkAssets", ["name", "kind", "url", "notes"]),
+          guidelines: val("bkGuidelines")
+        };
+      }
+      function renderBrandKit() {
+        var ui = BRAND_KIT_UI;
+        if (ui.entity !== state.activeEntity) { ui.data = null; ui.error = ""; ui.editing = false; }
+        fetchBrandKit();
+        var head = '<div class="page-head"><span class="page-icon">' + (ICONS.sparkles || ICONS.table) + "</span><div><h1>Brand Kit</h1>" +
+          '<p class="page-sub">Logos, colors, fonts, voice, templates, social profiles, and assets for ' +
+          esc(entityDisplayName(state.activeEntity)) + ", on one brand board under Marketing/advertising.</p></div></div>";
+        if (!ui.data) {
+          $("pageInner").innerHTML = head + '<p class="result-note">' + esc(ui.error || "Loading the Brand Kit.") + "</p>";
+          return;
+        }
+        var kit = ui.data.kit || {};
+        var bar = '<div class="brandkit-bar">' +
+          (ui.data.exists
+            ? '<span class="result-note">Saved for this business' + (ui.data.updatedBy ? " by " + esc(ui.data.updatedBy) : "") + ".</span>"
+            : '<span class="result-note">No saved kit for this business yet. Edit and save to create one.</span>') +
+          (ui.editing || !canEditDb("marketing:brand-kit") ? "" : '<button type="button" class="btn btn-primary" id="bkEdit">Edit Brand Kit</button>') +
+          "</div>";
+        $("pageInner").innerHTML = head + bar +
+          (ui.editing ? brandKitFormHtml(kit) : "") +
+          brandKitBoardHtml(kit);
+        var editBtn = $("bkEdit");
+        if (editBtn) editBtn.addEventListener("click", function () { ui.editing = true; renderBrandKit(); });
+        var form = $("brandKitForm");
+        if (form) {
+          form.addEventListener("input", function () {
+            var board = $("brandKitBoard");
+            if (board) board.outerHTML = brandKitBoardHtml(brandKitReadForm());
+          });
+          form.addEventListener("submit", function (ev) {
+            ev.preventDefault();
+            if (isPreviewing()) { editBlockedToast(); return; }
+            var draft = brandKitReadForm();
+            ui.saving = true;
+            var saveBtn = $("bkSave");
+            if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = "Saving"; }
+            fetch("/api/brand-kit", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ entity: state.activeEntity, kit: draft })
+            }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, json: j }; }); })
+              .then(function (res) {
+                ui.saving = false;
+                if (!res.ok || !res.json || !res.json.ok) {
+                  toast((res.json && res.json.error) || "Could not save the Brand Kit.");
+                  var btn = $("bkSave");
+                  if (btn) { btn.disabled = false; btn.textContent = "Save Brand Kit"; }
+                  return;
+                }
+                ui.data = res.json;
+                ui.editing = false;
+                toast("Brand Kit saved for " + entityDisplayName(state.activeEntity) + ".");
+                renderBrandKit();
+              })
+              .catch(function () {
+                ui.saving = false;
+                toast("Could not save the Brand Kit. Check your connection and try again.");
+                var btn2 = $("bkSave");
+                if (btn2) { btn2.disabled = false; btn2.textContent = "Save Brand Kit"; }
+              });
+          });
+          var cancel = $("bkCancel");
+          if (cancel) cancel.addEventListener("click", function () { ui.editing = false; renderBrandKit(); });
+        }
+      }
+      /* ================= End Brand Kit ================= */
+
+
       /* ============ Live project profitability (feature f22) ============
          Per-job revenue, cost, profit and margin, computed LIVE from the
          jobs, time entries, expenses and invoices in state on every
@@ -21662,6 +21909,7 @@ export function initCrmApp(data, session, options) {
            not a database table. */
         if (dbKey === "accounting:reports") { renderAccountingReports(); return; }
         if (dbKey === "accounting:combined-reports") { renderCombinedReports(); return; }
+        if (dbKey === "marketing:brand-kit") { renderBrandKit(); return; }
         if (dbKey === "reporting:my-day") { renderMyDay(); return; }
         if (dbKey === "reporting:dashboards") { renderDashboardsPage(); return; }
         /* CONSTRAINT FINDER (Dec 10, 2026): the tab in the dashboards

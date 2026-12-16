@@ -841,6 +841,13 @@
  ],
  "marketing": [
   {
+   "label": "Brand Kit",
+   "key": "brand-kit",
+   "icon": "sparkles",
+   "desc": "Logos, colors, fonts, voice, templates, social profiles, and assets for this business, on one brand board.",
+   "module": "m15"
+  },
+  {
    "label": "Content calendar",
    "icon": "calendar",
    "desc": "Posts, videos, and pages planned by date.",
