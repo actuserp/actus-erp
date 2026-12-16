@@ -677,7 +677,7 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
   // Waitlist signups (Dec 13, 2026, migration 0016). A restore
   // carries the public waitlist with the rest of the install.
   waitlist_signups: {
-    cols: [{ name: "id" }, { name: "email" }, { name: "source" }, { name: "created_at" }],
+    cols: [{ name: "id" }, { name: "email" }, { name: "source" }, { name: "page" }, { name: "referrer" }, { name: "utm_source" }, { name: "utm_medium" }, { name: "utm_campaign" }, { name: "created_at" }],
     orderBy: "created_at, email",
   },
   // Batch D portable templates (migration 0023): which templates a

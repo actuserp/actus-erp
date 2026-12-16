@@ -3326,6 +3326,8 @@ export function initCrmApp(data, session, options) {
         sort: "date",
         calCursor: (function () { var n = new Date(); return { y: n.getFullYear(), m: n.getMonth() }; })(), /* current month */
         calWeekAnchor: null, /* ISO date anchoring the calendar week view; null means today */
+        calScopes: {}, /* F48: month cursor per business+database+view scope */
+        calScope: "",
         openId: null,
         panelDb: null,
         seedOpen: null,
@@ -9983,6 +9985,43 @@ export function initCrmApp(data, session, options) {
 
       /* Calendar view options from the New view panel: week mode shows
          one week instead of the month, and weekends can be hidden. */
+
+      /* F48: the month selector is scoped to one business, database,
+         and view. Switching scope restores that scope's month instead
+         of carrying another calendar's month across. */
+      function calScopeKey() {
+        var view = activeView(currentDbKey());
+        return [state.activeEntity || "", currentDbKey() || "", view ? (view.id || view.name || "") : ""].join("|");
+      }
+      function calEnterScope() {
+        var key = calScopeKey();
+        if (state.calScope === key) return key;
+        if (state.calScope) state.calScopes[state.calScope] = { cursor: state.calCursor, anchor: state.calWeekAnchor };
+        var saved = state.calScopes[key];
+        if (saved) { state.calCursor = saved.cursor; state.calWeekAnchor = saved.anchor; }
+        state.calScope = key;
+        return key;
+      }
+      function calMonthSelectorHtml() {
+        var key = calEnterScope();
+        var val = state.calCursor.y + "-" + (state.calCursor.m + 1 < 10 ? "0" : "") + (state.calCursor.m + 1);
+        return '<label class="cal-month-label">Month <input type="month" id="calMonth" data-cal-scope="' + esc(key) + '" value="' + val + '" aria-label="Calendar month" style="min-height:44px"></label>';
+      }
+      function bindCalMonthSelector() {
+        var el = $("calMonth");
+        if (!el || el.getAttribute("data-cal-bound")) return;
+        el.setAttribute("data-cal-bound", "1");
+        el.addEventListener("change", function () {
+          if (el.getAttribute("data-cal-scope") !== calScopeKey()) return;
+          var parts = String(el.value || "").split("-");
+          var y = Number(parts[0]), m = Number(parts[1]) - 1;
+          if (!y || m < 0 || m > 11) return;
+          state.calCursor = { y: y, m: m };
+          state.calWeekAnchor = isoOf(y, m, 1);
+          state.calScopes[calScopeKey()] = { cursor: state.calCursor, anchor: state.calWeekAnchor };
+          renderPage();
+        });
+      }
       function calWeekAnchorIso() { return state.calWeekAnchor || TODAY; }
       /* The month cursor (calCursor) and the week anchor (calWeekAnchor)
          are one position in two forms. Paging either one moves the
@@ -10091,7 +10130,7 @@ export function initCrmApp(data, session, options) {
         var dows = calDowNames(showWeekends);
         return '<div class="cal-head"><h2>' + title + '</h2>' +
           '<span class="cal-nav"><button type="button" id="calPrev" aria-label="Previous ' + (weekMode ? "week" : "month") + '">‹</button><button type="button" id="calNext" aria-label="Next ' + (weekMode ? "week" : "month") + '">›</button></span>' +
-          '<button type="button" class="btn" id="calToday">Today</button>' +
+          '<button type="button" class="btn" id="calToday">Today</button>' + calMonthSelectorHtml() +
           '<span class="result-note">Placed by ' + esc(dateCol ? dateCol.label : d.dateLabel) + '. Change the date column from this view\u2019s ▾ menu, or create another calendar from any Date column.</span></div>' +
           '<div class="cal-grid' + (weekMode || showWeekends ? "" : " cal-no-weekends") + '"><div class="cal-dow' + (weekMode && !showWeekends ? " cal-dow-5" : "") + '">' + dows + "</div>" + weeks + "</div>";
       }
@@ -10438,7 +10477,7 @@ export function initCrmApp(data, session, options) {
         }).join(" · ") + "</p>" : "";
         return '<div class="cal-head"><h2>' + title + '</h2>' +
           '<span class="cal-nav"><button type="button" id="calPrev" aria-label="Previous ' + (weekMode ? "week" : "month") + '">‹</button><button type="button" id="calNext" aria-label="Next ' + (weekMode ? "week" : "month") + '">›</button></span>' +
-          '<button type="button" class="btn" id="calToday">Today</button>' +
+          '<button type="button" class="btn" id="calToday">Today</button>' + calMonthSelectorHtml() +
           '<span class="result-note">Placed by ' + esc(dCol.label) + '. Change the date column from this view\u2019s ▾ menu.</span></div>' +
           '<div class="cal-grid' + (weekMode || showWeekends ? "" : " cal-no-weekends") + '"><div class="cal-dow' + (weekMode && !showWeekends ? " cal-dow-5" : "") + '">' + dows + "</div>" + weeks + "</div>" + unplacedHtml;
       }
@@ -21215,6 +21254,7 @@ export function initCrmApp(data, session, options) {
         if (cp) cp.addEventListener("click", function () { shiftCal(-1); });
         if (cn) cn.addEventListener("click", function () { shiftCal(1); });
         if (ct) ct.addEventListener("click", function () { state.calCursor = (function () { var t = todayParts(); return { y: t.y, m: t.m }; })(); state.calWeekAnchor = null; renderPage(); });
+        bindCalMonthSelector();
         /* Board drag and drop for seeded databases */
         var dragId = null;
         Array.prototype.forEach.call(document.querySelectorAll("[data-seed-drag]"), function (card) {
@@ -22488,6 +22528,7 @@ export function initCrmApp(data, session, options) {
         if (cp) cp.addEventListener("click", function () { shiftCal(-1); });
         if (cn) cn.addEventListener("click", function () { shiftCal(1); });
         if (ct) ct.addEventListener("click", function () { state.calCursor = (function () { var t = todayParts(); return { y: t.y, m: t.m }; })(); state.calWeekAnchor = null; renderPage(); });
+        bindCalMonthSelector();
         /* Board drag and drop */
         var dragId = null;
         Array.prototype.forEach.call(document.querySelectorAll("[data-drag]"), function (card) {

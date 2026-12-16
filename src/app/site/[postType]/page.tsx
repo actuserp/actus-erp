@@ -110,7 +110,7 @@ export default async function SiteSegmentPage({ params, searchParams }: Props) {
   if (found.kind === "post") {
     const post = found.post;
     const data = await resolveBoundTemplate(db, parsePuckBody(post.body), (await getSite((await headers()).get("host")))?.entity);
-    const blockData = data ? await loadWebsiteBlockData(db, data, (await getSite((await headers()).get("host")))?.entity || null, { site: await getSite((await headers()).get("host")) }) : undefined;
+    const blockData = data ? await loadWebsiteBlockData(db, data, (await getSite((await headers()).get("host")))?.entity || null, { site: await getSite((await headers()).get("host")), pageSlug: postType }) : undefined;
     const category = await postCategory(post);
     const tags = postTagLabels(post);
     return (
@@ -153,7 +153,7 @@ export default async function SiteSegmentPage({ params, searchParams }: Props) {
 
   const page = found.page;
   const data = await resolveBoundTemplate(db, parsePuckBody(page.body), (await getSite((await headers()).get("host")))?.entity);
-  const blockData = data ? await loadWebsiteBlockData(db, data, (await getSite((await headers()).get("host")))?.entity || null, { site: await getSite((await headers()).get("host")) }) : undefined;
+  const blockData = data ? await loadWebsiteBlockData(db, data, (await getSite((await headers()).get("host")))?.entity || null, { site: await getSite((await headers()).get("host")), pageSlug: postType }) : undefined;
   const hasHero = data?.content.some((b) => b.type === "Hero");
   return (
     <article>

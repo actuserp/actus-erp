@@ -13,8 +13,29 @@ export type WaitlistSignup = {
   id: string;
   email: string;
   source: string;
+  page: string;
+  referrer: string;
+  utmSource: string;
+  utmMedium: string;
+  utmCampaign: string;
   createdAt: string;
 };
+export type WaitlistAttribution = {
+  source?: unknown; page?: unknown; referrer?: unknown;
+  utmSource?: unknown; utmMedium?: unknown; utmCampaign?: unknown;
+};
+/** Bounded, plain-text attribution; first touch wins on dedupe. */
+export function normalizeAttribution(input: WaitlistAttribution = {}) {
+  const clean = (v: unknown, cap: number) => String(v ?? "").trim().slice(0, cap);
+  return {
+    source: clean(input.source, 40) || "landing",
+    page: clean(input.page, 200),
+    referrer: clean(input.referrer, 300),
+    utmSource: clean(input.utmSource, 80),
+    utmMedium: clean(input.utmMedium, 80),
+    utmCampaign: clean(input.utmCampaign, 120),
+  };
+}
 
 /** Lowercase and trim an email for storage and comparison. */
 export function normalizeWaitlistEmail(value: unknown): string {
@@ -37,6 +58,9 @@ const CREATE_TABLE =
 // statement matches migration 0016 and is safe to run every time.
 async function ensureWaitlistTable(db: ActusDb): Promise<void> {
   await db.exec(CREATE_TABLE);
+  for (const col of ["page", "referrer", "utm_source", "utm_medium", "utm_campaign"]) {
+    await db.exec(`ALTER TABLE waitlist_signups ADD COLUMN IF NOT EXISTS ${col} TEXT NOT NULL DEFAULT ''`);
+  }
 }
 
 /**
@@ -47,7 +71,7 @@ async function ensureWaitlistTable(db: ActusDb): Promise<void> {
 export async function addWaitlistSignup(
   db: ActusDb,
   rawEmail: unknown,
-  source = "landing"
+  source: string | WaitlistAttribution = "landing"
 ): Promise<{ email: string; created: boolean }> {
   const email = normalizeWaitlistEmail(rawEmail);
   if (!isValidWaitlistEmail(email)) {
@@ -55,13 +79,13 @@ export async function addWaitlistSignup(
   }
   await ensureWaitlistTable(db);
   const id = "wl" + crypto.randomBytes(8).toString("hex");
-  const cleanSource = String(source || "landing").trim().slice(0, 40) || "landing";
+  const attr = normalizeAttribution(typeof source === "string" ? { source } : source);
   const res = (await db
     .prepare(
-      "INSERT INTO waitlist_signups (id, email, source) VALUES (?, ?, ?) " +
+      "INSERT INTO waitlist_signups (id, email, source, page, referrer, utm_source, utm_medium, utm_campaign) VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
         "ON CONFLICT (email) DO NOTHING"
     )
-    .run(id, email, cleanSource)) as { changes?: number };
+    .run(id, email, attr.source, attr.page, attr.referrer, attr.utmSource, attr.utmMedium, attr.utmCampaign)) as { changes?: number };
   return { email, created: Number(res.changes ?? 0) > 0 };
 }
 
@@ -69,12 +93,15 @@ export async function addWaitlistSignup(
 export async function listWaitlistSignups(db: ActusDb): Promise<WaitlistSignup[]> {
   await ensureWaitlistTable(db);
   const rows = (await db
-    .prepare("SELECT id, email, source, created_at FROM waitlist_signups ORDER BY created_at ASC, email ASC")
-    .all()) as { id: string; email: string; source: string; created_at: string | Date }[];
+    .prepare("SELECT id, email, source, page, referrer, utm_source, utm_medium, utm_campaign, created_at FROM waitlist_signups ORDER BY created_at ASC, email ASC")
+    .all()) as { id: string; email: string; source: string; page?: string; referrer?: string; utm_source?: string; utm_medium?: string; utm_campaign?: string; created_at: string | Date }[];
   return rows.map((r) => ({
     id: String(r.id),
     email: String(r.email),
     source: String(r.source || "landing"),
+    page: String(r.page || ""), referrer: String(r.referrer || ""),
+    utmSource: String(r.utm_source || ""), utmMedium: String(r.utm_medium || ""),
+    utmCampaign: String(r.utm_campaign || ""),
     createdAt:
       r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at || ""),
   }));

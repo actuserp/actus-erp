@@ -65,3 +65,63 @@ export function normalizePath(raw: string): string {
   if (p.length > 1 && p.endsWith("/")) p = p.slice(0, -1);
   return p;
 }
+
+// ---- Editor segment + site-aware URLs (Batch 6b, F24/F25) -------------
+/** Encode a page ID as ONE hash segment (slashes become %2F). */
+export function encodeEditorSegment(id: string): string {
+  return encodeURIComponent(id);
+}
+/** Decode once; legacy slash-bearing IDs (unencoded) pass through. */
+export function decodeEditorSegment(segment: string): string {
+  try { return decodeURIComponent(segment); } catch { return segment; }
+}
+export function editorHref(id: string): string {
+  return `#/website/editor/${encodeEditorSegment(id)}`;
+}
+
+export type SiteUrlMode = "public" | "staging" | "canonical";
+export type SiteUrlSite = { id?: string; name?: string; domain?: string };
+/**
+ * One site-aware URL builder for nav, canonical, schema, sitemap and
+ * llms.txt. Public pages serve under /site/<slug> (home is /site);
+ * staging serves under /website-preview/<stable site id>/<slug>;
+ * canonical is the absolute public URL on the site domain or origin.
+ * No campaign parameters are ever added.
+ */
+export function siteUrlFor(
+  site: SiteUrlSite | null | undefined,
+  slug: string,
+  mode: SiteUrlMode = "public",
+  origin = ""
+): string {
+  const bare = slug.trim().replace(/^\/+|\/+$/g, "");
+  const isHome = bare === "" || bare === "home" || bare === "actus-home";
+  if (mode === "staging") {
+    const key = site?.id || slugify(site?.name ?? "main-site") || "main-site";
+    return isHome ? `/website-preview/${key}` : `/website-preview/${key}/${bare}`;
+  }
+  const path = isHome ? "/site" : `/site/${bare}`;
+  if (mode === "canonical") {
+    const base = (site?.domain ? `https://${site.domain.replace(/^https?:\/\//, "").replace(/\/$/, "")}` : origin.replace(/\/$/, ""));
+    return base ? base + path : path;
+  }
+  return path;
+}
+/** Rewrite a stored internal href for the surface being rendered. */
+export function resolveSiteHref(href: string, opts: { stagingBase?: string; publicBase?: string } = {}): string {
+  const h = href.trim();
+  if (!h.startsWith("/") || h.startsWith("//")) return h;
+  if (h.startsWith("/api/") || h === "/sitemap.xml" || h === "/llms.txt") return h;
+  const [path, hash] = h.split("#");
+  const suffix = hash ? `#${hash}` : "";
+  const bare = path.replace(/^\/site(?=\/|$)/, "") || "/";
+  if (opts.stagingBase) {
+    if (path.startsWith("/website-preview/")) return h;
+    return (bare === "/" ? opts.stagingBase : `${opts.stagingBase}${bare}`) + suffix;
+  }
+  if (opts.publicBase) {
+    if (path === "/site" || path.startsWith("/site/")) return h;
+    return (bare === "/" ? opts.publicBase : `${opts.publicBase}${bare}`) + suffix;
+  }
+  return h;
+}

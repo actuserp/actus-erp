@@ -98,7 +98,7 @@ export default async function StagingPreviewPage({
   await trackEvent("Page view", page.title, page.slug, "Staging preview");
   const data = await resolveBoundTemplate(getDb(), validatePuckData(await getPuck(page.id)), site.entity);
   const blockData = data
-    ? await loadWebsiteBlockData(getDb(), data, site.entity || null, { site, audience: ownsSite ? "editor" : "public" })
+    ? await loadWebsiteBlockData(getDb(), data, site.entity || null, { site, audience: ownsSite ? "editor" : "public", pageSlug: bareStagingSlug(page.slug) })
     : { jobs: [], records: {} };
   const siteDesign = await loadSiteDesign(getDb(), site);
   return (

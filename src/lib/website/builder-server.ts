@@ -22,7 +22,8 @@ import {
 import { getSeedRow, listSeedRows, listSeedRowMetadata } from "./store";
 import { DATABASE_PRESETS, mapDatabaseRecords } from "./builder";
 import { entityTag, isPublicContent, rowBelongsToSite, type SiteRecord } from "./access";
-import { ACTUS_SITE_PAGES, actusSitePageData } from "./actus-site";
+import { ACTUS_ALL_PAGES, ACTUS_SITE_PAGES, actusSitePageData } from "./actus-site";
+import { classifySlug, convertPageData, planSeoUpserts, projectDirectory, templateIdFor, type SeoExisting } from "./site-conversion";
 
 export const WEBSITE_BUILDER_DDL = [
   `CREATE TABLE IF NOT EXISTS website_proposals (
@@ -188,7 +189,7 @@ export async function loadWebsiteBlockData(
   db: ActusDb,
   data: PuckData,
   entity: string | null,
-  opts: { site?: SiteRecord | null; audience?: "public" | "editor" } = {}
+  opts: { site?: SiteRecord | null; audience?: "public" | "editor"; pageSlug?: string } = {}
 ): Promise<WebsiteBlockDataResult> {
   const audience = opts.audience ?? "public";
   const hasJobsBlock = data.content.some((block) => block.type === "JobsList");
@@ -209,20 +210,35 @@ export async function loadWebsiteBlockData(
   const directory: WebsiteBlockDataResult["directory"] = {};
   for (const block of data.content) {
     if (block.type === "DirectorySearch" || block.type === "RelatedPages") {
-      const existing = Array.isArray(block.props.items) ? block.props.items : [];
-      if (!existing.length && opts.site) {
+      // Dynamic projection (PR3): items come from real records of this
+      // site/business every render. Baked items only supply card text
+      // and images by href; they never decide membership, so a draft
+      // child stays out of the public archive and a renamed or newly
+      // published child appears without editing the archive.
+      if (opts.site) {
+        const baked = (Array.isArray(block.props.items) ? block.props.items : []) as { href?: string; text?: string; image?: string }[];
+        const bakedByHref = new Map(baked.map((i) => [String(i.href ?? ""), i]));
+        const relatedSlugs = baked.map((i) => String(i.href ?? "").replace(/^\/site\//, "").replace(/^\//, "")).filter(Boolean);
+        const pageSlug = String(opts.pageSlug ?? data.root?.props?.slug ?? "");
+        const { postType, kind } = classifySlug(pageSlug);
+        const prefix = String(block.props.sourcePrefix ?? (kind === "archive" ? postType : ""));
         const meta = await listSeedRowMetadata(db, "website:pages").catch(() => null);
-        directory[String(block.props.id)] = (meta?.rows ?? [])
-          .filter((row) => rowBelongsToSite({ site: row.get("Site"), entity: row.get("Entity") }, opts.site as SiteRecord))
-          .filter((row) => audience === "editor" || isPublicContent({
-            status: row.get("Status"), publishAt: row.get("Publish at"), unpublishAt: row.get("Unpublish at"),
-          }))
-          .map((row) => ({
-            title: row.get("Page"),
-            text: "",
-            href: "/site/" + row.get("Slug").replace(/^\/+/, ""),
-          }))
-          .filter((item) => item.title && item.href !== "/site/");
+        const pages = (meta?.rows ?? []).map((row) => ({
+          id: row.id, title: row.get("Page"), slug: row.get("Slug"), status: row.get("Status"),
+          site: row.get("Site"), entity: entityTag(row.get("Entity")),
+          publishAt: row.get("Publish at"), unpublishAt: row.get("Unpublish at"),
+        }));
+        const useRelated = block.type === "RelatedPages" && kind !== "archive" && relatedSlugs.length > 0;
+        directory[String(block.props.id)] = projectDirectory(pages, {
+          site: { id: opts.site.id, name: opts.site.name, entity: opts.site.entity },
+          audience,
+          prefix: useRelated ? undefined : prefix || undefined,
+          relatedSlugs: useRelated ? relatedSlugs : undefined,
+          excludeSlug: pageSlug || undefined,
+        }).map((item) => {
+          const b = bakedByHref.get(item.href);
+          return { ...item, text: item.text || b?.text || "", ...(b?.image ? { image: b.image } : {}) };
+        }).filter((item) => item.title);
       }
       continue;
     }
@@ -546,42 +562,77 @@ export async function decideWebsiteProposal(
   return { ...proposal, status: "approved", pageId, experimentId };
 }
 
-/** Full Actus site as unpublished drafts, once per business. Existing
- * slugs are never overwritten, so Brendan edits survive re-runs. SEO
- * rows are inserted only when missing. */
+/** Full Actus site as unpublished bound drafts, once per business.
+ * Existing slugs are never overwritten, so Brendan edits survive
+ * re-runs. Legal and 404 drafts included. SEO rows gap-fill only
+ * (F28): owner overrides and noindex survive. Site cell carries the
+ * stable site ID when the Actus site row exists (F30). */
 export async function ensureActusSiteDrafts(db: ActusDb, input: { entity: string; actor: string }) {
   const table = await listSeedRows(db, "website:pages");
-  const mine = new Set(table.rows.filter((r) => (r.get("Entity") || "Entity 1") === input.entity).map((r) => r.get("Slug")));
+  const sites = await listSeedRows(db, "website:sites").catch(() => null);
+  const actusSite = sites?.rows.find((r) => r.get("Site") === "Actus ERP" && entityTag(r.get("Entity")) === input.entity);
+  const siteCell = actusSite?.id ?? "Actus ERP";
+  const mine = new Map(table.rows.filter((r) => (r.get("Entity") || "Entity 1") === input.entity).map((r) => [r.get("Slug"), r]));
   let created = 0;
-  for (const page of ACTUS_SITE_PAGES) {
-    if (mine.has(page.slug)) continue;
-    // createDraftPage suffixes taken slugs; insert directly for exact slug
-    const pageId = `wb-actus-${page.slug}`;
-    if (table.rows.some((r) => r.id === pageId)) continue;
+  const desiredSeo: { target: string; slug: string; keyword: string; title: string; answer: string; cornerstone?: boolean }[] = [];
+  for (const page of ACTUS_ALL_PAGES) {
+    const existing = mine.get(page.slug);
+    const pageId = existing?.id ?? `wb-actus-${page.slug}`;
+    desiredSeo.push({ target: pageId, slug: page.slug, keyword: page.keyword, title: page.title, answer: page.answer, cornerstone: page.cornerstone });
+    if (existing || table.rows.some((r) => r.id === pageId)) continue;
     const cells: unknown[] = [pageId];
     for (const col of table.cols) {
       cells.push(col === "Page" ? page.title : col === "Slug" ? page.slug : col === "Status" ? "Draft"
-        : col === "Body" ? stringifyPuckBody(actusSitePageData(page)) : col === "Site" ? "Actus ERP"
+        : col === "Body" ? stringifyPuckBody(convertPageData(actusSitePageData(page), page.slug))
+        : col === "Site" ? siteCell : col === "Template" ? templateIdFor(page.slug)
         : col === "Entity" ? input.entity : col === "Type" ? "Page"
         : col === "Updated" ? new Date().toISOString().slice(0, 10) : "");
     }
     const max = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = 'website:pages'").get()) as { m: number };
     await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES ('website:pages', ?, ?, ?)").run(pageId, JSON.stringify(cells), max.m + 1);
     created += 1;
-    // SEO row, insert only when missing
-    try {
-      const seo = await listSeedRows(db, "website:post-seo");
-      if (!seo.rows.some((r) => r.get("Target") === pageId)) {
-        const sc: unknown[] = [`wd-seo-actus-${page.slug}`];
-        for (const col of seo.cols) sc.push(col === "Target" ? pageId : col === "Focus keyphrase" ? page.keyword
-          : col === "SEO title" ? `${page.title} | Actus ERP` : col === "Meta description" ? page.answer.slice(0, 155)
-          : col === "Canonical URL" ? `/${page.slug}` : col === "Robots" ? "index, follow"
-          : col === "Cornerstone" ? (page.cornerstone ? "Yes" : "No") : col === "Breadcrumbs" ? "Yes"
-          : col === "Entity" ? input.entity : "");
-        const sm = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = 'website:post-seo'").get()) as { m: number };
-        await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES ('website:post-seo', ?, ?, ?)").run(String(sc[0]), JSON.stringify(sc), sm.m + 1);
-      }
-    } catch { /* SEO table optional on old installs */ }
   }
-  return { created, total: ACTUS_SITE_PAGES.length };
+  // SEO gap-fill (insert missing, fill blanks, preserve overrides).
+  let seoChanged = 0;
+  try {
+    const seo = await listSeedRows(db, "website:post-seo");
+    const existing: SeoExisting[] = seo.rows.map((r) => ({
+      id: r.id, target: r.get("Target"), entity: entityTag(r.get("Entity")),
+      keyphrase: r.get("Focus keyphrase"), seoTitle: r.get("SEO title"),
+      metaDescription: r.get("Meta description"), canonicalUrl: r.get("Canonical URL"),
+      robots: r.get("Robots"), cornerstone: r.get("Cornerstone"), breadcrumbs: r.get("Breadcrumbs"),
+    }));
+    const plan = planSeoUpserts(desiredSeo, existing, input.entity, { id: actusSite?.id, name: "Actus ERP" });
+    for (const ins of plan.inserts) {
+      const cells: unknown[] = [ins.id];
+      for (const col of seo.cols) cells.push(
+        col === "Target" ? ins.target : col === "Focus keyphrase" ? ins.keyphrase
+        : col === "SEO title" ? ins.seoTitle : col === "Meta description" ? ins.metaDescription
+        : col === "Canonical URL" ? ins.canonicalUrl
+        : col === "Robots" ? (ins.target.endsWith("/404") || ins.target === "wb-actus-404" ? "noindex, follow" : ins.robots)
+        : col === "Cornerstone" ? ins.cornerstone : col === "Breadcrumbs" ? ins.breadcrumbs
+        : col === "Entity" ? input.entity : "");
+      const sm = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = 'website:post-seo'").get()) as { m: number };
+      await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES ('website:post-seo', ?, ?, ?)").run(ins.id, JSON.stringify(cells), sm.m + 1);
+      seoChanged += 1;
+    }
+    for (const upd of plan.updates) {
+      const row = seo.rows.find((r) => r.id === upd.id);
+      if (!row) continue;
+      const cells: unknown[] = [row.id];
+      for (const col of seo.cols) {
+        const field = col === "Focus keyphrase" ? upd.fields.keyphrase
+          : col === "SEO title" ? upd.fields.seoTitle
+          : col === "Meta description" ? upd.fields.metaDescription
+          : col === "Canonical URL" ? upd.fields.canonicalUrl
+          : col === "Robots" ? upd.fields.robots
+          : col === "Cornerstone" ? upd.fields.cornerstone
+          : col === "Breadcrumbs" ? upd.fields.breadcrumbs : undefined;
+        cells.push(field ?? row.get(col));
+      }
+      await db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = 'website:post-seo' AND id = ?").run(JSON.stringify(cells), upd.id);
+      seoChanged += 1;
+    }
+  } catch { /* SEO table optional on old installs */ }
+  return { created, seoChanged, total: ACTUS_ALL_PAGES.length, coreTotal: ACTUS_SITE_PAGES.length + 1 };
 }

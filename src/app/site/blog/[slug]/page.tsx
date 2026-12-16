@@ -5,7 +5,14 @@ import { isLiveNow, relatedPosts, tocFromBlocks, validatePreviewToken } from "@/
 import { PageBlocks, AuthorBox } from "@/components/website/blocks";
 import { notFound } from "next/navigation";
 import { headers } from "next/headers";
-import { getSite } from "@/lib/website/data";
+import { findPublishedPage, getSite } from "@/lib/website/data";
+import { parsePuckBody } from "@/lib/website/puck-data";
+import { PuckBlocks } from "@/lib/website/render-components";
+import { loadWebsiteBlockData, resolveBoundTemplate } from "@/lib/website/builder-server";
+import { getDb } from "@/lib/db";
+import { loadSiteDesign } from "@/lib/website/access";
+import { getSchemaForTarget } from "@/lib/website/seo";
+import { absolutizeSchemaUrl, siteOrigin } from "../../seo-helpers";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +24,22 @@ export default async function SitePost({ params, searchParams }: {
   const { preview } = await searchParams;
   const site = await getSite((await headers()).get("host"));
   if (!site) notFound();
+  // Builder page first (F26): a published blog/<slug> page renders
+  // with Article schema and its canonical, ahead of legacy posts.
+  const builderPage = await findPublishedPage(`blog/${slug}`, site);
+  if (builderPage) {
+    const data = await resolveBoundTemplate(getDb(), parsePuckBody(builderPage.body), site.entity);
+    if (data) {
+      const blockData = await loadWebsiteBlockData(getDb(), data, site.entity, { site, pageSlug: `blog/${slug}` });
+      const schema = absolutizeSchemaUrl(await getSchemaForTarget(builderPage.id, getDb(), `/site/blog/${slug}`), await siteOrigin());
+      return (
+        <article>
+          {schema ? <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(schema) }} /> : null}
+          <PuckBlocks data={data} blockData={blockData} siteName={site.name} siteDesign={await loadSiteDesign(getDb(), site)} chrome={false} />
+        </article>
+      );
+    }
+  }
   const post = await findPostBySlug(slug, site);
   if (!post) notFound();
   const db = await websiteDb();

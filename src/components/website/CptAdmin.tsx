@@ -223,7 +223,7 @@ export function CptAdmin() {
                     <td>{String(p.Updated ?? "")}</td>
                     <td>
                       <button type="button" onClick={() => void openPost(p)}>Edit sections</button>{" "}
-                      <a href={`/website-preview/${encodeURIComponent(String(p.Site ?? "main").toLowerCase().replace(/[^a-z0-9]+/g, "-"))}/${String(p.Slug ?? "")}`}>Preview</a>
+                      <a href={`/website-preview/${encodeURIComponent(/^[a-z0-9][a-z0-9-]*$/.test(String(p.Site ?? "")) ? String(p.Site) : String(p.Site ?? "main").toLowerCase().replace(/[^a-z0-9]+/g, "-"))}/${String(p.Slug ?? "")}`}>Preview</a>
                     </td>
                   </tr>
                 );

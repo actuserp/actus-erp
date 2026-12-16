@@ -80,6 +80,7 @@ export default async function WaitlistPage() {
                 <li key={s.id}>
                   <strong>{s.email}</strong>
                   {s.createdAt ? ` · joined ${s.createdAt.slice(0, 10)}` : ""}
+                  {s.source ? ` · ${s.source}` : ""}{s.utmCampaign ? ` · campaign ${s.utmCampaign}` : ""}{s.page ? ` · ${s.page}` : ""}
                 </li>
               ))}
             </ul>

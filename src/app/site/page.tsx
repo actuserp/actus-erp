@@ -32,7 +32,7 @@ export default async function SiteHomePage() {
   const hasHero = data?.content.some((b) => b.type === "Hero");
   const posts = site ? await listPublishedPosts(site) : [];
   const pages = site ? (await listPages(site)).filter((p) => isPublished(p.status, p.publishAt, p.unpublishAt) && p.slug.replace(/^\//, "") !== "home") : [];
-  const blockData = data && site ? await loadWebsiteBlockData(getDb(), data, site.entity, { site }) : undefined;
+  const blockData = data && site ? await loadWebsiteBlockData(getDb(), data, site.entity, { site, pageSlug: "actus-home" }) : undefined;
   const siteDesign = site ? await loadSiteDesign(getDb(), site) : null;
   const schema = home ? absolutizeSchemaUrl(await getSchemaForTarget(home.id, undefined, "/"), await siteOrigin()) : null;
 

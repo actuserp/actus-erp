@@ -163,7 +163,7 @@ test("Codex ten: signature survives save, private bridge, isolation, runtime", (
   assert.match(app, /\/widgets\?embed=/);
   assert.match(page, /q\.get\("embed"\)/);
   const blocks = fs.readFileSync(path.join(root, "src/components/website/block-components.tsx"), "utf8");
-  assert.match(blocks, /if \(h === "\/"\) return stagingBase;/);
+  assert.match(blocks, /bare === "\/" \? stagingBase/);
   assert.match(blocks, /actus-dropdown::before/);
   const mig26 = fs.readFileSync(path.join(root, "supabase/migrations/0026_widget_package_scope.sql"), "utf8");
   assert.match(mig26, /PRIMARY KEY \(slug, version, tier, owner_entity\)/);

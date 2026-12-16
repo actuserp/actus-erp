@@ -381,9 +381,20 @@ export async function validatePreviewToken(
     | undefined;
   if (!row) return false;
   if (new Date(row.expires_at).getTime() <= Date.now()) return false;
-  // Bound tokens only open their own site and business (F14). Legacy
-  // unbound tokens keep working for the item they were minted for.
-  if (row.site_id && binding.siteId && row.site_id !== binding.siteId) return false;
-  if (row.entity && binding.entity && row.entity !== binding.entity) return false;
+  // One correct site and business (F33): when the caller names a
+  // site/business, the token must be bound to exactly that site and
+  // business. Legacy unbound tokens no longer open a named site;
+  // mint a fresh bound token instead.
+  if (binding.siteId && row.site_id !== binding.siteId) return false;
+  if (binding.entity && row.entity !== binding.entity) return false;
   return true;
+}
+
+/** Revoke preview tokens for one item (F33). Returns rows removed. */
+export async function revokePreviewTokens(db: ActusDb, kind: ContentKind, itemId: string): Promise<number> {
+  await ensureWebsiteTables(db);
+  const res = (await db.prepare(
+    "DELETE FROM website_preview_tokens WHERE kind = ? AND item_id = ?"
+  ).run(kind, itemId)) as { changes?: number };
+  return Number(res.changes ?? 0);
 }

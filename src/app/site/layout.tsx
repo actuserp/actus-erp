@@ -7,7 +7,7 @@ import { headers } from "next/headers";
 import { getDb } from "@/lib/db";
 import { getSite, listPages, isPublished } from "@/lib/website/data";
 import { loadSiteDesign } from "@/lib/website/access";
-import { WebsiteBlockView } from "@/components/website/block-components";
+import { WebsiteBlockView, WebsiteDataProvider } from "@/components/website/block-components";
 import { resolveDesign } from "@/lib/website/builder";
 import { ACTUS_FOOTER, ACTUS_HEADER_LINKS } from "@/lib/website/actus-footer";
 
@@ -46,6 +46,7 @@ export default async function SiteLayout({ children }: { children: React.ReactNo
       }
     : { headerText: site.name, headerLinks: pages.map((p) => ({ label: p.title, href: "/site/" + p.slug.replace(/^\//, "") })) });
   return (
+    <WebsiteDataProvider data={{ jobs: [], records: {}, publicBase: "/site" }}>
     <div className="wb-site">
       <WebsiteBlockView
         block={{
@@ -80,5 +81,6 @@ export default async function SiteLayout({ children }: { children: React.ReactNo
         design={design}
       />
     </div>
+    </WebsiteDataProvider>
   );
 }
