@@ -1478,9 +1478,11 @@ export async function listFirstProcessOptions(db: ActusDb, mapsDb: ActusDb): Pro
     .filter((m) => !m.demo || graphed.has(m.id));
 }
 
-// Create the first process map in Entity 1: from a starter template, from
-// a copy of a demo map (retitled without its [Demo · ...] prefix), or a
-// blank placeholder when the step was skipped.
+// Create the first workflow branch in Entity 1: from a starter
+// template, from a copy of a demo canvas (retitled without its
+// [Demo · ...] prefix), or a blank placeholder when the step was
+// skipped. The canvas plus a linked workflow record are created, so
+// the branch on the one process tree opens the workflow builder.
 export async function createFirstMap(
   db: ActusDb,
   mapsDb: ActusDb,
@@ -1521,6 +1523,46 @@ export async function createFirstMap(
       pos
     );
     await insertMeta(db, "workflows:process-maps", mapId, today, user);
+    // The workflow record the branch opens, linked to this canvas.
+    const workflowId = "wf-tree-" + mapId;
+    const existingWf = await db
+      .prepare("SELECT id FROM seed_rows WHERE db_key = 'workflows:workflows' AND id = ?")
+      .get(workflowId);
+    if (!existingWf) {
+      let wfCols: [string, string?][] = [
+        ["Workflow"], ["Trigger", "chip"], ["Runs"], ["Status", "chip"],
+        ["Due", "date"], ["Role", "chip"], ["Entity"],
+      ];
+      try {
+        const colsRow = (await db
+          .prepare("SELECT cols FROM seed_dbs WHERE key = 'workflows:workflows'")
+          .get()) as { cols: string } | undefined;
+        if (colsRow) wfCols = JSON.parse(colsRow.cols) as [string, string?][];
+      } catch { /* canonical columns stand */ }
+      const wfCells: unknown[] = [workflowId];
+      for (const col of wfCols) {
+        if (col[0] === "Workflow") wfCells.push(title);
+        else if (col[0] === "Trigger") wfCells.push("Manual");
+        else if (col[0] === "Runs") wfCells.push(0);
+        else if (col[0] === "Status") wfCells.push("Active");
+        else if (col[0] === "Role") wfCells.push("Owner");
+        else if (col[0] === "Entity") wfCells.push(WORKING_ENTITY);
+        else wfCells.push("");
+      }
+      const wfPos = (await db
+        .prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = 'workflows:workflows'")
+        .get() as { m: number }).m + 1;
+      await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?)").run(
+        "workflows:workflows", workflowId, JSON.stringify(wfCells), wfPos
+      );
+      await insertMeta(db, "workflows:workflows", workflowId, today, user);
+      try {
+        await db.prepare(
+          "INSERT INTO custom_values (db_key, col_id, row_id, value) VALUES ('workflows:workflows', 'map', ?, ?) " +
+            "ON CONFLICT (db_key, col_id, row_id) DO NOTHING"
+        ).run(workflowId, JSON.stringify(mapId));
+      } catch { /* link column absent on this install */ }
+    }
     await db.exec("COMMIT");
   } catch (err) {
     try {
@@ -1533,8 +1575,8 @@ export async function createFirstMap(
   await mapsDb.exec("BEGIN");
   try {
     await mapsDb.prepare(
-      `INSERT INTO process_maps (id, title, seed_key, current_json, after_a_json, after_b_json, after_c_json, updated_at, entity)
-       VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`
+      `INSERT INTO process_maps (id, title, seed_key, current_json, updated_at, entity)
+       VALUES (?, ?, ?, ?, ?, ?)`
     ).run(mapId, title, mapId, JSON.stringify(graph), today, WORKING_ENTITY);
     await mapsDb.exec("COMMIT");
   } catch (err) {

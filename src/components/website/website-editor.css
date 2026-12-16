@@ -29,6 +29,9 @@
   background: var(--panel-bg, #fff);
   border: 1px solid #e3e6e9;
   border-radius: 10px;
+  /* Opaque above the bar too, so page copy never shows through
+     the band over it while scrolling. */
+  box-shadow: 0 -48px 0 0 var(--bg, #fff);
 }
 
 .website-editor-back {

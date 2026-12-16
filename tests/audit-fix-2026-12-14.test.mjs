@@ -23,12 +23,14 @@ test("kept databases are offered in Existing sources for tab restore", () => {
   assert.match(crm, /offeredTargets\[dbKey\]/);
 });
 
-test("delete UI exists for experiment, process tree, workflow, and website page", () => {
+test("delete UI exists for experiment, branch, workflow, and website page", () => {
   assert.match(read("src/app/constraints/page.tsx"), /Delete experiment/);
   assert.match(read("src/app/api/constraints/route.ts"), /delete-experiment/);
   assert.match(read("src/lib/constraints.ts"), /export async function deleteExperiment/);
-  assert.match(crm, /data-map-delete/);
-  assert.match(crm, /Delete process tree/);
+  // Collect item 11: branches are removed from the one tree; the
+  // workflow and canvas stay. Canvas delete remains an API route.
+  assert.match(crm, /data-branch-remove/);
+  assert.match(crm, /Remove branch/);
   assert.match(read("src/app/api/maps/route.ts"), /export async function DELETE/);
   assert.match(read("src/lib/maps.ts"), /export async function deleteMap/);
   assert.match(crm, /wfDeleteBtn/);
@@ -36,7 +38,7 @@ test("delete UI exists for experiment, process tree, workflow, and website page"
   assert.match(crm, /data-page-delete/);
   assert.match(crm, /Delete website page/);
   // Confirmations name the record being deleted.
-  assert.match(crm, /data-map-delete-label/);
+  assert.match(crm, /data-branch-label/);
   assert.match(crm, /data-page-delete-label/);
 });
 

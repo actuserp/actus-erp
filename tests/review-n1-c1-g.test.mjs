@@ -291,8 +291,8 @@ test("G3: AI builder drafts Dispatch Approval; editor surface exists", () => {
   assert.equal(widgets.validateManifest(draft).ok, true);
   const page = read("src/app/widgets/page.tsx");
   for (const label of [
-    "Private draft editor", "Upload widget.json", "Validate",
-    "Preview with sample data", "Save to My Library", "Main tab",
+    "Your private draft", "Upload widget.json", "Validate",
+    "Preview with sample data", "Add to my ERP", "Main tab",
     "Subtab", "Submit for review", "Reinstall v", "keeps data",
   ]) {
     assert.ok(page.includes(label), label);

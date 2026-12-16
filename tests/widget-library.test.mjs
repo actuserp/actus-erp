@@ -110,8 +110,9 @@ test("library page: exact shell, search, categories, badges, review queue", () =
   assert.match(page, /StandaloneShell active="widgets"/);
   assert.match(page, /Search widgets/);
   for (const label of ["Core", "Community", "Private", "Review queue", "Approve for core",
-    "Approve community", "Request changes", "Reject", "Build a widget with AI",
-    "Offer a widget to the library", "Install a private widget from GitHub",
+    "Approve community", "Request changes", "Reject", "Create with AI", "Browse widgets", "My widgets", "Private widgets",
+    "Shared library", "Install a private widget from GitHub", "Add to my ERP",
+    "Preview with sample data",
     "Add just for me", "Update to", "Disable", "Remove"]) {
     assert.ok(page.includes(label), label);
   }
@@ -131,7 +132,7 @@ test("sidebar has Add widget and search finds the library", () => {
   assert.match(app, /railAddWidgetBtn/);
   assert.match(app, /Add widget/);
   assert.match(app, /Widget Library/);
-  assert.match(app, /widgets: \{ label: "Widget Library"/);
+  assert.match(app, /widgets: WIDGET_LIBRARY_CONTEXT/);
 });
 
 test("API enforces session, business scope, manage role, and permissions", () => {

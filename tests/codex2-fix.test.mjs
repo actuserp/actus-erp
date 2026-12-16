@@ -203,22 +203,18 @@ const graph = {
   ],
 };
 
-test("published version must match the phase the run starts from", async () => {
+test("runs start from the Current state version only", async () => {
   const db = fakeDb();
   const current = await proc.publishVersion(db, "Entity 1", "map-1", "current", graph, "Ada");
-  const future = await proc.publishVersion(db, "Entity 1", "map-1", "afterA", graph, "Ada");
+  // Collect item 10: alternate designs cannot publish in Actus.
   await assert.rejects(
-    proc.startRun(db, "Entity 1",
-      { versionId: future.id, phase: "current", linkedTitle: "Job", idempotencyKey: "r-phase" }, "Ada"),
-    /not current/);
+    proc.publishVersion(db, "Entity 1", "map-1", "afterA", graph, "Ada"),
+    /Current state only/);
   const ok = await proc.startRun(db, "Entity 1",
     { versionId: current.id, phase: "current", linkedTitle: "Job", idempotencyKey: "r-phase-2" }, "Ada");
   assert.equal(ok.created, true);
-  // Panel picks the latest version of the phase on screen and
-  // sends that phase with the start request.
   const js = fs.readFileSync(path.join(root, "src/app/erp/crm-app.js"), "utf8");
-  assert.ok(js.includes("v.phase === MB.phase"), "latest version filtered by phase");
-  assert.ok(js.includes('action: "start-run", versionId: MB.latestVersionId, phase: MB.phase'));
+  assert.ok(js.includes('action: "start-run", versionId: MB.latestVersionId, phase: "current"'));
 });
 
 test("SOP acknowledgment is checked against the exact version", async () => {

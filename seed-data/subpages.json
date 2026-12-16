@@ -151,10 +151,17 @@
    "module": "m8"
   },
   {
+   "label": "Reports",
+   "key": "reports",
+   "icon": "pie",
+   "desc": "Charts and report cards for income, expenses, cash flow, bills, and invoices. Pick the businesses, locations, and dates, and arrange the cards your way.",
+   "module": "m8"
+  },
+  {
    "label": "Combined P&L and balance sheet",
    "key": "combined-reports",
    "icon": "pie",
-   "desc": "One column per entity plus a total. Intercompany balances are not eliminated.",
+   "desc": "Pick businesses and locations to compare. One column per business and location, plus a total. Intercompany balances are not eliminated.",
    "module": "m8"
   },
   {
@@ -684,9 +691,9 @@
  ],
  "workflows": [
   {
-   "label": "Process trees",
+   "label": "Process tree",
    "icon": "map",
-   "desc": "The mapped processes, the center of Actus. Every module's work shows up here as steps assigned to roles.",
+   "desc": "The one process tree, the center of Actus. Demand, Supply, and Operations branches open workflows, where steps are assigned to roles.",
    "module": "m3",
    "key": "process-maps"
   },
@@ -984,12 +991,6 @@
    "module": "m15"
   },
   {
-   "label": "SEO records",
-   "icon": "find",
-   "desc": "Per-page SEO titles, descriptions, keyphrases, and schema.",
-   "key": "seo"
-  },
-  {
    "label": "Menus",
    "icon": "list",
    "desc": "Navigation menus shown on the public site.",
@@ -1004,41 +1005,6 @@
    "module": "m15"
   },
   {
-   "label": "SEO tools",
-   "icon": "find",
-   "desc": "Keywords, page checks, and search rankings.",
-   "module": "m44",
-   "dbKey": "marketing:seo-tools"
-  },
-  {
-   "label": "Appointment booking",
-   "icon": "clock",
-   "desc": "A booking page that lands appointments on the calendar.",
-   "module": "m47",
-   "dbKey": "marketing:appointment-booking"
-  },
-  {
-   "label": "Community forum",
-   "icon": "chat",
-   "desc": "A space for customers to ask and answer.",
-   "module": "m89",
-   "dbKey": "marketing:community-forum"
-  },
-  {
-   "label": "White labeling",
-   "icon": "tag",
-   "desc": "Your branding on the portal, invoices, and emails.",
-   "module": "m92",
-   "dbKey": "marketing:white-labeling"
-  },
-  {
-   "label": "AI content generation",
-   "icon": "sparkles",
-   "desc": "Draft posts and pages from the business's own records.",
-   "module": "m95",
-   "dbKey": "marketing:ai-content-generation"
-  },
-  {
    "label": "MCP tokens",
    "icon": "key",
    "desc": "Per-connection tokens that let outside AI tools edit the website over MCP or REST.",
@@ -1050,7 +1016,7 @@
    "desc": "Every change an outside AI made to the website, with when and what.",
    "key": "ai-change-log"
   }
-  ],
+ ],
  "channels": [
   {
    "label": "Team channels",

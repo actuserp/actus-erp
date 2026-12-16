@@ -548,7 +548,7 @@ test("P3: channel invite is a collapsed toolbar action, canvas opens readable", 
   assert.ok(js.includes("MB.zoom = 1;"), "opens at 100 percent");
   assert.ok(js.includes("if (!MB.fitDone) { MB.fitDone = true; mapReadableDefault(); }"),
     "open uses the readable default, not fit");
-  assert.ok(js.includes("Fit whole tree"), "Fit remains as a secondary command");
+  assert.ok(js.includes("Fit whole canvas"), "Fit remains as a secondary command");
   // Workflow strip labels are separated, not joined.
   assert.ok(js.includes('"<strong>" + esc(n.title) + "</strong>"'), "step title is its own element");
   assert.ok(!js.includes("wf-canvas-kind"), "joined kind label removed");

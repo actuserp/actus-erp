@@ -44,6 +44,7 @@ import { createHash } from "node:crypto";
 import type { ActusDb } from "./db";
 import { logAuditEvent } from "./audit";
 import { normalizeEntityTag } from "./company-access";
+import { ensureProcessDesignArchive } from "./process-tree";
 import { STARTER_MODULES, type WorkspaceMode } from "./workspace-tabs";
 import { SECRET_DB_KEYS, containsSecretValue, redactSecretText } from "./integration-secrets";
 
@@ -440,13 +441,14 @@ export async function exportTemplate(db: ActusDb, entity: string, opts: ExportOp
   const maps = (
     await tryAll<Record<string, unknown>>(
       db,
-      "SELECT id, title, seed_key, current_json, after_a_json, after_b_json, after_c_json FROM process_maps WHERE entity = ? ORDER BY title ASC",
+      "SELECT id, title, seed_key, current_json FROM process_maps WHERE entity = ? ORDER BY title ASC",
       [tag]
     )
   ).map((m) => ({
     id: m.id, title: m.title, seedKey: m.seed_key ?? null,
-    current: parseJson(m.current_json, {}), afterA: parseJson(m.after_a_json, null),
-    afterB: parseJson(m.after_b_json, null), afterC: parseJson(m.after_c_json, null),
+    // Current state only: alternate designs are BPIC diagnostic
+    // territory and never travel in an Actus template.
+    current: parseJson(m.current_json, {}),
   }));
 
   // Allowlisted setup rows only, counters reset, entity retagged on
@@ -874,15 +876,34 @@ export async function installTemplate(
         continue;
       }
       await db
-        .prepare("INSERT INTO process_maps (id, title, seed_key, current_json, after_a_json, after_b_json, after_c_json, updated_at, entity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING")
+        .prepare("INSERT INTO process_maps (id, title, seed_key, current_json, updated_at, entity) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING")
         .run(
           id, text(m.title), m.seedKey == null ? null : text(m.seedKey),
           JSON.stringify(remapGraph(m.current ?? {})),
-          m.afterA == null ? null : JSON.stringify(remapGraph(m.afterA)),
-          m.afterB == null ? null : JSON.stringify(remapGraph(m.afterB)),
-          m.afterC == null ? null : JSON.stringify(remapGraph(m.afterC)),
           new Date().toISOString(), tag
         );
+      // A template exported before collect item 10 may carry legacy
+      // alternate designs. They are preserved in the archive, off
+      // every screen, never planted as live Actus designs.
+      const legacy = m as unknown as Record<string, unknown>;
+      for (const key of ["afterA", "afterB", "afterC"]) {
+        if (legacy[key] == null) continue;
+        try {
+          await ensureProcessDesignArchive(db);
+          await db
+            .prepare(
+              "INSERT INTO process_design_archive (id, entity, map_id, map_title, design_key, graph_json, archived_at) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (entity, map_id, design_key) DO NOTHING"
+            )
+            .run(
+              "pda-tpl-" + id + "-" + key, tag, id, text(m.title), key,
+              JSON.stringify(remapGraph(legacy[key] as never)),
+              new Date().toISOString().slice(0, 10)
+            );
+        } catch {
+          /* archive unavailable: the Current state still installed */
+        }
+      }
       bump(created, "maps");
     }
 

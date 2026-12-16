@@ -1,8 +1,10 @@
 // Executable workflows + AI at the step (Batch C, Dec 14, 2026,
 // scorecard IDs 13-20, 32, 33, 36). Actus's own implementation of
-// the BPIC builder experience: human purple, tool orange, AI red
-// step cards, Current plus Future A/B/C designs, cost and time on
-// every card, and routed arrows with decisions and merges. On top
+// the builder experience: human purple, tool orange, AI red step
+// cards, the Current state only (alternate designs are BPIC
+// diagnostic territory, archived out of Actus by the Doctor
+// consolidation in process-tree.ts), cost and time on every card,
+// and routed arrows with decisions and merges. On top
 // of the drawing sits the runner: a published version is immutable,
 // a run binds to one job or order, and every step records queued,
 // started, completed, and reopened events so waiting time, handling
@@ -17,11 +19,18 @@ export { orderedTaskNodes };
 
 export type AssigneeKind = "person" | "tool" | "ai" | "other";
 export type ExecutionMode = "human" | "ai-assisted" | "ai-executed" | "automated";
-export type Phase = "current" | "afterA" | "afterB" | "afterC";
-export const PHASES: Phase[] = ["current", "afterA", "afterB", "afterC"];
+/** Actus publishes and runs the Current state only. The phase field
+ *  stays on stored versions so runs bound to older versions keep
+ *  working, but no new alternate design can be created, listed, or
+ *  chosen through the API. */
+export type Phase = "current";
+export const PHASES: Phase[] = ["current"];
 export const PHASE_LABELS: Record<Phase, string> = {
-  current: "Current", afterA: "Future A", afterB: "Future B", afterC: "Future C",
+  current: "Current state",
 };
+export function isCurrentPhase(value: unknown): value is Phase {
+  return value === "current";
+}
 // BPIC card colors, replicated as the design language.
 export const STEP_KIND_COLORS: Record<AssigneeKind, string> = {
   person: "#7c6bd9", tool: "#dd7f2e", ai: "#c73e2c", other: "#62666d",
@@ -233,9 +242,10 @@ export function summarizeDesign(phase: Phase, graph: ProcessGraph | null | undef
     verified: steps.length > 0 && estimates === 0,
   };
 }
-/** ID 13: compare all four designs side by side. */
+/** Summarize the Current state design. Alternate designs are not
+ *  part of Actus, so there is nothing to compare against. */
 export function compareDesigns(graphs: Partial<Record<Phase, ProcessGraph | null>>) {
-  return PHASES.map((p) => summarizeDesign(p, graphs[p]));
+  return [summarizeDesign("current", graphs.current)];
 }
 
 export function graphHash(graph: ProcessGraph): string {
@@ -523,6 +533,9 @@ export async function publishVersion(
   db: ActusDb, entity: string, mapId: string, phase: Phase,
   graph: ProcessGraph, publishedBy: string
 ) {
+  if (!isCurrentPhase(phase)) {
+    throw new Error("Actus publishes the Current state only. Alternate designs belong to the BPIC diagnostic.");
+  }
   const errors = validateGraph(graph);
   if (errors.length) throw new Error(errors.join(" "));
   const row = (await db.prepare(
@@ -544,12 +557,15 @@ export async function getVersion(db: ActusDb, entity: string, versionId: string)
 }
 export async function listVersions(db: ActusDb, entity: string, mapId: string) {
   return db.prepare(
-    "SELECT id,phase,version_no,graph_hash,published_by,published_at FROM process_versions WHERE entity=? AND map_id=? ORDER BY published_at DESC"
+    "SELECT id,phase,version_no,graph_hash,published_by,published_at FROM process_versions WHERE entity=? AND map_id=? AND phase='current' ORDER BY published_at DESC"
   ).all(entity, mapId);
 }
 export async function recordDesignChoice(
   db: ActusDb, entity: string, mapId: string, phase: Phase, by: string, note = ""
 ) {
+  if (!isCurrentPhase(phase)) {
+    throw new Error("Actus keeps the Current state only. Alternate designs belong to the BPIC diagnostic.");
+  }
   await db.prepare(
     `INSERT INTO process_design_choices (entity,map_id,chosen_phase,chosen_by,chosen_at,note) VALUES (?,?,?,?,?,?)
      ON CONFLICT (entity,map_id) DO UPDATE SET chosen_phase=EXCLUDED.chosen_phase,chosen_by=EXCLUDED.chosen_by,chosen_at=EXCLUDED.chosen_at,note=EXCLUDED.note`
@@ -557,7 +573,12 @@ export async function recordDesignChoice(
   return { mapId, chosenPhase: phase, chosenBy: by };
 }
 export async function getDesignChoice(db: ActusDb, entity: string, mapId: string) {
-  return (await db.prepare("SELECT * FROM process_design_choices WHERE entity=? AND map_id=?").get(entity, mapId)) ?? null;
+  const row = (await db.prepare("SELECT * FROM process_design_choices WHERE entity=? AND map_id=?").get(entity, mapId)) as
+    Record<string, unknown> | undefined;
+  // A legacy alternate-design choice is archived by the Doctor
+  // consolidation and never reads back into Actus meanwhile.
+  if (!row || row.chosen_phase !== "current") return null;
+  return row;
 }
 
 function nextNodes(graph: ProcessGraph, nodeId: string): ProcessNode[] {
@@ -687,11 +708,15 @@ export async function startRun(
     return { run: existing, created: false };
   }
   if (!version) throw new Error("Publish a version first, then start a run from it.");
-  // A run starts from the design on screen: a version published
-  // from another phase (Current vs Future A/B/C) is never silently
-  // substituted just because it was published most recently.
+  // A run starts from the Current state design on screen. A legacy
+  // alternate-design version is never substituted for it; runs
+  // already bound to such a version keep moving through
+  // transitionRun, which reads the frozen graph directly.
+  if (version.phase !== "current") {
+    throw new Error("That published version is a legacy alternate design, archived out of Actus. Publish the Current state, then start the run.");
+  }
   if (input.phase && version.phase !== input.phase) {
-    throw new Error(`That published version is ${String(version.phase)}, not ${input.phase}. Publish the ${input.phase} design, then start the run.`);
+    throw new Error("Publish the Current state design, then start the run from it.");
   }
   const graphErrors = validateGraph(version.graph);
   if (graphErrors.length) {

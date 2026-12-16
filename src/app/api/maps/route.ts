@@ -7,7 +7,8 @@ import { CompanyAccessError } from "@/lib/company-access";
 
 export const dynamic = "force-dynamic";
 
-// Process maps (Batch A P0): session required, company-scoped reads
+// Builder canvases and the one process tree spine (Batch A P0):
+// session required, company-scoped reads
 // and writes, awaited commit, stale-edit rejection by revision.
 // A signed-out caller gets 401 and no map data.
 export async function GET(request: Request) {
@@ -42,9 +43,6 @@ export async function POST(request: Request) {
     title?: string;
     seedKey?: string | null;
     current?: MapGraph;
-    afterA?: MapGraph | null;
-    afterB?: MapGraph | null;
-    afterC?: MapGraph | null;
     entity?: string | null;
     revision?: number | null;
   };
@@ -52,6 +50,13 @@ export async function POST(request: Request) {
     body = (await request.json()) as typeof body;
   } catch {
     return jsonResponse({ error: "Invalid JSON body" }, 400);
+  }
+  const raw = body as Record<string, unknown>;
+  if (raw.afterA != null || raw.afterB != null || raw.afterC != null) {
+    return jsonResponse(
+      { error: "Actus keeps the Current state only. Alternate designs belong to the BPIC diagnostic and are not saved here." },
+      400
+    );
   }
   if (
     typeof body.id !== "string" ||
@@ -72,9 +77,6 @@ export async function POST(request: Request) {
         title: body.title,
         seedKey: body.seedKey ?? null,
         current: body.current,
-        afterA: body.afterA ?? null,
-        afterB: body.afterB ?? null,
-        afterC: body.afterC ?? null,
         entity: body.entity ?? session.defaultEntity,
         revision: typeof body.revision === "number" ? body.revision : null,
       },

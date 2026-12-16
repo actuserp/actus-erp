@@ -33,7 +33,7 @@ export const ROUTE_INVENTORY: RouteInventoryEntry[] = [
   { route: "/templates", surface: "staff", purpose: "Templates inside the ERP shell." },
   { route: "/usage", surface: "staff", purpose: "Usage inside the ERP shell." },
   { route: "/waitlist", surface: "staff", purpose: "Waitlist admin inside the ERP shell." },
-  { route: "/widgets", surface: "staff", purpose: "Widget Library inside the ERP shell; ?embed= renders one widget frame only." },
+  { route: "/widgets", surface: "staff", purpose: "Widget Library, its own section inside the ERP shell (not Databases / views); ?embed= renders one widget frame only." },
   { route: "/website-admin", surface: "staff", purpose: "Website admin inside the ERP shell (N1)." },
   { route: "/website-preview", surface: "staff", purpose: "Bare website diagnostics inside the ERP shell (N1)." },
   {

@@ -1,7 +1,7 @@
-// Create process tree route (Dec 13, 2026), sweep part 1 finding 4
-// and part 2 finding 31: a workflow with no linked tree had blocked
-// steps and a picker with existing trees only, and the process trees
-// list dead-ended when its list database was missing.
+// Add branch route (Dec 13, 2026; collect item 11, Dec 16): a
+// workflow with no builder canvas had blocked steps. Creating one
+// links the workflow and adds its branch to the one process tree;
+// no route creates a second tree.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -51,7 +51,7 @@ function loadClient(overrides = {}) {
       rows: [["pm1", "Lead to paid invoice", "14", "", "2026-12-02", "Entity 8"]],
     },
     "workflows:workflows": {
-      cols: [],
+      cols: [["Workflow"], ["Trigger", "chip"], ["Runs"], ["Status", "chip"], ["Due", "date"], ["Role", "chip"], ["Entity"]],
       rows: [["wf9", "New lead follow up", "Form submitted", 0, "Active", "", "Sales rep", "Entity 8"]],
     },
     "users:roles-and-permissions": { cols: [], rows: [["r1", "Manager"], ["r2", "Sales rep"]] },
@@ -71,6 +71,7 @@ function loadClient(overrides = {}) {
     "openMap", "api", "mapUid", "mapDefaultGraph", "mapNewStep", "mapNewTaskNode",
     "ALIGN_ROW_MIDDLE", "setSeedCustomValue", "processCategoryOf", "saveProcessCategory",
     "categoryStripHtml", "readOnlyTagHtml", "$", "document",
+    "seedCustomValue", "mapPhaseTotal", "openWorkflow", "seedDb", "seedVisibleRows", "money", "workflowForMap", "mapSeedSteps",
     code
   );
   let uid = 0;
@@ -109,7 +110,21 @@ function loadClient(overrides = {}) {
     () => "",
     () => "",
     (id) => fields[id],
-    { querySelector: () => ({ value: "Demand" }) }
+    { querySelector: () => ({ value: "Demand" }) },
+    (dbKey, colId, rowId) => {
+      const hit = calls.customValues.filter((v) => v.dbKey === dbKey && v.colId === colId && v.rowId === rowId).pop();
+      return hit ? hit.value : "";
+    },
+    () => 0,
+    (id) => calls.opened.push(id),
+    (mod, key) => SEED[mod + ":" + key] || null,
+    (dbKey, sd) => sd.rows.filter((r) => (String(r[5] || "Entity 8")) === "Entity 8"),
+    (n) => "$" + n,
+    (mapId) => {
+      const hit = calls.customValues.filter((v) => v.dbKey === "workflows:workflows" && v.colId === "map" && v.value === mapId).pop();
+      return hit ? { id: hit.rowId } : null;
+    },
+    () => 0
   );
   return { fns, calls, MAPS, SEED, state };
 }
@@ -151,7 +166,7 @@ test("role options come from roles and workflow roles for the business", () => {
   assert.deepEqual(fns.processTreeRoleOptions("Entity 8"), ["Manager", "Sales rep"]);
 });
 
-test("creating from a workflow links the first step to its node and lands on the tree page", async () => {
+test("creating from a workflow links the first step, adds the branch, and lands on the workflow", async () => {
   const { fns, calls, SEED } = loadClient();
   fns.createProcessTreeFlow({
     workflowId: "wf9",
@@ -161,7 +176,7 @@ test("creating from a workflow links the first step to its node and lands on the
     entity: "Entity 8",
     category: "Demand",
   });
-  assert.equal(calls.modal.title, "Create process tree");
+  assert.equal(calls.modal.title, "Create builder canvas");
   assert.match(calls.modal.sub, /Demo Company/);
   assert.match(calls.modal.body, /mTreeName/);
   assert.match(calls.modal.body, /#0072b2/);
@@ -171,8 +186,12 @@ test("creating from a workflow links the first step to its node and lands on the
   await new Promise((resolve) => setTimeout(resolve, 0));
   await new Promise((resolve) => setTimeout(resolve, 0));
 
-  assert.equal(calls.saveMap.length, 1);
+  assert.equal(calls.saveMap.length, 2, "canvas save plus the one process tree spine save");
   const map = calls.saveMap[0];
+  const spine = calls.saveMap[1];
+  assert.equal(spine.seedKey, "actus:process-tree", "spine is the one tree");
+  assert.ok(spine.current.nodes.some((n) => n.kind === "branch" && n.workflowId === "wf9"),
+    "branch node links the workflow");
   assert.equal(map.title, "New lead follow up");
   assert.equal(map.entity, "Entity 8");
   assert.equal(map.current.steps.length, 1);
@@ -184,26 +203,22 @@ test("creating from a workflow links the first step to its node and lands on the
   assert.ok(map.current.edges.some((e) => e.from === "n-start" && e.to === taskNode.id));
   assert.ok(map.current.edges.some((e) => e.from === taskNode.id && e.to === "n-end"));
 
-  assert.equal(calls.seedRows.length, 1);
-  assert.equal(calls.seedRows[0].dbKey, "workflows:process-maps");
-  assert.equal(calls.seedRows[0].customValues.category, "Demand");
-  assert.equal(calls.seedRows[0].cells[5], "Entity 8");
-  assert.ok(SEED["workflows:process-maps"].rows.some((r) => r[0] === map.id), "list row added in memory");
+  assert.equal(calls.seedRows.length, 0, "no new tree list row: one tree only");
 
   assert.ok(
     calls.customValues.some((v) => v.dbKey === "workflows:workflows" && v.colId === "map" && v.rowId === "wf9" && v.value === map.id),
-    "workflow links to the new tree"
+    "workflow links to its builder canvas"
   );
-  assert.deepEqual(calls.opened, [map.id], "lands on the tree page");
+  assert.deepEqual(calls.opened, ["wf9"], "lands on the workflow builder");
 });
 
-test("workflow builder and list wire the create route, with copy rules held", () => {
-  assert.ok(client.includes('id="wfCreateTree"'), "create button beside the picker");
+test("workflow builder and tree wire the add-branch route, with copy rules held", () => {
+  assert.ok(client.includes('id="wfCreateTree"'), "create canvas button in the branch section");
   assert.ok(client.includes('id="wfCreateTree2"'), "create button in the blocked steps state");
-  assert.ok(client.includes("createProcessTreeFlow({})"), "list create route");
+  assert.ok(client.includes("createProcessTreeFlow({})"), "add branch route");
   assert.ok(!client.includes("openMap(null)"), "no unnamed unsaved tree route");
-  assert.ok(client.includes('if (dbKey === "workflows:process-maps") { renderProcessTreesPage(); return; }'), "process trees always render the custom card page, never the generic table");
-  assert.ok(client.includes("function renderProcessTreesList(s)"), "fallback list kept for a missing list database");
+  assert.ok(client.includes('if (dbKey === "workflows:process-maps") { renderProcessTreesPage(); return; }'), "the one process tree renders its custom page, never the generic table");
+  assert.ok(client.includes("function renderProcessTreesList()"), "fallback kept for a missing list database");
   assert.ok(!client.includes('id="newSeedBtn">+ New record'), "no giant New record button anywhere");
   const flow = slice("function createProcessTreeFlow", "function renderProcessTreesList");
   assert.ok(!flow.includes("—"), "no em dashes in create copy");

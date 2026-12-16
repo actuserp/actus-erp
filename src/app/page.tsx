@@ -20,7 +20,7 @@ const FEATURES: { name: string; blurb: string }[] = [
   },
   { name: "HR basics", blurb: "People, roles, and time off." },
   {
-    name: "Process trees and workflows",
+    name: "Process tree and workflows",
     blurb: "The tree of how work flows, inside the ERP.",
   },
   {

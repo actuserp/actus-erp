@@ -294,7 +294,7 @@ export default function WidgetsPage() {
     const ok = await confirm({
       title: `Add "${pkg.manifest.name}" ${scope === "business" ? `to ${entityName || "this business"}` : "just for you"}?`,
       body: `It becomes its own sub-tab. Permissions it asks for: ${pkg.manifest.permissions.join(", ")}. It cannot run code or reach the internet.`,
-      confirmLabel: "Add widget",
+      confirmLabel: "Add to my ERP",
     });
     if (!ok) return;
     const json = await post({ action: "install", slug: pkg.manifest.slug, scope, releaseId: pkg.releaseId });
@@ -340,10 +340,29 @@ export default function WidgetsPage() {
       <main style={{ maxWidth: 980, margin: "0 auto", padding: "2rem 1rem" }}>
         <h1>Widget Library</h1>
         <p>
-          A widget is a sub-tab you plug into Actus, like a plugin. Vibe-code one with your AI
-          coding tool for exactly what your business needs, submit it from GitHub, or install a
-          private one straight from a GitHub URL. Widgets are declarative and sandboxed: no
-          arbitrary code, declared permissions only, scoped to one business.
+          A widget is a small add-on tab for your ERP. It does one specific job your
+          business needs, like an approval list or a calculator, and it lives in your
+          sidebar next to your other tabs.
+        </p>
+        <ol>
+          <li><strong>Browse</strong> the widgets below and preview one with sample data.</li>
+          <li><strong>Add it to my ERP</strong> for everyone in this business, or just for you.</li>
+          <li><strong>Open it from the sidebar.</strong> You can turn it off or remove it here any time.</li>
+        </ol>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 16, margin: "1rem 0" }}>
+          <section style={card}>
+            <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Private widgets</h2>
+            <p>Only your business can see them. No approval and no review queue. Make one with AI below, or bring one in from your own code.</p>
+          </section>
+          <section style={card}>
+            <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Shared library</h2>
+            <p>Widgets other businesses can add too. Each one is checked and reviewed before it is listed here.</p>
+          </section>
+        </div>
+        <p style={{ color: "#6b7280", fontSize: "0.9rem" }}>
+          Every widget runs in a sealed box inside Actus. It cannot run its own code or
+          reach the internet, and it can only use the access listed on its card, inside
+          this one business.
         </p>
         {businesses.length > 1 && (
           <label style={{ display: "block", marginBottom: "1rem" }}>
@@ -356,6 +375,8 @@ export default function WidgetsPage() {
         {entityName && <p>Working in <strong>{entityName}</strong>.</p>}
         {message && <p role="status" style={card}>{message}</p>}
 
+        <h2 id="widget-browse">Browse widgets</h2>
+        <p>Preview a widget first, then add it to my ERP. Adding a widget gives it its own tab in the sidebar.</p>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", margin: "1rem 0" }}>
           <input
             aria-label="Search widgets" placeholder="Search widgets"
@@ -390,7 +411,12 @@ export default function WidgetsPage() {
                 <p style={{ color: "#6b7280", fontSize: "0.85rem" }}>
                   {pkg.manifest.category} · v{pkg.manifest.version} · by {pkg.manifest.author || pkg.createdBy} · signed {pkg.checksum}
                 </p>
-                <p style={{ fontSize: "0.85rem" }}>Permissions: {pkg.manifest.permissions.join(", ")}</p>
+                <p style={{ fontSize: "0.85rem" }}>What it can access: {pkg.manifest.permissions.join(", ")}</p>
+                <p>
+                  <button disabled={busy} onClick={() => { setPreviewManifest(pkg.manifest); document.getElementById("widget-preview")?.scrollIntoView({ behavior: "smooth" }); }}>
+                    Preview with sample data
+                  </button>
+                </p>
                 {pkg.screenshots.length > 0 && (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img src={pkg.screenshots[0]} alt={`${pkg.manifest.name} screenshot`} style={{ width: "100%", borderRadius: 8 }} />
@@ -399,11 +425,11 @@ export default function WidgetsPage() {
                   <div key={scope} style={{ marginTop: 8 }}>
                     <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                       <strong style={{ fontSize: "0.85rem" }}>
-                        {scope === "business" ? entityName || "Business" : "Just for me"}
+                        {scope === "business" ? `Everyone in ${entityName || "this business"}` : "Just for me"}
                       </strong>
                       {!inst && (
                         <button disabled={busy} onClick={() => void install(pkg, scope)}>
-                          {scope === "business" ? `Add to ${entityName || "business"}` : "Add just for me"}
+                          {scope === "business" ? "Add to my ERP" : "Add just for me"}
                         </button>
                       )}
                       {inst && (
@@ -452,6 +478,41 @@ export default function WidgetsPage() {
         </div>
         {approved.length === 0 && <p>No widgets match that search.</p>}
 
+        {previewManifest && (
+          <section id="widget-preview" style={{ ...card, marginTop: "1.5rem" }}>
+            <h2 style={{ marginTop: 0 }}>Preview: {previewManifest.name}</h2>
+            <p style={{ color: "#6b7280", fontSize: "0.9rem" }}>Sample data only. Nothing here is saved, and adding the widget is a separate step on its card above.</p>
+            <iframe
+              ref={previewRef}
+              title={"Preview: " + previewManifest.name}
+              sandbox="allow-scripts"
+              srcDoc={widgetDocument(previewManifest)}
+              style={{ width: "100%", height: 460, border: "1px solid #e5e7eb", borderRadius: 12, background: "#fff" }}
+            />
+          </section>
+        )}
+
+        <h2 id="widget-my" style={{ marginTop: "2rem" }}>My widgets</h2>
+        {installs.length === 0 ? (
+          <p>No widgets added yet. Browse above and choose Add to my ERP on one you like.</p>
+        ) : (
+          <ul>
+            {installs.map((inst) => {
+              const pkg = library.find((x) => x.releaseId === inst.releaseId);
+              return (
+                <li key={inst.id}>
+                  <strong>{pkg ? pkg.manifest.name : inst.slug}</strong>{" "}
+                  {inst.scope === "business" ? `for everyone in ${entityName || "this business"}` : "just for you"}
+                  {inst.enabled ? "" : ", turned off"}
+                  {inst.updateAvailable ? `, update to v${inst.latestVersion} available on its card above` : ""}
+                  {" "}
+                  <button disabled={busy || !inst.enabled} onClick={() => setOpenInstallId(inst.id)}>Open widget</button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
         {openPkg && openInstall && openInstall.enabled && (
           <section style={{ ...card, marginTop: "1.5rem" }}>
             <h2 style={{ marginTop: 0 }}>{openPkg.manifest.name}</h2>
@@ -468,13 +529,13 @@ export default function WidgetsPage() {
           </section>
         )}
 
-        <h2 style={{ marginTop: "2rem" }}>Build a widget with AI</h2>
+        <h2 id="widget-create" style={{ marginTop: "2rem" }}>Create with AI</h2>
         <section style={card}>
           <p>
-            Describe the super specific sub-tab you want. The AI builder drafts a private
-            manifest into the editor below. Preview it with sample data, then Save to My
-            Library to install it just for you with no review queue. Sharing it with the
-            business or the library is a separate, explicit step. Example:
+            Describe the one job you want a tab for, in plain words. The AI drafts a
+            private widget for you. Preview it with sample data, then add it to your
+            ERP with no review queue. Sharing it with the business or the shared
+            library is a separate step you choose. Example:
             &ldquo;Dispatch Approval: list confirmed orders, staff request approval, a
             manager decides, and approval starts the dispatch process.&rdquo;
           </p>
@@ -490,18 +551,19 @@ export default function WidgetsPage() {
               setDraftChecks(json.checks ?? []);
               setDraftErrors([]);
               setPreviewManifest(json.manifest as Manifest);
-              setMessage(`Private draft "${json.manifest.name}" is in the editor below. Preview it, then Save to My Library. Permissions: ${json.manifest.permissions.join(", ")}.`);
+              setMessage(`Private draft "${json.manifest.name}" is ready below. Preview it, then add it to your ERP. What it can access: ${json.manifest.permissions.join(", ")}.`);
               setPrompt("");
             }
-          }}>Draft widget package</button>
+          }}>Create my widget draft</button>
         </section>
 
-        <h2>Private draft editor</h2>
+        <h2>Your private draft</h2>
         <section style={card}>
           <p>
-            Paste or upload a widget.json your AI agent built, validate it, preview it with
-            sample data, and save it to your library as a main tab or a subtab. Drafts are
-            private to you in {entityName || "this business"} until you submit one for review.
+            This is the draft the AI made, or one your own AI tool built. Check it,
+            preview it with sample data, then add it as a main tab or a sub-tab.
+            Drafts stay private to you in {entityName || "this business"} until you
+            choose to share one.
           </p>
           <textarea
             aria-label="Widget manifest JSON" value={draftText}
@@ -551,15 +613,7 @@ export default function WidgetsPage() {
               ))}
             </ul>
           )}
-          {previewManifest && (
-            <iframe
-              ref={previewRef}
-              title={"Preview: " + previewManifest.name}
-              sandbox="allow-scripts"
-              srcDoc={widgetDocument(previewManifest)}
-              style={{ width: "100%", height: 460, border: "1px solid #e5e7eb", borderRadius: 12, background: "#fff", marginTop: 12 }}
-            />
-          )}
+          {previewManifest && <p style={{ fontSize: "0.9rem" }}>Previewing <strong>{previewManifest.name}</strong> with sample data in the preview area above.</p>}
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12, alignItems: "center" }}>
             <label>
               Placement{" "}
@@ -589,10 +643,10 @@ export default function WidgetsPage() {
               });
               if (json) {
                 setDraftText(JSON.stringify(json.manifest, null, 2));
-                setMessage(`"${json.name}" saved to My Library as a ${placement === "main" ? "main tab" : "subtab"} (v${json.manifest.version}). Find it in the sidebar.`);
+                setMessage(`"${json.name}" added to your ERP as a ${placement === "main" ? "main tab" : "sub-tab"} (v${json.manifest.version}). Find it in the sidebar.`);
                 await load(entity);
               }
-            }}>Save to My Library</button>
+            }}>Add to my ERP</button>
             <button disabled={busy || !draftText.trim()} onClick={async () => {
               const manifest = parseDraft();
               if (!manifest) return;
@@ -609,13 +663,14 @@ export default function WidgetsPage() {
           </p>
         </section>
 
-        <h2>Offer a widget to the library</h2>
+        <h2 id="widget-shared">Shared library</h2>
+        <p>Offer a widget here when other businesses should be able to add it too. It is checked and reviewed before it is listed.</p>
         <section style={card}>
           <p>
-            Vibe-coded a widget in your AI coding tool? Submit it from GitHub: a repo, a pull
-            request, or a widget.json file. It enters the review queue with automated security
-            checks. Brendan approves widgets for the core library; approved community widgets
-            are available to everyone with a Community badge.
+            Built a widget with your AI coding tool? Send it in from GitHub: a repo, a
+            pull request, or a widget.json file. It goes through safety checks and a
+            review. Approved widgets are listed in the shared library for every
+            business to add.
           </p>
           <input
             aria-label="GitHub submission URL" value={githubUrl} onChange={(e) => setGithubUrl(e.target.value)}
@@ -632,11 +687,13 @@ export default function WidgetsPage() {
           }}>Submit for review</button>
         </section>
 
-        <h2>Install a private widget from GitHub</h2>
+        <h2 id="widget-private">Private widgets</h2>
+        <p>Private widgets belong to your business only. Nobody else sees them, and there is no approval step.</p>
+        <h3>Install a private widget from GitHub</h3>
         <section style={card}>
           <p>
-            No library approval needed. A private widget belongs to {entityName || "this business"} only,
-            never lists for anyone else, and still passes every security check and permission rule.
+            No approval needed. A private widget belongs to {entityName || "this business"} only
+            and never lists for anyone else. It still passes every safety check.
           </p>
           <input
             aria-label="Private GitHub widget URL" value={privateUrl} onChange={(e) => setPrivateUrl(e.target.value)}
@@ -655,7 +712,7 @@ export default function WidgetsPage() {
 
         {pending.length > 0 && (
           <>
-            <h2>Review queue</h2>
+            <h3>Review queue</h3>
             {pending.map((pkg) => (
               <section key={pkg.releaseId} style={{ ...card, marginBottom: 12 }}>
                 <h3 style={{ marginTop: 0 }}>

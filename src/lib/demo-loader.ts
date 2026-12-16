@@ -39,6 +39,7 @@ import type { ActusDb } from "./db";
 import { copyChartOfAccountsForEntity, insertVerticalDemo, readVerticalDemo, listVerticalDemos } from "./seed";
 import type { VerticalDemo } from "./seed";
 import { ensureStarterWorkspace } from "./workspace-tabs";
+import { planProcessTreeConsolidationFromDb, applyProcessTreeConsolidation } from "./process-tree";
 
 export { readVerticalDemo, listVerticalDemos };
 export type { VerticalDemo };
@@ -293,6 +294,19 @@ export async function loadVerticalDemo(
         await insertMap.run(mapId, m.title, mapId, JSON.stringify(m.current), "2026-12-08", entityTag);
       }
       await mapsDb.exec("COMMIT");
+      // One process tree: the demo entity ships consolidated too, so
+      // its branches sit on the single tree from the first open.
+      const treePlan = await planProcessTreeConsolidationFromDb(db);
+      if (treePlan.changed) {
+        await db.exec("BEGIN");
+        try {
+          await applyProcessTreeConsolidation(db, treePlan, { actor: user });
+          await db.exec("COMMIT");
+        } catch (err) {
+          await db.exec("ROLLBACK");
+          throw err;
+        }
+      }
       return {
         ok: true,
         vertical: vertical.slug,

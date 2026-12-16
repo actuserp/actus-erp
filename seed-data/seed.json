@@ -2177,6 +2177,10 @@
    [
     "Entity",
     "chip"
+   ],
+   [
+    "Location",
+    "chip"
    ]
   ],
   "rows": [
@@ -2185,217 +2189,248 @@
     "JE-1042",
     "2026-12-03",
     "Accrue December rent",
-    "Entity 1"
+    "Entity 1",
+    ""
    ],
    [
     "je3",
     "JE-1039",
     "2026-11-30",
     "Monthly depreciation",
-    "Entity 1"
+    "Entity 1",
+    ""
    ],
    [
     "je4",
     "JE-1038",
     "2026-11-29",
     "Owner draw",
-    "Entity 1"
+    "Entity 1",
+    ""
    ],
    [
     "je5",
     "JE-1043",
     "2026-12-01",
     "Invoice INV-2214 posted",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je6",
     "JE-1044",
     "2026-12-05",
     "Invoice INV-2213 posted",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je7",
     "JE-1045",
     "2026-12-01",
     "Invoice INV-2212 posted",
-    "Entity 1"
+    "Entity 1",
+    "Remote"
    ],
    [
     "je8",
     "JE-1046",
     "2026-12-04",
     "Invoice INV-2211 posted",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je9",
     "JE-1047",
     "2026-12-10",
     "Invoice INV-2215 posted",
-    "Entity 1"
+    "Entity 1",
+    "Remote"
    ],
    [
     "je10",
     "JE-1048",
     "2026-12-01",
     "Invoice INV-2216 posted",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je11",
     "JE-1049",
     "2026-12-01",
     "Payment PAY-501 received",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je12",
     "JE-1050",
     "2026-12-04",
     "Payment PAY-502 received",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je13",
     "JE-1051",
     "2026-12-06",
     "Payment PAY-503 received",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je14",
     "JE-1052",
     "2026-12-05",
     "Payment PAY-504 received",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je15",
     "JE-1053",
     "2026-12-01",
     "Payment PAY-505 received",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je16",
     "JE-1054",
     "2026-12-02",
     "Payment PAY-506 received",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je17",
     "JE-1055",
     "2026-12-03",
     "Expense: pine boards x40",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je18",
     "JE-1056",
     "2026-12-02",
     "Expense: fuel, delivery van 2",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je19",
     "JE-1057",
     "2026-12-01",
     "Expense: team lunch, install crew",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je20",
     "JE-1058",
     "2026-12-01",
     "Expense: design software subscription",
-    "Entity 1"
+    "Entity 1",
+    "Remote"
    ],
    [
     "je21",
     "JE-1035",
     "2026-11-03",
     "November client payment received",
-    "Entity 1"
+    "Entity 1",
+    ""
    ],
    [
     "je22",
     "JE-1036",
     "2026-11-05",
     "November rent paid",
-    "Entity 1"
+    "Entity 1",
+    ""
    ],
    [
     "je23",
     "JE-1037",
     "2026-11-20",
     "November utilities paid",
-    "Entity 1"
+    "Entity 1",
+    ""
    ],
    [
     "je24",
     "JE-1059",
     "2027-01-04",
     "Pay run PR-2027-02 posted (Dec 21 to Jan 3)",
-    "Entity 1"
+    "Entity 1",
+    ""
    ],
    [
     "je25",
     "JE-1060",
     "2027-01-04",
     "Vendor bill BILL-301 posted",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je26",
     "JE-1061",
     "2027-01-04",
     "Vendor bill BILL-302 posted",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je27",
     "JE-1062",
     "2027-01-04",
     "Vendor bill BILL-303 posted",
-    "Entity 1"
+    "Entity 1",
+    "Remote"
    ],
    [
     "je28",
     "JE-1063",
     "2027-01-04",
     "Vendor bill BILL-304 posted",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je29",
     "JE-1064",
     "2027-01-04",
     "Vendor bill BILL-305 posted",
-    "Entity 1"
+    "Entity 1",
+    "Remote"
    ],
    [
     "je30",
     "JE-1065",
     "2027-01-04",
     "Vendor bill BILL-306 posted",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je31",
     "JE-1066",
     "2027-01-04",
     "Bill payment BPAY-501 made",
-    "Entity 1"
+    "Entity 1",
+    ""
    ],
    [
     "je32",
     "JE-1067",
     "2027-01-04",
     "Bill payment BPAY-502 made",
-    "Entity 1"
+    "Entity 1",
+    ""
    ]
   ]
  },
@@ -7442,6 +7477,56 @@
     21,
     "Paused",
     "2026-12-16",
+    "Staff",
+    "Entity 1"
+   ],
+   [
+    "wf-tree-pm5",
+    "Quote to cash",
+    "Manual",
+    0,
+    "Active",
+    "",
+    "Staff",
+    "Entity 1"
+   ],
+   [
+    "wf-tree-pm6",
+    "Supplier onboarding",
+    "Manual",
+    0,
+    "Active",
+    "",
+    "Staff",
+    "Entity 1"
+   ],
+   [
+    "wf-tree-pm7",
+    "Warranty claim flow",
+    "Manual",
+    0,
+    "Active",
+    "",
+    "Staff",
+    "Entity 1"
+   ],
+   [
+    "wf-tree-pm8",
+    "Month end close",
+    "Manual",
+    0,
+    "Active",
+    "",
+    "Staff",
+    "Entity 1"
+   ],
+   [
+    "wf-tree-pm-e1-onboarding",
+    "Client onboarding",
+    "Manual",
+    0,
+    "Active",
+    "",
     "Staff",
     "Entity 1"
    ]
@@ -19572,7 +19657,7 @@
     "Yes",
     "wc-tpl-job-single",
     "JobPosting",
-    ""
+    "{\"showInSidebar\":false}"
    ],
    [
     "wc-pt-testimonials",
@@ -19582,7 +19667,7 @@
     "Yes",
     "",
     "Review",
-    ""
+    "{\"showInSidebar\":false}"
    ],
    [
     "wc-pt-pages",
@@ -19592,7 +19677,7 @@
     "Yes",
     "wc-pt-pages-single",
     "WebPage",
-    "{\"singular\":\"Page\",\"archiveSlug\":\"\",\"archive\":false,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true}"
+    "{\"singular\":\"Page\",\"archiveSlug\":\"\",\"archive\":false,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true,\"showInSidebar\":false}"
    ],
    [
     "wc-pt-features",
@@ -19602,7 +19687,7 @@
     "Yes",
     "wc-pt-features-single",
     "WebPage",
-    "{\"singular\":\"Feature\",\"archiveSlug\":\"/features\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true}"
+    "{\"singular\":\"Feature\",\"archiveSlug\":\"/features\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true,\"showInSidebar\":true}"
    ],
    [
     "wc-pt-industries",
@@ -19612,7 +19697,7 @@
     "Yes",
     "wc-pt-industries-single",
     "WebPage",
-    "{\"singular\":\"Industry\",\"archiveSlug\":\"/industries\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true}"
+    "{\"singular\":\"Industry\",\"archiveSlug\":\"/industries\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true,\"showInSidebar\":true}"
    ],
    [
     "wc-pt-blog",
@@ -19622,7 +19707,7 @@
     "Yes",
     "wc-pt-blog-single",
     "Article",
-    "{\"singular\":\"Blog post\",\"archiveSlug\":\"/blog\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true}"
+    "{\"singular\":\"Blog post\",\"archiveSlug\":\"/blog\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true,\"showInSidebar\":false}"
    ],
    [
     "wc-pt-use-cases",
@@ -19632,7 +19717,7 @@
     "Yes",
     "wc-pt-use-cases-single",
     "WebPage",
-    "{\"singular\":\"Use case\",\"archiveSlug\":\"/use-cases\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true}"
+    "{\"singular\":\"Use case\",\"archiveSlug\":\"/use-cases\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true,\"showInSidebar\":true}"
    ],
    [
     "wc-pt-docs",
@@ -19642,7 +19727,7 @@
     "Yes",
     "wc-pt-docs-single",
     "TechArticle",
-    "{\"singular\":\"Doc\",\"archiveSlug\":\"/docs\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true}"
+    "{\"singular\":\"Doc\",\"archiveSlug\":\"/docs\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true,\"showInSidebar\":true}"
    ]
   ]
  },

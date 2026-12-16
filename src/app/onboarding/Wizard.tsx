@@ -330,12 +330,12 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
   }
 
   async function continueMap() {
-    if (!mapPick) return fail("Pick a starter process tree, or Skip this step.");
+    if (!mapPick) return fail("Pick a starter workflow, or Skip this step.");
     setBusy(true);
     setError("");
     const [kind, id] = mapPick.split(":", 2);
     const res = await post("create-map", kind === "demo" ? { copyMapId: id } : { templateId: id });
-    if (res.error || !res.status) return fail(res.error || "Could not create the process tree.");
+    if (res.error || !res.status) return fail(res.error || "Could not create the workflow.");
     setStatus({ ...res.status, firstRun: status.firstRun });
     setStep(9);
     setBusy(false);
@@ -383,7 +383,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
             <strong>{entity ? entity.legalName : draft.businessName || "ready"}</strong>
             {draft.mapTitle ? (
               <>
-                {" "}and your first process tree is <strong>{draft.mapTitle}</strong>.
+                {" "}and your first workflow branch is <strong>{draft.mapTitle}</strong>.
               </>
             ) : null}
           </p>
@@ -546,7 +546,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
                   ) : (
                     <>no modules switched off for this vertical</>
                   )}
-                  . Templates, fields, and process trees come with the demo data in the next step, when a demo exists.
+                  . Templates, fields, and workflows come with the demo data in the next step, when a demo exists.
                 </p>
                 <p className="ob-note">
                   The preset is per user and per business: it hides those modules in your sidebar for your business only. The
@@ -743,7 +743,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
         {step === 8 ? (
           <section>
             <h2>8 · First process</h2>
-            <p>Pick a starter process tree, or copy one of the demo trees into your business. Or skip this step. Finishing creates a first process tree for you.</p>
+            <p>Pick a starter workflow for the first branch of your process tree, or copy one of the demo workflows into your business. Or skip this step. Finishing creates a first workflow for you.</p>
             <div className="ob-cards">
               {data.templates.map((t) => (
                 <button key={t.id} type="button" className={mapPick === `template:${t.id}` ? "ob-pick selected" : "ob-pick"} onClick={() => setMapPick(`template:${t.id}`)}>
@@ -760,7 +760,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
             </div>
             {draft.mapId ? <p className="ob-note">Already created: {draft.mapTitle}. Picking another replaces it as your first process.</p> : null}
             <div className="ob-actions">
-              <button type="button" className="ob-primary" disabled={busy} onClick={continueMap}>Create process tree and continue</button>
+              <button type="button" className="ob-primary" disabled={busy} onClick={continueMap}>Create workflow and continue</button>
               <button type="button" className="ob-btn" disabled={busy} onClick={() => goTo(9)}>Skip</button>
               <button type="button" className="ob-btn" disabled={busy} onClick={() => goTo(7)}>Back</button>
               <button type="button" className="ob-link" disabled={busy} onClick={defer}>Finish later</button>
@@ -778,7 +778,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
               <li>Modules off: <strong>{modulesOff.length ? modulesOff.length : "none"}</strong></li>
               <li>Stripe: <strong>{data.integrations.stripe ? "Connected" : "Not connected"}</strong></li>
               <li>Groq: <strong>{data.integrations.groq ? "Connected" : "Not connected"}</strong></li>
-              <li>First process: <strong>{draft.mapTitle || "A first process tree will be created"}</strong></li>
+              <li>First workflow: <strong>{draft.mapTitle || "A first workflow will be created"}</strong></li>
             </ul>
             {demoEntity ? (
               <p className="ob-note">
@@ -788,7 +788,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
                 business data stays. Take a last look before finishing if you want to keep exploring it.
               </p>
             ) : null}
-            <p className="ob-note">Finishing marks setup done and opens your process tree. You can review setup later from Settings, then Company setup.</p>
+            <p className="ob-note">Finishing marks setup done and opens your one process tree. You can review setup later from Settings, then Company setup.</p>
             <div className="ob-actions">
               <button type="button" className="ob-primary" disabled={busy} onClick={finish}>Finish and open my process tree</button>
               {demoEntity ? (

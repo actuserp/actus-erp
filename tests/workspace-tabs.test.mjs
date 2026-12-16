@@ -84,9 +84,9 @@ test("client starter rules mirror the library", () => {
 
 // --- Process trees list ------------------------------------------------------
 
-test("process trees sidebar entry points at the process-maps database", () => {
-  const entry = subpages.workflows.find((s) => s.label === "Process trees");
-  assert.ok(entry, "Process trees entry exists");
+test("process tree sidebar entry points at the process-maps database", () => {
+  const entry = subpages.workflows.find((s) => s.label === "Process tree");
+  assert.ok(entry, "Process tree entry exists");
   assert.equal(entry.key, "process-maps");
   assert.ok(seed["workflows:process-maps"], "the database exists in the seed");
   assert.ok(seed["workflows:process-maps"].rows.length > 0);

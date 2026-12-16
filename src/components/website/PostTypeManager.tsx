@@ -16,6 +16,7 @@
 
 import { useState } from "react";
 import type { PostType } from "@/lib/website/types";
+import { cptShowInSidebar } from "@/lib/nav-rules.js";
 
 export function PostTypeManager(props: {
   databases: { key: string; label: string }[];
@@ -27,6 +28,7 @@ export function PostTypeManager(props: {
   const [dbKey, setDbKey] = useState(props.databases[0]?.key ?? "");
   const [slugPattern, setSlugPattern] = useState("/jobs/:slug");
   const [isPublic, setIsPublic] = useState(true);
+  const [showInSidebar, setShowInSidebar] = useState(true);
   const [schema, setSchema] = useState("JobPosting");
   const [singleTemplateId, setSingleTemplateId] = useState("");
   const [status, setStatus] = useState("");
@@ -48,6 +50,7 @@ export function PostTypeManager(props: {
           dbKey,
           slugPattern,
           public: isPublic,
+          settings: { showInSidebar },
           schema: schema || null,
           singleTemplateId: singleTemplateId || null,
         }),
@@ -72,7 +75,21 @@ export function PostTypeManager(props: {
         {postTypes.map((p) => (
           <li key={p.id}>
             <strong>{p.label}</strong> — {p.dbKey} — <code>{p.slugPattern}</code> — {p.public ? "Public" : "Private"}
-            {p.schema ? ` — schema: ${p.schema}` : ""}
+            {p.schema ? ` — schema: ${p.schema}` : ""}{" "}
+            <label>
+              <input type="checkbox" checked={cptShowInSidebar(p)} onChange={async (e) => {
+                await fetch("/api/website/post-types", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    id: p.id, label: p.label, dbKey: p.dbKey, slugPattern: p.slugPattern,
+                    public: p.public, settings: { showInSidebar: e.target.checked },
+                  }),
+                });
+                await refresh();
+                props.onChanged?.();
+              }} /> Show in Website sidebar
+            </label>
           </li>
         ))}
       </ul>
@@ -95,6 +112,9 @@ export function PostTypeManager(props: {
       </label>{" "}
       <label>
         Public <input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
+      </label>{" "}
+      <label>
+        Show in Website sidebar <input type="checkbox" checked={showInSidebar} onChange={(e) => setShowInSidebar(e.target.checked)} />
       </label>{" "}
       <label>
         Schema{" "}

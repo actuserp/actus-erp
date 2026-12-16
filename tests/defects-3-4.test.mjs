@@ -199,7 +199,10 @@ function loadCreateClient(apiOverrides = {}) {
       cols: [["Process tree"], ["Steps"], ["Owner"], ["Updated", "date"], ["Category"], ["Entity"]],
       rows: [["pm1", "Lead to paid invoice", "14", "", "2026-12-02", "Demand", "Entity 8"]],
     },
-    "workflows:workflows": { cols: [], rows: [] },
+    "workflows:workflows": {
+      cols: [["Workflow"], ["Trigger", "chip"], ["Runs"], ["Status", "chip"], ["Due", "date"], ["Role", "chip"], ["Category"], ["Entity"]],
+      rows: [],
+    },
     "users:roles-and-permissions": { cols: [], rows: [["r1", "Sales rep"]] },
   };
   const api = {
@@ -224,6 +227,7 @@ function loadCreateClient(apiOverrides = {}) {
     "openMap", "api", "mapUid", "mapDefaultGraph", "mapNewStep", "mapNewTaskNode",
     "ALIGN_ROW_MIDDLE", "setSeedCustomValue", "processCategoryOf", "saveProcessCategory",
     "categoryStripHtml", "readOnlyTagHtml", "$", "document",
+    "seedCustomValue", "mapPhaseTotal", "openWorkflow", "seedDb", "seedVisibleRows", "money", "workflowForMap", "mapSeedSteps",
     code
   );
   let uid = 0;
@@ -259,7 +263,21 @@ function loadCreateClient(apiOverrides = {}) {
     () => "",
     () => "",
     (id) => fields[id],
-    { querySelector: () => ({ value: "Demand" }) }
+    { querySelector: () => ({ value: "Demand" }) },
+    (dbKey, colId, rowId) => {
+      const hit = calls.customValues.filter((v) => v.dbKey === dbKey && v.colId === colId && v.rowId === rowId).pop();
+      return hit ? hit.value : "";
+    },
+    () => 0,
+    (id) => calls.opened.push(id),
+    (mod, key) => SEED[mod + ":" + key] || null,
+    (dbKey, sd) => sd.rows,
+    (n) => "$" + n,
+    (mapId) => {
+      const hit = calls.customValues.filter((v) => v.dbKey === "workflows:workflows" && v.colId === "map" && v.value === mapId).pop();
+      return hit ? { id: hit.rowId } : null;
+    },
+    () => 0
   );
   return { fns, calls, MAPS, SEED };
 }
@@ -268,36 +286,33 @@ async function settle() {
   for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-test("creating a tree saves the picked Demand category in the row and the custom value", async () => {
+test("adding a branch saves the picked Demand category on the workflow row and custom value", async () => {
   const { fns, calls, SEED } = loadCreateClient();
   fns.createProcessTreeFlow({});
   calls.modal.onSave();
   await settle();
   assert.equal(calls.seedRows.length, 1);
+  assert.equal(calls.seedRows[0].dbKey, "workflows:workflows", "a workflow is created, not a second tree");
   assert.equal(calls.seedRows[0].customValues.category, "Demand");
-  assert.equal(calls.seedRows[0].cells[5], "Demand", "plain Category cell carries Demand");
-  assert.ok(SEED["workflows:process-maps"].rows.some((r) => r[0] === calls.seedRows[0].id));
-  assert.equal(calls.opened.length, 1);
-  assert.match(calls.toasts.at(-1), /Process tree created in Demo Company\./);
+  assert.equal(calls.seedRows[0].cells[7], "Demand", "plain Category cell carries Demand");
+  assert.ok(SEED["workflows:workflows"].rows.some((r) => r[0] === calls.seedRows[0].id));
+  assert.ok(calls.saveMap.some((m) => m.seedKey === "actus:process-tree"), "branch saved on the one tree");
+  assert.equal(calls.opened.length, 1, "lands on the workflow builder");
+  assert.match(calls.toasts.at(-1), /Branch added to the Demo Company process tree under Demand\./);
 });
 
-test("a failed list row write still saves the category on its own", async () => {
-  const { fns, calls, MAPS } = loadCreateClient({
+test("a failed workflow row write says so and does not announce a branch", async () => {
+  const { fns, calls } = loadCreateClient({
     createSeedRowWith: async () => ({ ok: false, error: "cells mismatch" }),
   });
   fns.createProcessTreeFlow({});
   calls.modal.onSave();
   await settle();
-  const fallback = calls.customValues.find(
-    (v) => !v.local && v.dbKey === "workflows:process-maps" && v.colId === "category"
-  );
-  assert.ok(fallback, "category saved after the row write failed");
-  assert.equal(fallback.value, "Demand");
-  assert.equal(Object.keys(MAPS).length, 1, "saved tree stays, with its category");
-  assert.match(calls.toasts.at(-1), /Process tree created in Demo Company\./);
+  assert.equal(calls.opened.length, 0);
+  assert.match(calls.toasts.at(-1), /Could not add the branch in Demo Company\./);
 });
 
-test("when every category write fails, create says so and keeps nothing", async () => {
+test("when the workflow write fails, create says so and opens nothing", async () => {
   const { fns, calls, MAPS } = loadCreateClient({
     createSeedRowWith: async () => ({ ok: false, error: "no" }),
     saveSeedCustomValue: async () => ({ ok: false, error: "no" }),
@@ -305,11 +320,10 @@ test("when every category write fails, create says so and keeps nothing", async 
   fns.createProcessTreeFlow({});
   calls.modal.onSave();
   await settle();
-  assert.equal(Object.keys(MAPS).length, 0);
   assert.equal(calls.opened.length, 0);
   assert.equal(calls.closed, 0, "modal stays open for a retry");
-  assert.match(calls.toasts.at(-1), /Could not create the process tree in Demo Company\./);
-  assert.doesNotMatch(calls.toasts.at(-1), /created in Demo Company\. Add/);
+  assert.match(calls.toasts.at(-1), /Could not add the branch in Demo Company\./);
+  assert.doesNotMatch(calls.toasts.at(-1), /Branch added/);
 });
 
 // --- Defect 3: delete persistence and count math ------------------------------
@@ -342,9 +356,9 @@ test("deleting a tree deletes its saved canvas and clears workflow links", async
   const confirm = slice("function confirmDeleteSeedRecord", "function confirmDeleteCrmRecord");
   assert.match(confirm, /api\.deleteSeedRow\(dbKey, id\)\.then/);
   assert.match(confirm, /delete MAPS\[mapId\]/);
-  assert.match(confirm, /Process tree deleted\./);
+  assert.match(confirm, /Branch record deleted\./);
   assert.ok(
-    confirm.indexOf("api.deleteSeedRow") < confirm.indexOf("Process tree deleted."),
+    confirm.indexOf("api.deleteSeedRow") < confirm.indexOf("Branch record deleted."),
     "deleted toast waits for the server"
   );
 });

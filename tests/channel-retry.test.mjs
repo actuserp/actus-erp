@@ -133,7 +133,7 @@ test("every pending pick goes through the budget-resetting helper", () => {
 
 test("Channels sidebar drops the tab-customization buttons, other modules keep them", () => {
   const sidebar = extractFn(app, "renderSubSidebar");
-  assert.match(sidebar, /group === "channels" \? "" :/);
+  assert.match(sidebar, /group === "channels" \|\| group === "widgets" \? "" :/);
   assert.match(sidebar, /id="subAddTabBtn"/, "Add sub-tab still renders for other modules");
   assert.match(sidebar, /id="subCustomizeBtn"/, "Add or hide tabs still renders for other modules");
   // Customization stays reachable elsewhere.
