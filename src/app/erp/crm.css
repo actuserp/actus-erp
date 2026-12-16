@@ -423,7 +423,7 @@
       }
       /* MULTI-ENTITY (Part 3): combined P&L / balance sheet tables. */
       .report-h { margin: 26px 0 10px; font-size: 16px; }
-      .report-table { width: 100%; border-collapse: collapse; margin: 0 0 8px; font-size: 13.5px; }
+      .report-table { width: max-content; min-width: 100%; max-width: none; border-collapse: collapse; margin: 0 0 8px; font-size: 13.5px; }
       .report-table th, .report-table td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; }
       .report-table thead th {
         background: var(--sidebar-hover); font-weight: 600;
@@ -431,6 +431,12 @@
         box-shadow: inset 0 -1px 0 var(--line);
       }
       .report-table td.money, .report-table th.money { text-align: right; font-variant-numeric: tabular-nums; }
+      /* Inside a modal or side panel the panel is the scroller and
+         there is no sticky toolbar, so headers scroll normally
+         instead of offsetting inside that scroll container. */
+      .modal-card .report-table thead th, .panel-body .report-table thead th,
+      .modal-card table.db th, .panel-body table.db th { position: static; }
+      .modal-card .report-table, .panel-body .report-table { width: 100%; min-width: 0; }
       .report-table .tbl-sub { font-weight: 400; color: var(--text-soft); font-size: 12px; }
       /* Accounting Reports cards and filters (collect item 8). */
       .acct-reports-filters { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-start; margin: 16px 0 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card-bg); }
@@ -452,7 +458,7 @@
       .menu-btn { display: none; width: 36px; height: 36px; border-radius: 6px; align-items: center; justify-content: center; }
       .menu-btn:hover { background: var(--sidebar-hover); }
 
-      .page { flex: 1; overflow-y: auto; padding: 26px 40px 60px; }
+      .page { flex: 1; overflow: auto; padding: 26px 40px 60px; }
       .page-inner { max-width: 1080px; margin: 0 auto; }
       .page-head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
       /* The heading text must be able to shrink inside the flex row, so
@@ -606,7 +612,14 @@
          own vertical scrollbar inside the page scrollbar. The page
          (.page) is the one vertical scroller, and each table keeps its
          horizontal scrollbar directly underneath it. */
-      .table-wrap { border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; overflow-y: visible; max-height: none; scrollbar-gutter: stable; }
+      /* No overflow on the wrap: overflow-x:auto makes it a scroll
+         container, and a sticky th then offsets itself inside the
+         wrap, rendering below the first data row when the page
+         scrolls (live e2e424b Projects). Wide tables scroll
+         horizontally with the page (.page overflow:auto) instead,
+         so the header sticks directly under the toolbar in order:
+         toolbar, header, rows. */
+      .table-wrap { border: 1px solid var(--line); border-radius: 8px; overflow: visible; max-height: none; }
       .table-wrap:has(+ .table-footer) { border-radius: 8px 8px 0 0; }
       table.db { width: max-content; min-width: 100%; border-collapse: collapse; font-size: 13.5px; table-layout: auto; }
       /* Column floors are as low as they go without squeezing words
@@ -1329,7 +1342,7 @@
 
 /* Roles and permissions matrix (feature f71): compact three-column
    matrix grouped by sidebar module, usable at 1158px. */
-.role-matrix-wrap { overflow-x: auto; }
+.role-matrix-wrap { overflow: visible; }
 .role-matrix th:nth-child(2), .role-matrix th:nth-child(3),
 .role-matrix td:nth-child(2), .role-matrix td:nth-child(3) { width: 64px; text-align: center; }
 .role-matrix .role-mod-row td { background: var(--hatch-widget-surface-muted, #f5f4f0); }
@@ -1345,6 +1358,7 @@
 .wb-stat-label { font-size: 12.5px; color: var(--text-faint); }
 .wb-table { width: 100%; border-collapse: collapse; }
 .wb-table th, .wb-table td { text-align: left; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--border, #e5e7eb); font-size: 13.5px; }
+.wb-table thead th { position: sticky; top: var(--sticky-toolbar-h, 0px); z-index: 10; background: var(--card-bg, #fff); box-shadow: inset 0 -1px 0 var(--line, #e5e7eb); }
 .wb-panel-extras { border-top: 1px solid var(--border, #e5e7eb); margin-top: 18px; padding-top: 12px; }
 .wb-panel-extras h3 { margin: 0 0 8px; }
 
@@ -1560,7 +1574,7 @@ tr.row-selected td { background: var(--accent-soft); }
 tr.row-dragging { opacity: 0.45; }
 tr.row-drop-target td { box-shadow: inset 0 2px 0 var(--accent); }
 .selection-bar { display: flex; align-items: center; gap: 10px; padding: 7px 12px; margin-bottom: 8px; border: 1px solid var(--accent); border-radius: 10px; background: var(--accent-soft); font-size: 13px; font-weight: 600; }
-th.col-frozen { position: sticky; left: 0; z-index: 11; background: var(--card-bg); box-shadow: 2px 0 0 var(--line), inset 0 -1px 0 var(--line); }
+th.col-frozen { position: sticky; left: 0; top: var(--sticky-toolbar-h, 0px); z-index: 11; background: var(--card-bg); box-shadow: 2px 0 0 var(--line), inset 0 -1px 0 var(--line); }
 th.col-wrap, td.col-wrap { white-space: normal; }
 .kept-note { font-size: 12px; font-weight: 700; color: #b35f14; border: 1px solid #dd7f2e; border-radius: 999px; padding: 1px 8px; margin-left: 6px; white-space: nowrap; }
 
