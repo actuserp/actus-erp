@@ -72,6 +72,13 @@ import { redactDatabaseUrls } from "./redact-database-url.mjs";
 register("../tests/ts-resolve-hooks.mjs", import.meta.url);
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+// Widget signing needs a dedicated key (audit F47) and there is no
+// shared fallback. Tests use a throwaway key generated per run,
+// never persisted, unless the caller already set one.
+if (!process.env.ACTUS_WIDGET_SIGNING_SECRET) {
+  process.env.ACTUS_WIDGET_SIGNING_SECRET = crypto.randomBytes(32).toString("hex");
+}
 const PORT = Number(process.env.ACTUS_TEST_PORT ?? 3101);
 const BASE = `http://localhost:${PORT}`;
 

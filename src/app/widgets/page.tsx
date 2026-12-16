@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import StandaloneShell from "@/components/StandaloneShell";
 import { useConfirm } from "@/components/ConfirmModal";
+import { widgetDocument } from "@/lib/widget-runtime";
 
 type Block = {
   type: string; title?: string; body?: string; src?: string;
@@ -30,13 +31,15 @@ type Manifest = {
   parentKey: string; blocks: Block[]; aiPrompt?: string;
 };
 type Pkg = {
-  manifest: Manifest; status: string; tier: string; sourceUrl: string;
+  manifest: Manifest; status: string; tier: string; releaseId: string;
+  ownerEntity: string; sourceUrl: string;
   reviewNote: string; checks: { id: string; label: string; ok: boolean; detail: string }[];
   screenshots: string[]; createdBy: string; checksum: string;
 };
 type Install = {
-  id: string; slug: string; version: string; scope: string; enabled: boolean;
-  tabId: string; updateAvailable: boolean; latestVersion: string;
+  id: string; slug: string; version: string; scope: string; ownerEmail: string;
+  tier: string; ownerEntity: string; releaseId: string; enabled: boolean;
+  tabId: string; updateAvailable: boolean; latestVersion: string; latestReleaseId: string;
 };
 
 const card: React.CSSProperties = {
@@ -47,145 +50,13 @@ const badge = (bg: string): React.CSSProperties => ({
   background: bg, color: "#fff", fontSize: "0.75rem", fontWeight: 700, marginRight: 6,
 });
 
-function esc(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-
-/** Declarative blocks to a sandboxed document. No widget code runs. */
-function widgetDocument(manifest: Manifest): string {
-  const blocks = manifest.blocks.map((b, i) => {
-    switch (b.type) {
-      case "heading": return `<h2>${esc(b.title || manifest.name)}</h2>`;
-      case "text": return `<p>${esc(b.body || "")}</p>`;
-      case "stat": return `<p class="stat">${esc(b.title || "")}</p>`;
-      case "audio-player":
-        return `<section><h3>${esc(b.title || "Audio")}</h3>
-          <audio id="audio${i}" controls preload="none" ${b.src ? `src="${esc(b.src)}"` : ""} style="width:100%"></audio>
-          <p id="audioNow${i}" class="muted">${b.src ? "" : "Pick a saved episode below, or save one with its audio URL."}</p></section>`;
-      case "chart":
-        return `<section><h3>${esc(b.title || "Chart")}</h3><div id="chart${i}" class="chart">Loading…</div></section>`;
-      case "calculator": {
-        const inputs = (b.inputs || []).map((inp) =>
-          `<label>${esc(inp.label)} <input type="number" step="any" data-calc="${i}" data-key="${esc(inp.key)}" value="${inp.value}"></label>`).join("");
-        return `<section><h3>${esc(b.title || "Calculator")}</h3>${inputs}
-          <p class="result" id="calcOut${i}"></p></section>`;
-      }
-      case "timer":
-        return `<section><h3>${esc(b.title || "Timer")}</h3>
-          <p class="timer" id="timer${i}">${String(b.minutes || 25).padStart(2, "0")}:00</p>
-          <button data-timer-start="${i}" data-minutes="${b.minutes || 25}">Start</button>
-          <button data-timer-reset="${i}">Reset</button></section>`;
-      case "form": {
-        const fields = (b.fields || []).map((f) => {
-          if (f.kind === "select") {
-            return `<label>${esc(f.label)} <select name="${esc(f.key)}">${(f.options || []).map((o) => `<option>${esc(o)}</option>`).join("")}</select></label>`;
-          }
-          return `<label>${esc(f.label)} <input name="${esc(f.key)}" type="${f.kind === "number" ? "number" : f.kind === "date" ? "date" : "text"}"></label>`;
-        }).join("");
-        return `<section><h3>${esc(b.title || "Form")}</h3><form data-widget-form="${i}">${fields}<button type="submit">Save</button><p data-widget-status role="status" class="muted"></p></form></section>`;
-      }
-      case "list":
-        return `<section><h3>${esc(b.title || "List")}</h3><ul id="list${i}" class="list"></ul></section>`;
-      default: return "";
-    }
-  }).join("\n");
-  const spec = JSON.stringify(manifest.blocks).replace(/</g, "\\u003c");
-  return `<!DOCTYPE html><html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src https:; img-src https: data:; connect-src 'none'; form-action 'none'">
-<style>
-body{font-family:system-ui,sans-serif;margin:0;padding:20px;color:#111827;background:#fff}
-h2{margin:0 0 8px}h3{margin:20px 0 8px}label{display:block;margin:8px 0}
-input,select{padding:8px;border:1px solid #d1d5db;border-radius:8px;margin-left:8px}
-button{background:#16685a;color:#fff;border:0;border-radius:8px;padding:8px 16px;cursor:pointer;margin-right:8px}
-.muted{color:#6b7280}.stat{background:#ecfdf5;padding:12px;border-radius:8px}
-.result{font-size:28px;font-weight:700}.timer{font-size:44px;font-weight:700;margin:8px 0}
-.chart .bar{display:flex;align-items:center;gap:8px;margin:4px 0}
-.chart .fill{background:#279763;height:18px;border-radius:4px;min-width:2px}
-.list li{margin:6px 0}.list button{background:#e5e7eb;color:#111827;padding:2px 10px}
-</style></head><body>${blocks}
-<script>
-var BLOCKS=${spec};
-var entries=[];
-function send(type,payload){parent.postMessage(Object.assign({widget:true,type:type},payload||{}),"*");}
-function calc(i){
-  var b=BLOCKS[i],vals={};
-  document.querySelectorAll('[data-calc="'+i+'"]').forEach(function(el){vals[el.dataset.key]=Number(el.value)||0;});
-  send("calculate",{index:i,formula:b.formula||"",inputs:vals});
-}
-BLOCKS.forEach(function(b,i){
-  if(b.type==="calculator"){calc(i);document.querySelectorAll('[data-calc="'+i+'"]').forEach(function(el){el.addEventListener("input",function(){calc(i);});});}
-  if(b.type==="chart"&&b.source)send("record-counts",{index:i,source:b.source});
-  if(b.type==="chart"&&b.series&&b.series.length)drawChart(i,b.series);
-});
-send("data-get",{});
-function drawChart(i,series){
-  var host=document.getElementById("chart"+i);if(!host)return;
-  var max=Math.max.apply(null,series.map(function(s){return s.value;}).concat([1]));
-  host.innerHTML=series.map(function(s){
-    return '<div class="bar"><span style="width:110px">'+s.label+'</span><span class="fill" style="width:'+Math.round(s.value/max*55)+'%"></span><strong>'+s.value+'</strong></div>';
-  }).join("")||"No records yet.";
-}
-function drawLists(){
-  BLOCKS.forEach(function(b,i){
-    if(b.type!=="list")return;
-    var host=document.getElementById("list"+i);if(!host)return;
-    host.innerHTML=entries.map(function(e,idx){
-      var label=e.title||e.note||JSON.stringify(e);
-      var play=e.url?' <button data-play="'+idx+'">Play</button>':"";
-      return "<li>"+label.replace(/</g,"&lt;")+play+"</li>";
-    }).join("")||'<li class="muted">Nothing saved yet.</li>';
-    host.querySelectorAll("[data-play]").forEach(function(btn){
-      btn.addEventListener("click",function(){
-        var e=entries[Number(btn.dataset.play)];
-        BLOCKS.forEach(function(bb,bi){
-          if(bb.type==="audio-player"){
-            var a=document.getElementById("audio"+bi);
-            if(a&&e.url){a.src=e.url;a.play();}
-            var now=document.getElementById("audioNow"+bi);
-            if(now)now.textContent=e.title||"";
-          }
-        });
-      });
-    });
-  });
-}
-document.querySelectorAll("[data-widget-form]").forEach(function(form){
-  form.addEventListener("submit",function(ev){
-    ev.preventDefault();
-    var data={};new FormData(form).forEach(function(v,k){data[k]=String(v).trim();});
-    var status=form.querySelector("[data-widget-status]");
-    if(data.url!==undefined&&!/^https:\/\//.test(data.url||"")){if(status)status.textContent="Enter an https audio URL.";return;}
-    if(data.title!==undefined&&!data.title){if(status)status.textContent="Enter a title.";return;}
-    entries.unshift(data);drawLists();
-    if(status)status.textContent="Saving...";
-    send("data-set",{key:"entries",value:entries});
-    form.reset();
-  });
-});
-var timers={};
-document.querySelectorAll("[data-timer-start]").forEach(function(btn){
-  btn.addEventListener("click",function(){
-    var i=btn.dataset.timerStart,left=Number(btn.dataset.minutes)*60;
-    clearInterval(timers[i]);
-    timers[i]=setInterval(function(){
-      left--;
-      var el=document.getElementById("timer"+i);
-      if(el)el.textContent=String(Math.floor(left/60)).padStart(2,"0")+":"+String(left%60).padStart(2,"0");
-      if(left<=0){clearInterval(timers[i]);entries.unshift({title:"Focus block finished "+new Date().toLocaleTimeString()});drawLists();send("data-set",{key:"entries",value:entries});}
-    },1000);
-  });
-});
-document.querySelectorAll("[data-timer-reset]").forEach(function(btn){
-  btn.addEventListener("click",function(){clearInterval(timers[btn.dataset.timerReset]);location.reload();});
-});
-window.addEventListener("message",function(ev){
-  var d=ev.data||{};if(!d.widgetReply)return;
-  if(d.type==="calculate"){var out=document.getElementById("calcOut"+d.index);if(out)out.textContent="$"+Number(d.value).toLocaleString(undefined,{maximumFractionDigits:2});}
-  if(d.type==="record-counts")drawChart(d.index,d.series||[]);
-  if(d.type==="data-get"){entries=(d.data&&d.data.entries)||[];drawLists();}
-  if(d.type==="data-set"){document.querySelectorAll("[data-widget-status]").forEach(function(el){el.textContent=d.ok?"Saved.":(d.error||"Save failed.");});}
-});
-</script></body></html>`;
+function compareVersionStrings(a: string, b: string): number {
+  const pa = a.split(".").map(Number);
+  const pb = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  }
+  return 0;
 }
 
 export default function WidgetsPage() {
@@ -200,7 +71,8 @@ export default function WidgetsPage() {
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("All");
-  const [openSlug, setOpenSlug] = useState("");
+  const [openInstallId, setOpenInstallId] = useState("");
+  const [embedTarget, setEmbedTarget] = useState("");
   const [embed, setEmbed] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [githubUrl, setGithubUrl] = useState("");
@@ -225,8 +97,8 @@ export default function WidgetsPage() {
 
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
-    const slug = q.get("embed") || "";
-    if (slug) { setEmbed(true); setOpenSlug(slug); }
+    const target = q.get("embed") || "";
+    if (target) { setEmbed(true); setEmbedTarget(target); }
     void load(q.get("entity") || window.localStorage.getItem("actus-entity-choice") || "");
   }, [load]);
 
@@ -258,37 +130,75 @@ export default function WidgetsPage() {
     (p.manifest.name + " " + p.manifest.description + " " + p.manifest.category)
       .toLowerCase().includes(query.toLowerCase())
   );
-  const approved = visible.filter((p) => p.status === "approved" || p.status === "private");
+  // Catalog and review queue are separate views (audit F22): the
+  // catalog shows the newest installable release per widget and
+  // owner scope, the queue shows every pending release. A pending
+  // v3 never hides an installable v1.
+  const catalogAll = visible.filter((p) => p.status === "approved" || p.status === "private");
+  const approved = catalogAll.filter((p) =>
+    !catalogAll.some((other) =>
+      other.manifest.slug === p.manifest.slug &&
+      other.ownerEntity === p.ownerEntity &&
+      other.manifest.version.split(".").map(Number).join(".") !== p.manifest.version &&
+      compareVersionStrings(other.manifest.version, p.manifest.version) > 0));
   const pending = library.filter((p) => p.status === "pending-review" || p.status === "changes-requested");
-  const openPkg = library.find((p) => p.manifest.slug === openSlug);
-  const openInstall = installs.find((i) => i.slug === openSlug && i.enabled);
+  // The open widget is one exact install and its pinned release
+  // (audit F21), never the newest library version. Embed targets
+  // an install id; a legacy slug target resolves only when exactly
+  // one enabled install matches.
+  const embedInstall = embedTarget
+    ? installs.find((i) => i.id === embedTarget) ||
+      (() => {
+        const matches = installs.filter((i) => i.slug === embedTarget && i.enabled);
+        return matches.length === 1 ? matches[0] : undefined;
+      })()
+    : undefined;
+  const openInstall = embed ? embedInstall : installs.find((i) => i.id === openInstallId);
+  const openPkg = openInstall
+    ? library.find((p) => p.releaseId === openInstall.releaseId) ||
+      library.find((p) =>
+        p.manifest.slug === openInstall.slug &&
+        p.manifest.version === openInstall.version &&
+        p.ownerEntity === openInstall.ownerEntity &&
+        (p.status === "approved" || p.status === "private"))
+    : undefined;
 
-  // Sandboxed widget bridge: permissions enforced here and in the API.
+  // Sandboxed widget bridge. Only the active frame may talk, and
+  // every call names the exact install and release; the API
+  // enforces permissions against that signed release.
   useEffect(() => {
     async function onMessage(ev: MessageEvent) {
+      if (!frameRef.current || ev.source !== frameRef.current.contentWindow) return;
       const d = ev.data as Record<string, unknown> | null;
-      if (!d || d.widget !== true || !openPkg) return;
+      if (!d || d.widget !== true || !openPkg || !openInstall) return;
       const reply = (payload: Record<string, unknown>) =>
-        frameRef.current?.contentWindow?.postMessage({ widgetReply: true, ...payload }, "*");
-      const scope = openInstall?.scope || "business";
+        frameRef.current?.contentWindow?.postMessage(
+          { widgetReply: true, req: d.req, ...payload }, "*");
+      const base = {
+        slug: openInstall.slug, scope: openInstall.scope,
+        installId: openInstall.id, releaseId: openPkg.releaseId,
+      };
       if (d.type === "calculate") {
-        const json = await post({ action: "calculate", formula: d.formula, inputs: d.inputs });
+        const json = await post({ action: "calculate", ...base, formula: d.formula, inputs: d.inputs });
         reply({ type: "calculate", index: d.index, value: json?.value ?? 0 });
       } else if (d.type === "data-get") {
-        const json = await post({ action: "data-get", slug: openSlug, scope });
+        const json = await post({ action: "data-get", ...base });
         reply({ type: "data-get", data: json?.data ?? {} });
       } else if (d.type === "data-set") {
-        const json = await post({ action: "data-set", slug: openSlug, scope, key: d.key, value: d.value });
-        reply({ type: "data-set", ok: !!json, error: json ? "" : "Save failed. Check the business selector matches where this widget is installed." });
+        const json = await post({ action: "data-set", ...base, key: d.key, value: d.value });
+        reply({
+          type: "data-set", ok: !!json,
+          error: json ? "" : "Save failed. Your entry is still here; check the business selector matches where this widget is installed, then try again.",
+        });
       } else if (d.type === "record-counts") {
-        const json = await post({ action: "record-counts", slug: openSlug, scope, source: d.source });
+        const json = await post({ action: "record-counts", ...base, source: d.source });
         reply({ type: "record-counts", index: d.index, series: json?.series ?? [] });
       }
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openPkg, openSlug, entity, openInstall?.scope]);
+  }, [openPkg?.releaseId, openInstall?.id, entity]);
 
   async function install(pkg: Pkg, scope: "business" | "user") {
     const ok = await confirm({
@@ -297,7 +207,7 @@ export default function WidgetsPage() {
       confirmLabel: "Add widget",
     });
     if (!ok) return;
-    const json = await post({ action: "install", slug: pkg.manifest.slug, scope });
+    const json = await post({ action: "install", slug: pkg.manifest.slug, scope, releaseId: pkg.releaseId });
     if (json) {
       setMessage(`"${pkg.manifest.name}" added. Find it in the sidebar as its own tab.`);
       await load(entity);
@@ -310,20 +220,29 @@ export default function WidgetsPage() {
       body: "Remove the tab and delete this widget's saved data for this business? Choose Cancel to keep the data and only remove the tab.",
       confirmLabel: "Remove and delete data",
     });
-    const json = await post({ action: "uninstall", slug: pkg.manifest.slug, scope: inst.scope, deleteData });
+    const json = await post({ action: "uninstall", slug: pkg.manifest.slug, scope: inst.scope, installId: inst.id, deleteData });
     if (json) {
       setMessage(`"${pkg.manifest.name}" removed. Data ${deleteData ? "deleted" : "kept"}.`);
-      if (openSlug === pkg.manifest.slug) setOpenSlug("");
+      if (openInstallId === inst.id) setOpenInstallId("");
       await load(entity);
     }
   }
 
   if (embed) {
-    return openPkg && openInstall ? (
-      <iframe ref={frameRef} title={openPkg.manifest.name} sandbox="allow-scripts"
-        srcDoc={widgetDocument(openPkg.manifest)}
-        style={{ width: "100%", height: "calc(100vh - 8px)", border: 0, background: "#fff" }} />
-    ) : <main style={{ padding: "2rem 1rem" }}><p>{message || "Loading widget…"}</p></main>;
+    if (openPkg && openInstall && openInstall.enabled) {
+      return (
+        <iframe ref={frameRef} title={openPkg.manifest.name} sandbox="allow-scripts"
+          srcDoc={widgetDocument(openPkg.manifest)}
+          style={{ width: "100%", height: "calc(100vh - 8px)", border: 0, background: "#fff" }} />
+      );
+    }
+    const embedMessage = message ||
+      (library.length && installs.length
+        ? openInstall && !openInstall.enabled
+          ? "This widget is disabled. Enable it in the Widget Library to use it."
+          : "This widget install could not be found for this business. Open it from the Widget Library."
+        : "Loading widget…");
+    return <main style={{ padding: "2rem 1rem" }}><p>{embedMessage}</p></main>;
   }
   return (
     <StandaloneShell active="widgets">
@@ -360,9 +279,17 @@ export default function WidgetsPage() {
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 16 }}>
           {approved.map((pkg) => {
-            const inst = installs.find((i) => i.slug === pkg.manifest.slug);
+            // Business and personal installs are separate (audit
+            // F21): each scope gets its own install, tab, and data,
+            // and adding one never hides or moves the other.
+            const scoped = (["business", "user"] as const).map((scope) => ({
+              scope,
+              inst: installs.find((i) =>
+                i.slug === pkg.manifest.slug && i.scope === scope &&
+                i.ownerEntity === pkg.ownerEntity),
+            }));
             return (
-              <section key={pkg.manifest.slug + pkg.tier} style={card}>
+              <section key={pkg.releaseId} style={card}>
                 <h3 style={{ marginTop: 0 }}>
                   {pkg.manifest.name}{" "}
                   <span style={badge(pkg.tier === "core" ? "#16685a" : pkg.tier === "private" ? "#6b7280" : "#279763")}>
@@ -378,39 +305,50 @@ export default function WidgetsPage() {
                   // eslint-disable-next-line @next/next/no-img-element
                   <img src={pkg.screenshots[0]} alt={`${pkg.manifest.name} screenshot`} style={{ width: "100%", borderRadius: 8 }} />
                 )}
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  {!inst && (
-                    <>
-                      <button disabled={busy} onClick={() => void install(pkg, "business")}>Add to {entityName || "business"}</button>
-                      <button disabled={busy} onClick={() => void install(pkg, "user")}>Add just for me</button>
-                    </>
-                  )}
-                  {inst && (
-                    <>
-                      <button disabled={busy || !inst.enabled} onClick={() => setOpenSlug(pkg.manifest.slug)}>Open widget</button>
-                      <button disabled={busy} onClick={async () => {
-                        await post({ action: inst.enabled ? "disable" : "enable", slug: pkg.manifest.slug, scope: inst.scope });
-                        await load(entity);
-                      }}>{inst.enabled ? "Disable" : "Enable"}</button>
-                      {inst.updateAvailable && (
-                        <button disabled={busy} onClick={async () => {
-                          await post({ action: "update", slug: pkg.manifest.slug, scope: inst.scope });
-                          setMessage(`"${pkg.manifest.name}" updated to ${inst.latestVersion}.`);
-                          await load(entity);
-                        }}>Update to {inst.latestVersion}</button>
+                {scoped.map(({ scope, inst }) => (
+                  <div key={scope} style={{ marginTop: 8 }}>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                      <strong style={{ fontSize: "0.85rem" }}>
+                        {scope === "business" ? entityName || "Business" : "Just for me"}
+                      </strong>
+                      {!inst && (
+                        <button disabled={busy} onClick={() => void install(pkg, scope)}>
+                          {scope === "business" ? `Add to ${entityName || "business"}` : "Add just for me"}
+                        </button>
                       )}
-                      <button disabled={busy} onClick={() => void uninstall(pkg, inst)}>Remove</button>
-                    </>
-                  )}
-                </div>
-                {inst && <p style={{ fontSize: "0.85rem" }}>Installed v{inst.version} ({inst.scope}){inst.enabled ? "" : ", disabled"}.</p>}
+                      {inst && (
+                        <>
+                          <button disabled={busy || !inst.enabled} onClick={() => setOpenInstallId(inst.id)}>Open widget</button>
+                          <button disabled={busy} onClick={async () => {
+                            await post({ action: inst.enabled ? "disable" : "enable", slug: pkg.manifest.slug, scope: inst.scope, installId: inst.id });
+                            await load(entity);
+                          }}>{inst.enabled ? "Disable" : "Enable"}</button>
+                          {inst.updateAvailable && (
+                            <button disabled={busy} onClick={async () => {
+                              const json = await post({ action: "update", slug: pkg.manifest.slug, scope: inst.scope, installId: inst.id, releaseId: inst.latestReleaseId });
+                              if (json) setMessage(`"${pkg.manifest.name}" updated to ${inst.latestVersion}.`);
+                              await load(entity);
+                            }}>Update to {inst.latestVersion}</button>
+                          )}
+                          <button disabled={busy} onClick={() => void uninstall(pkg, inst)}>Remove</button>
+                        </>
+                      )}
+                    </div>
+                    {inst && (
+                      <p style={{ fontSize: "0.85rem", margin: "4px 0 0" }}>
+                        Installed v{inst.version} ({inst.scope}){inst.enabled ? "" : ", disabled"}.
+                        {inst.updateAvailable ? ` v${inst.latestVersion} is available; this install stays on v${inst.version} until you update.` : ""}
+                      </p>
+                    )}
+                  </div>
+                ))}
               </section>
             );
           })}
         </div>
         {approved.length === 0 && <p>No widgets match that search.</p>}
 
-        {openPkg && openInstall && (
+        {openPkg && openInstall && openInstall.enabled && (
           <section style={{ ...card, marginTop: "1.5rem" }}>
             <h2 style={{ marginTop: 0 }}>{openPkg.manifest.name}</h2>
             <iframe
@@ -421,7 +359,7 @@ export default function WidgetsPage() {
               style={{ width: "100%", height: 520, border: "1px solid #e5e7eb", borderRadius: 12, background: "#fff" }}
             />
             <p style={{ color: "#6b7280", fontSize: "0.85rem" }}>
-              Sandboxed runtime. This widget can only use its declared permissions, inside {entityName || "this business"}.
+              Sandboxed runtime, v{openInstall.version} ({openInstall.scope}). This widget can only use its declared permissions, inside {entityName || "this business"}.
             </p>
           </section>
         )}
@@ -496,7 +434,7 @@ export default function WidgetsPage() {
           <>
             <h2>Review queue</h2>
             {pending.map((pkg) => (
-              <section key={pkg.manifest.slug + pkg.manifest.version} style={{ ...card, marginBottom: 12 }}>
+              <section key={pkg.releaseId} style={{ ...card, marginBottom: 12 }}>
                 <h3 style={{ marginTop: 0 }}>
                   {pkg.manifest.name}{" "}
                   <span style={badge("#b45309")}>{pkg.status === "changes-requested" ? "Changes requested" : "Pending review"}</span>
@@ -526,22 +464,22 @@ export default function WidgetsPage() {
                       style={{ flex: "1 1 200px", padding: "0.5rem", borderRadius: 8 }}
                     />
                     <button disabled={busy} onClick={async () => {
-                      await post({ action: "review", slug: pkg.manifest.slug, version: pkg.manifest.version, approve: true, core: true, note: reviewNote });
+                      await post({ action: "review", slug: pkg.manifest.slug, version: pkg.manifest.version, releaseId: pkg.releaseId, approve: true, core: true, note: reviewNote });
                       setMessage(`"${pkg.manifest.name}" approved for the core library.`);
                       await load(entity);
                     }}>Approve for core</button>
                     <button disabled={busy} onClick={async () => {
-                      await post({ action: "review", slug: pkg.manifest.slug, version: pkg.manifest.version, approve: true, note: reviewNote });
+                      await post({ action: "review", slug: pkg.manifest.slug, version: pkg.manifest.version, releaseId: pkg.releaseId, approve: true, note: reviewNote });
                       setMessage(`"${pkg.manifest.name}" approved as a community widget.`);
                       await load(entity);
                     }}>Approve community</button>
                     <button disabled={busy} onClick={async () => {
-                      await post({ action: "review", slug: pkg.manifest.slug, version: pkg.manifest.version, requestChanges: true, note: reviewNote });
+                      await post({ action: "review", slug: pkg.manifest.slug, version: pkg.manifest.version, releaseId: pkg.releaseId, requestChanges: true, note: reviewNote });
                       setMessage(`Changes requested on "${pkg.manifest.name}".`);
                       await load(entity);
                     }}>Request changes</button>
                     <button disabled={busy} onClick={async () => {
-                      await post({ action: "review", slug: pkg.manifest.slug, version: pkg.manifest.version, approve: false, note: reviewNote });
+                      await post({ action: "review", slug: pkg.manifest.slug, version: pkg.manifest.version, releaseId: pkg.releaseId, approve: false, note: reviewNote });
                       setMessage(`"${pkg.manifest.name}" rejected.`);
                       await load(entity);
                     }}>Reject</button>

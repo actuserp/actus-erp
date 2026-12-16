@@ -249,6 +249,7 @@ test("the checked in expectations carry the Dec 12 known good anchors", () => {
 
 const FAKE_ENV = {
   SUPABASE_SERVICE_ROLE_KEY: "fake-service-role-value-123456",
+  ACTUS_WIDGET_SIGNING_SECRET: "fake-widget-signing-key-value-0123456789",
   DATABASE_URL: "postgresql://postgres:fake-db-password@127.0.0.1:54322/postgres",
   ACTUS_AI_KEY: "fake-ai-key-value-abcdef",
   PLAIN_SETTING: "visible",

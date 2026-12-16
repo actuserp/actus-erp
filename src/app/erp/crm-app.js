@@ -7953,7 +7953,7 @@ export function initCrmApp(data, session, options) {
         if (tab.config && tab.config.widget && tab.config.widget.slug) {
           var w = tab.config.widget;
           $("pageInner").innerHTML = head + '<iframe title="' + esc(tab.label) + '" src="/widgets?embed=' +
-            encodeURIComponent(w.slug) + "&entity=" + encodeURIComponent(state.activeEntity) +
+            encodeURIComponent(w.installId || w.slug) + "&entity=" + encodeURIComponent(state.activeEntity) +
             '" style="width:100%;height:72vh;border:1px solid var(--border,#ddd);border-radius:12px;background:#fff"></iframe>' + subHtml;
           bindCustomTabPageButtons(tab);
           return;

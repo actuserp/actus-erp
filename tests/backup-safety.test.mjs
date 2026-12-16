@@ -51,12 +51,20 @@ test("corrupt JSON never reaches validation as a backup", () => {
 });
 
 test("wrong Actus version is refused", () => {
-  for (const version of [0, 2, 99]) {
+  for (const version of [0, 3, 99]) {
     const errors = rejected({ ...emptyBackup(), version }, "version " + version);
     assert.ok(errors.some((e) => e.includes("version")), errors.join(" | "));
   }
-  // The current version still validates.
+  // The current version still validates, and a legacy v1 file
+  // (predating widgets) validates with its omission explicit.
   assert.equal(validateBackup(emptyBackup()).ok, true);
+  const legacy = { ...emptyBackup(), version: 1 };
+  delete legacy.tables.widget_packages;
+  delete legacy.tables.widget_installs;
+  delete legacy.tables.widget_data;
+  const checkedLegacy = validateBackup(legacy);
+  assert.equal(checkedLegacy.ok, true);
+  assert.equal(checkedLegacy.data.legacyPreWidget, true);
 });
 
 test("a backup missing a table is refused, naming the table", () => {

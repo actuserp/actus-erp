@@ -182,6 +182,7 @@ a variable, redeploy so the new value takes effect.
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase dashboard, Project Settings, API, anon public key |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase dashboard, Project Settings, API, service_role key. Server only. Never share it and never put it in browser code |
 | `ACTUS_BOOTSTRAP_SECRET` | A long random string you generate, for example with `openssl rand -base64 32`. Use the same value you put in `.env.local` in step 3. You type it once on the first sign-in screen |
+| `ACTUS_WIDGET_SIGNING_SECRET` | Dedicated key that signs Widget Library packages, at least 32 characters, for example `openssl rand -hex 32`. Required: without it widgets cannot be signed or verified and the doctor fails. Keep the same key across restores; rotation is covered in docs/widgets.md |
 | `CRON_SECRET` | A different long random string you generate. Vercel Cron sends it as a bearer token when it calls the scheduler routes, and the routes refuse calls without it |
 
 ### Variables for encrypted connections

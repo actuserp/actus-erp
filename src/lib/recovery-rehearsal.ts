@@ -92,6 +92,7 @@ export const KEYS_TO_REENTER = [
   "Supabase Auth passwords: invite each identity or reset passwords in the blank project",
   "Plaid, SimpleFIN, social, and Stripe connection secrets for the blank project",
   "ACTUS_BOOTSTRAP_SECRET and encryption keys for the blank project environment",
+  "ACTUS_WIDGET_SIGNING_SECRET: set the same dedicated widget signing key, or widget packages in the backup will not verify",
 ];
 
 /**
@@ -119,11 +120,15 @@ export async function verifyRehearsal(
     restored.databases === expected.databases &&
     restored.seedRows === expected.seedRows &&
     restored.crmRecords === expected.crmRecords &&
+    restored.widgetPackages === expected.widgetPackages &&
+    restored.widgetInstalls === expected.widgetInstalls &&
+    restored.widgetData === expected.widgetData &&
     restored.totalRows === expected.totalRows;
   if (restored && !countsMatch) {
     problems.push(
       `Restored counts differ from the backup (databases ${restored.databases}/${expected.databases}, ` +
         `rows ${restored.seedRows}/${expected.seedRows}, CRM ${restored.crmRecords}/${expected.crmRecords}, ` +
+        `widgets ${restored.widgetInstalls}/${expected.widgetInstalls} installs, ` +
         `total ${restored.totalRows}/${expected.totalRows}).`
     );
   }
