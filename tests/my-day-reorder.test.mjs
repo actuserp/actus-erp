@@ -71,6 +71,7 @@ function loadMyDayItems(SEED) {
     "mbpColIdx",
     "mbpTitleCell",
     "isEntityScopedDb",
+    "activeBusinessHasBpic",
     myDayItemsSource() + "\nreturn myDayItems;"
   );
   return factory(
@@ -86,6 +87,7 @@ function loadMyDayItems(SEED) {
     { activeEntity: "Entity 1" },
     unreachable("mbpColIdx"),
     unreachable("mbpTitleCell"),
+    () => false,
     () => false
   );
 }

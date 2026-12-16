@@ -1,5 +1,5 @@
 import { getDb, withDbTransaction } from "@/lib/db";
-import { getSessionUser } from "@/lib/auth";
+import { getSessionUser, supabaseAuthConfigured } from "@/lib/auth";
 import { resolveActingUser } from "@/lib/column-access";
 import { insertMeta, jsonResponse, localToday, parseDbKey } from "@/lib/crm-server";
 import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTrailDb, logAudit, seedRowEntity } from "@/lib/audit";
@@ -12,7 +12,7 @@ import {
   ensureProcessCategoryColumns,
   isProcessCategory,
 } from "@/lib/process-categories";
-import { guardSeedRowWrite } from "@/lib/write-guards";
+import { guardSeedRowWrite, seedRowWriteDenial } from "@/lib/write-guards";
 import { activeEntityFor, stampEntityCell } from "@/lib/active-entity";
 
 export const dynamic = "force-dynamic";
@@ -51,7 +51,16 @@ export async function POST(request: Request) {
     await ensureProcessCategoryColumns(db);
   }
   const session = await getSessionUser(request);
-  const caller = await resolveActingUser(db, session, body.actor);
+  // Same identity rule as POST /api/seed-rows (security review
+  // high 3): with auth configured, no Active profile means 401 and
+  // the body actor name is never trusted; local no-auth keeps the
+  // actor fallback.
+  if (supabaseAuthConfigured() && !session) {
+    return jsonResponse({ error: "Not signed in" }, 401);
+  }
+  const caller = await resolveActingUser(db, session, session ? null : body.actor);
+  const denial = seedRowWriteDenial(body.dbKey, caller?.role);
+  if (denial) return jsonResponse({ error: denial }, 403);
   const actor = actorName(caller, body.actor);
   const parsed = await parseDbKey(db, body.dbKey);
   if (!parsed || parsed.kind !== "seed") return jsonResponse({ error: "unknown seeded database" }, 404);

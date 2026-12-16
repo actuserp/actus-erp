@@ -8,6 +8,7 @@
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
 import { isItemVisible } from "@/lib/visibility";
+import { callerFromSession } from "@/lib/column-access";
 import {
   aiProvider,
   aiTableError,
@@ -64,7 +65,7 @@ export async function POST(request: Request) {
     const messages = await buildChatMessages(
       db,
       message,
-      { entity, caller: { name: session.name, role: session.role, userId: session.userId, entities: session.entities } },
+      { entity, caller: callerFromSession(session) },
       history
     );
     const reply = await chatWithProvider(provider, found.key, found.secret, messages);

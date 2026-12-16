@@ -17,6 +17,35 @@ export function slugify(text: string): string {
   return slugifyLabel(text);
 }
 
+/**
+ * Databases a PUBLIC post type may point at (security review
+ * high 7). A public type serves its Active rows on the public
+ * site, so the source must be a content database, never an
+ * operational one: pointing a type at hr:employees exposed pay
+ * rate, email, and phone. Non-public types may still view any
+ * database inside the admin. Adding a database here is a
+ * deliberate decision that its rows are safe to publish.
+ */
+export const PUBLIC_POST_TYPE_DB_KEYS = new Set([
+  "website:pages",
+  "website:posts",
+  "website:testimonials",
+  "website:faqs",
+  "website:offers",
+  "website:case-studies",
+  "website:portfolio",
+  "website:locations",
+  "website:store-products",
+  "website:categories",
+  "website:tags",
+  "hr:job-postings",
+  "crm:referrals-and-reviews",
+]);
+
+export function isPublicPostTypeDbKey(dbKey: string): boolean {
+  return PUBLIC_POST_TYPE_DB_KEYS.has(dbKey);
+}
+
 // ---- Seed-table readers (website:post-types / field-groups / templates) ----
 
 type SeedRow = { id: string; cells: unknown[] };

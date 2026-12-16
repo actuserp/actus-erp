@@ -1,14 +1,16 @@
 // Website admin API: custom post types.
 // GET  /api/website/post-types            -> { postTypes, databases }
-// POST /api/website/post-types            -> designate any Actus database
-//   as a post type (or update one). Body: { id?, label, dbKey,
+// POST /api/website/post-types            -> designate a database
+//   as a post type (or update one). Publish role only, and a
+//   public type may only point at a content database on the
+//   PUBLIC_POST_TYPE_DB_KEYS allowlist. Body: { id?, label, dbKey,
 //   slugPattern, public?, singleTemplateId?, schema? }. The id is a wc-*
 //   row id in website:post-types; a new one is generated when omitted.
 //   A post type is a view over the database: no rows are copied.
 
 import { getDb } from "@/lib/db";
 import { jsonResponse, parseDbKey } from "@/lib/crm-server";
-import { getPostType, listDatabases, loadPostTypes } from "@/lib/website/post-types";
+import { getPostType, isPublicPostTypeDbKey, listDatabases, loadPostTypes } from "@/lib/website/post-types";
 import { newWebsiteId, upsertWebsiteRow } from "@/lib/website/admin";
 import { requireWebsiteAdminAuth, websiteErrorResponse } from "@/lib/website";
 import { getSeedRow, insertSeedRow, patchSeedCells } from "@/lib/website/store";
@@ -34,7 +36,11 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    await requireWebsiteAdminAuth(getDb(), request, "any");
+    // Security review high 7: a post type defaults to Public and
+    // types are global, so creating or changing one is a publish
+    // action. Staff editors and draft-only MCP tokens cannot do
+    // it; Admin/Manager sessions and publish tokens can.
+    await requireWebsiteAdminAuth(getDb(), request, "publish");
   } catch (err) {
     return websiteErrorResponse(err);
   }
@@ -60,6 +66,28 @@ export async function POST(request: Request) {
   const singleTemplateId = typeof body.singleTemplateId === "string" ? body.singleTemplateId : "";
   const schema = typeof body.schema === "string" ? body.schema : "";
   const existing = await getSeedRow(db, "website:post-types", id);
+  // A public type serves Active rows on the public site, so its
+  // database must be a content database on the allowlist. A type
+  // that already pointed at another database before the allowlist
+  // may keep that exact target (so settings saves still work);
+  // pointing it anywhere new, or making a new type public over an
+  // operational database, is refused.
+  const wantsPublic = body.public !== false;
+  const grandfathered =
+    existing !== null &&
+    existing.get("Database") === body.dbKey &&
+    String(existing.get("Public") || "Yes").toLowerCase() !== "no";
+  if (wantsPublic && !isPublicPostTypeDbKey(body.dbKey) && !grandfathered) {
+    return jsonResponse(
+      {
+        error:
+          "A public post type can only publish a content database (website pages, posts, testimonials, FAQs, offers, case studies, portfolio, locations, store products, categories, tags, job postings, or referrals and reviews). " +
+          body.dbKey +
+          " holds operational records, so it can be a private post type only: set Public to No.",
+      },
+      403
+    );
+  }
   if (existing) {
     const patch: Record<string, unknown> = {
       "Post type": body.label.trim(),

@@ -1,13 +1,13 @@
 import type { ActusDb } from "@/lib/db";
 import { getDb, withDbTransaction } from "@/lib/db";
-import { getSessionUser } from "@/lib/auth";
+import { getSessionUser, supabaseAuthConfigured } from "@/lib/auth";
 import { baseSchema, insertMeta, jsonResponse, localToday, parseDbKey, touchMeta } from "@/lib/crm-server";
 import { firstNonEditableColumn, resolveActingUser } from "@/lib/column-access";
 import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTrailDb, logAudit, seedRowEntity } from "@/lib/audit";
 import { cellValueError, normalizeCellValue, relationSelfLinkError } from "@/lib/csv-import";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 import { handleOnboardingSave } from "@/lib/onboarding";
-import { guardSeedRowWrite } from "@/lib/write-guards";
+import { guardSeedRowWrite, adminOnlySeedDbDenial } from "@/lib/write-guards";
 import { isSecretSeedCell, setIntegrationSecret, SECRET_SAVED_PLACEHOLDER } from "@/lib/integration-secrets";
 import { normalizeEntityTag } from "@/lib/company-access";
 import { syncRelationAfterValueEdit } from "@/lib/relation-columns";
@@ -38,7 +38,16 @@ export async function POST(request: Request) {
   // Per-column access (Dec 11, 2026): an identified non-admin caller may
   // not write a column they cannot edit.
   const session = await getSessionUser(request);
-  const caller = await resolveActingUser(db, session, body.actor);
+  // Same identity rule as POST /api/seed-rows (security review
+  // high 3): with auth configured, no Active profile means 401 and
+  // the body actor name is never trusted; local no-auth keeps the
+  // actor fallback.
+  if (supabaseAuthConfigured() && !session) {
+    return jsonResponse({ error: "Not signed in" }, 401);
+  }
+  const caller = await resolveActingUser(db, session, session ? null : body.actor);
+  const denial = adminOnlySeedDbDenial(body.dbKey, caller?.role);
+  if (denial) return jsonResponse({ error: denial }, 403);
   if (caller && caller.role !== "Admin") {
     const denied = await firstNonEditableColumn(db, parsed.key, ["c" + body.seedIdx], caller);
     if (denied) return jsonResponse({ error: "Column \"" + denied + "\" is read-only for your role." }, 403);

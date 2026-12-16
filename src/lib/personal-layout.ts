@@ -30,6 +30,38 @@ export function personalUserKey(user: { email?: string; name?: string } | null |
   return String(user?.email || user?.name || "").trim().toLowerCase();
 }
 
+/**
+ * Read keys for one person, canonical first: the current
+ * email-or-name key, then the legacy display-name key (rows saved
+ * before an email was known, or by the old SSR payload that keyed
+ * by name), then the stable profile id. Writes still use the
+ * single canonical personalUserKey, so no stored row is rewritten
+ * and no migration is needed for parity; reads merge the keys
+ * with the canonical key winning. A shared display name is not a
+ * read key when an email key exists (nameUnique=false), so a
+ * second person with the same name never inherits the first
+ * person's layout.
+ */
+export function personalUserKeys(
+  user: { email?: string; name?: string; userId?: string } | null | undefined,
+  opts?: { nameUnique?: boolean }
+): string[] {
+  if (!user) return [];
+  const canonical = personalUserKey(user);
+  const nameKey = String(user.name || "").trim().toLowerCase();
+  const raw = [
+    canonical,
+    opts?.nameUnique === false && canonical !== nameKey ? "" : nameKey,
+    String(user.userId || "").trim(),
+  ];
+  return [...new Set(raw.filter(Boolean))];
+}
+
+function readKeys(userKey: string | string[]): string[] {
+  const list = Array.isArray(userKey) ? userKey : [userKey];
+  return [...new Set(list.map((k) => String(k || "").trim()).filter(Boolean))];
+}
+
 async function tablesExist(db: ActusDb): Promise<boolean> {
   try {
     await db.prepare("SELECT 1 FROM user_active_views LIMIT 1").all();
@@ -45,15 +77,24 @@ async function tablesExist(db: ActusDb): Promise<boolean> {
  */
 export async function listPersonalActiveViews(
   db: ActusDb,
-  userKey: string
+  userKey: string | string[]
 ): Promise<Record<string, Record<string, string>>> {
-  if (!userKey || !(await tablesExist(db))) return {};
+  const keys = readKeys(userKey);
+  if (!keys.length || !(await tablesExist(db))) return {};
   const rows = (await db
-    .prepare("SELECT entity, db_key, view_id FROM user_active_views WHERE user_key = ?")
-    .all(userKey)) as { entity: string; db_key: string; view_id: string }[];
+    .prepare(
+      "SELECT entity, user_key, db_key, view_id FROM user_active_views WHERE user_key IN (" +
+        keys.map(() => "?").join(", ") +
+        ")"
+    )
+    .all(...keys)) as { entity: string; user_key: string; db_key: string; view_id: string }[];
   const out: Record<string, Record<string, string>> = {};
-  for (const r of rows) {
-    (out[r.entity] = out[r.entity] || {})[r.db_key] = r.view_id;
+  // Legacy keys first, canonical key last so it wins a conflict.
+  for (const key of [...keys].reverse()) {
+    for (const r of rows) {
+      if (r.user_key !== key) continue;
+      (out[r.entity] = out[r.entity] || {})[r.db_key] = r.view_id;
+    }
   }
   return out;
 }
@@ -115,23 +156,32 @@ export function cleanPersonalPins(value: unknown): PersonalPin[] {
 /** My pins per business: entity -> ordered pin list. */
 export async function listPersonalLayouts(
   db: ActusDb,
-  userKey: string
+  userKey: string | string[]
 ): Promise<Record<string, PersonalPin[]>> {
-  if (!userKey || !(await tablesExist(db))) return {};
-  let rows: { entity: string; pinned_json: string }[];
+  const keys = readKeys(userKey);
+  if (!keys.length || !(await tablesExist(db))) return {};
+  let rows: { entity: string; user_key: string; pinned_json: string }[];
   try {
     rows = (await db
-      .prepare("SELECT entity, pinned_json FROM user_layouts WHERE user_key = ?")
-      .all(userKey)) as { entity: string; pinned_json: string }[];
+      .prepare(
+        "SELECT entity, user_key, pinned_json FROM user_layouts WHERE user_key IN (" +
+          keys.map(() => "?").join(", ") +
+          ")"
+      )
+      .all(...keys)) as { entity: string; user_key: string; pinned_json: string }[];
   } catch {
     return {};
   }
   const out: Record<string, PersonalPin[]> = {};
-  for (const r of rows) {
-    try {
-      out[r.entity] = cleanPersonalPins(JSON.parse(r.pinned_json || "[]"));
-    } catch {
-      out[r.entity] = [];
+  // Legacy keys first, canonical key last so it wins a conflict.
+  for (const key of [...keys].reverse()) {
+    for (const r of rows) {
+      if (r.user_key !== key) continue;
+      try {
+        out[r.entity] = cleanPersonalPins(JSON.parse(r.pinned_json || "[]"));
+      } catch {
+        out[r.entity] = [];
+      }
     }
   }
   return out;

@@ -1,6 +1,7 @@
 import { getDb, getMapsDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import { listVerticalDemos, loadVerticalDemo } from "@/lib/demo-loader";
+import { getSessionUser, supabaseAuthConfigured } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -31,10 +32,26 @@ export async function POST(request: Request) {
   if (typeof body.vertical !== "string" || !body.vertical) {
     return jsonResponse({ error: "vertical is required" }, 400);
   }
+  // Security review high 2: loading a demo creates a business and
+  // grants access to it, the same class of action as adding an
+  // entity, so it takes a signed-in Admin. Middleware only proves
+  // some Supabase session exists; the profile and role are checked
+  // here, and the access grant goes to the session user, never to
+  // a name in the body. With no auth configured (local
+  // development) the previous behaviour stays.
+  let user = body.user;
+  if (supabaseAuthConfigured()) {
+    const session = await getSessionUser(request);
+    if (!session) return jsonResponse({ error: "Not signed in" }, 401);
+    if (session.role !== "Admin") {
+      return jsonResponse({ error: "Only an admin can load a demo company." }, 403);
+    }
+    user = session.name;
+  }
   try {
     const result = await loadVerticalDemo(getDb(), getMapsDb(), body.vertical, {
       entityTag: body.entityTag,
-      user: body.user,
+      user,
     });
     return jsonResponse(result);
   } catch (err) {

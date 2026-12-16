@@ -11,6 +11,58 @@ import { CompanyAccessError, normalizeEntityTag, rowEntityTag, seedRowVisible } 
 import { assertPeriodOpen, lockPeriodBusiness } from "./period-close";
 import { secretCellSpec } from "./integration-secrets";
 
+/**
+ * Databases only an Admin may write through the generic seed-row
+ * routes. users:users is the profile source (role, status, email):
+ * a non-admin creating or editing a row there can mint themselves
+ * an Admin profile. Entity access, the entities table, and the
+ * role/permission tables are the same class of install-wide grant.
+ */
+export const ADMIN_ONLY_SEED_DBS = new Set([
+  "users:users",
+  "users:entity-access",
+  "users:entities",
+  "users:roles-and-permissions",
+  "users:role-tab-permissions",
+  "users:security-and-sign-on",
+]);
+
+/** Roles that read only (users:roles-and-permissions says so). */
+export const READ_ONLY_ROLES = new Set(["Viewer", "Contractor"]);
+
+/**
+ * Why this caller may not write this seeded database, or null when
+ * the write may proceed. A null role is the unidentified local
+ * caller (no auth configured, no actor name): the routes refuse
+ * that case themselves when auth is configured, and local
+ * development keeps its existing behaviour here.
+ */
+export function seedRowWriteDenial(dbKey: string, role: string | null | undefined): string | null {
+  if (role == null) return null;
+  if (!role.trim()) return "Your profile has no role that can write records.";
+  if (ADMIN_ONLY_SEED_DBS.has(dbKey) && role !== "Admin") {
+    return "Only an Admin can change " + dbKey + ".";
+  }
+  if (READ_ONLY_ROLES.has(role)) {
+    return "Your role is read only.";
+  }
+  return null;
+}
+
+/** The Admin-only half of the check, for cell/delete/custom writes
+ *  where read-only roles keep their existing narrow allowances
+ *  (for example their own sidebar customization). */
+export function adminOnlySeedDbDenial(dbKey: string, role: string | null | undefined): string | null {
+  if (role == null) return null;
+  if (!role.trim() && ADMIN_ONLY_SEED_DBS.has(dbKey)) {
+    return "Only an Admin can change " + dbKey + ".";
+  }
+  if (ADMIN_ONLY_SEED_DBS.has(dbKey) && role !== "Admin") {
+    return "Only an Admin can change " + dbKey + ".";
+  }
+  return null;
+}
+
 export async function seedCols(db: ActusDb, dbKey: string): Promise<[string, string?][] | null> {
   const row = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(dbKey)) as
     | { cols: string }

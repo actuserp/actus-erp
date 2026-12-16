@@ -704,13 +704,139 @@ export const BUILTIN_WIDGETS: WidgetManifest[] = [
 /* ---------------- AI builder ---------------- */
 
 /**
+ * Unsupported-request honesty (Batch A item 3, Dec 16, 2026).
+ *
+ * The generator only has typed blocks: approval-queue lists
+ * eligible sales orders for dispatch approval, chart counts deals
+ * by stage, calculator does manual arithmetic, form/list keep the
+ * widget's own entries. A prompt asking for a record type or
+ * action those blocks cannot do must say so and name the missing
+ * block. It must never silently draft a different type: invoice
+ * approval is not a sales order queue, a dispatch board is not an
+ * approval queue, and client profitability is not a deal count or
+ * a manual calculator.
+ */
+export type UnsupportedWidgetRequest = {
+  /** What the prompt asked for, in plain words. */
+  requested: string;
+  /** The typed block that would have to exist to build it. */
+  missingBlock: string;
+  /** Full user-facing explanation. */
+  reason: string;
+};
+
+export class UnsupportedWidgetPromptError extends Error {
+  unsupported: UnsupportedWidgetRequest;
+  constructor(unsupported: UnsupportedWidgetRequest) {
+    super(unsupported.reason);
+    this.name = "UnsupportedWidgetPromptError";
+    this.unsupported = unsupported;
+  }
+}
+
+/** Classify a prompt the typed blocks cannot honestly build, or null. */
+export function classifyUnsupportedWidgetPrompt(prompt: string): UnsupportedWidgetRequest | null {
+  const lower = prompt.toLowerCase();
+  const unsupported = (requested: string, missingBlock: string, detail: string): UnsupportedWidgetRequest => ({
+    requested,
+    missingBlock,
+    reason: `Unsupported widget request: ${requested} cannot be built yet. Missing block: ${missingBlock}. ${detail} No draft was created, so nothing was silently turned into a different widget type.`,
+  });
+
+  // Invoice approval / invoice queues: approval-queue only lists
+  // sales orders for dispatch. An amount threshold ("over $1,000")
+  // makes the mismatch worse, not better.
+  if (/invoice/.test(lower) && /approv|sign[- ]?off|queue|over\s*\$|above\s*\$|threshold/.test(lower)) {
+    return unsupported(
+      "invoice approval",
+      "invoice-approval-queue",
+      "The approval-queue block only supports dispatch approval for confirmed sales orders (sales:sales-orders); it cannot list invoices, filter by amount, or approve payment."
+    );
+  }
+  // Reading invoice records (list, unpaid, overdue) is not a
+  // form: a generic entry form would silently pretend to be an
+  // invoice list. Capturing an invoice number in the widget's own
+  // form stays supported.
+  if (/invoice/.test(lower) && !/form|capture|\blog\b|enter/.test(lower)) {
+    return unsupported(
+      "an invoice list",
+      "invoice-list",
+      "No typed block can read invoice records yet; the form and list blocks only keep this widget's own entries."
+    );
+  }
+  // Profitability reporting: chart counts deals, calculator is
+  // manual inputs. Neither reads invoice/job cost records. A plain
+  // margin calculator (manual cost and margin) stays supported.
+  if (/profitab|profit by|margin by (client|customer|job|project)|client profit|customer profit|job profit/.test(lower)) {
+    return unsupported(
+      "profitability reporting",
+      "profitability-report",
+      "The chart block only counts deals by stage and the calculator only does manual arithmetic; neither can read invoices, job costs, or client margins from your records."
+    );
+  }
+  // Dispatch board/scheduling: only dispatch *approval* of orders
+  // is a typed block. Assigning crews, routes, or a board is not.
+  if (/dispatch/.test(lower) && !/approv|sign[- ]?off|manager decision/.test(lower)) {
+    return unsupported(
+      "a dispatch board",
+      "dispatch-board",
+      "The approval-queue block supports dispatch approval for confirmed sales orders; it cannot assign crews, schedule routes, or show a dispatch board. Ask for dispatch approval if that is the job you want."
+    );
+  }
+  // Any other approval record type, or a bare approval with no
+  // dispatch/order context: never guess sales orders.
+  if (/approv|sign[- ]?off|manager decision/.test(lower)
+    && !(/dispatch/.test(lower) || /\border/.test(lower))) {
+    const record = /purchase order/.test(lower) ? "purchase order approval"
+      : /expense/.test(lower) ? "expense approval"
+      : /time off|pto|leave/.test(lower) ? "time-off approval"
+      : /quote/.test(lower) ? "quote approval"
+      : "that approval queue";
+    return unsupported(
+      record,
+      "approval-queue for that record type",
+      "The approval-queue block only supports dispatch approval for confirmed sales orders (sales:sales-orders)."
+    );
+  }
+  // Record reporting beyond deal counts: a chart/report/dashboard
+  // naming invoices, revenue, jobs, orders, or inventory would
+  // silently become a deals-by-stage count.
+  if (/chart|graph|report|dashboard|count/.test(lower)
+    && /invoice|revenue|sales order|\bjobs?\b|inventory|stock|expense/.test(lower)
+    && !/pipeline|deals? by stage/.test(lower)) {
+    return unsupported(
+      "that record report",
+      "record-report",
+      "The chart block only counts deals by stage (crm:deals); it cannot report on invoices, revenue, jobs, orders, or inventory."
+    );
+  }
+  return null;
+}
+
+export type WidgetDraftResult =
+  | { ok: true; manifest: WidgetManifest }
+  | { ok: false; unsupported: UnsupportedWidgetRequest };
+
+/** Draft, or a clear unsupported result naming the missing block. */
+export function draftWidgetFromPromptResult(prompt: string, author: string): WidgetDraftResult {
+  const unsupported = classifyUnsupportedWidgetPrompt(prompt);
+  if (unsupported) return { ok: false, unsupported };
+  return { ok: true, manifest: draftWidgetFromPrompt(prompt, author) };
+}
+
+/**
  * Draft a widget package from a prompt. Deterministic and safe by
  * construction: the prompt picks known block types and fills in
  * labels, it never produces code. The draft lands in
  * pending-review; a person approves the manifest and permissions
  * before it can be installed.
+ *
+ * Throws UnsupportedWidgetPromptError for a request the typed
+ * blocks cannot build, instead of drafting a different type.
  */
 export function draftWidgetFromPrompt(prompt: string, author: string): WidgetManifest {
+  const unsupported = classifyUnsupportedWidgetPrompt(prompt);
+  if (unsupported) throw new UnsupportedWidgetPromptError(unsupported);
   const text = prompt.trim().slice(0, 1000);
   const lower = text.toLowerCase();
   const nameMatch = text.match(/(?:called|named)\s+"?([A-Za-z0-9][A-Za-z0-9 ]{1,40}?)"?(?:\s+(?:with|for|that|to)\b|[.!?]|$)/i);
@@ -719,7 +845,8 @@ export function draftWidgetFromPrompt(prompt: string, author: string): WidgetMan
   let category = "Operations";
   let parentKey = "";
   let icon = "grid";
-  if (/dispatch|approval|approve|manager decision|sign[- ]?off/.test(lower)) {
+  if (/dispatch/.test(lower) && /approv|sign[- ]?off|manager decision/.test(lower)
+    || /\border/.test(lower) && /approv|sign[- ]?off/.test(lower)) {
     // G3: an agent-built Dispatch Approval tab. The generic
     // approval-queue block lists eligible orders, staff request
     // approval, a manager decides, and approval starts the
@@ -939,14 +1066,26 @@ export function latestWidgetRelease(
     .sort((a, b) => compareVersions(b.manifest.version, a.manifest.version))[0];
 }
 
-export async function listWidgetInstalls(db: ActusDb, entity: string, ownerEmail: string): Promise<WidgetInstall[]> {
+export async function listWidgetInstalls(
+  db: ActusDb,
+  entity: string,
+  ownerEmail: string | string[]
+): Promise<WidgetInstall[]> {
   if (!(await tablesExist(db))) return [];
+  // One owner key, or every key the caller may own by (email,
+  // legacy display name when unique, stable profile id; C01).
+  // Matching is case-insensitive, the same rule the boot payload
+  // applies to personal tabs, so a legacy name-owned install is
+  // listed for its owner and for nobody else.
+  const keys = [...new Set((Array.isArray(ownerEmail) ? ownerEmail : [ownerEmail]).map((k) => k.trim()).filter(Boolean))];
   const rows = (await db
     .prepare(
       `SELECT ${INSTALL_COLS} FROM widget_installs ` +
-        "WHERE entity = ? AND (scope = 'business' OR owner_email = ?) ORDER BY slug, scope"
+        "WHERE entity = ? AND (scope = 'business' OR lower(owner_email) IN (" +
+        (keys.length ? keys.map(() => "?").join(", ") : "''") +
+        ")) ORDER BY slug, scope"
     )
-    .all(entity, ownerEmail)) as InstallRow[];
+    .all(entity, ...keys.map((k) => k.toLowerCase()))) as InstallRow[];
   return rows.map(rowToInstall);
 }
 
@@ -1561,6 +1700,13 @@ export async function authorizeWidgetBridge(
     entity: string; ownerEmail: string; installId?: string;
     slug?: string; scope?: string; releaseId?: string;
     permission?: WidgetPermission;
+    // Every key the caller may own by (C01 legacy parity). The
+    // canonical ownerEmail is always included; a legacy
+    // display-name owner is present only when that name is
+    // unique, decided by the route. Owner filtering is intact:
+    // a personal install whose owner matches none of these keys
+    // is still refused.
+    ownerKeys?: string[];
   }
 ): Promise<{ install: WidgetInstall; pkg: WidgetPackage }> {
   if (!(await tablesExist(db))) throw new Error("Widget tables are not migrated yet. Run the doctor, then try again.");
@@ -1574,8 +1720,13 @@ export async function authorizeWidgetBridge(
   if (row.entity !== input.entity) {
     throw new Error("That widget install belongs to another business.");
   }
-  if (row.scope === "user" && row.owner_email !== input.ownerEmail) {
-    throw new Error("That personal widget belongs to another user.");
+  if (row.scope === "user") {
+    const ownerKeys = [input.ownerEmail, ...(input.ownerKeys ?? [])]
+      .map((k) => k.trim().toLowerCase())
+      .filter(Boolean);
+    if (!ownerKeys.includes(row.owner_email.trim().toLowerCase())) {
+      throw new Error("That personal widget belongs to another user.");
+    }
   }
   if (input.slug && row.slug !== input.slug) {
     throw new Error("That message does not match the open widget.");

@@ -38,6 +38,11 @@ export async function DELETE(request: Request) {
 export async function POST(request: Request) {
   const session = await getSessionUser(request);
   if (!session) return jsonResponse({ error: "Not signed in" }, 401);
+  // Security review high 8: read-only roles never overwrite a map.
+  // (Deleting one stays Admin/Manager, above.)
+  if (session.role === "Viewer" || session.role === "Contractor" || !session.role.trim()) {
+    return jsonResponse({ error: "Your role is read only." }, 403);
+  }
   let body: {
     id?: string;
     title?: string;
@@ -80,7 +85,8 @@ export async function POST(request: Request) {
         entity: body.entity ?? session.defaultEntity,
         revision: typeof body.revision === "number" ? body.revision : null,
       },
-      session.entities
+      session.entities,
+      session.role
     );
     return jsonResponse(saved);
   } catch (err) {

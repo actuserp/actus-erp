@@ -16,7 +16,7 @@
 // same pattern journal posting uses.
 
 import type { ActusDb } from "./db";
-import { assertEntityAccess, normalizeEntityTag } from "./company-access";
+import { assertEntityAccess, CompanyAccessError, normalizeEntityTag } from "./company-access";
 import { PROCESS_TREE_SEED_KEY } from "./process-tree";
 
 export type MapGraph = { nodes: unknown[]; edges: unknown[]; steps: unknown[] };
@@ -98,16 +98,23 @@ async function deleteMapLocked(
 export async function saveMap(
   db: ActusDb,
   input: SaveMapInput,
-  callerEntities: string[] | null
+  callerEntities: string[] | null,
+  callerRole?: string | null
 ): Promise<{ ok: true; updatedAt: string; revision: number; entity: string }> {
-  return withMapLock(() => saveMapLocked(db, input, callerEntities));
+  return withMapLock(() => saveMapLocked(db, input, callerEntities, callerRole));
 }
 
 async function saveMapLocked(
   db: ActusDb,
   input: SaveMapInput,
-  callerEntities: string[] | null
+  callerEntities: string[] | null,
+  callerRole?: string | null
 ): Promise<{ ok: true; updatedAt: string; revision: number; entity: string }> {
+  // Security review high 8: Viewer and Contractor are read-only
+  // roles; they never overwrite a process map.
+  if (callerRole === "Viewer" || callerRole === "Contractor" || callerRole === "") {
+    throw new CompanyAccessError("Your role is read only.");
+  }
   const entity = assertEntityAccess(callerEntities, normalizeEntityTag(input.entity));
   const today = new Date().toISOString().slice(0, 10);
   const withRevision = await hasRevisionColumn(db);
@@ -116,17 +123,50 @@ async function saveMapLocked(
     const existing = (await db
       .prepare(
         withRevision
-          ? "SELECT entity, revision FROM process_maps WHERE id = ? FOR UPDATE"
-          : "SELECT entity FROM process_maps WHERE id = ? FOR UPDATE"
+          ? "SELECT entity, revision, seed_key FROM process_maps WHERE id = ? FOR UPDATE"
+          : "SELECT entity, seed_key FROM process_maps WHERE id = ? FOR UPDATE"
       )
-      .get(input.id)) as { entity: string | null; revision?: number | null } | undefined;
+      .get(input.id)) as
+      | { entity: string | null; revision?: number | null; seed_key?: string | null }
+      | undefined;
     if (existing) {
       // The stored business owns the map: a caller cannot move or
       // overwrite another business's tree by naming their own.
       assertEntityAccess(callerEntities, normalizeEntityTag(existing.entity));
+      if (entity !== normalizeEntityTag(existing.entity)) {
+        throw new CompanyAccessError("A process map cannot move to another business.");
+      }
       const currentRevision = typeof existing.revision === "number" ? existing.revision : 1;
-      if (typeof input.revision === "number" && input.revision !== currentRevision) {
+      // The revision the editor loaded is required on update:
+      // omitting it used to bypass stale-edit rejection entirely.
+      if (typeof input.revision !== "number" || input.revision !== currentRevision) {
         throw new MapConflictError(currentRevision);
+      }
+      // The one-tree spine marker is protected on update too, not
+      // only on insert: the spine cannot lose its marker (that
+      // stripped its delete protection), and a branch cannot take
+      // the marker while a spine already exists (that made two).
+      const existingSeedKey = existing.seed_key ?? null;
+      const nextSeedKey = input.seedKey ?? null;
+      if (existingSeedKey === PROCESS_TREE_SEED_KEY && nextSeedKey !== PROCESS_TREE_SEED_KEY) {
+        throw new CompanyAccessError(
+          "The one process tree keeps its spine marker. Edit its branches instead of unmarking the tree."
+        );
+      }
+      if (existingSeedKey && existingSeedKey !== PROCESS_TREE_SEED_KEY && nextSeedKey !== existingSeedKey) {
+        throw new CompanyAccessError("A process map keeps the seed key it was created with.");
+      }
+      if (nextSeedKey === PROCESS_TREE_SEED_KEY && existingSeedKey !== PROCESS_TREE_SEED_KEY) {
+        const spine = (await db
+          .prepare("SELECT id FROM process_maps WHERE seed_key = ? AND entity = ?")
+          .get(PROCESS_TREE_SEED_KEY, entity)) as { id: string } | undefined;
+        if (spine && spine.id !== input.id) throw new MapConflictError(currentRevision);
+      }
+      if (nextSeedKey && nextSeedKey !== existingSeedKey) {
+        const clash = (await db
+          .prepare("SELECT id FROM process_maps WHERE seed_key = ? AND id <> ?")
+          .get(nextSeedKey, input.id)) as { id: string } | undefined;
+        if (clash?.id && clash.id !== input.id) throw new MapConflictError(currentRevision);
       }
       const nextRevision = currentRevision + 1;
       if (withRevision) {
@@ -169,6 +209,12 @@ async function saveMapLocked(
         .prepare("SELECT id FROM process_maps WHERE seed_key = ? AND entity = ?")
         .get(PROCESS_TREE_SEED_KEY, entity)) as { id: string } | undefined;
       if (spine && spine.id !== input.id) throw new MapConflictError(0);
+    }
+    if (input.seedKey) {
+      const clash = (await db
+        .prepare("SELECT id FROM process_maps WHERE seed_key = ? AND id <> ?")
+        .get(input.seedKey, input.id)) as { id: string } | undefined;
+      if (clash?.id && clash.id !== input.id) throw new MapConflictError(0);
     }
     if (withRevision) {
       await db

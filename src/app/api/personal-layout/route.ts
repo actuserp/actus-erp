@@ -8,8 +8,10 @@ import { authJson, getSessionUser } from "@/lib/auth";
 import {
   listPersonalLayouts,
   personalUserKey,
+  personalUserKeys,
   setPersonalLayout,
 } from "@/lib/personal-layout";
+import { callerFromSession, isDisplayNameUnique } from "@/lib/column-access";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -18,7 +20,12 @@ export async function GET(request: Request) {
   const session = await getSessionUser(request);
   if (!session) return authJson({ error: "Not signed in" }, 401);
   const db = getDb();
-  return authJson({ ok: true, layouts: await listPersonalLayouts(db, personalUserKey(session)) });
+  const caller = callerFromSession(session);
+  const nameUnique = await isDisplayNameUnique(db, caller.name);
+  return authJson({
+    ok: true,
+    layouts: await listPersonalLayouts(db, personalUserKeys(caller, { nameUnique })),
+  });
 }
 
 export async function POST(request: Request) {

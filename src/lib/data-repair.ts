@@ -50,6 +50,7 @@ import { ACTUS_MARKETING_MEDIA } from "./website/product-tour";
 import { LEGACY_ACTUS_DRAFTS } from "./website/actus-site-legacy";
 import { ACTUS_POST_TYPES, SEO_SECTION_FIELDS, sectionFields, templateBody } from "./website/actus-post-types";
 import { actusStarterPage } from "./website/builder";
+import { FUTURE_COPY_REPAIR_NAME, describeFutureCopyPlan, planFutureCopyPurge, type FutureCopyChange } from "./website/future-copy-repair";
 import { createHash } from "node:crypto";
 import { stringifyPuckBody } from "./website/puck-data";
 import { ensureDemoLocations, missingDemoLocations } from "./accounting-reports";
@@ -584,6 +585,9 @@ export type SweepRepairPlan = {
   websitePagesRescoped: number;
   websiteRepairItems: string[];
   websiteWarnings: string[];
+  /** Future A/B/C copy purge (C02): exact-match changes with full
+   *  before/after bodies, so the repair is reversible. */
+  futureCopyChanges: FutureCopyChange[];
   /** Accounting Reports locations (collect 9): named preview items. */
   accountingRepairItems: string[];
   demoTag: string;
@@ -752,6 +756,7 @@ export function planSweepRepair(
     websitePagesRescoped: 0,
     websiteRepairItems: [],
     websiteWarnings: [],
+    futureCopyChanges: [],
     accountingRepairItems: [],
     demoTag: "",
   };
@@ -2780,6 +2785,84 @@ export function planSweepRepair(
             plan.inserts.push({ dbKey: "website:seo-settings", id: changesetId, cells });
             settingsTable.rows.set(changesetId, cells);
             plan.websiteRepairItems.push(`Conversion rollback change set ${changesetId} is saved with the repair (${draft.entries.length} converted, ${created.length} created, site design ${siteDesignBefore === siteDesignAfter ? "unchanged" : "captured"}); restore it from the Health page`);
+          }
+        }
+      }
+    }
+  }
+
+  // Future A/B/C copy purge (C02): existing Actus drafts still
+  // carrying the exact old generated comparison (process tree
+  // feature point, widget showcase tabs) take the current copy.
+  // Named and reversible: the preview names each draft, status is
+  // unchanged, owner edits are named conflicts and preserved, and
+  // a rollback change set with full before/after bodies is saved
+  // with the repair. Scoped to the Actus business and site by
+  // stable identity, so BPIC archives and private notes (which may
+  // legitimately discuss Future state) are never touched. Runs
+  // after conversion so converted bodies are what gets matched;
+  // a repeat preview is empty once applied.
+  {
+    const pagesTable = tables.get("website:pages");
+    if (actusTagAll && pagesTable) {
+      const entityIdx = colIdx(pagesTable, "Entity");
+      const slugIdx = colIdx(pagesTable, "Slug");
+      const bodyIdx = colIdx(pagesTable, "Body");
+      const siteIdx = colIdx(pagesTable, "Site");
+      const statusIdx = colIdx(pagesTable, "Status");
+      if (slugIdx >= 0 && bodyIdx >= 0) {
+        const rows = [...pagesTable.rows.entries()]
+          .filter(([, cells]) => entityIdx < 0 || String(cells[entityIdx + 1] || "") === actusTagAll)
+          .filter(([id, cells]) => isActusOwnedPage(id, cells, pagesTable))
+          .map(([id, cells]) => ({
+            id,
+            slug: String(cells[slugIdx + 1] || ""),
+            site: siteIdx >= 0 ? String(cells[siteIdx + 1] || "") : "",
+            entity: actusTagAll,
+            status: statusIdx >= 0 ? String(cells[statusIdx + 1] || "") : "",
+            body: String(cells[bodyIdx + 1] || ""),
+          }));
+        const purge = planFutureCopyPurge(rows);
+        for (const line of describeFutureCopyPlan(purge)) {
+          if (line.startsWith("Warning:")) plan.websiteWarnings.push(line);
+          else plan.websiteRepairItems.push(line);
+        }
+        for (const change of purge.changes) {
+          const planned = plan.inserts.find((i) => i.dbKey === "website:pages" && i.id === change.id);
+          const cells = planned ? planned.cells : touch("website:pages", change.id);
+          if (!cells) continue;
+          cells[bodyIdx + 1] = change.afterBody;
+          pagesTable.rows.set(change.id, cells);
+          plan.futureCopyChanges.push(change);
+          plan.websitePagesRescoped += 1;
+        }
+        if (plan.futureCopyChanges.length) {
+          const settingsTable = tables.get("website:seo-settings");
+          if (!settingsTable) {
+            plan.websiteWarnings.push(
+              `Warning: ${FUTURE_COPY_REPAIR_NAME} rollback change set could not be saved (website:seo-settings missing); before/after bodies are in the repair plan only`);
+          }
+          if (settingsTable) {
+            const hash = createHash("sha256")
+              .update(JSON.stringify(plan.futureCopyChanges.map((c) => [c.id, c.beforeBody, c.afterBody])))
+              .digest("hex").slice(0, 16);
+            const changesetId = `future-copy-rollback:${actusSiteIdNow()}:${hash}`;
+            if (!settingsTable.rows.has(changesetId)) {
+              const changeset = {
+                repair: FUTURE_COPY_REPAIR_NAME, id: changesetId,
+                entity: actusTagAll, site: actusSiteIdNow(), createdAt: localToday(),
+                changes: plan.futureCopyChanges,
+              };
+              const cells: unknown[] = [changesetId];
+              for (const c of settingsTable.cols) cells.push(
+                c[0] === "Setting" ? changesetId : c[0] === "Value" ? JSON.stringify(changeset)
+                : c[0] === "Notes" ? "Future A/B/C copy purge rollback change set (C02). Before/after bodies for exact-match revert."
+                : c[0] === "Entity" ? actusTagAll : "");
+              plan.inserts.push({ dbKey: "website:seo-settings", id: changesetId, cells });
+              settingsTable.rows.set(changesetId, cells);
+              plan.websiteRepairItems.push(
+                `${FUTURE_COPY_REPAIR_NAME} rollback change set ${changesetId} is saved with the repair (${plan.futureCopyChanges.length} draft(s), before/after bodies captured)`);
+            }
           }
         }
       }

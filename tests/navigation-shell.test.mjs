@@ -287,7 +287,7 @@ test("source: module overviews open with a title, not the counts strip", () => {
 
 test("source: BPIC and MBP show only while their home entity is active, and have no rail buttons", () => {
   assert.ok(
-    crmAppSrc.includes('if (m.id === "bpic" || m.id === "research") return state.activeEntity === "Entity 2" && researchModuleEnabled("bpic");'),
+    crmAppSrc.includes('if (m.id === "bpic" || m.id === "research") return activeBusinessHasBpic();'),
     "BPIC does not require the active entity"
   );
   assert.ok(
