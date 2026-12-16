@@ -30,7 +30,7 @@ const coreRows = () => [
 
 test("F24: nested editor ID encodes whole segment, decodes once, legacy slash works, 84 roundtrip", () => {
   const ids = ["wb-actus-home", ...site.ACTUS_SITE_PAGES.map((p) => `wb-actus-${p.slug}`)];
-  assert.equal(ids.length, 84);
+  assert.equal(ids.length, 85);
   for (const id of ids) {
     const seg = urls.encodeEditorSegment(id);
     assert.ok(!seg.includes("/"), seg);
@@ -150,7 +150,7 @@ test("F28: SEO upsert entity/site/target 84 unique, preserve noindex, second emp
     { target: "wb-actus-home", slug: "actus-home", keyword: "open source erp", title: "Home", answer: "A".repeat(80), cornerstone: true },
     ...site.ACTUS_SITE_PAGES.map((p) => ({ target: `wb-actus-${p.slug}`, slug: p.slug, keyword: p.keyword, title: p.title, answer: p.answer, cornerstone: p.cornerstone })),
   ];
-  assert.equal(desired.length, 84);
+  assert.equal(desired.length, 85);
   const existing = [{
     id: "seo-crm", target: "wb-actus-features/crm", entity: "E1", keyphrase: "owner keyword",
     seoTitle: "Owner title", metaDescription: "", canonicalUrl: "https://example.com/custom",
@@ -160,11 +160,11 @@ test("F28: SEO upsert entity/site/target 84 unique, preserve noindex, second emp
     metaDescription: "x", canonicalUrl: "/pricing", robots: "index, follow", cornerstone: "No", breadcrumbs: "Yes",
   }];
   const plan = conv.planSeoUpserts(desired, existing, "E1", { id: "wb-site-actus", name: "Actus ERP" });
-  assert.equal(plan.inserts.length, 83);
+  assert.equal(plan.inserts.length, 84);
   assert.equal(plan.updates.length, 1);
   assert.deepEqual(Object.keys(plan.updates[0].fields), ["metaDescription"], "only the gap fills; noindex and canonical preserved");
   const after = [...existing.filter((r) => r.entity === "E1").map((r) => ({ ...r, ...plan.updates.find((u) => u.id === r.id)?.fields })), ...plan.inserts];
-  assert.equal(new Set(after.map((r) => `${r.entity}|${r.target}`)).size, 84);
+  assert.equal(new Set(after.map((r) => `${r.entity}|${r.target}`)).size, 85);
   const second = conv.planSeoUpserts(desired, after, "E1", { id: "wb-site-actus", name: "Actus ERP" });
   assert.equal(second.inserts.length + second.updates.length, 0);
 });
@@ -202,7 +202,7 @@ test("F35/F36/F49: related links real, MCP copy, industry count derived 35", () 
       assert.ok(item.text.length > 20, item.href);
     }
   }
-  assert.equal(related, 249);
+  assert.equal(related, 252);
   const mcp = site.ACTUS_SITE_PAGES.find((p) => p.slug === "chatgpt-claude-plugin");
   assert.match(JSON.stringify(mcp), /22 tools/);
   assert.match(JSON.stringify(mcp), /optional write tools that stay off/);
