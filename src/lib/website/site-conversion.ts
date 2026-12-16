@@ -73,7 +73,7 @@ export function assignSectionKeys(content: PuckComponentData[]): PuckComponentDa
   });
 }
 
-const COPY_PROPS = ["heading", "text", "subheading", "items", "image", "alt", "ctaLabel", "ctaHref", "label", "href", "buttonLabel", "formId", "mode", "plans", "tabs", "responsive"] as const;
+const COPY_PROPS = ["heading", "text", "subheading", "items", "image", "alt", "ctaLabel", "ctaHref", "secondaryLabel", "secondaryHref", "secondaryTargetBlockId", "secondaryStartItemId", "align", "background", "width", "headingScale", "enableZoom", "initialItemId", "label", "href", "buttonLabel", "formId", "mode", "plans", "tabs", "responsive"] as const;
 
 /**
  * Convert one standalone page body to a bound page: same blocks, same
@@ -106,6 +106,83 @@ export function convertPageData(data: PuckData, slug: string): PuckData {
   return { root: { props: rootProps }, content, zones: data.zones ?? {} };
 }
 
+
+const OLD_HOME_HEADING = /runs itself|erp for small businesses\.?$/i;
+
+/** True when a stored Actus home body still carries the pre-v2 design. */
+export function homeNeedsRefresh(data: PuckData): boolean {
+  const content = data.content ?? [];
+  const hero = content.find((b) => b.type === "Hero");
+  const footer = content.find((b) => b.type === "Footer");
+  const header = content.find((b) => b.type === "Header");
+  const simpleFooter = !!footer && (!Array.isArray(footer.props.columns) || !(footer.props.columns as unknown[]).length
+    || !Array.isArray(footer.props.socialLinks) || !(footer.props.socialLinks as unknown[]).length);
+  const simpleHeader = !!header && (!Array.isArray(header.props.links) || (header.props.links as unknown[]).length <= 4);
+  return !content.some((b) => b.type === "ProductTour")
+    || !hero || OLD_HOME_HEADING.test(String(hero.props.heading ?? ""))
+    || !hero.props.secondaryLabel || simpleFooter || simpleHeader;
+}
+
+/**
+ * Refresh a stored Actus home body to the current bound-template
+ * design (dual-button hero, ProductTour, site header/footer with
+ * social icons) while preserving owner edits: a customized hero
+ * heading/subheading and every non-chrome block stay byte-identical,
+ * and a customized footer (columns plus social links) is kept.
+ * Seeded simple Header/Footer blocks are dropped so the site design
+ * renders. Idempotent: refreshing the result changes nothing.
+ */
+export function refreshActusHome(data: PuckData, starter: PuckData): PuckData {
+  const starterHero = (starter.content ?? []).find((b) => b.type === "Hero");
+  const starterTour = (starter.content ?? []).find((b) => b.type === "ProductTour");
+  let content = (data.content ?? []).filter((b) => {
+    if (b.type === "Footer") {
+      const cols = b.props.columns as unknown[] | undefined;
+      const social = b.props.socialLinks as unknown[] | undefined;
+      return !!(cols?.length && social?.length);
+    }
+    if (b.type === "Header") {
+      const links = b.props.links as { children?: unknown[] }[] | undefined;
+      return !!(links && links.length > 4);
+    }
+    return true;
+  }).map((b) => ({ type: b.type, props: { ...b.props } }));
+  const heroIdx = content.findIndex((b) => b.type === "Hero");
+  if (starterHero) {
+    if (heroIdx < 0) {
+      content = [{ type: "Hero", props: { ...starterHero.props } }, ...content];
+    } else {
+      const hero = content[heroIdx];
+      const seeded = OLD_HOME_HEADING.test(String(hero.props.heading ?? ""));
+      content[heroIdx] = {
+        type: "Hero",
+        props: {
+          ...starterHero.props,
+          ...hero.props,
+          ...(seeded ? {
+            heading: starterHero.props.heading,
+            subheading: starterHero.props.subheading,
+            ctaLabel: starterHero.props.ctaLabel,
+            ctaHref: starterHero.props.ctaHref,
+          } : {}),
+          secondaryLabel: hero.props.secondaryLabel ?? starterHero.props.secondaryLabel,
+          secondaryTargetBlockId: hero.props.secondaryTargetBlockId ?? starterHero.props.secondaryTargetBlockId,
+          secondaryStartItemId: hero.props.secondaryStartItemId ?? starterHero.props.secondaryStartItemId,
+          align: hero.props.align ?? starterHero.props.align,
+          background: hero.props.background ?? starterHero.props.background,
+          width: hero.props.width ?? starterHero.props.width,
+          headingScale: hero.props.headingScale ?? starterHero.props.headingScale,
+        },
+      };
+    }
+  }
+  if (starterTour && !content.some((b) => b.type === "ProductTour")) {
+    const at = content.findIndex((b) => b.type === "Hero");
+    content.splice(at + 1, 0, { type: "ProductTour", props: { ...starterTour.props } });
+  }
+  return { root: data.root, content, zones: data.zones ?? {} };
+}
+
 export type ConversionRow = {
   id: string; slug: string; title: string; status: string;
   site: string; entity: string; body: string;
@@ -125,7 +202,7 @@ export type ConversionPlan = {
  * the right template on the stable site ID produce no change, so a
  * second run is zero. Unparseable bodies are left untouched.
  */
-export function planConversion(rows: ConversionRow[], siteId: string): ConversionPlan {
+export function planConversion(rows: ConversionRow[], siteId: string, opts: { homeStarter?: PuckData } = {}): ConversionPlan {
   const changes: ConversionChange[] = [];
   const rollback: ConversionPlan["rollback"] = [];
   for (const row of rows) {
@@ -137,8 +214,11 @@ export function planConversion(rows: ConversionRow[], siteId: string): Conversio
     const bound = binding.mode === "bound" && binding.templateId === wantTemplate
       && binding.templateVersion === TEMPLATE_VERSION;
     const siteOk = !siteId || row.site === siteId;
-    if (bound && siteOk) continue;
-    const next = bound ? data : convertPageData(data, row.slug);
+    const isHome = classifySlug(row.slug).special === "home";
+    const staleHome = isHome && !!opts.homeStarter && homeNeedsRefresh(data);
+    if (bound && siteOk && !staleHome) continue;
+    const refreshed = staleHome ? refreshActusHome(data, opts.homeStarter as PuckData) : data;
+    const next = bound && !staleHome ? refreshed : convertPageData(refreshed, row.slug);
     changes.push({
       id: row.id, slug: row.slug, templateId: wantTemplate,
       special: classifySlug(row.slug).special,

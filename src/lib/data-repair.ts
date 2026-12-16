@@ -49,6 +49,7 @@ import { ACTUS_FOOTER, ACTUS_HEADER_LINKS } from "./website/actus-footer";
 import { ACTUS_MARKETING_MEDIA } from "./website/product-tour";
 import { LEGACY_ACTUS_DRAFTS } from "./website/actus-site-legacy";
 import { ACTUS_POST_TYPES, SEO_SECTION_FIELDS, sectionFields, templateBody } from "./website/actus-post-types";
+import { actusStarterPage } from "./website/builder";
 import { createHash } from "node:crypto";
 import { stringifyPuckBody } from "./website/puck-data";
 
@@ -2344,7 +2345,7 @@ export function planSweepRepair(
           site: siteIdx >= 0 ? String(cells[siteIdx + 1] || "") : "",
           entity: actusTagAll, body: bodyIdx >= 0 ? String(cells[bodyIdx + 1] || "") : "",
         }));
-      const conversion = planConversion(rows, siteId);
+      const conversion = planConversion(rows, siteId, { homeStarter: actusStarterPage() });
       let converted = 0;
       for (const change of conversion.changes) {
         const cells = mutate("website:pages", change.id);
@@ -2458,6 +2459,49 @@ export function planSweepRepair(
       // Site header/footer design initializes once (F32); a saved
       // design is respected and never overwritten by defaults.
       const settingsTable = tables.get("website:seo-settings");
+      // Refresh a stale seeded site design (simple footer with no
+      // columns/social icons, or the old every-link mega footer) to
+      // the current important-links footer with real social icons.
+      // Customized text, contact, and copyright survive.
+      if (settingsTable && siteId && settingsTable.rows.has(`site-design:${siteId}`)) {
+        const valueIdx = colIdx(settingsTable, "Value");
+        const cells0 = settingsTable.rows.get(`site-design:${siteId}`) as unknown[];
+        let design0: Record<string, unknown> | null = null;
+        try { design0 = JSON.parse(String(cells0[valueIdx + 1] || "")) as Record<string, unknown>; } catch { design0 = null; }
+        if (design0 && valueIdx >= 0) {
+          const cols = Array.isArray(design0.footerColumns) ? design0.footerColumns as { links?: unknown[] }[] : [];
+          const linkCount = cols.reduce((n, c) => n + (Array.isArray(c.links) ? c.links.length : 0), 0);
+          const social = Array.isArray(design0.socialLinks) ? design0.socialLinks : [];
+          const stale = !cols.length || !social.length || linkCount > 45;
+          if (stale) {
+            const next = {
+              ...design0,
+              headerText: design0.headerText || "Actus ERP",
+              logoImage: design0.logoImage || "/actus-logo.svg",
+              headerLinks: ACTUS_HEADER_LINKS,
+              headerCtaLabel: design0.headerCtaLabel || "Join the waitlist",
+              headerCtaHref: design0.headerCtaHref || "/waitlist",
+              sourceLinkLabel: design0.sourceLinkLabel || "Source",
+              sourceLinkHref: design0.sourceLinkHref || "https://github.com/actuserp/actus-erp",
+              footerText: design0.footerText || ACTUS_FOOTER.text,
+              footerLinks: ACTUS_FOOTER.links,
+              footerColumns: ACTUS_FOOTER.columns,
+              copyright: design0.copyright || ACTUS_FOOTER.copyright,
+              socialLinks: ACTUS_FOOTER.socialLinks,
+              footerNewsletter: design0.footerNewsletter ?? ACTUS_FOOTER.newsletter,
+              footerContact: design0.footerContact || ACTUS_FOOTER.contact,
+              aiLink: design0.aiLink ?? ACTUS_FOOTER.aiLink,
+            };
+            const cells = mutate("website:seo-settings", `site-design:${siteId}`);
+            if (cells) {
+              cells[valueIdx + 1] = JSON.stringify(next);
+              settingsTable.rows.set(`site-design:${siteId}`, cells);
+              plan.websitePagesRescoped += 1;
+              plan.websiteRepairItems.push("Actus site header and footer design refreshes to important links only with real social icons; customized footer text, contact, and copyright preserved");
+            }
+          }
+        }
+      }
       if (settingsTable && siteId && !settingsTable.rows.has(`site-design:${siteId}`)) {
         const design = {
           fontHeading: '"Public Sans", Arial, sans-serif', fontBody: '"Public Sans", Arial, sans-serif',

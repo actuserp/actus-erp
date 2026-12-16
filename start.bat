@@ -92,6 +92,11 @@ if not exist node_modules (
   )
 )
 
+rem ---- Step 2b: local widget signing key ------------------------------
+rem Generates ACTUS_WIDGET_SIGNING_SECRET into .env.local once when it
+rem is missing, so health does not fail 1/6. Value is never printed.
+node scripts\local-secret.mjs
+
 rem ---- Step 3: start the dev server in its own window ------------------
 rem start gives the window a title so it can be found again. cmd /k keeps
 rem the window open if the server stops, so its error stays visible.
