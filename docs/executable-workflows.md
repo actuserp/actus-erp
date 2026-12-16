@@ -2,25 +2,26 @@
 
 Batch C, December 14, 2026. Scorecard IDs 13 to 20, 32, 33, 36, 38.
 
-The process tree builder carries the BPIC builder experience in
-Actus's own implementation: person steps are purple, tool steps
-orange, AI steps red, with Current plus Future A, B, and C designs,
-step cards showing minutes, runs, and monthly cost, routed arrows,
-decisions with labeled branches, merges, and sub-processes.
+Each business has one process tree: Demand, Supply, and Operations
+branches whose nodes open workflows. The builder canvas lives in
+the workflow, in Actus's own implementation: person steps are
+purple, tool steps orange, AI steps red, Current state only
+(alternate designs belong to the BPIC diagnostic and are archived
+out of Actus by the Doctor consolidation), step cards showing
+minutes, runs, and monthly cost, routed arrows, decisions with
+labeled branches, merges, and sub-processes.
 
-## Compare and choose
+## Current state summary
 
-Under the canvas, Compare designs shows labor hours, monthly cost,
-wait per run, handling per run, and capacity (runs a month the
-tightest human step carries at 160 hours) for all four designs.
-A step the owner has not verified counts as an estimate, and the
-table says so, so savings from unverified steps read as estimates.
-Choose records which alternative the client picked, with who and
-when.
+Under the canvas, the Current state summary shows labor hours,
+monthly cost, wait per run, handling per run, and capacity (runs a
+month the tightest human step carries at 160 hours). A step the
+owner has not verified counts as an estimate, and the table says
+so.
 
 ## Publish and run
 
-Publish freezes the design on screen as an immutable version.
+Publish freezes the Current state as an immutable version.
 Editing the drawing afterwards changes nothing a run uses;
 publishing again makes the next version. A run binds to one job
 or order title and record, and two runs of one map keep separate

@@ -2177,6 +2177,10 @@
    [
     "Entity",
     "chip"
+   ],
+   [
+    "Location",
+    "chip"
    ]
   ],
   "rows": [
@@ -2185,217 +2189,248 @@
     "JE-1042",
     "2026-12-03",
     "Accrue December rent",
-    "Entity 1"
+    "Entity 1",
+    ""
    ],
    [
     "je3",
     "JE-1039",
     "2026-11-30",
     "Monthly depreciation",
-    "Entity 1"
+    "Entity 1",
+    ""
    ],
    [
     "je4",
     "JE-1038",
     "2026-11-29",
     "Owner draw",
-    "Entity 1"
+    "Entity 1",
+    ""
    ],
    [
     "je5",
     "JE-1043",
     "2026-12-01",
     "Invoice INV-2214 posted",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je6",
     "JE-1044",
     "2026-12-05",
     "Invoice INV-2213 posted",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je7",
     "JE-1045",
     "2026-12-01",
     "Invoice INV-2212 posted",
-    "Entity 1"
+    "Entity 1",
+    "Remote"
    ],
    [
     "je8",
     "JE-1046",
     "2026-12-04",
     "Invoice INV-2211 posted",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je9",
     "JE-1047",
     "2026-12-10",
     "Invoice INV-2215 posted",
-    "Entity 1"
+    "Entity 1",
+    "Remote"
    ],
    [
     "je10",
     "JE-1048",
     "2026-12-01",
     "Invoice INV-2216 posted",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je11",
     "JE-1049",
     "2026-12-01",
     "Payment PAY-501 received",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je12",
     "JE-1050",
     "2026-12-04",
     "Payment PAY-502 received",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je13",
     "JE-1051",
     "2026-12-06",
     "Payment PAY-503 received",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je14",
     "JE-1052",
     "2026-12-05",
     "Payment PAY-504 received",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je15",
     "JE-1053",
     "2026-12-01",
     "Payment PAY-505 received",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je16",
     "JE-1054",
     "2026-12-02",
     "Payment PAY-506 received",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je17",
     "JE-1055",
     "2026-12-03",
     "Expense: pine boards x40",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je18",
     "JE-1056",
     "2026-12-02",
     "Expense: fuel, delivery van 2",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je19",
     "JE-1057",
     "2026-12-01",
     "Expense: team lunch, install crew",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je20",
     "JE-1058",
     "2026-12-01",
     "Expense: design software subscription",
-    "Entity 1"
+    "Entity 1",
+    "Remote"
    ],
    [
     "je21",
     "JE-1035",
     "2026-11-03",
     "November client payment received",
-    "Entity 1"
+    "Entity 1",
+    ""
    ],
    [
     "je22",
     "JE-1036",
     "2026-11-05",
     "November rent paid",
-    "Entity 1"
+    "Entity 1",
+    ""
    ],
    [
     "je23",
     "JE-1037",
     "2026-11-20",
     "November utilities paid",
-    "Entity 1"
+    "Entity 1",
+    ""
    ],
    [
     "je24",
     "JE-1059",
     "2027-01-04",
     "Pay run PR-2027-02 posted (Dec 21 to Jan 3)",
-    "Entity 1"
+    "Entity 1",
+    ""
    ],
    [
     "je25",
     "JE-1060",
     "2027-01-04",
     "Vendor bill BILL-301 posted",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je26",
     "JE-1061",
     "2027-01-04",
     "Vendor bill BILL-302 posted",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je27",
     "JE-1062",
     "2027-01-04",
     "Vendor bill BILL-303 posted",
-    "Entity 1"
+    "Entity 1",
+    "Remote"
    ],
    [
     "je28",
     "JE-1063",
     "2027-01-04",
     "Vendor bill BILL-304 posted",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je29",
     "JE-1064",
     "2027-01-04",
     "Vendor bill BILL-305 posted",
-    "Entity 1"
+    "Entity 1",
+    "Remote"
    ],
    [
     "je30",
     "JE-1065",
     "2027-01-04",
     "Vendor bill BILL-306 posted",
-    "Entity 1"
+    "Entity 1",
+    "Fort Mill"
    ],
    [
     "je31",
     "JE-1066",
     "2027-01-04",
     "Bill payment BPAY-501 made",
-    "Entity 1"
+    "Entity 1",
+    ""
    ],
    [
     "je32",
     "JE-1067",
     "2027-01-04",
     "Bill payment BPAY-502 made",
-    "Entity 1"
+    "Entity 1",
+    ""
    ]
   ]
  },
@@ -3080,7 +3115,7 @@
     "mc3",
     "EUR, Euro",
     "Export sales",
-    "\u20ac1,860",
+    "€1,860",
     1.08,
     2008.8,
     "Entity 1"
@@ -3089,7 +3124,7 @@
     "mc4",
     "GBP, Pound sterling",
     "Ad spend card",
-    "\u00a3640",
+    "£640",
     1.27,
     812.8,
     "Entity 1"
@@ -3098,7 +3133,7 @@
     "mc5",
     "JPY, Japanese yen",
     "Business checking",
-    "\u00a53,840,000",
+    "¥3,840,000",
     0.0064,
     24576,
     "Entity 1"
@@ -18714,7 +18749,7 @@
     "Actus ERP home",
     "actus-home",
     "Draft",
-    "{\"root\":{\"props\":{\"title\":\"Actus ERP: Open-source ERP for small and mid-size businesses\",\"design\":{\"fontHeading\":\"\\\"Public Sans\\\", Arial, sans-serif\",\"fontBody\":\"\\\"Public Sans\\\", Arial, sans-serif\",\"colorPrimary\":\"#096646\",\"colorSecondary\":\"#279763\",\"colorBackground\":\"#ffffff\",\"colorText\":\"#1c2420\",\"sectionPadding\":56,\"headerText\":\"Actus ERP\",\"headerLinks\":[{\"label\":\"Features\",\"href\":\"/features\",\"children\":[{\"label\":\"Constraints\",\"href\":\"/features/constraints\"},{\"label\":\"Process tree\",\"href\":\"/features/process-tree\"},{\"label\":\"CRM and sales\",\"href\":\"/features/crm\"},{\"label\":\"Accounting\",\"href\":\"/features/accounting\"},{\"label\":\"Projects and jobs\",\"href\":\"/features/projects\"},{\"label\":\"Inventory\",\"href\":\"/features/inventory\"},{\"label\":\"Scheduling and dispatch\",\"href\":\"/features/scheduling\"},{\"label\":\"Website builder\",\"href\":\"/features/website-builder\"},{\"label\":\"Customization\",\"href\":\"/features/customization\"},{\"label\":\"AI in Actus\",\"href\":\"/features/ai\"}]},{\"label\":\"Industries\",\"href\":\"/industries\",\"children\":[{\"label\":\"Service businesses\",\"href\":\"/industries/service-businesses\"},{\"label\":\"Contractors\",\"href\":\"/industries/contractors\"},{\"label\":\"Agencies\",\"href\":\"/industries/agencies\"},{\"label\":\"Field service\",\"href\":\"/industries/field-service\"},{\"label\":\"HVAC\",\"href\":\"/industries/hvac\"},{\"label\":\"Landscaping\",\"href\":\"/industries/landscaping\"}]},{\"label\":\"Pricing\",\"href\":\"/pricing\"},{\"label\":\"Open source\",\"href\":\"/open-source\"},{\"label\":\"Blog\",\"href\":\"/blog\"},{\"label\":\"Request a Feature\",\"href\":\"/request-a-feature\"}],\"footerText\":\"Actus ERP. Open-source ERP for small and mid-size businesses, built around your process tree. Custom fields, custom tabs and subtabs, relational fields, and custom reporting.\",\"footerLinks\":[{\"label\":\"Features\",\"href\":\"/features\"},{\"label\":\"Pricing\",\"href\":\"/pricing\"},{\"label\":\"Open source and self-deploy\",\"href\":\"/open-source\"},{\"label\":\"Actus hosted\",\"href\":\"/hosted\"},{\"label\":\"Best open-source ERP for small businesses\",\"href\":\"/best-open-source-erp\"},{\"label\":\"Waitlist\",\"href\":\"/waitlist\"},{\"label\":\"Request a Feature\",\"href\":\"/request-a-feature\"},{\"label\":\"Constraints\",\"href\":\"/features/constraints\"},{\"label\":\"Process tree\",\"href\":\"/features/process-tree\"},{\"label\":\"CRM and sales\",\"href\":\"/features/crm\"},{\"label\":\"Accounting\",\"href\":\"/features/accounting\"},{\"label\":\"Projects and jobs\",\"href\":\"/features/projects\"},{\"label\":\"Inventory\",\"href\":\"/features/inventory\"},{\"label\":\"Website builder\",\"href\":\"/features/website-builder\"},{\"label\":\"Customization\",\"href\":\"/features/customization\"},{\"label\":\"Industries\",\"href\":\"/industries\"},{\"label\":\"Service businesses\",\"href\":\"/industries/service-businesses\"},{\"label\":\"Contractors\",\"href\":\"/industries/contractors\"},{\"label\":\"Agencies\",\"href\":\"/industries/agencies\"},{\"label\":\"Field service\",\"href\":\"/industries/field-service\"},{\"label\":\"HVAC\",\"href\":\"/industries/hvac\"},{\"label\":\"Blog\",\"href\":\"/blog\"},{\"label\":\"Getting started\",\"href\":\"/docs/getting-started\"},{\"label\":\"Glossary\",\"href\":\"/glossary\"},{\"label\":\"FAQ\",\"href\":\"/faq\"},{\"label\":\"Sitemap\",\"href\":\"/sitemap.xml\"},{\"label\":\"llms.txt\",\"href\":\"/llms.txt\"},{\"label\":\"About Actus\",\"href\":\"/about\"},{\"label\":\"Contact\",\"href\":\"/contact\"},{\"label\":\"How did you hear about Actus?\",\"href\":\"/how-did-you-hear\"},{\"label\":\"Privacy policy\",\"href\":\"/privacy\"},{\"label\":\"Terms of service\",\"href\":\"/terms\"},{\"label\":\"Cookie settings\",\"href\":\"/cookies\"},{\"label\":\"Accessibility\",\"href\":\"/accessibility\"},{\"label\":\"Security\",\"href\":\"/security\"}],\"customCss\":\"\",\"logoImage\":\"/actus-logo.svg\",\"stickyHeader\":true,\"announcementText\":\"\",\"announcementHref\":\"\",\"headerCtaLabel\":\"Join the waitlist\",\"headerCtaHref\":\"/waitlist\",\"sourceLinkLabel\":\"Source\",\"sourceLinkHref\":\"https://github.com/actuserp/actus-erp\",\"headerPhone\":\"\",\"footerColumns\":[{\"title\":\"Product\",\"links\":[{\"label\":\"Features\",\"href\":\"/features\"},{\"label\":\"Pricing\",\"href\":\"/pricing\"},{\"label\":\"Open source and self-deploy\",\"href\":\"/open-source\"},{\"label\":\"Actus hosted\",\"href\":\"/hosted\"},{\"label\":\"Best open-source ERP for small businesses\",\"href\":\"/best-open-source-erp\"},{\"label\":\"Waitlist\",\"href\":\"/waitlist\"},{\"label\":\"Request a Feature\",\"href\":\"/request-a-feature\"}]},{\"title\":\"Features\",\"links\":[{\"label\":\"Constraints\",\"href\":\"/features/constraints\"},{\"label\":\"Process tree\",\"href\":\"/features/process-tree\"},{\"label\":\"CRM and sales\",\"href\":\"/features/crm\"},{\"label\":\"Accounting\",\"href\":\"/features/accounting\"},{\"label\":\"Projects and jobs\",\"href\":\"/features/projects\"},{\"label\":\"Inventory\",\"href\":\"/features/inventory\"},{\"label\":\"Website builder\",\"href\":\"/features/website-builder\"},{\"label\":\"Customization\",\"href\":\"/features/customization\"}]},{\"title\":\"Industries\",\"links\":[{\"label\":\"Industries\",\"href\":\"/industries\"},{\"label\":\"Service businesses\",\"href\":\"/industries/service-businesses\"},{\"label\":\"Contractors\",\"href\":\"/industries/contractors\"},{\"label\":\"Agencies\",\"href\":\"/industries/agencies\"},{\"label\":\"Field service\",\"href\":\"/industries/field-service\"},{\"label\":\"HVAC\",\"href\":\"/industries/hvac\"}]},{\"title\":\"Resources\",\"links\":[{\"label\":\"Blog\",\"href\":\"/blog\"},{\"label\":\"Getting started\",\"href\":\"/docs/getting-started\"},{\"label\":\"Glossary\",\"href\":\"/glossary\"},{\"label\":\"FAQ\",\"href\":\"/faq\"},{\"label\":\"Sitemap\",\"href\":\"/sitemap.xml\"},{\"label\":\"llms.txt\",\"href\":\"/llms.txt\"}]},{\"title\":\"Company\",\"links\":[{\"label\":\"About Actus\",\"href\":\"/about\"},{\"label\":\"Contact\",\"href\":\"/contact\"},{\"label\":\"How did you hear about Actus?\",\"href\":\"/how-did-you-hear\"}]},{\"title\":\"Legal\",\"links\":[{\"label\":\"Privacy policy\",\"href\":\"/privacy\"},{\"label\":\"Terms of service\",\"href\":\"/terms\"},{\"label\":\"Cookie settings\",\"href\":\"/cookies\"},{\"label\":\"Accessibility\",\"href\":\"/accessibility\"},{\"label\":\"Security\",\"href\":\"/security\"}]}],\"copyright\":\"\u00a9 2026 Actus ERP\",\"socialLinks\":[{\"label\":\"GitHub\",\"href\":\"https://github.com/actuserp/actus-erp\"},{\"label\":\"LinkedIn\",\"href\":\"#\"},{\"label\":\"YouTube\",\"href\":\"#\"},{\"label\":\"X\",\"href\":\"#\"}],\"footerNewsletter\":true,\"footerContact\":\"Questions? Use the contact page or request a feature. Your feature ideas welcome.\",\"aiLink\":true}}},\"content\":[{\"type\":\"Hero\",\"props\":{\"id\":\"home-hero\",\"heading\":\"Open-source ERP for small and mid-size businesses.\",\"subheading\":\"Manage sales, accounting, inventory, projects and people in one connected workspace. Customize Actus around the way your business actually works.\",\"ctaLabel\":\"Get Actus\",\"ctaHref\":\"/open-source\",\"secondaryLabel\":\"Take a product tour\",\"secondaryTargetBlockId\":\"home-tour\",\"secondaryStartItemId\":\"crm\",\"align\":\"center\",\"background\":\"light\",\"width\":\"wide\",\"headingScale\":\"large\"}},{\"type\":\"ProductTour\",\"props\":{\"id\":\"home-tour\",\"heading\":\"See Actus at work\",\"subheading\":\"Real screens from the demo company. Pick a module, then enlarge any screen.\",\"initialItemId\":\"orders\",\"enableZoom\":true,\"items\":[{\"id\":\"crm\",\"label\":\"CRM\",\"icon\":\"columns-3\",\"heading\":\"Deals by stage\",\"caption\":\"Compare open proposals with new leads and see which customer needs a follow-up.\",\"mediaId\":\"wb-media-actus-crm\",\"src\":\"/product/crm.svg\",\"alt\":\"Actus demo company, Deals by stage\",\"pageId\":\"wb-actus-features/crm\",\"href\":\"/features/crm\"},{\"id\":\"orders\",\"label\":\"Sales orders\",\"icon\":\"clipboard-list\",\"heading\":\"Orders in production\",\"caption\":\"Check the delivery date and order value before promising another installation.\",\"mediaId\":\"wb-media-actus-orders\",\"src\":\"/product/orders.svg\",\"alt\":\"Actus demo company, Orders in production\",\"pageId\":\"wb-actus-features/crm\",\"href\":\"/features/crm\"},{\"id\":\"jobs\",\"label\":\"Jobs\",\"icon\":\"briefcase-business\",\"heading\":\"The jobs list\",\"caption\":\"Find the customer, scheduled date and site address for each open job.\",\"mediaId\":\"wb-media-actus-jobs\",\"src\":\"/product/jobs.svg\",\"alt\":\"Actus demo company, The jobs list\",\"pageId\":\"wb-actus-features/projects\",\"href\":\"/features/projects\"},{\"id\":\"schedule\",\"label\":\"Scheduling\",\"icon\":\"calendar-days\",\"heading\":\"Crew assignments\",\"caption\":\"See who is measuring a room, installing cabinets or returning for a final walkthrough.\",\"mediaId\":\"wb-media-actus-schedule\",\"src\":\"/product/schedule.svg\",\"alt\":\"Actus demo company, Crew assignments\",\"pageId\":\"wb-actus-features/scheduling\",\"href\":\"/features/scheduling\"},{\"id\":\"stock\",\"label\":\"Inventory\",\"icon\":\"package\",\"heading\":\"Products and stock\",\"caption\":\"Check what is on hand and which items have reached their reorder point.\",\"mediaId\":\"wb-media-actus-stock\",\"src\":\"/product/stock.svg\",\"alt\":\"Actus demo company, Products and stock\",\"pageId\":\"wb-actus-features/inventory\",\"href\":\"/features/inventory\"},{\"id\":\"accounts\",\"label\":\"Accounting\",\"icon\":\"receipt-text\",\"heading\":\"Invoices and payments\",\"caption\":\"Check the amount due, what the customer paid and the balance still outstanding.\",\"mediaId\":\"wb-media-actus-accounts\",\"src\":\"/product/accounts.svg\",\"alt\":\"Actus demo company, Invoices and payments\",\"pageId\":\"wb-actus-features/accounting\",\"href\":\"/features/accounting\"},{\"id\":\"process\",\"label\":\"Process trees\",\"icon\":\"workflow\",\"heading\":\"Client onboarding\",\"caption\":\"Follow a job from the first inquiry through installation and final payment.\",\"mediaId\":\"wb-media-actus-process\",\"src\":\"/product/process.svg\",\"alt\":\"Actus demo company, Client onboarding\",\"pageId\":\"wb-actus-features/process-tree\",\"href\":\"/features/process-tree\"}]}},{\"type\":\"Features\",\"props\":{\"id\":\"Features-mxpjg1yo-3\",\"heading\":\"Start with the constraint\",\"subheading\":\"Actus weighs supply against demand with your own numbers, names the limiting step, and turns the fix into a tracked experiment.\",\"items\":[{\"title\":\"Evidence first\",\"text\":\"Deals, quotes, orders, capacity, and overdue work feed one diagnosis with a confidence level.\"},{\"title\":\"One bottleneck\",\"text\":\"The verdict names the side and the step that limits growth, with the signals behind it.\"},{\"title\":\"Tracked follow-through\",\"text\":\"Every prescription becomes an experiment with an owner, a target, and a review date.\"}]}},{\"type\":\"Features\",\"props\":{\"id\":\"Features-mxpjg1yo-4\",\"heading\":\"Process mapping: the process tree is the home view\",\"subheading\":\"Demand, supply, and operations processes sit on one tree. Steps belong to roles, and each workflow carries its owner, tools, and handoffs.\",\"items\":[{\"title\":\"Map the work\",\"text\":\"Draw each process once. The tree shows how a lead becomes a delivered, paid job.\"},{\"title\":\"Assign roles\",\"text\":\"Steps name the role responsible, so the process survives staff changes.\"},{\"title\":\"Run the workflow\",\"text\":\"Executable workflows turn the map into tasks, approvals, and AI help at the step.\"}]}},{\"type\":\"Features\",\"props\":{\"id\":\"Features-mxpjg1yo-5\",\"heading\":\"AI implementation, inside the ERP\",\"subheading\":\"Connect the AI provider you already pay for. Skills live in Actus as data, linked to the workflow tasks that use them.\",\"items\":[{\"title\":\"Any provider\",\"text\":\"ChatGPT, Claude, Groq, and Flo connect with your own API keys, encrypted per business.\"},{\"title\":\"Permission scoped\",\"text\":\"Retrieval respects the signed-in user, their business, and the fields their role may see.\"},{\"title\":\"Grounded answers\",\"text\":\"The assistant answers from ERP data and says so plainly when the data does not cover a question.\"}]}},{\"type\":\"Features\",\"props\":{\"id\":\"Features-mxpjg1yo-6\",\"heading\":\"Field service and agency templates\",\"subheading\":\"Start from a working setup for your trade or agency, then shape it. Field service software for small business and service business management in one open source ERP: open source CRM, open source accounting, accounting and payroll, payroll for small business, and a business dashboard in the same system as jobs, quotes, and invoices. An ERP for small business that grows into mid-size operations.\",\"items\":[{\"title\":\"Business templates\",\"text\":\"Custom fields, custom tabs and subtabs, relational fields, and custom reporting installed in one step, recorded per business.\"},{\"title\":\"Website builder\",\"text\":\"Pages built from structured blocks, published to your site, with forms that create CRM leads.\"},{\"title\":\"Database sections\",\"text\":\"Services, team, jobs, projects, and reviews on the site stay in step with the records behind them.\"}]}},{\"type\":\"Pricing\",\"props\":{\"id\":\"Pricing-mxpjg1yo-7\",\"heading\":\"Pricing\",\"subheading\":\"Monthly only. Download the open source ERP free and host it yourself, or let us host it for you. Built with a business process improvement consultant view of how small and mid-size businesses actually run.\",\"plans\":[{\"name\":\"Founders\",\"price\":\"$0\",\"period\":\"self-hosted\",\"features\":[\"Free download\",\"Deploy on your own Vercel and Supabase\",\"Your data stays in your accounts\"],\"highlighted\":false},{\"name\":\"Hosted Small Business\",\"price\":\"$500\",\"period\":\"per month\",\"features\":[\"Actus hosted for you\",\"Updates handled\",\"Email support\"],\"highlighted\":true},{\"name\":\"Hosted Medium\",\"price\":\"$1,499\",\"period\":\"per month\",\"features\":[\"Higher usage limits\",\"Priority support\",\"Onboarding help\"],\"highlighted\":false},{\"name\":\"Enterprise\",\"price\":\"From $5,999\",\"period\":\"per month\",\"features\":[\"Custom limits\",\"Dedicated support\",\"Migration planning\"],\"highlighted\":false}]}},{\"type\":\"ContactForm\",\"props\":{\"id\":\"ContactForm-mxpjg1yo-8\",\"heading\":\"Join the waitlist\",\"subheading\":\"Tell us about your business. We reply with next steps and a first look at the build.\",\"buttonLabel\":\"Join the waitlist\",\"formId\":\"wf-f1\"}}],\"zones\":{}}",
+    "{\"root\":{\"props\":{\"title\":\"Actus ERP: Open-source ERP for small and mid-size businesses\",\"design\":{\"fontHeading\":\"\\\"Public Sans\\\", Arial, sans-serif\",\"fontBody\":\"\\\"Public Sans\\\", Arial, sans-serif\",\"colorPrimary\":\"#096646\",\"colorSecondary\":\"#279763\",\"colorBackground\":\"#ffffff\",\"colorText\":\"#1c2420\",\"sectionPadding\":56,\"headerText\":\"Actus ERP\",\"headerLinks\":[{\"label\":\"Features\",\"href\":\"/features\",\"children\":[{\"label\":\"Constraints\",\"href\":\"/features/constraints\"},{\"label\":\"Process tree\",\"href\":\"/features/process-tree\"},{\"label\":\"CRM and sales\",\"href\":\"/features/crm\"},{\"label\":\"Accounting\",\"href\":\"/features/accounting\"},{\"label\":\"Projects and jobs\",\"href\":\"/features/projects\"},{\"label\":\"Inventory\",\"href\":\"/features/inventory\"},{\"label\":\"Scheduling and dispatch\",\"href\":\"/features/scheduling\"},{\"label\":\"Website builder\",\"href\":\"/features/website-builder\"},{\"label\":\"Customization\",\"href\":\"/features/customization\"},{\"label\":\"AI in Actus\",\"href\":\"/features/ai\"}]},{\"label\":\"Industries\",\"href\":\"/industries\",\"children\":[{\"label\":\"Service businesses\",\"href\":\"/industries/service-businesses\"},{\"label\":\"Contractors\",\"href\":\"/industries/contractors\"},{\"label\":\"Agencies\",\"href\":\"/industries/agencies\"},{\"label\":\"Field service\",\"href\":\"/industries/field-service\"},{\"label\":\"HVAC\",\"href\":\"/industries/hvac\"},{\"label\":\"Landscaping\",\"href\":\"/industries/landscaping\"}]},{\"label\":\"Pricing\",\"href\":\"/pricing\"},{\"label\":\"Open source\",\"href\":\"/open-source\"},{\"label\":\"Blog\",\"href\":\"/blog\"},{\"label\":\"Request a Feature\",\"href\":\"/request-a-feature\"}],\"footerText\":\"Actus ERP. Open-source ERP for small and mid-size businesses, built around your process tree. Custom fields, custom tabs and subtabs, relational fields, and custom reporting.\",\"footerLinks\":[{\"label\":\"Features\",\"href\":\"/features\"},{\"label\":\"Pricing\",\"href\":\"/pricing\"},{\"label\":\"Open source and self-deploy\",\"href\":\"/open-source\"},{\"label\":\"Actus hosted\",\"href\":\"/hosted\"},{\"label\":\"Best open-source ERP for small businesses\",\"href\":\"/best-open-source-erp\"},{\"label\":\"Waitlist\",\"href\":\"/waitlist\"},{\"label\":\"Request a Feature\",\"href\":\"/request-a-feature\"},{\"label\":\"Constraints\",\"href\":\"/features/constraints\"},{\"label\":\"Process tree\",\"href\":\"/features/process-tree\"},{\"label\":\"CRM and sales\",\"href\":\"/features/crm\"},{\"label\":\"Accounting\",\"href\":\"/features/accounting\"},{\"label\":\"Projects and jobs\",\"href\":\"/features/projects\"},{\"label\":\"Inventory\",\"href\":\"/features/inventory\"},{\"label\":\"Website builder\",\"href\":\"/features/website-builder\"},{\"label\":\"Customization\",\"href\":\"/features/customization\"},{\"label\":\"Industries\",\"href\":\"/industries\"},{\"label\":\"Service businesses\",\"href\":\"/industries/service-businesses\"},{\"label\":\"Contractors\",\"href\":\"/industries/contractors\"},{\"label\":\"Agencies\",\"href\":\"/industries/agencies\"},{\"label\":\"Field service\",\"href\":\"/industries/field-service\"},{\"label\":\"HVAC\",\"href\":\"/industries/hvac\"},{\"label\":\"Blog\",\"href\":\"/blog\"},{\"label\":\"Getting started\",\"href\":\"/docs/getting-started\"},{\"label\":\"Glossary\",\"href\":\"/glossary\"},{\"label\":\"FAQ\",\"href\":\"/faq\"},{\"label\":\"Sitemap\",\"href\":\"/sitemap.xml\"},{\"label\":\"llms.txt\",\"href\":\"/llms.txt\"},{\"label\":\"About Actus\",\"href\":\"/about\"},{\"label\":\"Contact\",\"href\":\"/contact\"},{\"label\":\"How did you hear about Actus?\",\"href\":\"/how-did-you-hear\"},{\"label\":\"Privacy policy\",\"href\":\"/privacy\"},{\"label\":\"Terms of service\",\"href\":\"/terms\"},{\"label\":\"Cookie settings\",\"href\":\"/cookies\"},{\"label\":\"Accessibility\",\"href\":\"/accessibility\"},{\"label\":\"Security\",\"href\":\"/security\"}],\"customCss\":\"\",\"logoImage\":\"/actus-logo.svg\",\"stickyHeader\":true,\"announcementText\":\"\",\"announcementHref\":\"\",\"headerCtaLabel\":\"Join the waitlist\",\"headerCtaHref\":\"/waitlist\",\"sourceLinkLabel\":\"Source\",\"sourceLinkHref\":\"https://github.com/actuserp/actus-erp\",\"headerPhone\":\"\",\"footerColumns\":[{\"title\":\"Product\",\"links\":[{\"label\":\"Features\",\"href\":\"/features\"},{\"label\":\"Pricing\",\"href\":\"/pricing\"},{\"label\":\"Open source and self-deploy\",\"href\":\"/open-source\"},{\"label\":\"Actus hosted\",\"href\":\"/hosted\"},{\"label\":\"Best open-source ERP for small businesses\",\"href\":\"/best-open-source-erp\"},{\"label\":\"Waitlist\",\"href\":\"/waitlist\"},{\"label\":\"Request a Feature\",\"href\":\"/request-a-feature\"}]},{\"title\":\"Features\",\"links\":[{\"label\":\"Constraints\",\"href\":\"/features/constraints\"},{\"label\":\"Process tree\",\"href\":\"/features/process-tree\"},{\"label\":\"CRM and sales\",\"href\":\"/features/crm\"},{\"label\":\"Accounting\",\"href\":\"/features/accounting\"},{\"label\":\"Projects and jobs\",\"href\":\"/features/projects\"},{\"label\":\"Inventory\",\"href\":\"/features/inventory\"},{\"label\":\"Website builder\",\"href\":\"/features/website-builder\"},{\"label\":\"Customization\",\"href\":\"/features/customization\"}]},{\"title\":\"Industries\",\"links\":[{\"label\":\"Industries\",\"href\":\"/industries\"},{\"label\":\"Service businesses\",\"href\":\"/industries/service-businesses\"},{\"label\":\"Contractors\",\"href\":\"/industries/contractors\"},{\"label\":\"Agencies\",\"href\":\"/industries/agencies\"},{\"label\":\"Field service\",\"href\":\"/industries/field-service\"},{\"label\":\"HVAC\",\"href\":\"/industries/hvac\"}]},{\"title\":\"Resources\",\"links\":[{\"label\":\"Blog\",\"href\":\"/blog\"},{\"label\":\"Getting started\",\"href\":\"/docs/getting-started\"},{\"label\":\"Glossary\",\"href\":\"/glossary\"},{\"label\":\"FAQ\",\"href\":\"/faq\"},{\"label\":\"Sitemap\",\"href\":\"/sitemap.xml\"},{\"label\":\"llms.txt\",\"href\":\"/llms.txt\"}]},{\"title\":\"Company\",\"links\":[{\"label\":\"About Actus\",\"href\":\"/about\"},{\"label\":\"Contact\",\"href\":\"/contact\"},{\"label\":\"How did you hear about Actus?\",\"href\":\"/how-did-you-hear\"}]},{\"title\":\"Legal\",\"links\":[{\"label\":\"Privacy policy\",\"href\":\"/privacy\"},{\"label\":\"Terms of service\",\"href\":\"/terms\"},{\"label\":\"Cookie settings\",\"href\":\"/cookies\"},{\"label\":\"Accessibility\",\"href\":\"/accessibility\"},{\"label\":\"Security\",\"href\":\"/security\"}]}],\"copyright\":\"© 2026 Actus ERP\",\"socialLinks\":[{\"label\":\"GitHub\",\"href\":\"https://github.com/actuserp/actus-erp\"},{\"label\":\"LinkedIn\",\"href\":\"#\"},{\"label\":\"YouTube\",\"href\":\"#\"},{\"label\":\"X\",\"href\":\"#\"}],\"footerNewsletter\":true,\"footerContact\":\"Questions? Use the contact page or request a feature. Your feature ideas welcome.\",\"aiLink\":true}}},\"content\":[{\"type\":\"Hero\",\"props\":{\"id\":\"home-hero\",\"heading\":\"Open-source ERP for small and mid-size businesses.\",\"subheading\":\"Manage sales, accounting, inventory, projects and people in one connected workspace. Customize Actus around the way your business actually works.\",\"ctaLabel\":\"Get Actus\",\"ctaHref\":\"/open-source\",\"secondaryLabel\":\"Take a product tour\",\"secondaryTargetBlockId\":\"home-tour\",\"secondaryStartItemId\":\"crm\",\"align\":\"center\",\"background\":\"light\",\"width\":\"wide\",\"headingScale\":\"large\"}},{\"type\":\"ProductTour\",\"props\":{\"id\":\"home-tour\",\"heading\":\"See Actus at work\",\"subheading\":\"Real screens from the demo company. Pick a module, then enlarge any screen.\",\"initialItemId\":\"orders\",\"enableZoom\":true,\"items\":[{\"id\":\"crm\",\"label\":\"CRM\",\"icon\":\"columns-3\",\"heading\":\"Deals by stage\",\"caption\":\"Compare open proposals with new leads and see which customer needs a follow-up.\",\"mediaId\":\"wb-media-actus-crm\",\"src\":\"/product/crm.svg\",\"alt\":\"Actus demo company, Deals by stage\",\"pageId\":\"wb-actus-features/crm\",\"href\":\"/features/crm\"},{\"id\":\"orders\",\"label\":\"Sales orders\",\"icon\":\"clipboard-list\",\"heading\":\"Orders in production\",\"caption\":\"Check the delivery date and order value before promising another installation.\",\"mediaId\":\"wb-media-actus-orders\",\"src\":\"/product/orders.svg\",\"alt\":\"Actus demo company, Orders in production\",\"pageId\":\"wb-actus-features/crm\",\"href\":\"/features/crm\"},{\"id\":\"jobs\",\"label\":\"Jobs\",\"icon\":\"briefcase-business\",\"heading\":\"The jobs list\",\"caption\":\"Find the customer, scheduled date and site address for each open job.\",\"mediaId\":\"wb-media-actus-jobs\",\"src\":\"/product/jobs.svg\",\"alt\":\"Actus demo company, The jobs list\",\"pageId\":\"wb-actus-features/projects\",\"href\":\"/features/projects\"},{\"id\":\"schedule\",\"label\":\"Scheduling\",\"icon\":\"calendar-days\",\"heading\":\"Crew assignments\",\"caption\":\"See who is measuring a room, installing cabinets or returning for a final walkthrough.\",\"mediaId\":\"wb-media-actus-schedule\",\"src\":\"/product/schedule.svg\",\"alt\":\"Actus demo company, Crew assignments\",\"pageId\":\"wb-actus-features/scheduling\",\"href\":\"/features/scheduling\"},{\"id\":\"stock\",\"label\":\"Inventory\",\"icon\":\"package\",\"heading\":\"Products and stock\",\"caption\":\"Check what is on hand and which items have reached their reorder point.\",\"mediaId\":\"wb-media-actus-stock\",\"src\":\"/product/stock.svg\",\"alt\":\"Actus demo company, Products and stock\",\"pageId\":\"wb-actus-features/inventory\",\"href\":\"/features/inventory\"},{\"id\":\"accounts\",\"label\":\"Accounting\",\"icon\":\"receipt-text\",\"heading\":\"Invoices and payments\",\"caption\":\"Check the amount due, what the customer paid and the balance still outstanding.\",\"mediaId\":\"wb-media-actus-accounts\",\"src\":\"/product/accounts.svg\",\"alt\":\"Actus demo company, Invoices and payments\",\"pageId\":\"wb-actus-features/accounting\",\"href\":\"/features/accounting\"},{\"id\":\"process\",\"label\":\"Process trees\",\"icon\":\"workflow\",\"heading\":\"Client onboarding\",\"caption\":\"Follow a job from the first inquiry through installation and final payment.\",\"mediaId\":\"wb-media-actus-process\",\"src\":\"/product/process.svg\",\"alt\":\"Actus demo company, Client onboarding\",\"pageId\":\"wb-actus-features/process-tree\",\"href\":\"/features/process-tree\"}]}},{\"type\":\"Features\",\"props\":{\"id\":\"Features-mxpjg1yo-3\",\"heading\":\"Start with the constraint\",\"subheading\":\"Actus weighs supply against demand with your own numbers, names the limiting step, and turns the fix into a tracked experiment.\",\"items\":[{\"title\":\"Evidence first\",\"text\":\"Deals, quotes, orders, capacity, and overdue work feed one diagnosis with a confidence level.\"},{\"title\":\"One bottleneck\",\"text\":\"The verdict names the side and the step that limits growth, with the signals behind it.\"},{\"title\":\"Tracked follow-through\",\"text\":\"Every prescription becomes an experiment with an owner, a target, and a review date.\"}]}},{\"type\":\"Features\",\"props\":{\"id\":\"Features-mxpjg1yo-4\",\"heading\":\"Process mapping: the process tree is the home view\",\"subheading\":\"Demand, supply, and operations processes sit on one tree. Steps belong to roles, and each workflow carries its owner, tools, and handoffs.\",\"items\":[{\"title\":\"Map the work\",\"text\":\"Draw each process once. The tree shows how a lead becomes a delivered, paid job.\"},{\"title\":\"Assign roles\",\"text\":\"Steps name the role responsible, so the process survives staff changes.\"},{\"title\":\"Run the workflow\",\"text\":\"Executable workflows turn the map into tasks, approvals, and AI help at the step.\"}]}},{\"type\":\"Features\",\"props\":{\"id\":\"Features-mxpjg1yo-5\",\"heading\":\"AI implementation, inside the ERP\",\"subheading\":\"Connect the AI provider you already pay for. Skills live in Actus as data, linked to the workflow tasks that use them.\",\"items\":[{\"title\":\"Any provider\",\"text\":\"ChatGPT, Claude, Groq, and Flo connect with your own API keys, encrypted per business.\"},{\"title\":\"Permission scoped\",\"text\":\"Retrieval respects the signed-in user, their business, and the fields their role may see.\"},{\"title\":\"Grounded answers\",\"text\":\"The assistant answers from ERP data and says so plainly when the data does not cover a question.\"}]}},{\"type\":\"Features\",\"props\":{\"id\":\"Features-mxpjg1yo-6\",\"heading\":\"Field service and agency templates\",\"subheading\":\"Start from a working setup for your trade or agency, then shape it. Field service software for small business and service business management in one open source ERP: open source CRM, open source accounting, accounting and payroll, payroll for small business, and a business dashboard in the same system as jobs, quotes, and invoices. An ERP for small business that grows into mid-size operations.\",\"items\":[{\"title\":\"Business templates\",\"text\":\"Custom fields, custom tabs and subtabs, relational fields, and custom reporting installed in one step, recorded per business.\"},{\"title\":\"Website builder\",\"text\":\"Pages built from structured blocks, published to your site, with forms that create CRM leads.\"},{\"title\":\"Database sections\",\"text\":\"Services, team, jobs, projects, and reviews on the site stay in step with the records behind them.\"}]}},{\"type\":\"Pricing\",\"props\":{\"id\":\"Pricing-mxpjg1yo-7\",\"heading\":\"Pricing\",\"subheading\":\"Monthly only. Download the open source ERP free and host it yourself, or let us host it for you. Built with a business process improvement consultant view of how small and mid-size businesses actually run.\",\"plans\":[{\"name\":\"Founders\",\"price\":\"$0\",\"period\":\"self-hosted\",\"features\":[\"Free download\",\"Deploy on your own Vercel and Supabase\",\"Your data stays in your accounts\"],\"highlighted\":false},{\"name\":\"Hosted Small Business\",\"price\":\"$500\",\"period\":\"per month\",\"features\":[\"Actus hosted for you\",\"Updates handled\",\"Email support\"],\"highlighted\":true},{\"name\":\"Hosted Medium\",\"price\":\"$1,499\",\"period\":\"per month\",\"features\":[\"Higher usage limits\",\"Priority support\",\"Onboarding help\"],\"highlighted\":false},{\"name\":\"Enterprise\",\"price\":\"From $5,999\",\"period\":\"per month\",\"features\":[\"Custom limits\",\"Dedicated support\",\"Migration planning\"],\"highlighted\":false}]}},{\"type\":\"ContactForm\",\"props\":{\"id\":\"ContactForm-mxpjg1yo-8\",\"heading\":\"Join the waitlist\",\"subheading\":\"Tell us about your business. We reply with next steps and a first look at the build.\",\"buttonLabel\":\"Join the waitlist\",\"formId\":\"wf-f1\"}}],\"zones\":{}}",
     "",
     "",
     "2026-12-14",
@@ -18759,7 +18794,7 @@
   "rows": [
    [
     "wa-v1",
-    "Version 1 \u00b7 Home",
+    "Version 1 · Home",
     "wa-1",
     "2026-12-08",
     "manual",
@@ -18770,7 +18805,7 @@
    ],
    [
     "wa-v2",
-    "Version 1 \u00b7 Careers",
+    "Version 1 · Careers",
     "wa-2",
     "2026-12-08",
     "manual",
@@ -19572,7 +19607,7 @@
     "Yes",
     "wc-tpl-job-single",
     "JobPosting",
-    ""
+    "{\"showInSidebar\":false}"
    ],
    [
     "wc-pt-testimonials",
@@ -19582,7 +19617,7 @@
     "Yes",
     "",
     "Review",
-    ""
+    "{\"showInSidebar\":false}"
    ],
    [
     "wc-pt-pages",
@@ -19592,7 +19627,7 @@
     "Yes",
     "wc-pt-pages-single",
     "WebPage",
-    "{\"singular\":\"Page\",\"archiveSlug\":\"\",\"archive\":false,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true}"
+    "{\"singular\":\"Page\",\"archiveSlug\":\"\",\"archive\":false,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true,\"showInSidebar\":false}"
    ],
    [
     "wc-pt-features",
@@ -19602,7 +19637,7 @@
     "Yes",
     "wc-pt-features-single",
     "WebPage",
-    "{\"singular\":\"Feature\",\"archiveSlug\":\"/features\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true}"
+    "{\"singular\":\"Feature\",\"archiveSlug\":\"/features\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true,\"showInSidebar\":true}"
    ],
    [
     "wc-pt-industries",
@@ -19612,7 +19647,7 @@
     "Yes",
     "wc-pt-industries-single",
     "WebPage",
-    "{\"singular\":\"Industry\",\"archiveSlug\":\"/industries\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true}"
+    "{\"singular\":\"Industry\",\"archiveSlug\":\"/industries\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true,\"showInSidebar\":true}"
    ],
    [
     "wc-pt-blog",
@@ -19622,7 +19657,7 @@
     "Yes",
     "wc-pt-blog-single",
     "Article",
-    "{\"singular\":\"Blog post\",\"archiveSlug\":\"/blog\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true}"
+    "{\"singular\":\"Blog post\",\"archiveSlug\":\"/blog\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true,\"showInSidebar\":false}"
    ],
    [
     "wc-pt-use-cases",
@@ -19632,7 +19667,7 @@
     "Yes",
     "wc-pt-use-cases-single",
     "WebPage",
-    "{\"singular\":\"Use case\",\"archiveSlug\":\"/use-cases\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true}"
+    "{\"singular\":\"Use case\",\"archiveSlug\":\"/use-cases\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true,\"showInSidebar\":true}"
    ],
    [
     "wc-pt-docs",
@@ -19642,7 +19677,7 @@
     "Yes",
     "wc-pt-docs-single",
     "TechArticle",
-    "{\"singular\":\"Doc\",\"archiveSlug\":\"/docs\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true}"
+    "{\"singular\":\"Doc\",\"archiveSlug\":\"/docs\",\"archive\":true,\"supports\":[\"title\",\"editor\",\"featured image\",\"excerpt\",\"author\",\"revisions\"],\"menuPosition\":20,\"sitemap\":true,\"showInSidebar\":true}"
    ]
   ]
  },
@@ -20350,7 +20385,7 @@
    [
     "wg9",
     "Footer template",
-    "{\"columns\":[{\"title\":\"Services\",\"links\":[\"Murphy beds\",\"Cabinetry\",\"Showroom visits\"]},{\"title\":\"Company\",\"links\":[\"About\",\"Contact\",\"Careers\"]}],\"copyright\":\"\u00a9 2026 My Business\"}",
+    "{\"columns\":[{\"title\":\"Services\",\"links\":[\"Murphy beds\",\"Cabinetry\",\"Showroom visits\"]},{\"title\":\"Company\",\"links\":[\"About\",\"Contact\",\"Careers\"]}],\"copyright\":\"© 2026 My Business\"}",
     "",
     "Entity 1"
    ],

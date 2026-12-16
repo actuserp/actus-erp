@@ -18,6 +18,11 @@
         --input-bg: #ffffff;
         --today-bg: #fdf3e3;
         --danger: #b3372e;
+        /* Height of the sticky view toolbar, measured by
+           syncStickyToolbarHeight in crm-app.js. Table headers
+           stick directly under it with no gap for rows to show
+           through (collect items 1 and 7). */
+        --sticky-toolbar-h: 0px;
       }
       @media (prefers-color-scheme: dark) {
         :root {
@@ -420,9 +425,30 @@
       .report-h { margin: 26px 0 10px; font-size: 16px; }
       .report-table { width: 100%; border-collapse: collapse; margin: 0 0 8px; font-size: 13.5px; }
       .report-table th, .report-table td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; }
-      .report-table thead th { background: var(--sidebar-hover); font-weight: 600; }
+      .report-table thead th {
+        background: var(--sidebar-hover); font-weight: 600;
+        position: sticky; top: var(--sticky-toolbar-h, 0px); z-index: 10;
+        box-shadow: inset 0 -1px 0 var(--line);
+      }
       .report-table td.money, .report-table th.money { text-align: right; font-variant-numeric: tabular-nums; }
       .report-table .tbl-sub { font-weight: 400; color: var(--text-soft); font-size: 12px; }
+      /* Accounting Reports cards and filters (collect item 8). */
+      .acct-reports-filters { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-start; margin: 16px 0 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card-bg); }
+      .acct-reports-field { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-soft); }
+      .acct-reports-field input { padding: 7px 9px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--input-bg); color: var(--text); }
+      .acct-reports-checks { border: 0; margin: 0; padding: 0; display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: center; }
+      .acct-reports-checks legend { font-size: 12.5px; color: var(--text-soft); padding: 0 0 4px; }
+      .acct-reports-checks label { display: inline-flex; gap: 6px; align-items: center; font-size: 13.5px; }
+      .acct-reports-customize { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0 14px; font-size: 13.5px; }
+      .acct-reports-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(440px, 100%), 1fr)); gap: 16px; margin-bottom: 16px; }
+      .acct-reports-card { min-width: 0; }
+      .acct-reports-svg { max-width: 100%; }
+      .acct-reports-swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
+      .acct-reports-admin { margin-bottom: 16px; }
+      .acct-reports-admin h3 { margin: 0 0 6px; font-size: 15px; }
+      .acct-reports-admin-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-top: 12px; }
+      .acct-reports-admin-row label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-soft); }
+      .acct-reports-admin-row input, .acct-reports-admin-row select { padding: 7px 9px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--input-bg); color: var(--text); }
       .menu-btn { display: none; width: 36px; height: 36px; border-radius: 6px; align-items: center; justify-content: center; }
       .menu-btn:hover { background: var(--sidebar-hover); }
 
@@ -456,7 +482,17 @@
          on long pages (audit item 3). The wrapper carries the sticky
          position, not the viewbar itself, so no magic offset is needed
          to keep the toolbar attached under the tabs. */
-      .viewbar-sticky { position: sticky; top: 0; z-index: 5; background: var(--bg); }
+      /* Opaque sticky toolbar: solid background, padding inside
+         the sticky box (a collapsed margin left a transparent band
+         rows scrolled through), and an upward shadow in the page
+         background color covering the page top padding band above
+         it, so no row copy ever shows through or above it. */
+      .viewbar-sticky {
+        position: sticky; top: 0; z-index: 20; background: var(--bg);
+        padding-top: 14px; isolation: isolate;
+        box-shadow: 0 -48px 0 0 var(--bg), 0 1px 0 0 var(--bg);
+      }
+      .viewbar-sticky .viewbar { margin-top: 0; }
       .viewbar {
         display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
         margin-top: 14px; border-bottom: 1px solid var(--line);
@@ -598,7 +634,13 @@
         text-align: left; font-weight: 500; color: var(--text-soft); font-size: 12.5px;
         padding: 8px 8px; border-bottom: 1px solid var(--line); background: var(--card-hover);
         white-space: normal; overflow-wrap: break-word;
-        position: sticky; top: 0; z-index: 2;
+        /* Opaque and directly under the sticky toolbar: rows slide
+           under this header and the toolbar, never between them
+           and never above them. The inset shadow keeps the bottom
+           rule visible, since collapsed borders do not stick. */
+        position: sticky; top: var(--sticky-toolbar-h, 0px); z-index: 10;
+        background-clip: padding-box;
+        box-shadow: inset 0 -1px 0 var(--line);
       }
       table.db td { padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: break-word; max-width: 360px; }
       table.db tbody tr { cursor: pointer; }
@@ -684,7 +726,7 @@
          (audit item 3). The 96px offset clears the sticky toolbar
          (view tabs plus toolbar, about 95px tall); it tucks under the
          toolbar instead of covering it if the toolbar ever grows. */
-      .cal-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; position: sticky; top: 96px; z-index: 4; background: var(--bg); }
+      .cal-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; position: sticky; top: var(--sticky-toolbar-h, 96px); z-index: 15; background: var(--bg); box-shadow: 0 -48px 0 0 var(--bg); }
       .cal-head h2 { margin: 0; font-size: 18px; font-weight: 700; white-space: nowrap; }
       .cal-nav { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 6px; overflow: hidden; }
       .cal-nav button { width: 36px; height: 34px; display: flex; align-items: center; justify-content: center; background: var(--card-bg); }
@@ -1067,9 +1109,7 @@
       /* A revision loop (a connection back to an earlier step) reads
          dashed, so it never passes for a forward line. */
       .map-edge.loop { stroke-dasharray: 6 4; }
-      .map-phase { display: inline-flex; gap: 2px; border: 1px solid var(--line-strong); border-radius: 8px; padding: 2px; }
-      .map-phase-btn { border-radius: 6px; padding: 3px 8px; font-size: 12.5px; }
-      .map-phase-btn.active { background: var(--accent); color: #fff; }
+      .map-phase { display: inline-flex; align-items: center; border: 1px solid var(--line-strong); border-radius: 8px; padding: 4px 10px; font-size: 12.5px; font-weight: 700; }
       /* The + / x bar on a selected line (BPIC): + adds a step in the
          middle of the connection, x deletes it. Counter-scaled in JS
          so the buttons stay tappable at any zoom. */
@@ -1520,7 +1560,7 @@ tr.row-selected td { background: var(--accent-soft); }
 tr.row-dragging { opacity: 0.45; }
 tr.row-drop-target td { box-shadow: inset 0 2px 0 var(--accent); }
 .selection-bar { display: flex; align-items: center; gap: 10px; padding: 7px 12px; margin-bottom: 8px; border: 1px solid var(--accent); border-radius: 10px; background: var(--accent-soft); font-size: 13px; font-weight: 600; }
-th.col-frozen { position: sticky; left: 0; z-index: 3; background: var(--card-bg); box-shadow: 2px 0 0 var(--line); }
+th.col-frozen { position: sticky; left: 0; z-index: 11; background: var(--card-bg); box-shadow: 2px 0 0 var(--line), inset 0 -1px 0 var(--line); }
 th.col-wrap, td.col-wrap { white-space: normal; }
 .kept-note { font-size: 12px; font-weight: 700; color: #b35f14; border: 1px solid #dd7f2e; border-radius: 999px; padding: 1px 8px; margin-left: 6px; white-space: nowrap; }
 
@@ -1531,15 +1571,24 @@ th.col-wrap, td.col-wrap { white-space: normal; }
 .rel-two-way { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; cursor: pointer; }
 .rel-two-way input { width: 16px; height: 16px; accent-color: var(--accent); }
 
-/* Batch E: process tree cards. One tree is the featured card. */
-.tree-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; margin-top: 14px; }
-.tree-card { border: 1px solid var(--line); border-top: 4px solid var(--tree-cat, var(--accent)); border-radius: 14px; background: var(--card-bg); padding: 16px; display: flex; flex-direction: column; gap: 8px; }
-.tree-card h3 { margin: 0; font-size: 17px; }
-.tree-card p { margin: 0; color: var(--text-soft); font-size: 13.5px; }
-.tree-card-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; }
-.tree-card-featured { grid-column: 1 / -1; padding: 22px; }
-.tree-card-featured h3 { font-size: 22px; }
-.tree-card-featured p { font-size: 14.5px; max-width: 720px; }
+/* Collect item 11: the one process tree. A root, three category
+   branches, and workflow nodes that open their builder. */
+.ptree { margin-top: 14px; }
+.ptree-root { border: 1px solid var(--line); border-top: 4px solid var(--accent); border-radius: 14px; background: var(--card-bg); padding: 16px 18px; }
+.ptree-root h3 { margin: 0 0 4px; font-size: 20px; }
+.ptree-root p { margin: 0; max-width: 760px; }
+.ptree-branches { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 14px; align-items: start; }
+.ptree-branch { border: 1px solid var(--line); border-radius: 14px; background: var(--card-bg); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.ptree-branch h3 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 8px; }
+.ptree-branch > p { margin: 0; }
+.ptree-node { border: 1px solid var(--line); border-left: 4px solid var(--tree-cat, var(--accent)); border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.ptree-node-main { text-align: left; background: none; border: 0; padding: 2px 4px; cursor: pointer; color: var(--text); display: flex; flex-direction: column; gap: 2px; }
+.ptree-node-main:hover .ptree-node-title { text-decoration: underline; }
+.ptree-node-title { font-weight: 700; font-size: 14.5px; }
+.ptree-node-meta { color: var(--text-soft); font-size: 12.5px; }
+.ptree-node-remove { align-self: flex-start; }
+.ptree-add-existing { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; margin-top: 14px; }
+@media (max-width: 900px) { .ptree-branches { grid-template-columns: 1fr; } }
 
 /* Batch E: workflows canvas first, board secondary. */
 .wf-pick-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0 14px; }
@@ -1571,6 +1620,6 @@ th.col-wrap, td.col-wrap { white-space: normal; }
 .map-canvas, .map-stage-wrap { max-width: 100%; overflow: hidden; }
 @media (max-width: 720px) {
   .map-canvas { min-height: 320px; }
-  .tree-card, .website-list-row, .map-run-row { flex-wrap: wrap; gap: 8px; }
+  .website-list-row, .map-run-row { flex-wrap: wrap; gap: 8px; }
   .top-search-results { left: auto; right: 0; }
 }

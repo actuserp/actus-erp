@@ -69,7 +69,15 @@ export async function POST(request: Request) {
     };
     if (body.singleTemplateId !== undefined) patch["Single template"] = singleTemplateId;
     if (body.schema !== undefined) patch.Schema = schema;
-    if (body.settings !== undefined) patch.Settings = JSON.stringify(body.settings);
+    if (body.settings !== undefined) {
+      // Merge, never replace: a save that only sets one setting
+      // (for example the sidebar toggle) must not drop the others,
+      // and a save that does not mention showInSidebar keeps the
+      // user's sidebar choice exactly as it was.
+      let current: Record<string, unknown> = {};
+      try { current = JSON.parse(existing.get("Settings") || "{}") as Record<string, unknown>; } catch { current = {}; }
+      patch.Settings = JSON.stringify({ ...current, ...body.settings });
+    }
     await patchSeedCells(db, "website:post-types", id, patch);
   } else {
     await insertSeedRow(db, "website:post-types", [

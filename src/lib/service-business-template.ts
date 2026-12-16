@@ -202,7 +202,7 @@ export const SERVICE_BUSINESS_TEMPLATE: PortableTemplate = {
   maps: [
     {
       id: "svc-map-lead-to-paid", title: "Lead to paid job", seedKey: "service-business:lead-to-paid",
-      current: graph, afterA: null, afterB: null, afterC: null,
+      current: graph,
     },
   ],
   setupRows: [

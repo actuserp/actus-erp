@@ -479,7 +479,7 @@ export default function ConstraintsPage() {
             <h2>Processes on the constrained side</h2>
             {analysis.categoryCounts.Demand + analysis.categoryCounts.Supply + analysis.categoryCounts.Operations === 0 ? (
               <p>
-                No processes are categorized yet. Open a workflow or a process tree and set its Category to Demand,
+                No processes are categorized yet. Open a workflow on the process tree and set its Category to Demand,
                 Supply, or Operations, and this section will name the processes sitting on the constrained side.
               </p>
             ) : analysis.verdict === "mixed" || analysis.verdict === "insufficient" ? (

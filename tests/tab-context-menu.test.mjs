@@ -72,7 +72,7 @@ test("locked tabs disable rename duplicate move turn and trash", () => {
 });
 
 test("favorites section and truthful offline cache", () => {
-  assert.match(app, /favoritesHtml\(\) \+ \(group === "channels"/, "favorites in second sidebar");
+  assert.match(app, /favoritesHtml\(group\)\) \+ \(group === "channels"/, "favorites in second sidebar");
   assert.match(app, />My layout<\/div>/);
   assert.match(app, /caches\.open\("actus-offline-pages"\)/, "Cache API stores the page");
   assert.match(app, /cache\.delete\(url\)/, "toggle off removes the cache entry");

@@ -689,8 +689,10 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
 }
 
 // Process maps, loaded from the separate maps database (see
-// getMapsDb): one record per saved map, keyed by id. The graph
-// JSON for each phase is parsed here so the client gets objects.
+// getMapsDb): one record per saved map, keyed by id. Only the
+// Current state graph leaves the server. Legacy alternate designs
+// stay in their columns until the Doctor consolidation archives
+// them, and never reach the client.
 export async function loadMaps(
   db: ActusDb,
   entities?: string[] | null
@@ -700,9 +702,6 @@ export async function loadMaps(
     title: string;
     seed_key: string | null;
     current_json: string;
-    after_a_json: string | null;
-    after_b_json: string | null;
-    after_c_json: string | null;
     updated_at: string;
     entity: string | null;
     revision?: number | null;
@@ -710,14 +709,14 @@ export async function loadMaps(
   try {
     rows = (await db
       .prepare(
-        "SELECT id, title, seed_key, current_json, after_a_json, after_b_json, after_c_json, updated_at, entity, revision FROM process_maps ORDER BY updated_at DESC"
+        "SELECT id, title, seed_key, current_json, updated_at, entity, revision FROM process_maps ORDER BY updated_at DESC"
       )
       .all()) as typeof rows;
   } catch {
     // A database that predates migration 0020 has no revision yet.
     rows = (await db
       .prepare(
-        "SELECT id, title, seed_key, current_json, after_a_json, after_b_json, after_c_json, updated_at, entity FROM process_maps ORDER BY updated_at DESC"
+        "SELECT id, title, seed_key, current_json, updated_at, entity FROM process_maps ORDER BY updated_at DESC"
       )
       .all()) as typeof rows;
   }
@@ -729,9 +728,6 @@ export async function loadMaps(
       title: r.title,
       seedKey: r.seed_key,
       current: JSON.parse(r.current_json) as unknown,
-      afterA: r.after_a_json ? (JSON.parse(r.after_a_json) as unknown) : null,
-      afterB: r.after_b_json ? (JSON.parse(r.after_b_json) as unknown) : null,
-      afterC: r.after_c_json ? (JSON.parse(r.after_c_json) as unknown) : null,
       updatedAt: r.updated_at,
       // ENTITY SCOPING (Stream 3): a map saved before the entity
       // column existed belongs to Entity 1 by default.

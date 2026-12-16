@@ -95,18 +95,19 @@ test("Sales/orders reachable under CRM, one set of pages, no duplicated data", (
   assert.ok(client.includes("One set of pages and records, two doors"), "choice stated in code");
 });
 
-test("Processes lands on the canvas; process trees are a custom card page", () => {
+test("Processes lands on the one process tree page", () => {
   assert.ok(client.includes('if (dbKey === "workflows:process-maps") { renderProcessTreesPage(); return; }'));
-  assert.ok(client.includes("tree-card-featured"), "one tree gets the featured card");
-  assert.ok(client.includes("firstProcessTreeId"), "rail click finds the first tree");
-  assert.ok(client.includes("openMap(firstTree)"), "Processes lands on the tree canvas");
+  assert.ok(client.includes('class="ptree"'), "single visual tree, no cards");
+  assert.ok(!client.includes("tree-card"), "tree cards are gone");
+  assert.ok(client.includes('if (id === "workflows") state.sub = "process-maps";'),
+    "Processes lands on the process tree");
 });
 
 test("workflows open canvas first, board secondary", () => {
   assert.ok(client.includes('if (dbKey === "workflows:workflows" && sd) { renderWorkflowsCanvasPage(s, sd); return; }'));
   assert.ok(client.includes("wf-canvas-strip"), "canvas strip renders first");
   assert.ok(client.includes('WF_PAGE_MODE = "canvas"'), "canvas is the default mode");
-  assert.ok(client.includes("Open full canvas"), "full canvas is one click away");
+  assert.ok(client.includes("Open builder canvas"), "builder canvas is one click away");
 });
 
 // --- Client: Notion table ----------------------------------------------------

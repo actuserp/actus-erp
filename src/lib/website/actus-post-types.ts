@@ -11,21 +11,25 @@ export type ActusPostTypeDef = {
   archiveSlug: string;
   schema: string;
   sections: string[];
+  // Default for the Website sidebar item when the row is first
+  // inserted. An explicit user choice on the row always wins and
+  // repair never rewrites an existing row.
+  showInSidebar: boolean;
 };
 
 export const ACTUS_POST_TYPES: ActusPostTypeDef[] = [
   { id: "wc-pt-pages", label: "Pages", singular: "Page", slugPattern: "/:slug", archiveSlug: "/directory", schema: "WebPage",
-    sections: ["Hero", "Body", "FAQ", "Call to action"] },
+    showInSidebar: false, sections: ["Hero", "Body", "FAQ", "Call to action"] },
   { id: "wc-pt-features", label: "Features", singular: "Feature", slugPattern: "/features/:slug", archiveSlug: "/features", schema: "WebPage",
-    sections: ["Hero", "Problem", "How Actus handles it", "Customization", "Widgets or examples", "FAQ", "Related industries", "Call to action"] },
+    showInSidebar: true, sections: ["Hero", "Problem", "How Actus handles it", "Customization", "Widgets or examples", "FAQ", "Related industries", "Call to action"] },
   { id: "wc-pt-industries", label: "Industries", singular: "Industry", slugPattern: "/industries/:slug", archiveSlug: "/industries", schema: "WebPage",
-    sections: ["Hero with industry image", "Daily problems", "Jobs and scheduling flow", "Custom fields and tabs for this trade", "Custom reporting", "FAQ", "Related features", "Call to action"] },
+    showInSidebar: true, sections: ["Hero with industry image", "Daily problems", "Jobs and scheduling flow", "Custom fields and tabs for this trade", "Custom reporting", "FAQ", "Related features", "Call to action"] },
   { id: "wc-pt-blog", label: "Blog posts", singular: "Blog post", slugPattern: "/blog/:slug", archiveSlug: "/blog", schema: "Article",
-    sections: ["Answer first intro", "Body", "Examples", "FAQ", "Author box", "Related posts"] },
+    showInSidebar: false, sections: ["Answer first intro", "Body", "Examples", "FAQ", "Author box", "Related posts"] },
   { id: "wc-pt-use-cases", label: "Use cases", singular: "Use case", slugPattern: "/use-cases/:slug", archiveSlug: "/use-cases", schema: "WebPage",
-    sections: ["Situation", "Constraint", "Steps", "Result", "FAQ"] },
+    showInSidebar: true, sections: ["Situation", "Constraint", "Steps", "Result", "FAQ"] },
   { id: "wc-pt-docs", label: "Docs", singular: "Doc", slugPattern: "/docs/:slug", archiveSlug: "/docs", schema: "TechArticle",
-    sections: ["Task", "Steps", "Screenshots", "Next steps"] },
+    showInSidebar: true, sections: ["Task", "Steps", "Screenshots", "Next steps"] },
 ];
 
 export const SEO_SECTION_FIELDS = [

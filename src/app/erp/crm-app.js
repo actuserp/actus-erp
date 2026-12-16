@@ -21,6 +21,11 @@ import {
   appendStepTarget, createSaveSequencer, deleteStepFromGraph,
   moveStepInGraph, orderedTaskNodes,
 } from "../../lib/workflow-graph.js";
+import {
+  WIDGET_LIBRARY_CONTEXT, WIDGET_LIBRARY_SECTIONS, cptIdFromSubKey, cptPageMatches,
+  cptShowInSidebar, cptSubKey, customTabVisibleInSidebar, isHiddenWebsiteTab,
+  parseCptSettings, pinVisibleInGroup,
+} from "../../lib/nav-rules.js";
 
 export function initCrmApp(data, session, options) {
       "use strict";
@@ -51,7 +56,7 @@ export function initCrmApp(data, session, options) {
         onboarding: { label: "Company setup", module: "reporting", sub: "my-day" },
         waitlist: { label: "Waitlist", module: "marketing", sub: "content-calendar" },
         templates: { label: "Templates", module: "databases", sub: "all-databases" },
-        widgets: { label: "Widget Library", module: "databases", sub: "all-databases" },
+        widgets: WIDGET_LIBRARY_CONTEXT,
         "website-admin": { label: "Website admin", module: "website", sub: "wb-dashboard" },
         "website-preview": { label: "Website diagnostics", module: "website", sub: "wb-dashboard" }
       };
@@ -139,7 +144,7 @@ export function initCrmApp(data, session, options) {
       var GEO_CACHE = {}; /* address string -> {lat, lng} | null, so Map geocoding runs once per address per session */
       var CRM_REL = data.crmRel;
       var ICONS = data.icons;
-      var MAPS = data.maps || {}; /* process trees, keyed by id: {id, title, seedKey, current, afterA, afterB, afterC, updatedAt} */
+      var MAPS = data.maps || {}; /* builder canvases plus the one process tree spine per business, keyed by id: {id, title, seedKey, current, updatedAt}. Current state only. */
       var VERSION = data.version || null; /* {version, buildDate, commit} from src/lib/version.json; shown on Settings and What's new */
       var BANK_FEED = data.bankFeed || { txns: [], rules: [] }; /* Bank feed inbox (f21) and categorization rules, from /api/state */
       var SIMPLEFIN = data.simplefin || { connected: false, lastSyncAt: null, lastError: null, lastPullCount: 0 }; /* SimpleFIN live feed (Phase 2b): connection health only, never a credential */
@@ -214,7 +219,7 @@ export function initCrmApp(data, session, options) {
         setActiveView: function (dbKey, viewId) { return apiCall("/api/views/active", { dbKey: dbKey, viewId: viewId, entity: state.activeEntity, scope: "personal" }); },
         setTeamDefaultView: function (dbKey, viewId) { return apiCall("/api/views/active", { dbKey: dbKey, viewId: viewId, entity: state.activeEntity, scope: "team" }); },
         savePersonalLayout: function (entity, pins) { return apiCall("/api/personal-layout", { entity: entity, pins: pins }); },
-        saveMap: function (map) { return apiCall("/api/maps", { id: map.id, title: map.title, seedKey: map.seedKey || null, current: map.current, afterA: map.afterA, afterB: map.afterB, afterC: map.afterC, entity: map.entity || "Entity 1", revision: typeof map.revision === "number" ? map.revision : null }).then(function (res) { if (res && res.ok && typeof res.revision === "number") { map.revision = res.revision; var snap = JSON.parse(JSON.stringify(map)); snap.revision = res.revision; MAPS[map.id] = snap; } return res; }); },
+        saveMap: function (map) { return apiCall("/api/maps", { id: map.id, title: map.title, seedKey: map.seedKey || null, current: map.current, entity: map.entity || "Entity 1", revision: typeof map.revision === "number" ? map.revision : null }).then(function (res) { if (res && res.ok && typeof res.revision === "number") { map.revision = res.revision; var snap = JSON.parse(JSON.stringify(map)); snap.revision = res.revision; MAPS[map.id] = snap; } return res; }); },
         createSeedRow: function (dbKey, opts) { return withAutomationEffects(apiCall("/api/seed-rows", Object.assign({ dbKey: dbKey }, opts || {}))); },
         demoLoad: function (vertical) { return apiCall("/api/demo", { vertical: vertical }); },
         createSeedRowWith: function (dbKey, id, cells, customValues) { return withAutomationEffects(apiCall("/api/seed-rows/create", { dbKey: dbKey, id: id, cells: cells, customValues: customValues || {} })); },
@@ -742,7 +747,7 @@ export function initCrmApp(data, session, options) {
         }
         if (col.type === "map") {
           var curMap = String(v || "");
-          return '<span class="rel-chips">' + (curMap ? '<button type="button" class="rel-chip" data-map-open="' + esc(curMap) + '" title="' + esc(mapTitle(curMap)) + '"><span class="rel-name">' + esc(mapTitle(curMap)) + "</span></button>" : '<span class="rel-empty">No process tree</span>') + '</span>' +
+          return '<span class="rel-chips">' + (curMap ? '<button type="button" class="rel-chip" data-map-open="' + esc(curMap) + '" title="' + esc(mapTitle(curMap)) + '"><span class="rel-name">' + esc(mapTitle(curMap)) + "</span></button>" : '<span class="rel-empty">No builder canvas</span>') + '</span>' +
             '<div class="rel-edit"><select data-seed-custom="' + col.id + '" aria-label="' + esc(col.label) + '"><option value="">No process tree</option>' + mapSelectOptions(curMap) + "</select></div>";
         }
         if (col.type === "file") return seedFileControl(dbKey, { colId: col.id }, rowId, String(v || ""));
@@ -3820,7 +3825,7 @@ export function initCrmApp(data, session, options) {
             out.push({ kind: "health", title: "System health and doctor", dbLabel: "Health checks, migrations, repair preview. Admin page" });
           }
           var standaloneEntries = [
-            { kind: "widgets", title: "Widget Library", terms: ["widget", "widgets", "plugin", "plugins", "add widget", "podcast widget", "widget library"], dbLabel: "Install widget sub-tabs, build one with AI" },
+            { kind: "widgets", title: "Widget Library", terms: ["widget", "widgets", "plugin", "plugins", "add widget", "podcast widget", "widget library"], dbLabel: "Small add-on tabs for your ERP. Browse, preview, and add one." },
             { kind: "templates", title: "Templates", terms: ["template", "templates", "starter template", "service template", "export template", "import template"], dbLabel: "Install, export, and import business templates" },
             { kind: "website-templates", title: "Website starter templates", terms: ["website template", "starter site", "plumber template", "consultant template", "landscaper template"], dbLabel: "Plumber, consultant, and landscaper starter sites in Website admin" },
             { kind: "period-close", title: "Period close", terms: ["period close", "close period", "lock period"], dbLabel: "Lock a date range in Accounting" },
@@ -3843,6 +3848,7 @@ export function initCrmApp(data, session, options) {
             var key = sub.db || sub.key || slugify(sub.label || "");
             var label = sub.db && DBS[sub.db] ? DBS[sub.db].label : sub.label;
             if (!label || label.toLowerCase().indexOf(needle) === -1) return;
+            if (isHiddenWebsiteTab(moduleId, key)) return;
             if (!roleCanView(role, moduleId + ":" + key)) return;
             var shown = sidebarTabVisible("module:" + moduleId) && sidebarTabVisible(moduleId + ":" + key) && starterSubVisible(moduleId, key);
             var m = moduleById(moduleId);
@@ -3851,6 +3857,10 @@ export function initCrmApp(data, session, options) {
               dbLabel: (m ? m.label : moduleId) + (shown ? " tab" : " tab, hidden from the sidebar. Open it here, or restore it in Add or hide tabs.")
             });
           });
+        });
+        cptSidebarItems().forEach(function (item) {
+          if (item.label.toLowerCase().indexOf(needle) === -1) return;
+          out.push({ kind: "page", module: "website", key: item.key, db: null, title: item.label, dbLabel: "Website content type" });
         });
         customTabsFor("").concat(WORKSPACE_TABS.filter(function (t) { return t.entity === state.activeEntity && t.parentKey; })).forEach(function (t) {
           if (t.label.toLowerCase().indexOf(needle) === -1) return;
@@ -3981,60 +3991,433 @@ export function initCrmApp(data, session, options) {
       /* SIDEBAR CONSOLIDATION: the entity switcher lives at the top of
          the sidebar (renderEntitySwitcher above). The top-bar copy was
          removed, so there is no second switcher to keep in sync. */
-      /* Combined P&L and balance sheet: one column per entity + total,
-         computed server-side (see src/lib/entity-reports.ts) and shipped
-         in the boot payload. Intercompany balances are NOT eliminated. */
-      function renderCombinedReports() {
-        var rep = ENTITY_REPORTS;
-        var ents = rep ? rep.entities : entityList();
-        var head = '<div class="page-head"><span class="page-icon">' + (ICONS.pie || ICONS.table) + '</span><div><h1>Combined P&amp;L and balance sheet</h1>' +
-          '<p class="page-sub">Year to date through ' + esc(fmtDate(TODAY, "long")) + ', one column per business, plus a total across every business. The Profit and loss and Balance sheet pages show one selected period for the active business, so their period figures differ from these year to date totals by design.  Intercompany balances are <strong>not eliminated</strong>: a sale from one entity to another counts in both entities, so the total double-counts internal trade. Consolidation assumes the same fiscal calendar in all entities (v1).</p></div></div>';
-        if (!rep) {
-          $("pageInner").innerHTML = head + '<div class="placeholder-box"><h2>No accounting data yet</h2><p>The combined report needs a chart of accounts and journal lines. Reseed the database to restore them.</p></div>';
+      /* Accounting Reports and combined reports (collect items 8, 9,
+         9b, Dec 16, 2026). Figures come from /api/accounting/reports,
+         which resolves the signed-in user's business assignment and
+         location grants on the server: a combined report only
+         includes permitted businesses, and the browser only draws
+         SVG from the figures it is given. Cards can be added,
+         removed, and swapped; the layout saves per person and per
+         business through the same route. */
+      var ACCT_REPORTS_UI = {
+        from: "", to: "", entities: null, locations: null,
+        data: null, dataKey: "", loading: false, error: "", layout: null
+      };
+      function acctReportsRange() {
+        if (!ACCT_REPORTS_UI.to) ACCT_REPORTS_UI.to = TODAY;
+        if (!ACCT_REPORTS_UI.from) ACCT_REPORTS_UI.from = TODAY.slice(0, 4) + "-01-01";
+        return ACCT_REPORTS_UI;
+      }
+      function acctReportsKey() {
+        var ui = acctReportsRange();
+        return [state.activeEntity, ui.from, ui.to,
+          ui.entities ? ui.entities.join(",") : "all",
+          ui.locations ? ui.locations.join("|") : "all"].join("~");
+      }
+      function fetchAcctReports() {
+        var ui = acctReportsRange();
+        var key = acctReportsKey();
+        if (ui.loading || ui.dataKey === key) return;
+        ui.loading = true;
+        var q = "/api/accounting/reports?entity=" + encodeURIComponent(state.activeEntity) +
+          "&from=" + encodeURIComponent(ui.from) + "&to=" + encodeURIComponent(ui.to);
+        if (ui.entities) q += "&entities=" + encodeURIComponent(ui.entities.join(","));
+        if (ui.locations) q += "&locations=" + encodeURIComponent(ui.locations.join("|"));
+        fetch(q).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, json: j }; }); })
+          .then(function (res) {
+            ui.loading = false;
+            if (!res.ok || !res.json || !res.json.ok) {
+              ui.error = (res.json && res.json.error) || "The reports could not load.";
+              ui.data = null;
+              ui.dataKey = key;
+            } else {
+              ui.error = "";
+              ui.data = res.json;
+              ui.dataKey = key;
+              ui.layout = res.json.layout;
+            }
+            if (state.module === "accounting" && (state.sub === "reports" || state.sub === "combined-reports")) renderPage();
+          }).catch(function () {
+            ui.loading = false;
+            ui.dataKey = key;
+            ui.error = "The reports could not load. Check your connection, change a filter, and try again.";
+            if (state.module === "accounting" && (state.sub === "reports" || state.sub === "combined-reports")) renderPage();
+          });
+      }
+      function acctReportsMoneyShort(n) {
+        var v = Number(n) || 0;
+        var sign = v < 0 ? "-$" : "$";
+        var a = Math.abs(v);
+        if (a >= 1000000) return sign + (a / 1000000).toFixed(1).replace(/\.0$/, "") + "m";
+        if (a >= 1000) return sign + (a / 1000).toFixed(1).replace(/\.0$/, "") + "k";
+        return sign + Math.round(a);
+      }
+      /* Grouped vertical bars, drawn as SVG. groups: [{label,
+         values: [numbers]}], series: [{label, color}]. */
+      function acctReportsBarsSvg(groups, series) {
+        var width = 640, height = 240, padL = 58, padR = 10, padT = 18, padB = 34;
+        var max = 0, min = 0;
+        groups.forEach(function (g) {
+          g.values.forEach(function (v) { if (v > max) max = v; if (v < min) min = v; });
+        });
+        if (max === min) max = min + 1;
+        var plotW = width - padL - padR, plotH = height - padT - padB;
+        var y = function (v) { return padT + (max - v) / (max - min) * plotH; };
+        var slot = plotW / Math.max(groups.length, 1);
+        var barW = Math.min(34, (slot * 0.72) / Math.max(series.length, 1));
+        var out = '<svg class="chart-svg acct-reports-svg" viewBox="0 0 ' + width + " " + height + '" role="img" aria-label="Bar chart">';
+        [max, (max + min) / 2, min].forEach(function (tick) {
+          out += '<line class="chart-grid" x1="' + padL + '" y1="' + y(tick) + '" x2="' + (width - padR) + '" y2="' + y(tick) + '"></line>' +
+            '<text class="chart-axis" x="' + (padL - 6) + '" y="' + (y(tick) + 4) + '" text-anchor="end">' + esc(acctReportsMoneyShort(tick)) + "</text>";
+        });
+        out += '<line class="chart-baseline" x1="' + padL + '" y1="' + y(0) + '" x2="' + (width - padR) + '" y2="' + y(0) + '"></line>';
+        groups.forEach(function (g, gi) {
+          var groupW = barW * series.length;
+          var x0 = padL + slot * gi + (slot - groupW) / 2;
+          g.values.forEach(function (v, si) {
+            var top = y(Math.max(v, 0)), bottom = y(Math.min(v, 0));
+            out += '<rect x="' + (x0 + si * barW) + '" y="' + top + '" width="' + Math.max(barW - 2, 2) +
+              '" height="' + Math.max(bottom - top, 1) + '" rx="3" fill="' + series[si].color + '"><title>' +
+              esc(g.label + " " + series[si].label + ": " + money(v)) + "</title></rect>";
+          });
+          out += '<text class="chart-axis" x="' + (padL + slot * gi + slot / 2) + '" y="' + (height - 12) +
+            '" text-anchor="middle">' + esc(g.label) + "</text>";
+        });
+        out += "</svg>";
+        out += '<ul class="chart-legend">' + series.map(function (s) {
+          return '<li><span class="acct-reports-swatch" style="background:' + s.color + '"></span>' + esc(s.label) + "</li>";
+        }).join("") + "</ul>";
+        return out;
+      }
+      /* Horizontal bars for ranked amounts. rows: [{label, amount, color}] */
+      function acctReportsHBarSvg(rows) {
+        var shown = rows.filter(function (r) { return Math.abs(r.amount) >= 0.005; }).slice(0, 8);
+        if (!shown.length) return '<p class="result-note">Nothing to show for the dates and filters picked.</p>';
+        var max = Math.max.apply(null, shown.map(function (r) { return Math.abs(r.amount); }).concat([1]));
+        var rowH = 30, width = 640, labelW = 190, valueW = 96;
+        var height = shown.length * rowH + 8;
+        var out = '<svg class="chart-svg acct-reports-svg" viewBox="0 0 ' + width + " " + height + '" role="img" aria-label="Bar chart">';
+        shown.forEach(function (r, i) {
+          var y0 = i * rowH + 4;
+          var w = Math.abs(r.amount) / max * (width - labelW - valueW);
+          out += '<text class="chart-axis" x="' + (labelW - 8) + '" y="' + (y0 + 16) + '" text-anchor="end">' + esc(r.label) + "</text>" +
+            '<rect x="' + labelW + '" y="' + y0 + '" width="' + Math.max(w, 2) + '" height="18" rx="3" fill="' +
+            (r.color || "#279763") + '"><title>' + esc(r.label + ": " + money(r.amount)) + "</title></rect>" +
+            '<text class="chart-val" x="' + (labelW + w + 8) + '" y="' + (y0 + 15) + '">' + esc(money(r.amount)) + "</text>";
+        });
+        return out + "</svg>";
+      }
+      function acctReportsFiltersHtml(data) {
+        var ui = acctReportsRange();
+        var businesses = data ? data.permittedEntities : entityList().map(function (e) {
+          return { tag: e.tag, legalName: e.legalName };
+        });
+        var pickedEntities = ui.entities || businesses.map(function (b) { return b.tag; });
+        var locations = data ? data.availableLocations : [];
+        var pickedLocations = ui.locations || locations.map(function (l) { return l.key; });
+        var html = '<div class="acct-reports-filters">' +
+          '<label class="acct-reports-field">From <input type="date" id="acctReportsFrom" value="' + esc(ui.from) + '"></label>' +
+          '<label class="acct-reports-field">To <input type="date" id="acctReportsTo" value="' + esc(ui.to) + '"></label>' +
+          '<fieldset class="acct-reports-checks"><legend>Businesses</legend>' +
+          businesses.map(function (b) {
+            return '<label><input type="checkbox" data-acct-report-entity="' + esc(b.tag) + '"' +
+              (pickedEntities.indexOf(b.tag) !== -1 ? " checked" : "") + "> " + esc(b.legalName) + "</label>";
+          }).join("") + "</fieldset>";
+        if (locations.length) {
+          html += '<fieldset class="acct-reports-checks"><legend>Locations</legend>' +
+            locations.map(function (l) {
+              var label = l.label + (businesses.length > 1 ? " (" + l.entity + ")" : "");
+              return '<label><input type="checkbox" data-acct-report-location="' + esc(l.key) + '"' +
+                (pickedLocations.indexOf(l.key) !== -1 ? " checked" : "") + "> " + esc(label) + "</label>";
+            }).join("") + "</fieldset>";
+        }
+        return html + "</div>";
+      }
+      function bindAcctReportsFilters() {
+        var ui = acctReportsRange();
+        var from = $("acctReportsFrom"), to = $("acctReportsTo");
+        if (from) from.addEventListener("change", function () {
+          if (from.value) { ui.from = from.value; ui.dataKey = ""; renderPage(); }
+        });
+        if (to) to.addEventListener("change", function () {
+          if (to.value) { ui.to = to.value; ui.dataKey = ""; renderPage(); }
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-acct-report-entity]"), function (box) {
+          box.addEventListener("change", function () {
+            var picked = Array.prototype.map.call(
+              document.querySelectorAll("[data-acct-report-entity]:checked"),
+              function (b) { return b.getAttribute("data-acct-report-entity"); });
+            if (!picked.length) { toast("Pick at least one business."); box.checked = true; return; }
+            ui.entities = picked;
+            ui.dataKey = "";
+            renderPage();
+          });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-acct-report-location]"), function (box) {
+          box.addEventListener("change", function () {
+            var picked = Array.prototype.map.call(
+              document.querySelectorAll("[data-acct-report-location]:checked"),
+              function (b) { return b.getAttribute("data-acct-report-location"); });
+            if (!picked.length) { toast("Pick at least one location."); box.checked = true; return; }
+            ui.locations = picked;
+            ui.dataKey = "";
+            renderPage();
+          });
+        });
+      }
+      function acctReportCardBody(id, rep) {
+        if (id === "income-expenses") {
+          return acctReportsBarsSvg(
+            rep.trend.map(function (t) { return { label: t.label, values: [t.income, t.expenses] }; }),
+            [{ label: "Income", color: "#279763" }, { label: "Expenses", color: "#d97706" }]
+          ) + '<p class="result-note">Net income for the dates picked: <strong>' + money(rep.profitLoss.net) + "</strong>.</p>";
+        }
+        if (id === "profit-loss") {
+          var top = rep.profitLoss.income.slice(0, 3).concat(rep.profitLoss.expenses.slice(0, 3));
+          return '<div class="chart-number"><div class="chart-number-big">' + money(rep.profitLoss.net) + '</div>' +
+            '<div class="chart-number-sub">Net income. Income ' + money(rep.profitLoss.incomeTotal) +
+            ", expenses " + money(rep.profitLoss.expenseTotal) + ".</div></div>" +
+            acctReportsHBarSvg(top.map(function (r, i) {
+              return { label: r.label, amount: r.amount, color: i < rep.profitLoss.income.slice(0, 3).length ? "#279763" : "#d97706" };
+            }));
+        }
+        if (id === "balance-sheet") {
+          var bs = rep.balanceSheet;
+          return acctReportsHBarSvg([
+            { label: "Assets", amount: bs.assets, color: "#2563eb" },
+            { label: "Liabilities", amount: bs.liabilities, color: "#d97706" },
+            { label: "Equity", amount: bs.equity, color: "#7c3aed" },
+            { label: "Net income (year to date)", amount: bs.netIncomeYtd, color: "#279763" }
+          ]) + '<p class="result-note">' + (bs.balanced
+            ? "Assets match liabilities plus equity."
+            : "Assets differ from liabilities plus equity by " + money(bs.difference) + ". The difference is shown, not forced to zero.") + "</p>";
+        }
+        if (id === "cash-flow") {
+          var cf = rep.cashFlow;
+          return acctReportsBarsSvg([
+            { label: "Operating", values: [cf.operatingIn, cf.operatingOut] },
+            { label: "Financing", values: [cf.financingIn, cf.financingOut] },
+            { label: "Other", values: [cf.otherIn, cf.otherOut] }
+          ], [{ label: "Cash in", color: "#279763" }, { label: "Cash out", color: "#dc2626" }]) +
+            '<p class="result-note">Net cash flow: <strong>' + money(cf.net) + "</strong>.</p>";
+        }
+        if (id === "ap-aging") {
+          return acctReportsBarsSvg(
+            rep.apAging.buckets.map(function (b, i) { return { label: b, values: [rep.apAging.totals[i]] }; }),
+            [{ label: "Still owed", color: "#d97706" }]
+          ) + '<p class="result-note">' + rep.apAging.billCount + " open bill" + (rep.apAging.billCount === 1 ? "" : "s") +
+            ", " + money(rep.apAging.grand) + " still owed.</p>";
+        }
+        if (id === "ar-invoices") {
+          var ar = rep.arInvoices;
+          return acctReportsHBarSvg([
+            { label: "Still owed to you", amount: ar.owed, color: "#2563eb" },
+            { label: "Overdue", amount: ar.overdue, color: "#dc2626" },
+            { label: "Due in the next 30 days", amount: ar.dueSoon, color: "#279763" }
+          ]) + '<p class="result-note">' + ar.count + " open invoice" + (ar.count === 1 ? "" : "s") +
+            (ar.overdueCount ? ", " + ar.overdueCount + " overdue" : "") + ".</p>";
+        }
+        if (id === "expenses-by-category") {
+          var palette = ["#279763", "#2563eb", "#d97706", "#7c3aed", "#0f766e", "#dc2626", "#64748b", "#b45309"];
+          return acctReportsHBarSvg(rep.expensesByCategory.map(function (r, i) {
+            return { label: r.label, amount: r.amount, color: palette[i % palette.length] };
+          }));
+        }
+        return "";
+      }
+      function saveAcctReportLayout() {
+        var ui = ACCT_REPORTS_UI;
+        fetch("/api/accounting/reports", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "save-layout", entity: state.activeEntity, layout: ui.layout })
+        }).then(function (r) { return r.json(); }).then(function (json) {
+          if (json && json.ok) toast("Report layout saved for you in this business.");
+          else toast((json && json.error) || "The layout could not save.");
+        }).catch(function () { toast("The layout could not save."); });
+      }
+      function renderAccountingReports() {
+        var ui = acctReportsRange();
+        fetchAcctReports();
+        var data = ui.dataKey === acctReportsKey() ? ui.data : null;
+        var head = '<div class="page-head"><span class="page-icon">' + (ICONS.pie || ICONS.table) + '</span><div><h1>Reports</h1>' +
+          '<p class="page-sub">Charts for the businesses, locations, and dates you pick. Add, remove, or swap cards and the layout saves for you in this business.</p></div></div>';
+        if (!data) {
+          $("pageInner").innerHTML = head + acctReportsFiltersHtml(null) +
+            '<p class="result-note">' + esc(ui.error || "Loading reports.") + "</p>";
+          bindAcctReportsFilters();
           return;
         }
+        var layout = ui.layout || data.layout;
+        var catalog = {};
+        data.cards.forEach(function (c) { catalog[c.id] = c; });
+        var hidden = layout.cards.filter(function (c) { return !c.visible; });
+        var customize = '<div class="acct-reports-customize"><span>Cards:</span>' +
+          (hidden.length
+            ? hidden.map(function (c) {
+                return '<button type="button" class="btn btn-small" data-acct-card-add="' + esc(c.id) + '">Add ' +
+                  esc(catalog[c.id] ? catalog[c.id].title : c.id) + "</button>";
+              }).join("")
+            : '<span class="result-note">Every card is showing. Use Remove on a card to hide it.</span>') +
+          '<button type="button" class="btn btn-small" id="acctReportsReset">Reset layout</button></div>';
+        var cards = layout.cards.filter(function (c) { return c.visible; }).map(function (c) {
+          var meta = catalog[c.id] || { title: c.id, description: "" };
+          return '<section class="dash-card acct-reports-card"><div class="dash-card-head"><div><h3>' + esc(meta.title) +
+            '</h3><p class="result-note">' + esc(meta.description) + '</p></div>' +
+            '<div class="dash-card-ctl">' +
+            '<button type="button" class="btn btn-small" data-acct-card-move="' + esc(c.id) + '" data-dir="-1" aria-label="Move ' + esc(meta.title) + ' earlier">Move left</button>' +
+            '<button type="button" class="btn btn-small" data-acct-card-move="' + esc(c.id) + '" data-dir="1" aria-label="Move ' + esc(meta.title) + ' later">Move right</button>' +
+            '<button type="button" class="btn btn-small" data-acct-card-remove="' + esc(c.id) + '">Remove</button>' +
+            "</div></div>" + acctReportCardBody(c.id, data.reports) + "</section>";
+        }).join("");
+        var admin = "";
+        if (data.isAdmin) {
+          var businessOptions = data.permittedEntities.map(function (b) {
+            return '<option value="' + esc(b.tag) + '">' + esc(b.legalName) + "</option>";
+          }).join("");
+          admin = '<section class="dash-card acct-reports-admin"><h3>Locations and location access</h3>' +
+            '<p class="result-note">Add a named location to a business, then assign journal entries to it with the Location column. To limit one person to some locations in a business, save their name with the location names they may see. Leave the names blank and save to remove the limit. A person only ever sees businesses they are assigned to.</p>' +
+            '<div class="acct-reports-admin-row"><label>Business <select id="acctLocationEntity">' + businessOptions + '</select></label>' +
+            '<label>New location <input type="text" id="acctLocationName" placeholder="Location name"></label>' +
+            '<button type="button" class="btn btn-small" id="acctLocationAdd">Add location</button></div>' +
+            '<div class="acct-reports-admin-row"><label>Business <select id="acctGrantEntity">' + businessOptions + '</select></label>' +
+            '<label>Person <input type="text" id="acctGrantUser" placeholder="User name or email"></label>' +
+            '<label>Locations they may see <input type="text" id="acctGrantNames" placeholder="Fort Mill, Remote"></label>' +
+            '<button type="button" class="btn btn-small" id="acctGrantSave">Save location access</button></div></section>';
+        }
+        var notes = '<div class="result-note">' + data.reports.notes.map(function (n) {
+          return "<p>" + esc(n) + "</p>";
+        }).join("") + "</div>";
+        $("pageInner").innerHTML = head + acctReportsFiltersHtml(data) + customize +
+          '<div class="acct-reports-grid">' + cards + "</div>" + admin + notes;
+        bindAcctReportsFilters();
+        Array.prototype.forEach.call(document.querySelectorAll("[data-acct-card-move]"), function (btn) {
+          btn.addEventListener("click", function () {
+            var id = btn.getAttribute("data-acct-card-move");
+            var dir = Number(btn.getAttribute("data-dir")) || 1;
+            var list = ui.layout.cards.slice();
+            var idx = -1;
+            list.forEach(function (c, i) { if (c.id === id) idx = i; });
+            var next = idx + dir;
+            if (idx < 0 || next < 0 || next >= list.length) return;
+            var tmp = list[idx]; list[idx] = list[next]; list[next] = tmp;
+            ui.layout = { cards: list };
+            saveAcctReportLayout();
+            renderPage();
+          });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-acct-card-remove]"), function (btn) {
+          btn.addEventListener("click", function () {
+            var id = btn.getAttribute("data-acct-card-remove");
+            ui.layout = { cards: ui.layout.cards.map(function (c) {
+              return c.id === id ? { id: c.id, visible: false } : c;
+            }) };
+            saveAcctReportLayout();
+            renderPage();
+          });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-acct-card-add]"), function (btn) {
+          btn.addEventListener("click", function () {
+            var id = btn.getAttribute("data-acct-card-add");
+            ui.layout = { cards: ui.layout.cards.map(function (c) {
+              return c.id === id ? { id: c.id, visible: true } : c;
+            }) };
+            saveAcctReportLayout();
+            renderPage();
+          });
+        });
+        var reset = $("acctReportsReset");
+        if (reset) reset.addEventListener("click", function () {
+          ui.layout = { cards: data.cards.map(function (c) { return { id: c.id, visible: true }; }) };
+          saveAcctReportLayout();
+          renderPage();
+        });
+        var addLoc = $("acctLocationAdd");
+        if (addLoc) addLoc.addEventListener("click", function () {
+          var name = ($("acctLocationName") || {}).value || "";
+          var entity = ($("acctLocationEntity") || {}).value || state.activeEntity;
+          fetch("/api/accounting/reports", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "create-location", entity: entity, name: name })
+          }).then(function (r) { return r.json(); }).then(function (json) {
+            if (json && json.ok) { toast("Location added."); ui.dataKey = ""; renderPage(); }
+            else toast((json && json.error) || "The location could not be added.");
+          }).catch(function () { toast("The location could not be added."); });
+        });
+        var saveGrant = $("acctGrantSave");
+        if (saveGrant) saveGrant.addEventListener("click", function () {
+          var user = ($("acctGrantUser") || {}).value || "";
+          var entity = ($("acctGrantEntity") || {}).value || state.activeEntity;
+          var names = String(($("acctGrantNames") || {}).value || "").split(",")
+            .map(function (s) { return s.trim(); }).filter(Boolean);
+          fetch("/api/accounting/reports", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "set-location-grants", entity: entity, user: user, locationNames: names })
+          }).then(function (r) { return r.json(); }).then(function (json) {
+            if (json && json.ok) toast(names.length ? "Location access saved." : "Location limit removed for that person.");
+            else toast((json && json.error) || "Location access could not save.");
+          }).catch(function () { toast("Location access could not save."); });
+        });
+      }
+      /* Combined P&L and balance sheet: pick businesses and locations
+         to isolate performance. One column per picked business, one
+         per picked location, plus a total. The server only includes
+         businesses and locations the signed-in user may see. */
+      function renderCombinedReports() {
+        var ui = acctReportsRange();
+        fetchAcctReports();
+        var data = ui.dataKey === acctReportsKey() ? ui.data : null;
+        var head = '<div class="page-head"><span class="page-icon">' + (ICONS.pie || ICONS.table) + '</span><div><h1>Combined P&amp;L and balance sheet</h1>' +
+          '<p class="page-sub">Pick the businesses and locations to compare. Profit and loss covers the dates picked. The balance sheet is as of the end date. Intercompany balances are <strong>not eliminated</strong>: a sale from one business to another counts in both businesses, so the total double-counts internal trade.</p></div></div>';
+        if (!data) {
+          $("pageInner").innerHTML = head + acctReportsFiltersHtml(null) +
+            '<p class="result-note">' + esc(ui.error || "Loading the combined report.") + "</p>";
+          bindAcctReportsFilters();
+          return;
+        }
+        var rep = data.reports;
+        var cols = rep.columns;
         function moneyCell(v) { return '<td class="money">' + money(v) + "</td>"; }
-        function plRow(label, get) {
-          var h = "<tr><th>" + esc(label) + "</th>";
-          ents.forEach(function (e) { h += moneyCell(get(rep.profitAndLoss[e.tag])); });
-          h += moneyCell(get(rep.profitAndLoss.total)) + "</tr>";
-          return h;
+        function table(title, rows) {
+          var headRow = "<tr><th></th>" + cols.map(function (c) {
+            return "<th>" + esc(c.label) + (c.kind === "location" ? '<div class="tbl-sub">Location</div>' : "") + "</th>";
+          }).join("") + "</tr>";
+          return '<h2 class="report-h">' + esc(title) + '</h2><div class="table-wrap"><table class="report-table"><thead>' +
+            headRow + "</thead><tbody>" + rows.map(function (row) {
+              return "<tr><th>" + esc(row[0]) + "</th>" + cols.map(function (c) { return moneyCell(row[1](c)); }).join("") + "</tr>";
+            }).join("") + "</tbody></table></div>";
         }
-        function bsRow(label, get) {
-          var h = "<tr><th>" + esc(label) + "</th>";
-          ents.forEach(function (e) { h += moneyCell(get(rep.balanceSheet[e.tag])); });
-          h += moneyCell(get(rep.balanceSheet.total)) + "</tr>";
-          return h;
-        }
-        var cols = "<tr><th></th>" + ents.map(function (e) { return "<th>" + esc(e.legalName) + "</th>"; }).join("") + "<th>Total</th></tr>";
-        var entSummary = '<div class="table-wrap"><table class="report-table"><thead><tr><th>Business</th><th>Base currency</th><th>Fiscal year-end</th><th>Invoice prefix</th></tr></thead><tbody>' +
-          ents.map(function (e) {
-            return "<tr><td>" + esc(e.legalName) + "</td><td>" + esc(e.currency) + "</td><td>" + esc(e.fiscalYearEnd) + "</td><td>" + esc(e.invoicePrefix) + "</td></tr>";
-          }).join("") + "</tbody></table></div>";
-        var pl = '<h2 class="report-h">Profit &amp; loss (year to date through ' + esc(fmtDate(TODAY, "long")) + ')</h2><div class="table-wrap"><table class="report-table"><thead>' + cols + "</thead><tbody>" +
-          plRow("Income", function (p) { return p.income; }) +
-          plRow("Expenses", function (p) { return p.expenses; }) +
-          plRow("Net income", function (p) { return p.net; }) + "</tbody></table></div>";
-        var bs = '<h2 class="report-h">Balance sheet as of ' + esc(fmtDate(TODAY, "long")) + ' (opening balances + journal lines, equity before year to date net income)</h2><div class="table-wrap"><table class="report-table"><thead>' + cols + "</thead><tbody>" +
-          bsRow("Assets", function (b) { return b.assets; }) +
-          bsRow("Liabilities", function (b) { return b.liabilities; }) +
-          bsRow("Equity", function (b) { return b.equity; }) +
-          bsRow("Net income (year to date)", function (b) { return b.netIncome; }) +
-          bsRow("Total liabilities + equity", function (b) { return b.totalLiabEquity; }) +
-          bsRow("Difference (assets minus liabilities + equity)", function (b) { return b.difference; }) + "</tbody></table></div>";
-        var balanceNote = ents.map(function (e) {
-          var b = rep.balanceSheet[e.tag];
-          return esc(e.legalName) + ": " + (b.balanced ? "balances." : "out of balance by " + money(b.difference) + ". The sample opening balances are incomplete (no opening equity to match the assets), so the difference is shown instead of forced to zero.");
+        var pl = table("Profit and loss, " + rep.from + " to " + rep.to, [
+          ["Income", function (c) { return c.income; }],
+          ["Expenses", function (c) { return c.expenses; }],
+          ["Net income", function (c) { return c.net; }]
+        ]);
+        var bs = table("Balance sheet as of " + rep.to, [
+          ["Assets", function (c) { return c.assets; }],
+          ["Liabilities", function (c) { return c.liabilities; }],
+          ["Equity", function (c) { return c.equity; }],
+          ["Net income (year to date)", function (c) { return c.netIncomeYtd; }],
+          ["Total liabilities and equity", function (c) { return c.totalLiabEquity; }],
+          ["Difference (assets minus liabilities and equity)", function (c) { return c.difference; }]
+        ]);
+        var balanceNote = cols.filter(function (c) { return c.kind !== "location"; }).map(function (c) {
+          return esc(c.label) + ": " + (c.balanced ? "balances." : "out of balance by " + money(c.difference) + ", shown instead of forced to zero.");
         }).join(" ");
-        var activePl = rep.profitAndLoss[state.activeEntity];
-        var activeBs = rep.balanceSheet[state.activeEntity];
-        var reconcileNote = (activePl && activeBs)
-          ? '<p><strong>Year to date reconciliation.</strong> ' + esc(entityDisplayName(state.activeEntity)) + ' year to date net is ' + money(activePl.net) + ' on both statements here: the P&L column and the balance sheet Net income (year to date) row use the same figure. The Total column (' + money(rep.profitAndLoss.total.net) + ') adds every business, so it differs from the active business balance sheet whenever other businesses have year to date activity. The single-business Balance sheet page folds that same active-business year to date net into Retained earnings.</p>'
+        var activeCol = null;
+        cols.forEach(function (c) { if (c.kind === "entity" && c.entity === state.activeEntity) activeCol = c; });
+        var totalCol = cols[cols.length - 1];
+        var reconcileNote = activeCol
+          ? '<p><strong>Year to date reconciliation.</strong> ' + esc(entityDisplayName(state.activeEntity)) +
+            " year to date net is " + money(activeCol.netIncomeYtd) +
+            " in the balance sheet Net income (year to date) row. The Total column (" + money(totalCol.netIncomeYtd) +
+            ") adds every business, so it differs from the active business balance sheet whenever other businesses have year to date activity. The single-business Balance sheet page folds that same active-business year to date net into Retained earnings.</p>"
           : "";
         var notes = '<div class="result-note">' + reconcileNote + '<p><strong>Balance check.</strong> ' + balanceNote + "</p>" +
-          rep.notes.map(function (n) { return "<p>" + esc(n) + "</p>"; }).join("") +
-          (rep.unmappedLines ? "<p><strong>" + rep.unmappedLines + " journal line(s)</strong> point at an unknown account and were left out of the figures.</p>" : "") + "</div>";
-        $("pageInner").innerHTML = head + entSummary + pl + bs + notes;
+          rep.notes.map(function (n) { return "<p>" + esc(n) + "</p>"; }).join("") + "</div>";
+        $("pageInner").innerHTML = head + acctReportsFiltersHtml(data) + pl + bs + notes;
+        bindAcctReportsFilters();
       }
       /* ================= End multi-entity (Part 3) ================= */
 
@@ -4501,7 +4884,7 @@ export function initCrmApp(data, session, options) {
                 owned.map(function (r) { return subRelChip("workflows", "workflows", r[0]); }).join("") + "</span>";
             }
             if (stepItems.length) {
-              h += '<p class="result-note">Steps on saved process trees assigned to this role:</p><ul class="report-list-items">' +
+              h += '<p class="result-note">Workflow steps assigned to this role:</p><ul class="report-list-items">' +
                 stepItems.map(function (it) {
                   return '<li><button type="button" class="linklike" data-map-open="' + esc(it.mapId) + '">' + esc(it.step) + "</button> · " + esc(it.mapTitle) + "</li>";
                 }).join("") + "</ul>";
@@ -5209,7 +5592,7 @@ export function initCrmApp(data, session, options) {
           if (ct) return "#/custom/" + ct.id;
         }
         if (state.websitePageId) return "#/website/editor/" + encodeURIComponent(state.websitePageId);
-        if (state.mapId) return "#/workflows/process-maps/" + state.mapId;
+        if (state.mapId) return "#/workflows/workflows/canvas/" + state.mapId; /* builder canvas lives under Workflows */
         if (state.workflowId) return "#/workflows/workflows/" + state.workflowId;
         if (state.module === "crm") return "#/crm/" + (state.sub || state.db);
         if (state.module === "channels" && state.sub === "team-channels" && CH.activeId) {
@@ -5302,6 +5685,9 @@ export function initCrmApp(data, session, options) {
           try { state.websitePageId = decodeURIComponent(rawId); } catch (e) { state.websitePageId = rawId; }
           state.notFound = null; return true;
         }
+        if (mod === "website" && page && cptIdFromSubKey(page) && cptById(cptIdFromSubKey(page))) {
+          state.sub = page; state.notFound = null; return true;
+        }
         if (page) {
           var s2 = findSub(mod, page);
           if (s2 && !s2.db) { state.sub = page; state.notFound = null; }
@@ -5322,9 +5708,13 @@ export function initCrmApp(data, session, options) {
         }
         if (mod === "channels" && page === "team-channels" && parts[2]) chSetPending(parts[2]);
         if (mod === "workflows" && page === "process-maps" && parts[2]) state.mapId = parts[2];
+        /* Builder canvas: #/workflows/workflows/canvas/:mapId. The
+           canvas edits one workflow's steps, so it routes under
+           Workflows; the process tree page itself is process-maps. */
+        if (mod === "workflows" && page === "workflows" && parts[2] === "canvas" && parts[3]) state.mapId = parts[3];
         /* Full-page workflow builder: #/workflows/workflows/:id opens
            the workflow itself, not the table and not its tree. */
-        if (mod === "workflows" && page === "workflows" && parts[2]) state.workflowId = parts[2];
+        else if (mod === "workflows" && page === "workflows" && parts[2]) state.workflowId = parts[2];
         return true;
       }
       /* Base column metadata for the three live CRM databases. */
@@ -5794,7 +6184,7 @@ export function initCrmApp(data, session, options) {
         }
         if (col.type === "relation") return renderSeedCell([col.label, ""], v, false);
         if (col.type === "map") {
-          if (!v) return '<span class="rel-empty">No process tree</span>';
+          if (!v) return '<span class="rel-empty">No builder canvas</span>';
           /* The name rides in .rel-name like every other relation chip: a
              long map title ellipsizes inside the chip instead of overflowing
              its box and covering the row buttons beside it. */
@@ -6477,7 +6867,7 @@ export function initCrmApp(data, session, options) {
         var mods = MODULES.filter(moduleVisible).map(function (m, i) {
           return { kind: "module", id: m.id, module: m, key: i * 10000 };
         });
-        var customs = customTabsFor("").filter(function (t) { return t.visible; }).map(function (t) {
+        var customs = customTabsFor("").filter(function (t) { return t.visible && customTabVisibleInSidebar(t); }).map(function (t) {
           return { kind: "custom", id: t.id, tab: t, key: railCustomKey(t) };
         });
         return mods.concat(customs).sort(function (a, b) { return a.key - b.key; });
@@ -6605,7 +6995,9 @@ export function initCrmApp(data, session, options) {
          counts on the tab stay honest. */
       function customizationList() {
         var groups = MODULES.map(function (m) {
-          var subs = (SUBPAGES[m.id] || []).map(function (s) {
+          var subs = (SUBPAGES[m.id] || []).filter(function (s) {
+            return !isHiddenWebsiteTab(m.id, s.db || s.key || slugify(s.label || ""));
+          }).map(function (s) {
             var label = s.db && DBS[s.db] ? DBS[s.db].label : s.label;
             return { key: customizationSubKey(m.id, s), label: label, globalOn: subpageVisible(s) };
           });
@@ -6889,6 +7281,9 @@ export function initCrmApp(data, session, options) {
          Library here, which jumped the user to a different sidebar
          and took 3-4 clicks to get back; that remap is gone. */
       function sidebarGroupFor() {
+        /* Widget Library is its own section (collect items 4 and 4b):
+           it never borrows the Databases / views sidebar. */
+        if (EXTERNAL_PAGE === "widgets") return "widgets";
         if (state.page) return null;
         /* A custom link tab to Team channels opens the channels page
            with state.selected on the tab (or its parent), not on
@@ -6955,6 +7350,11 @@ export function initCrmApp(data, session, options) {
           if (dbKey === "reporting:reports") count = visibleSavedSearches("report").length;
           return { key: key, label: s.label, icon: s.icon, desc: s.desc, db: null, count: count, overviewCount: overviewCount, module: s.module || null, shared: typeof isSharedCatalog === "function" && isSharedCatalog(dbKey) };
         }).filter(function (s) {
+          /* Website audit (collect item 3): duplicate and functionless
+             Website tabs stay out of the sidebar even when a private
+             overlay still lists them. Records are preserved and the
+             deep link still opens. See src/lib/nav-rules.js. */
+          if (isHiddenWebsiteTab(moduleId, s.key)) return false;
           if (!subpageVisible(s, moduleId) || !sidebarTabVisible(moduleId + ":" + s.key)) return false;
           if (!starterSubVisible(moduleId, s.key)) return false;
           /* CONSTRAINT FINDER (Dec 10, 2026): the owner can hide this
@@ -6988,6 +7388,123 @@ export function initCrmApp(data, session, options) {
         var list = subList(moduleId).concat(seedOnlySubs(moduleId));
         for (var i = 0; i < list.length; i++) if (list[i].key === key) return list[i];
         return null;
+      }
+      /* Custom post types in the Website sidebar (collect item 2).
+         Each post type row in website:post-types carries a
+         showInSidebar choice in its Settings. The sidebar item opens
+         that type's records list at #/website/cpt-<id>. Defaults and
+         the explicit-choice rule live in src/lib/nav-rules.js. */
+      function cptRows() {
+        var sd = SEED["website:post-types"];
+        if (!sd) return [];
+        var idx = {};
+        sd.cols.forEach(function (c, i) { idx[c[0]] = i; });
+        return sd.rows.map(function (row) {
+          return {
+            id: row[0],
+            label: String(row[idx["Post type"] + 1] || row[0]),
+            dbKey: String(row[idx.Database + 1] || ""),
+            slugPattern: String(row[idx["Slug pattern"] + 1] || "/:slug"),
+            settings: parseCptSettings(row[idx.Settings + 1]),
+            settingsIdx: idx.Settings,
+            row: row,
+          };
+        });
+      }
+      function cptById(id) {
+        return cptRows().filter(function (p) { return p.id === id; })[0] || null;
+      }
+      function cptRecords(postType) {
+        var sd = SEED[postType.dbKey];
+        if (!sd) return { cols: [], rows: [] };
+        var rows = seedVisibleRows(postType.dbKey, sd);
+        if (postType.dbKey === "website:pages") {
+          var slugIdx = sd.cols.findIndex(function (c) { return c[0] === "Slug"; });
+          rows = rows.filter(function (row) {
+            return cptPageMatches(postType.slugPattern, slugIdx >= 0 ? row[slugIdx + 1] : "");
+          });
+        }
+        return { cols: sd.cols, rows: rows };
+      }
+      function cptSidebarItems() {
+        return cptRows().filter(cptShowInSidebar).map(function (p) {
+          return {
+            module: "website", key: cptSubKey(p.id), label: p.label, icon: "list",
+            desc: "Records for the " + p.label + " content type.", db: null,
+            count: cptRecords(p).rows.length,
+          };
+        });
+      }
+      function setCptShowInSidebar(postType, on) {
+        var settings = Object.assign({}, postType.settings, { showInSidebar: !!on });
+        if (postType.settingsIdx >= 0) {
+          postType.row[postType.settingsIdx + 1] = JSON.stringify(settings);
+          api.saveSeedCell("website:post-types", postType.id, postType.settingsIdx, JSON.stringify(settings));
+        }
+        renderPage();
+        toast(postType.label + (on ? " now shows in the Website sidebar." : " no longer shows in the Website sidebar."));
+      }
+      /* Toggle panel shown at the top of Custom Post Types, so the
+         choice is a switch per type instead of hand-edited JSON. */
+      function cptSidebarPanelHtml() {
+        var types = cptRows();
+        if (!types.length) return "";
+        return '<section class="exp-panel" aria-label="Sidebar content types">' +
+          "<h2>Show in the Website sidebar</h2>" +
+          '<p class="result-note">Turn a content type on and it gets its own item in the Website sidebar, opening its records list. Your choice is saved on the content type and a repair or reseed will not change it.</p>' +
+          types.map(function (p) {
+            var on = cptShowInSidebar(p);
+            return '<div class="setting-row"><div class="setting-label"><div class="setting-name">' + esc(p.label) + "</div>" +
+              '<div class="setting-applies">' + esc(p.dbKey) + " · " + esc(p.slugPattern) + "</div></div>" +
+              '<button type="button" class="toggle" role="switch" aria-checked="' + (on ? "true" : "false") +
+              '" aria-label="Show ' + esc(p.label) + ' in the Website sidebar" data-cpt-sidebar-toggle="' + esc(p.id) + '">' +
+              '<span class="toggle-knob"></span></button>' +
+              '<span class="toggle-state">' + (on ? "On" : "Off") + "</span></div>";
+          }).join("") + "</section>";
+      }
+      function bindCptSidebarPanel() {
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-cpt-sidebar-toggle]"), function (btn) {
+          btn.addEventListener("click", function () {
+            var p = cptById(btn.getAttribute("data-cpt-sidebar-toggle"));
+            if (p) setCptShowInSidebar(p, !cptShowInSidebar(p));
+          });
+        });
+      }
+      function renderCptRecords(postType) {
+        var data = cptRecords(postType);
+        var cols = data.cols;
+        function colIdx(label) { return cols.findIndex(function (c) { return c[0] === label; }); }
+        var slugIdx = colIdx("Slug");
+        var statusIdx = cols.findIndex(function (c) { return c[1] === "chip"; });
+        var updatedIdx = colIdx("Updated");
+        var head = '<div class="page-head"><span class="page-icon">' + (ICONS.list || ICONS.table) + "</span><div><h1>" + esc(postType.label) + "</h1>" +
+          '<p class="page-sub">Records for this content type, from ' + esc(postType.dbKey) + ". Public address pattern: " + esc(postType.slugPattern) + ".</p></div></div>";
+        var rowsHtml = data.rows.map(function (row) {
+          var title = cellText(row[1]);
+          return "<tr><td class=\"cell-main\"><span class=\"cell-title\">" + esc(title) + "</span></td>" +
+            (slugIdx >= 0 ? "<td>" + esc(String(row[slugIdx + 1] || "")) + "</td>" : "") +
+            (statusIdx >= 0 ? "<td>" + esc(String(row[statusIdx + 1] || "")) + "</td>" : "") +
+            (updatedIdx >= 0 ? "<td>" + esc(String(row[updatedIdx + 1] || "")) + "</td>" : "") +
+            '<td class="row-actions"><button type="button" class="btn" data-cpt-open="' + esc(row[0]) + '">Open</button></td></tr>';
+        }).join("");
+        var table = data.rows.length
+          ? '<div class="table-wrap"><table class="db"><thead><tr><th>' + esc(postType.label) + "</th>" +
+            (slugIdx >= 0 ? "<th>Slug</th>" : "") + (statusIdx >= 0 ? "<th>Status</th>" : "") +
+            (updatedIdx >= 0 ? "<th>Updated</th>" : "") + '<th class="th-add"></th></tr></thead><tbody>' + rowsHtml + "</tbody></table></div>"
+          : '<div class="empty-state"><p><strong>No ' + esc(postType.label.toLowerCase()) + " records yet.</strong></p><p>Add one from the source list, and it will show here.</p></div>";
+        $("pageInner").innerHTML = head +
+          '<p><button type="button" class="btn" data-goto-sub="website:post-types">Content type settings</button></p>' + table;
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-cpt-open]"), function (btn) {
+          btn.addEventListener("click", function () {
+            var rowId = btn.getAttribute("data-cpt-open");
+            if (postType.dbKey === "website:pages") { openWebsiteEditor(rowId); return; }
+            var parts = postType.dbKey.split(":");
+            state.module = parts[0]; state.selected = parts[0]; state.sub = parts[1];
+            state.customTabId = null; state.query = "";
+            renderPage();
+            openSeedRecord(parts[0], parts[1], rowId);
+          });
+        });
       }
       /* Utility pages outside the module tree (Account, Settings, Help,
          What's new). They have a hash route (#/account, ...) and a crumb,
@@ -7568,8 +8085,13 @@ export function initCrmApp(data, session, options) {
           toast("This browser does not support offline page caching.");
         } else finish();
       }
-      function favoritesHtml() {
-        var items = personalPins();
+      function favoritesHtml(group) {
+        /* Collect items 5 and 6: a Website pin renders only inside
+           the Website section, never as a sub-tab under every other
+           main tab or in Databases / views. The pin itself is kept. */
+        var items = personalPins().filter(function (pin) {
+          return pinVisibleInGroup(pin, group, customTabById);
+        });
         if (!items.length) return "";
         return '<div class="sub-section">My layout</div>' + items.map(function (f) {
           return '<button type="button" class="side-item" data-fav-href="' + esc(f.href) + '" title="' + esc(f.label) + '" aria-label="Pinned: ' + esc(f.label) + '">' +
@@ -8145,7 +8667,7 @@ export function initCrmApp(data, session, options) {
         var railHtml = railItems().map(function (it) {
           if (it.kind === "module") {
             var m = it.module;
-            var isActive = !state.page && group !== "bpic" && group !== "mbp" && group !== "library" && state.selected === m.id;
+            var isActive = !state.page && group !== "bpic" && group !== "mbp" && group !== "library" && group !== "widgets" && state.selected === m.id;
             var chBadge = m.id === "channels" && CH.entity === state.activeEntity && CH.unreadTotal
               ? '<span class="ch-unread" aria-label="' + CH.unreadTotal + ' unread channel messages">' + CH.unreadTotal + "</span>"
               : "";
@@ -8192,7 +8714,7 @@ export function initCrmApp(data, session, options) {
         if (!host) return;
         var user = currentUserName();
         function item(key, icon, label, title, forceActive) {
-          var active = state.page === key || !!forceActive;
+          var active = state.page === key || !!forceActive || (key === "library" && EXTERNAL_PAGE === "widgets");
           return '<button type="button" class="side-item' + (active ? " active" : "") + '" data-side="' + key + '" title="' + esc(title) + '" aria-label="' + esc(label) + '" aria-pressed="' + (active ? "true" : "false") + '">' +
             '<span class="ic">' + smallIcon(icon) + '</span><span class="lbl">' + esc(label) + "</span></button>";
         }
@@ -8293,7 +8815,9 @@ export function initCrmApp(data, session, options) {
            Library lists the SOP library page
            with Meetings nested under it as a section. */
         var customParent = customTabById(group);
-        var m = moduleById(group) || (customParent ? { id: customParent.id, icon: customParent.icon, label: customParent.label } : null);
+        var m = group === "widgets"
+          ? { id: "widgets", icon: "grid", label: "Widget Library" }
+          : moduleById(group) || (customParent ? { id: customParent.id, icon: customParent.icon, label: customParent.label } : null);
         if (!m) {
           $("app").classList.remove("sub-open");
           el.classList.remove("open");
@@ -8350,6 +8874,18 @@ export function initCrmApp(data, session, options) {
             { title: null, items: toItems("crm") },
             { title: "Sales / orders", items: toItems("sales") }
           ].filter(function (sec) { return !sec.title || sec.items.length; });
+        } else if (group === "widgets") {
+          /* Own section (collect items 4 and 4b): plain-language
+             doors into the Widget Library page, not Databases. */
+          sections = [{ title: null, items: WIDGET_LIBRARY_SECTIONS.map(function (sec) {
+            return { module: "widgets", key: sec.id, label: sec.label, icon: sec.icon, desc: "", db: null, count: null };
+          }) }];
+          newDbModule = null;
+        } else if (group === "website") {
+          sections = [
+            { title: null, items: toItems("website") },
+            { title: "Content types", items: cptSidebarItems() }
+          ].filter(function (sec) { return !sec.title || sec.items.length; });
         } else if (group === "library") {
           /* ONE HOME (Stream 3): Library holds Meetings only. The SOP
              library lives under Processes now; it is no longer listed
@@ -8362,6 +8898,10 @@ export function initCrmApp(data, session, options) {
           sections = [{ title: null, items: toItems(group) }];
         }
         function itemHtml(s) {
+          if (s.module === "widgets") {
+            return '<button type="button" class="side-item" data-widget-anchor="' + esc(s.key) + '" title="' + esc(s.label) + '" aria-label="' + esc(s.label) + '">' +
+              '<span class="ic">' + smallIcon(s.icon) + '</span><span class="lbl">' + esc(s.label) + "</span></button>";
+          }
           var active = state.module === s.module && (s.db ? (!state.sub && state.db === s.db) : state.sub === s.key);
           /* CRM databases keep data-db: the CRM home renders from
              state.db with state.sub null, not from a sub-page slug. */
@@ -8370,13 +8910,13 @@ export function initCrmApp(data, session, options) {
             '<span class="ic">' + smallIcon(s.icon) + '</span><span class="lbl">' + esc(tabLabelOverride(s.module + ":" + (s.db || s.key), s.label)) + '</span>' +
             (s.count == null ? "" : '<span class="count">' + s.count + "</span>") + "</button>";
         }
-        var items = favoritesHtml() + (group === "channels" ? chSidebarHtml() : "") + sections.map(function (sec) {
+        var items = (group === "widgets" ? "" : favoritesHtml(group)) + (group === "channels" ? chSidebarHtml() : "") + sections.map(function (sec) {
           return (sec.title ? '<div class="sub-section">' + esc(sec.title) + "</div>" : "") + sec.items.map(itemHtml).join("");
         }).join("");
         /* Custom sub-tabs under this tab, in dragged order. The
            menu button renames, hides, or deletes the tab. Dragging
            a sub-tab onto another saves the new order. */
-        var customSubs = customTabsFor(group).filter(function (t) { return t.visible; });
+        var customSubs = customTabsFor(group).filter(function (t) { return t.visible && customTabVisibleInSidebar(t); });
         if (customSubs.length) {
           items += '<div class="sub-section">Your tabs</div>' + customSubs.map(function (t) {
             var isActive = state.customTabId === t.id;
@@ -8397,7 +8937,7 @@ export function initCrmApp(data, session, options) {
              (Brendan, Dec 14, 2026). They stay in every other module
              sidebar, on module overviews, and in Account > Add or
              hide tabs. */
-          (group === "channels" ? "" :
+          (group === "channels" || group === "widgets" ? "" :
             (canChangeTabs() ? '<button type="button" class="btn sub-new-db" id="subAddTabBtn">+ Add sub-tab</button>' : "") +
             '<button type="button" class="btn sub-new-db" id="subCustomizeBtn">Add or hide tabs</button>');
         var satb = $("subAddTabBtn");
@@ -8456,7 +8996,7 @@ export function initCrmApp(data, session, options) {
         } else if (state.mapId) {
           $("crumb").innerHTML = home + sep +
             '<button type="button" class="crumb-link" data-crumb="module" data-crumb-module="' + esc(m.id) + '" title="Go to the ' + esc(m.label) + ' module overview">' + esc(m.label) + "</button>" + sep +
-            '<button type="button" class="crumb-link current" data-crumb="current" aria-current="page" title="Back to the ' + esc(mapTitle(state.mapId)) + ' process tree">' + esc(mapTitle(state.mapId)) + "</button>";
+            '<button type="button" class="crumb-link current" data-crumb="current" aria-current="page" title="Builder canvas for ' + esc(mapTitle(state.mapId)) + '">' + esc(mapTitle(state.mapId)) + " builder</button>";
         } else if (state.workflowId) {
           var wfRow = seedRow("workflows", "workflows", state.workflowId);
           $("crumb").innerHTML = home + sep +
@@ -8468,6 +9008,10 @@ export function initCrmApp(data, session, options) {
             '<button type="button" class="crumb-link current" data-crumb="current" aria-current="page" title="Back to the ' + esc(db().label) + ' list">' + esc(db().label) + "</button>";
         } else if (state.sub) {
           var s = findSub(state.module, state.sub);
+          if (!s && state.module === "website" && cptIdFromSubKey(state.sub)) {
+            var cpt = cptById(cptIdFromSubKey(state.sub));
+            if (cpt) s = { label: cpt.label };
+          }
           $("crumb").innerHTML = home + sep +
             '<button type="button" class="crumb-link" data-crumb="module" data-crumb-module="' + esc(m.id) + '" title="Go to the ' + esc(m.label) + ' module overview">' + esc(m.label) + "</button>" + sep +
             '<button type="button" class="crumb-link current" data-crumb="current" aria-current="page" title="Back to the ' + esc(s ? s.label : dbLabelFor(state.module + ":" + state.sub)) + ' list">' + esc(s ? s.label : dbLabelFor(state.module + ":" + state.sub)) + "</button>";
@@ -8539,12 +9083,29 @@ export function initCrmApp(data, session, options) {
         var btn = $("previewExitBtn");
         if (btn) btn.addEventListener("click", function () { exitPreview(); });
       }
+      /* Sticky table headers sit directly under the sticky view
+         toolbar (collect items 1 and 7). The toolbar height varies
+         when it wraps, so measure it after each render and publish
+         it as a CSS variable. No toolbar means the header sticks to
+         the very top. */
+      function syncStickyToolbarHeight() {
+        var apply = function () {
+          var bar = document.querySelector(".viewbar-sticky");
+          var h = bar ? Math.ceil(bar.getBoundingClientRect().height) : 0;
+          document.documentElement.style.setProperty("--sticky-toolbar-h", h + "px");
+        };
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(apply);
+        else apply();
+      }
+      window.addEventListener("resize", syncStickyToolbarHeight);
       function renderPage() {
         refreshToday();
+        syncStickyToolbarHeight();
         if (EXTERNAL_PAGE) {
           var ctx = EXTERNAL_CONTEXT[EXTERNAL_PAGE] || {};
           state.page = ctx.page || null;
           if (ctx.module) { state.module = ctx.module; state.selected = ctx.module; state.sub = ctx.sub || null; }
+          if (ctx.section === "widgets") { state.module = null; state.selected = "library"; state.sub = null; }
           state.customTabId = null; state.mapId = null; state.workflowId = null; state.websitePageId = null; state.notFound = null;
           renderCrumb();
           renderEntitySwitcher();
@@ -8591,7 +9152,7 @@ export function initCrmApp(data, session, options) {
            reachability: a seeded database is never redirected to the
            first visible module (Accounting, Chart of accounts). A page
            with no seeded database still falls back as before. */
-        if (!state.page && !state.notFound && state.module && !state.customTabId && !(state.module === "reporting" && state.sub === "my-day") && state.hiddenPageKey !== state.module + ":" + (state.sub || state.db) && state.hiddenModuleKey !== state.module && !(state.module === "channels" && state.sub === "team-channels")) {
+        if (!state.page && !state.notFound && state.module && !state.customTabId && !(state.module === "reporting" && state.sub === "my-day") && state.hiddenPageKey !== state.module + ":" + (state.sub || state.db) && state.hiddenModuleKey !== state.module && !(state.module === "channels" && state.sub === "team-channels") && !(state.module === "website" && cptIdFromSubKey(state.sub))) {
           var isSeedDbPage = !!(state.sub && seedDb(state.module, state.sub));
           var curMod = moduleById(state.module);
           if (!isSeedDbPage && curMod && !moduleVisible(curMod)) {
@@ -8659,7 +9220,7 @@ export function initCrmApp(data, session, options) {
           if (!openTab) state.customTabId = null;
         }
         if (state.websitePageId) { renderWebsiteEditor(); return; }
-        if (state.mapId) { renderMapBuilder(); injectRecordChannelStrip("process-tree", state.mapId, "Process tree"); return; }
+        if (state.mapId) { renderMapBuilder(); injectRecordChannelStrip("process-tree", state.mapId, mapTitle(state.mapId)); return; }
         if (state.workflowId) { renderWorkflowBuilder(); var wfRow = seedRow("workflows", "workflows", state.workflowId); injectRecordChannelStrip("workflow", state.workflowId, wfRow ? cellText(wfRow[1]) : "Workflow"); return; }
         if (state.page) { renderUtilityPage(); return; }
         if (state.sub) { renderSubPage(); return; }
@@ -8668,8 +9229,7 @@ export function initCrmApp(data, session, options) {
         var avNow = activeView(currentDbKey());
         var rows = applyViewLimit(visibleRecords(), avNow);
         var html = "";
-        html += viewBar(d);
-        html += toolbar(d, rows.length);
+        html += '<div class="viewbar-sticky">' + viewBar(d) + toolbar(d, rows.length) + "</div>";
         state.view = avNow.type;
         var driveCol = viewDriveCol(currentDbKey(), avNow);
         if (avNow.type !== "table" && driveCol && !colCanView(currentDbKey(), driveCol.id)) {
@@ -9434,7 +9994,7 @@ export function initCrmApp(data, session, options) {
             '<button type="button" class="eye-btn' + (isHidden ? " off" : "") + '" data-toggle-col="' + c.id + '" aria-label="Toggle column ' + esc(c.label) + '">' + (isHidden ? "Hidden" : "Shown") + "</button></div>" +
             (locked ? '<p class="prop-note">Built-in column. Its name can change, but its type is part of how this database works.</p>' : "") +
             (c.computed ? '<p class="prop-note">Computed live from jobs, time, expenses, and invoices. Not typed in.</p>' : "") +
-            (c.type === "map" ? '<p class="prop-note">Links a workflow to its process tree. Set it on the workflow record.</p>' : "") +
+            (c.type === "map" ? '<p class="prop-note">Links a workflow to its builder canvas. Set it on the workflow record.</p>' : "") +
             (c.computed ? "" : propOptionsHtml(dbKey, c)) + "</div>";
         }).join("");
         /* DELETE DATABASE: a danger zone at the bottom of Properties, where
@@ -9467,7 +10027,7 @@ export function initCrmApp(data, session, options) {
           '<option value="name"' + (state.sort === "name" ? " selected" : "") + ">Sort: Name</option>" +
           (d.id === "deals" ? '<option value="value"' + (state.sort === "value" ? " selected" : "") + ">Sort: Value</option>" : "");
         return '<div class="toolbar">' +
-          '<label class="search-box">' + ICONS.search + '<input id="q" type="search" placeholder="Search ' + d.label.toLowerCase() + '…" value="' + esc(state.query) + '" aria-label="Search records"></label>' +
+          '<label class="search-box">' + ICONS.search + '<input id="q" type="search" placeholder="Filter this table…" value="' + esc(state.query) + '" aria-label="Filter this table"></label>' +
           (av.type === "table" ? '<select id="groupFilter" aria-label="Filter by ' + d.groupLabel + '">' + groupOpts + "</select>" : "") +
           "<select id=\"sortSel\" aria-label=\"Sort records\">" + sortOpts + "</select>" +
           '<button type="button" class="btn" id="filterBtn">Filter' + (fCount ? ' <span class="btn-badge">' + fCount + "</span>" : "") + "</button>" +
@@ -9488,13 +10048,13 @@ export function initCrmApp(data, session, options) {
             '<option value="' + esc(c.id) + '|desc"' + (sort.colId === c.id && sort.dir === "desc" ? " selected" : "") + ">Sort: " + esc(c.label) + " Z to A</option>";
         }).join("");
         return '<div class="toolbar">' +
-          '<label class="search-box">' + ICONS.search + '<input id="seedQ" type="search" placeholder="Search records…" value="' + esc(state.query) + '" aria-label="Search records"></label>' +
+          '<label class="search-box">' + ICONS.search + '<input id="seedQ" type="search" placeholder="Filter this table…" value="' + esc(state.query) + '" aria-label="Filter this table"></label>' +
           '<button type="button" class="btn" id="filterBtn">Filter' + (fCount ? ' <span class="btn-badge">' + fCount + "</span>" : "") + "</button>" +
           (customPage ? "" : '<select id="seedSortSel" aria-label="Sort records">' + sortOpts + "</select>") +
           (!customPage && editable ? '<button type="button" class="btn" id="propsBtn">Properties</button>' : "") +
           (!customPage && editable ? '<button type="button" class="btn" id="addColBtn">+ Column</button>' : "") +
           (customPage ? "" : countsBtnHtml(dbKey)) +
-          (editable && dbKey === "workflows:process-maps" ? '<button type="button" class="btn btn-primary" id="newMapBtn">+ New process tree</button>' : "") +
+          (editable && dbKey === "workflows:process-maps" ? '<button type="button" class="btn btn-primary" id="newMapBtn">+ Add branch</button>' : "") +
           (editable && dbKey === RECUR_DB ? '<button type="button" class="btn btn-primary" id="recurRunBtn">Run billing now · ' + recurDueRetainers().length + ' due now</button>' : "") +
           (editable ? "" : readOnlyTagHtml()) +
           '<span class="spacer"></span></div>';
@@ -9604,7 +10164,7 @@ export function initCrmApp(data, session, options) {
               }
               q2cSeedRowDeleted(dbKey, row);
               closeModal(); closePanel(); renderPage();
-              toast(isTree ? "Process tree deleted." : "Record deleted from the database.");
+              toast(isTree ? "Branch record deleted." : "Record deleted from the database.");
             });
             return false;
           });
@@ -21062,6 +21622,12 @@ export function initCrmApp(data, session, options) {
       }
 
       function renderSubPage() {
+        /* Content type records list (collect item 2): a sidebar item
+           under Website, not a seeded sub-page. */
+        if (state.module === "website" && cptIdFromSubKey(state.sub)) {
+          var cpt = cptById(cptIdFromSubKey(state.sub));
+          if (cpt) { renderCptRecords(cpt); return; }
+        }
         var m = moduleById(state.module);
         var s = findSub(state.module, state.sub);
         /* ALL-DATABASES ROWS (audit item 1): same exemption as the
@@ -21094,6 +21660,7 @@ export function initCrmApp(data, session, options) {
         if (dbKey === "databases:all-databases") { renderAllDatabases(); return; }
         /* MULTI-ENTITY (Part 3): the combined report is a computed page,
            not a database table. */
+        if (dbKey === "accounting:reports") { renderAccountingReports(); return; }
         if (dbKey === "accounting:combined-reports") { renderCombinedReports(); return; }
         if (dbKey === "reporting:my-day") { renderMyDay(); return; }
         if (dbKey === "reporting:dashboards") { renderDashboardsPage(); return; }
@@ -21154,8 +21721,8 @@ export function initCrmApp(data, session, options) {
            computed page, not a database table. */
         if (state.module === "website" && state.sub === "wb-dashboard") { renderWebsiteDashboard(); return; }
         var mapTotal = dbKey === "workflows:process-maps" ? userMapCount() : 0;
-        /* Process trees are a custom page, not a table (Batch E),
-           and Workflows opens canvas first with board secondary. */
+        /* The one process tree is a custom page, not a table, and
+           Workflows opens canvas first with board secondary. */
         if (dbKey === "workflows:process-maps") { renderProcessTreesPage(); return; }
         if (dbKey === "workflows:workflows" && sd) { renderWorkflowsCanvasPage(s, sd); return; }
         if (!sd || (!sd.rows.length && !mapTotal)) {
@@ -21165,7 +21732,7 @@ export function initCrmApp(data, session, options) {
                record or column can be added, then the empty message. Without
                the toolbar the page is a dead end. */
             var emptyView = activeView(dbKey);
-            $("pageInner").innerHTML = (dbKey === SOCIAL_DB_KEY ? socialHeaderHtml() : "") + '<div class="viewbar-sticky">' + viewBar(null) + seedToolbarHtml(dbKey, 0, 0) + "</div>" +
+            $("pageInner").innerHTML = (dbKey === "website:post-types" ? cptSidebarPanelHtml() : "") + (dbKey === SOCIAL_DB_KEY ? socialHeaderHtml() : "") + '<div class="viewbar-sticky">' + viewBar(null) + seedToolbarHtml(dbKey, 0, 0) + "</div>" +
               categoryStripHtml(dbKey, []) +
               (emptyView.type === "chart" ? chartViewHtml(dbKey, emptyView) : seedTableView(dbKey, sd, [])) +
               '<p class="result-note" style="margin-top:10px">' + esc(s.label) + " has 0 records in " + esc(entityDisplayName(state.activeEntity)) + ". Add the first record with + New at the bottom of the table, or shape the columns first with + Column.</p>";
@@ -21200,7 +21767,7 @@ export function initCrmApp(data, session, options) {
         else if (view.type === "map") body = seedMapViewHtml(dbKey, sd, rows, view);
         else if (view.type === "chart") body = chartViewHtml(dbKey, view);
         else body = seedTableView(dbKey, sd, rows);
-        $("pageInner").innerHTML = (dbKey === "reporting:ai-assistant" ? '<section class="exp-panel"><h2>Ask the AI assistant</h2><p class="result-note">Chat answers from your ERP data. Past questions, answers, and ratings are listed in the table below.</p><p><a class="btn btn-primary" href="/ai">Open AI chat</a></p></section>' : "") + (dbKey === "databases:data-import-and-export" ? exportImportHtml() : "") + (dbKey === "meetings:meetings" ? meetingsHeaderHtml() : "") + (dbKey === SOCIAL_DB_KEY ? socialHeaderHtml() : "") + '<div class="viewbar-sticky">' + viewBar(null) + seedToolbarHtml(dbKey, rows.length, sd.rows.length + mapTotal) + "</div>" + catStrip + scopeHtml + body;
+        $("pageInner").innerHTML = (dbKey === "website:post-types" ? cptSidebarPanelHtml() : "") + (dbKey === "reporting:ai-assistant" ? '<section class="exp-panel"><h2>Ask the AI assistant</h2><p class="result-note">Chat answers from your ERP data. Past questions, answers, and ratings are listed in the table below.</p><p><a class="btn btn-primary" href="/ai">Open AI chat</a></p></section>' : "") + (dbKey === "databases:data-import-and-export" ? exportImportHtml() : "") + (dbKey === "meetings:meetings" ? meetingsHeaderHtml() : "") + (dbKey === SOCIAL_DB_KEY ? socialHeaderHtml() : "") + '<div class="viewbar-sticky">' + viewBar(null) + seedToolbarHtml(dbKey, rows.length, sd.rows.length + mapTotal) + "</div>" + catStrip + scopeHtml + body;
         bindSeedPageEvents(dbKey, sd, view);
         if (view.type === "chart") bindChartView(dbKey, view);
         if (dbKey === SOCIAL_DB_KEY) bindSocialHeader();
@@ -21221,6 +21788,7 @@ export function initCrmApp(data, session, options) {
         openSeedRecord(state.module, state.sub, rowId);
       }
       function bindSeedPageEvents(dbKey, sd, view) {
+        if (dbKey === "website:post-types") bindCptSidebarPanel();
         bindNotionRows(dbKey, true);
         if (dbKey === "integrations:connected-apps" || dbKey === "integrations:api-and-webhooks") refreshConnectedAppsStripe();
         bindViewControls(dbKey);
@@ -22720,6 +23288,13 @@ export function initCrmApp(data, session, options) {
         if (!EXTERNAL_PAGE) return;
         var t = e.target;
         if (!t.closest || t.closest("#entitySwitcher") || t.closest("#sideAccountBtn") || t.closest("#popover")) return;
+        var anchor = t.closest("[data-widget-anchor]");
+        if (anchor) {
+          e.preventDefault(); e.stopPropagation();
+          var target = document.getElementById(anchor.getAttribute("data-widget-anchor"));
+          if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+          return;
+        }
         var href = null;
         var ct = t.closest("[data-custom-tab]");
         var mod = t.closest("[data-module]");
@@ -22771,14 +23346,9 @@ export function initCrmApp(data, session, options) {
         PROPS_OPEN = {};
         state.module = id; state.selected = id; state.sub = null; state.mapId = null; state.workflowId = null; state.websitePageId = null; state.customTabId = null;
         if (id === "crm") state.db = "deals";
-        /* Processes lands on the canvas (Batch E): the first tree
-           for the active business opens directly. With no tree yet,
-           the Process trees page offers the create route. */
-        if (id === "workflows") {
-          state.sub = "process-maps";
-          var firstTree = firstProcessTreeId();
-          if (firstTree) { openMap(firstTree); snapRailCollapsed(); return; }
-        }
+        /* Processes lands on the one process tree: the spine of the
+           business, with branches opening workflows. */
+        if (id === "workflows") state.sub = "process-maps";
         state.query = ""; state.groupFilter = "all";
         closeSidebarMobile(); renderPage();
         /* Snap the rail back to icons right away, even though the pointer is
@@ -22978,22 +23548,23 @@ export function initCrmApp(data, session, options) {
       });
       sideScrim.addEventListener("click", closeSidebarMobile);
 
-      /* ================= Process tree builder (module 3) =================
-         A visual canvas builder for one process tree, adapted from the
-         BPI builder. Node types: Start, Task (a step, assigned to a
-         role), Sub-process (links to another tree), Decision, End.
-         Drag nodes to move; drag from a port dot to connect (dropping
-         on empty canvas adds a connected task); click a connection
-         to edit or delete it; right-click a block for its inspector;
-         Fit and Align; zoom. One tree per process, in four states:
-         Current, and Future A, B and C, each a full graph saved with
-         the tree; a Future state starts as a copy of Current. Each
-         step carries minutes per run, runs per month, and an hourly
-         rate, and the tree shows the cost per step and a total.
-         Trees save to the separate maps database, so a reseed never
-         wipes them. A tree belongs to one entity (process_maps.entity)
-         and only appears in that entity's lists; a tree saved before
-         entity scoping belongs to Entity 1 by default. */
+      /* ================= Workflow builder canvas (module 3) =============
+         A visual canvas builder for one workflow, under Workflows.
+         The one process tree only arranges branches; this canvas is
+         where a workflow's steps, roles, and triggers are edited.
+         Node types: Start, Task (a step, assigned to a role),
+         Sub-process (links to another workflow canvas), Decision,
+         End. Drag nodes to move; drag from a port dot to connect
+         (dropping on empty canvas adds a connected task); click a
+         connection to edit or delete it; right-click a block for its
+         inspector; Fit and Align; zoom. Current state only: alternate
+         designs are BPIC diagnostic territory, archived out of Actus.
+         Each step carries minutes per run, runs per month, and an
+         hourly rate, and the canvas shows the cost per step and a
+         total. Canvases save to the maps database, so a reseed never
+         wipes them. A canvas belongs to one entity
+         (process_maps.entity); one saved before entity scoping
+         belongs to Entity 1 by default. */
       function mapUid(prefix) { return prefix + "-" + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36); }
       function mapTitle(id) {
         if (MB && MB.map && MB.map.id === id) return MB.map.title;
@@ -23011,6 +23582,206 @@ export function initCrmApp(data, session, options) {
         var row = seedRow("workflows", "process-maps", seedKey);
         return row ? (cellText(row[5]) || "Entity 1") : "Entity 1";
       }
+      /* ONE PROCESS TREE (collect items 10 and 11, Dec 16, 2026).
+         Each business has exactly one process tree: the spine showing
+         how work flows through Demand, Supply, and Operations
+         branches. Every branch node opens a workflow, and the builder
+         canvas (steps, roles, triggers) lives in that workflow, not
+         on the tree. The spine is one saved row marked with the
+         actus:process-tree seed key; before the Doctor consolidation
+         creates it, the same single tree is derived here from the
+         existing canvases, list rows, and workflows, so the screen
+         never shows tree cards again either way. Current state only:
+         alternate designs are BPIC diagnostic territory. */
+      var PROCESS_TREE_SEED_KEY = "actus:process-tree";
+      function isSpineMap(mp) { return !!mp && mp.seedKey === PROCESS_TREE_SEED_KEY; }
+      function spineMapForEntity(entity) {
+        for (var id in MAPS) {
+          if (isSpineMap(MAPS[id]) && mapEntity(MAPS[id]) === entity) return MAPS[id];
+        }
+        return null;
+      }
+      function branchCategoryOf(mapId, workflowId, title) {
+        var cat = (mapId && processCategoryOf("workflows:process-maps", mapId)) ||
+          (workflowId && processCategoryOf("workflows:workflows", workflowId)) || "";
+        if (cat) return cat;
+        var t = String(title || "").toLowerCase();
+        if (/lead|quote|sales|marketing|review request|follow/.test(t)) return "Demand";
+        if (/deliver|job|supplier|warranty|returns|stock|inventory|support|onboarding/.test(t)) return "Supply";
+        return "Operations";
+      }
+      /* Branch sources for the active business, derived the same way
+         the Doctor consolidation derives them: saved canvases first,
+         then list rows with no canvas, then workflows with no canvas.
+         Each source knows its workflow (click opens it), its builder
+         canvas, step count, and monthly cost for the rollup. */
+      function processTreeBranches() {
+        var entity = state.activeEntity;
+        var branches = [];
+        var claimedWorkflows = {};
+        var claimedMaps = {};
+        var wfRows = SEED["workflows:workflows"] ? SEED["workflows:workflows"].rows : [];
+        var wfById = {};
+        wfRows.forEach(function (r) { wfById[r[0]] = r; });
+        function workflowForCanvas(mapId) {
+          var wf = workflowForMap(mapId);
+          return wf ? wf.id : "";
+        }
+        function addBranch(b) {
+          branches.push(b);
+          if (b.workflowId) claimedWorkflows[b.workflowId] = true;
+          if (b.mapId) claimedMaps[b.mapId] = true;
+        }
+        for (var id in MAPS) {
+          var mp = MAPS[id];
+          if (isSpineMap(mp) || mapEntity(mp) !== entity) continue;
+          var wfId = workflowForCanvas(id) || (mp.seedKey ? workflowForCanvas(mp.seedKey) : "");
+          var wfRow = wfId ? wfById[wfId] : null;
+          if (wfRow && (cellText(wfRow[7]) || "Entity 1") !== entity) { wfId = ""; wfRow = null; }
+          var steps = mp.current && mp.current.steps ? mp.current.steps : [];
+          addBranch({
+            branchKey: id, mapId: id, workflowId: wfId,
+            title: mp.title, category: branchCategoryOf(id, wfId, mp.title),
+            owner: "", role: wfRow ? cellText(wfRow[6]) : (steps.filter(function (x) { return x.role; })[0] || {}).role || "",
+            steps: steps.length || mapSeedSteps(mp.seedKey || id),
+            cost: mp.current ? mapPhaseTotal(mp.current) : 0
+          });
+        }
+        var treeRows = visibleProcessTrees();
+        treeRows.forEach(function (r) {
+          if (claimedMaps[r[0]] || MAPS[r[0]]) return;
+          var wfId2 = workflowForCanvas(r[0]);
+          var wfRow2 = wfId2 ? wfById[wfId2] : null;
+          if (wfRow2 && (cellText(wfRow2[7]) || "Entity 1") !== entity) { wfId2 = ""; wfRow2 = null; }
+          addBranch({
+            branchKey: r[0], mapId: r[0], workflowId: wfId2,
+            title: cellText(r[1]), category: branchCategoryOf(r[0], wfId2, cellText(r[1])),
+            owner: cellText(r[3]), role: wfRow2 ? cellText(wfRow2[6]) : "",
+            steps: Number(r[2]) || 0, cost: 0
+          });
+        });
+        wfRows.forEach(function (r) {
+          if (claimedWorkflows[r[0]]) return;
+          if ((cellText(r[7]) || "Entity 1") !== entity) return;
+          var linkedMap = String(seedCustomValue("workflows:workflows", "map", r[0]) || "");
+          if (linkedMap && claimedMaps[linkedMap]) return;
+          var linkedCanvas = linkedMap && MAPS[linkedMap] && !isSpineMap(MAPS[linkedMap]) ? MAPS[linkedMap] : null;
+          addBranch({
+            branchKey: "wf:" + r[0], mapId: linkedMap, workflowId: r[0],
+            title: cellText(r[1]), category: branchCategoryOf(linkedMap, r[0], cellText(r[1])),
+            owner: String(seedCustomValue("workflows:workflows", "owner", r[0]) || ""),
+            role: cellText(r[6]),
+            steps: linkedCanvas && linkedCanvas.current && linkedCanvas.current.steps ? linkedCanvas.current.steps.length : 0,
+            cost: linkedCanvas && linkedCanvas.current ? mapPhaseTotal(linkedCanvas.current) : 0
+          });
+        });
+        /* The saved spine, when present, owns branch order, titles,
+           categories, and removals. Derived sources fill in links,
+           steps, and cost; a branch the user removed stays removed. */
+        var spine = spineMapForEntity(entity);
+        if (spine && spine.current && spine.current.nodes) {
+          var removed = {};
+          (spine.current.removedBranchKeys || []).forEach(function (k) { removed[k] = true; });
+          var byKey = {};
+          branches.forEach(function (b) { byKey[b.branchKey] = b; });
+          var ordered = [];
+          spine.current.nodes.forEach(function (n) {
+            if (n.kind !== "branch") return;
+            var src = byKey[n.branchKey];
+            if (!src) return;
+            src.title = n.title || src.title;
+            if (PROCESS_CATEGORIES.some(function (c) { return c.name === n.category; })) src.category = n.category;
+            if (!src.workflowId && n.workflowId && wfById[n.workflowId]) src.workflowId = n.workflowId;
+            if (!src.mapId && n.mapId) src.mapId = n.mapId;
+            if (!src.owner && n.owner) src.owner = n.owner;
+            ordered.push(src);
+            delete byKey[n.branchKey];
+          });
+          branches = ordered.concat(branches.filter(function (b) {
+            return byKey[b.branchKey] && !removed[b.branchKey];
+          }));
+        }
+        return branches;
+      }
+      /* The spine graph to save when branches change: the saved one
+         when it exists, else a fresh root plus category nodes with
+         the current branches laid out under them. */
+      function spineGraphForSave(branches) {
+        var spine = spineMapForEntity(state.activeEntity);
+        var graph = spine && spine.current
+          ? JSON.parse(JSON.stringify(spine.current))
+          : { nodes: [{ id: "tree-root", kind: "root", title: "Process tree", x: 60, y: 300 }], edges: [], steps: [], removedBranchKeys: [] };
+        if (!graph.nodes.some(function (n) { return n.kind === "root"; })) {
+          graph.nodes.unshift({ id: "tree-root", kind: "root", title: "Process tree", x: 60, y: 300 });
+        }
+        PROCESS_CATEGORIES.forEach(function (c, i) {
+          var catId = "tree-cat-" + c.name.toLowerCase();
+          if (!graph.nodes.some(function (n) { return n.id === catId; })) {
+            graph.nodes.push({ id: catId, kind: "category", title: c.name, category: c.name, x: 340, y: 120 + i * 260 });
+            graph.edges.push({ id: "tree-edge-root-" + c.name.toLowerCase(), from: "tree-root", to: catId });
+          }
+        });
+        var keep = {};
+        branches.forEach(function (b) { keep[b.branchKey] = b; });
+        graph.nodes = graph.nodes.filter(function (n) { return n.kind !== "branch" || keep[n.branchKey]; });
+        var perCat = {};
+        branches.forEach(function (b) {
+          var node = graph.nodes.filter(function (n) { return n.kind === "branch" && n.branchKey === b.branchKey; })[0];
+          var idx = perCat[b.category] || 0;
+          perCat[b.category] = idx + 1;
+          if (!node) {
+            var catIndex = PROCESS_CATEGORIES.map(function (c) { return c.name; }).indexOf(b.category);
+            node = {
+              id: "branch-" + b.branchKey.replace(/[^A-Za-z0-9_-]/g, "-"), kind: "branch",
+              title: b.title, category: b.category, branchKey: b.branchKey,
+              workflowId: b.workflowId || "", mapId: b.mapId || "",
+              owner: b.owner || "", role: b.role || "",
+              x: 640, y: 60 + catIndex * 260 + idx * 110
+            };
+            graph.nodes.push(node);
+          } else {
+            node.title = b.title; node.category = b.category;
+            node.workflowId = b.workflowId || node.workflowId || "";
+            node.mapId = b.mapId || node.mapId || "";
+          }
+          var catId2 = "tree-cat-" + b.category.toLowerCase();
+          graph.edges = graph.edges.filter(function (e) { return e.to !== node.id; });
+          graph.edges.push({ id: "tree-edge-" + node.id, from: catId2, to: node.id });
+        });
+        graph.steps = [];
+        if (!Array.isArray(graph.removedBranchKeys)) graph.removedBranchKeys = [];
+        return graph;
+      }
+      function saveSpineBranches(branches, removedBranchKey) {
+        var graph = spineGraphForSave(branches);
+        if (removedBranchKey && graph.removedBranchKeys.indexOf(removedBranchKey) === -1) {
+          graph.removedBranchKeys.push(removedBranchKey);
+        }
+        branches.forEach(function (b) {
+          var i = graph.removedBranchKeys.indexOf(b.branchKey);
+          if (i !== -1) graph.removedBranchKeys.splice(i, 1);
+        });
+        var spine = spineMapForEntity(state.activeEntity);
+        var map = spine
+          ? { id: spine.id, title: "Process tree", seedKey: PROCESS_TREE_SEED_KEY, current: graph, entity: state.activeEntity, revision: spine.revision }
+          : { id: mapUid("process-tree"), title: "Process tree", seedKey: PROCESS_TREE_SEED_KEY, current: graph, entity: state.activeEntity };
+        return api.saveMap(map).then(function (res) {
+          if (res && res.ok) MAPS[map.id] = JSON.parse(JSON.stringify(map));
+          return res;
+        });
+      }
+      /* Clicking a branch opens its workflow. A branch whose workflow
+         record does not exist yet (before the Doctor consolidation)
+         opens its builder canvas under Workflows instead, so the
+         click always lands on the work. */
+      function openBranchWorkflow(branch) {
+        if (branch.workflowId && seedRow("workflows", "workflows", branch.workflowId)) {
+          openWorkflow(branch.workflowId);
+          return;
+        }
+        if (branch.mapId) { openMap(branch.mapId); return; }
+        toast("That branch has no workflow yet. Add one from the process tree.");
+      }
       /* Options for picking which tree a workflow is wired to: the seeded
          trees first, then any tree the user has saved, each only from
          the active entity. */
@@ -23027,7 +23798,7 @@ export function initCrmApp(data, session, options) {
            missing from this install. The list and the picker read the
            same saved trees for the active business. */
         for (var id in MAPS) {
-          if (seen[id]) continue;
+          if (seen[id] || isSpineMap(MAPS[id])) continue;
           if (mapEntity(MAPS[id]) !== state.activeEntity && current !== id) continue;
           seen[id] = true;
           var suffix = mapEntity(MAPS[id]) !== state.activeEntity ? " (" + entityDisplayName(mapEntity(MAPS[id])) + ")" : "";
@@ -23114,6 +23885,7 @@ export function initCrmApp(data, session, options) {
         var rows = [];
         for (var id in MAPS) {
           var mp = MAPS[id];
+          if (isSpineMap(mp)) continue;
           if (represented[id] || (mp.seedKey && represented[mp.seedKey])) continue;
           if (mapEntity(mp) !== state.activeEntity) continue;
           if (q && mp.title.toLowerCase().indexOf(q) === -1) continue;
@@ -23147,14 +23919,13 @@ export function initCrmApp(data, session, options) {
               "<span><strong>" + c.name + "</strong><small>" + esc(c.meaning) + "</small></span></label>";
           }).join("") + "</div>";
       }
-      /* Create a process tree with its name and category picked up
-         front, plus a first step already linked to its canvas node.
-         From a workflow, the tree takes the workflow business, the
-         first step takes the workflow role, and the workflow links to
-         the new tree. Saving lands on the tree page. */
+      /* Add a branch to the one process tree, or create the builder
+         canvas for a workflow that has none. Either way the result is
+         a workflow whose steps live on its canvas, linked from a
+         branch node. There is no route that creates a second tree. */
       function createProcessTreeFlow(opts) {
         opts = opts || {};
-        if (!canEditDb("workflows:process-maps")) { toast("Your role can view process trees. Creating one needs edit access."); return; }
+        if (!canEditDb("workflows:workflows")) { toast("Your role can view workflows. Adding a branch needs edit access."); return; }
         var entity = opts.entity || state.activeEntity;
         var business = entityDisplayName(entity);
         var selectedCategory = PROCESS_CATEGORIES.some(function (c) { return c.name === opts.category; }) ? opts.category : "Operations";
@@ -23164,21 +23935,21 @@ export function initCrmApp(data, session, options) {
           return '<option value="' + esc(r) + '"></option>';
         }).join("");
         var sub = opts.workflowId
-          ? "Steps for " + (opts.workflowName || "this workflow") + " will live on this tree in " + business + ". The workflow will link to the new tree."
-          : "The new tree belongs to " + business + ". Its first step starts on the canvas, assigned to a role.";
-        openModal("Create process tree", sub,
-          '<div class="m-field"><label for="mTreeName">Process tree name</label><input id="mTreeName" type="text" value="' + esc(opts.name || "") + '" placeholder="Name the process"></div>' +
+          ? "Steps for " + (opts.workflowName || "this workflow") + " will live on its builder canvas in " + business + ", and the workflow will sit on the process tree as a branch."
+          : "The new workflow belongs to " + business + " and joins the one process tree as a branch. Its first step starts on the builder canvas, assigned to a role.";
+        openModal(opts.workflowId ? "Create builder canvas" : "Add branch to the process tree", sub,
+          '<div class="m-field"><label for="mTreeName">' + (opts.workflowId ? "Workflow name" : "Branch name") + '</label><input id="mTreeName" type="text" value="' + esc(opts.name || "") + '" placeholder="Name the workflow"></div>' +
           '<div class="m-field"><label>Category</label>' + createTreeCategoryPickerHtml(selectedCategory) + "</div>" +
           '<div class="m-field"><label for="mTreeStep">First step</label><input id="mTreeStep" type="text" value="First step" placeholder="Name the first step"></div>' +
           '<div class="m-field"><label for="mTreeRole">Step role</label><input id="mTreeRole" type="text" list="mTreeRoles" value="' + esc(opts.role || "") + '" placeholder="Role that owns this step"><datalist id="mTreeRoles">' + roleOpts + "</datalist></div>",
-          "Create process tree", function () {
+          opts.workflowId ? "Create builder canvas" : "Add branch", function () {
             if (committing) return false;
             var name = $("mTreeName").value.trim();
-            if (!name) { toast("Give the process tree a name first."); $("mTreeName").focus(); return false; }
+            if (!name) { toast("Give the workflow a name first."); $("mTreeName").focus(); return false; }
             var picked = document.querySelector('input[name="mTreeCategory"]:checked');
             var category = picked ? picked.value : "";
             if (!PROCESS_CATEGORIES.some(function (c) { return c.name === category; })) {
-              toast("Pick a category for the process tree.");
+              toast("Pick a category for the branch.");
               return false;
             }
             var stepTitle = $("mTreeStep").value.trim() || "First step";
@@ -23201,188 +23972,195 @@ export function initCrmApp(data, session, options) {
             endNode.x = node.x + 320;
             endNode.y = node.y;
             var today = new Date().toISOString().slice(0, 10);
-            var map = { id: treeId, title: name, seedKey: treeId, seedSteps: 1, current: graph, afterA: null, afterB: null, afterC: null, updatedAt: today, entity: entity };
+            var map = { id: treeId, title: name, seedKey: treeId, seedSteps: 1, current: graph, updatedAt: today, entity: entity };
+            var workflowId = opts.workflowId || mapUid("wf");
             function writeOk(res) { return !!res && res.ok !== false && !res.error; }
             function createFailed() {
               committing = false;
               if (saveBtn) saveBtn.disabled = false;
-              toast("Could not create the process tree in " + business + ". Nothing was saved with the " + category + " category. Try again.");
+              toast("Could not add the branch in " + business + ". Nothing was saved with the " + category + " category. Try again.");
             }
-            /* Writes run one at a time and each result is checked.
-               Firing them together and toasting success either way
-               lost the picked category when the list row write
-               failed, and the tree read uncategorized on reload. */
+            /* Writes run one at a time and each result is checked:
+               canvas, workflow record and link, category, then the
+               branch node on the one process tree. */
             api.saveMap(map).then(function (res) {
               if (!writeOk(res)) { createFailed(); return null; }
               MAPS[treeId] = JSON.parse(JSON.stringify(map));
               setSeedCustomValue("workflows:process-maps", "category", treeId, category);
-              var sd = SEED["workflows:process-maps"];
-              if (!sd) return api.saveSeedCustomValue("workflows:process-maps", "category", treeId, category);
-              var cells = [treeId];
-              sd.cols.forEach(function (col) {
+              if (opts.workflowId) {
+                setSeedCustomValue("workflows:workflows", "map", workflowId, treeId);
+                return api.saveSeedCustomValue("workflows:workflows", "map", workflowId, treeId);
+              }
+              var sd = SEED["workflows:workflows"];
+              var cells = [workflowId];
+              var cols = sd ? sd.cols : [["Workflow"], ["Trigger"], ["Runs"], ["Status"], ["Due"], ["Role"], ["Entity"]];
+              cols.forEach(function (col) {
                 var label = col[0];
-                if (label === "Process tree") cells.push(name);
-                else if (label === "Steps") cells.push("1");
-                else if (label === "Updated" || label === "Updated date") cells.push(today);
+                if (label === "Workflow") cells.push(name);
+                else if (label === "Trigger") cells.push("Manual");
+                else if (label === "Runs") cells.push(0);
+                else if (label === "Status") cells.push("Active");
+                else if (label === "Role") cells.push(stepRole || "Staff");
                 else if (label === "Entity") cells.push(entity);
                 else if (label === "Category") cells.push(category);
                 else cells.push("");
               });
-              return api.createSeedRowWith("workflows:process-maps", treeId, cells, { category: category }).then(function (rowRes) {
-                if (writeOk(rowRes)) {
-                  if (!sd.rows.some(function (r) { return r[0] === treeId; })) sd.rows.push(cells);
-                  return rowRes;
+              return api.createSeedRowWith("workflows:workflows", workflowId, cells, { map: treeId, category: category }).then(function (rowRes) {
+                if (writeOk(rowRes) && sd && !sd.rows.some(function (r) { return r[0] === workflowId; })) {
+                  sd.rows.push(cells);
                 }
-                /* The list row failed. Save the category on its own so
-                   the saved tree still carries it in the list, the
-                   strip, and the canvas after a reload. */
-                return api.saveSeedCustomValue("workflows:process-maps", "category", treeId, category);
+                setSeedCustomValue("workflows:workflows", "map", workflowId, treeId);
+                setSeedCustomValue("workflows:workflows", "category", workflowId, category);
+                return rowRes;
               });
             }).then(function (res) {
               if (res === null) return null;
-              if (!writeOk(res)) {
-                delete MAPS[treeId];
-                createFailed();
-                return null;
-              }
-              if (!opts.workflowId) return res;
-              setSeedCustomValue("workflows:workflows", "map", opts.workflowId, treeId);
-              return api.saveSeedCustomValue("workflows:workflows", "map", opts.workflowId, treeId).then(function (linkRes) {
-                if (!writeOk(linkRes)) return linkRes;
-                if (processCategoryOf("workflows:workflows", opts.workflowId)) return linkRes;
-                return Promise.resolve(saveProcessCategory("workflows:workflows", opts.workflowId, category));
-              });
+              if (!writeOk(res)) { createFailed(); return null; }
+              return saveSpineBranches(processTreeBranches());
             }).then(function (res) {
               if (res === null) return;
               if (saveBtn) saveBtn.disabled = false;
               closeModal();
-              openMap(treeId);
               if (!writeOk(res)) {
-                toast("Process tree created in " + business + " with the " + category + " category. The workflow link could not be saved.");
+                toast("Workflow created in " + business + ". The branch could not be saved on the process tree; run the Doctor to consolidate.");
+                openWorkflow(workflowId);
                 return;
               }
-              toast("Process tree created in " + business + ". Add the next step on the canvas, then save.");
+              toast("Branch added to the " + business + " process tree under " + category + ". Add the next step in the workflow builder, then save.");
+              openWorkflow(workflowId);
             });
             return false;
           });
       }
-      /* The process trees list for an install whose list database is
-         missing. Saved trees still list for the active business, with
-         the category strip and the create route. */
-      function renderProcessTreesList(s) {
-        var rows = userMapRows([]);
-        var editable = canEditDb("workflows:process-maps");
-        var body = rows.length
-          ? '<div class="tree-list">' + rows.map(function (r) {
-              var cat = processCategoryOf("workflows:process-maps", r[0]);
-              var catDef = PROCESS_CATEGORIES.filter(function (c) { return c.name === cat; })[0];
-              return '<div class="tree-list-row"><div><strong>' + esc(r[1]) + '</strong><div class="result-note">' +
-                esc(r[2]) + " step" + (r[2] === "1" ? "" : "s") + (r[4] ? " · Updated " + esc(r[4]) : "") + "</div></div>" +
-                (catDef ? '<span class="tree-cat-chip"><span class="cat-dot" style="background:' + catDef.color + '"></span>' + catDef.name + "</span>" : '<span class="rel-empty">Uncategorized</span>') +
-                '<button type="button" class="btn" data-map-open="' + esc(r[0]) + '">Open process tree</button></div>';
-            }).join("") + "</div>"
-          : '<p class="result-note">No process trees for ' + esc(entityDisplayName(state.activeEntity)) + " yet. Create the first one and its steps will start on the canvas.</p>";
-        $("pageInner").innerHTML =
-          '<div class="toolbar"><span class="spacer"></span>' +
-          (editable ? '<button type="button" class="btn btn-primary" id="newMapBtn">+ New process tree</button>' : readOnlyTagHtml()) +
-          "</div>" + categoryStripHtml("workflows:process-maps", rows) + body;
-        var nm = $("newMapBtn");
-        if (nm) nm.addEventListener("click", function () { createProcessTreeFlow({}); });
-        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-map-open]"), function (el) {
-          el.addEventListener("click", function () { openMap(el.getAttribute("data-map-open")); });
-        });
-      }
-      /* Process trees custom page (Batch E): one tree is a page, not
-         a table row. The Process trees tab lists trees as cards with
-         their step counts and category; opening one lands on its
-         canvas. With a single tree the card is featured full width.
-         Processes in the rail lands on the first tree's canvas. */
+      /* The one process tree page (collect item 11): a single visual
+         tree is the home and spine of the business. Demand, Supply,
+         and Operations branches hold workflow nodes; clicking a node
+         opens its workflow, where the builder canvas edits steps,
+         roles, and triggers. Branches can be added and removed here;
+         removing a branch keeps the workflow and its canvas. */
       function visibleProcessTrees() {
         var sd = seedDb("workflows", "process-maps");
         var rows = sd ? seedVisibleRows("workflows:process-maps", sd) : [];
         return rows.concat(userMapRows(rows));
       }
       function firstProcessTreeId() {
-        var rows = visibleProcessTrees();
-        return rows.length ? rows[0][0] : null;
+        var spine = spineMapForEntity(state.activeEntity);
+        return spine ? spine.id : null;
       }
+      function renderProcessTreesList() { renderProcessTreesPage(); }
       function renderProcessTreesPage() {
-        var rows = visibleProcessTrees();
-        var editable = canEditDb("workflows:process-maps");
-        var single = rows.length === 1;
-        var cards = rows.map(function (r) {
-          var cat = processCategoryOf("workflows:process-maps", r[0]);
-          var catDef = PROCESS_CATEGORIES.filter(function (c) { return c.name === cat; })[0];
-          var steps = MAPS[r[0]] ? mapTaskCount(MAPS[r[0]].current) : (Number(r[2]) || 0);
-          return '<article class="tree-card' + (single ? " tree-card-featured" : "") + '">' +
-            '<div class="tree-card-main"><h3>' + esc(cellText(r[1])) + "</h3>" +
-            '<p class="result-note">' + steps + " step" + (steps === 1 ? "" : "s") +
-            (r[4] ? " · Updated " + esc(String(r[4]).slice(0, 10)) : "") +
-            " · " + esc(entityDisplayName(state.activeEntity)) + "</p>" +
-            (single ? '<p class="result-note">This is the one process tree for ' + esc(entityDisplayName(state.activeEntity)) + ". Open it to work on the canvas: Current and Future A, B, and C, with steps, costs, and owners.</p>" : "") +
-            "</div>" +
-            (catDef ? '<span class="tree-cat-chip"><span class="cat-dot" style="background:' + catDef.color + '"></span>' + catDef.name + "</span>" : '<span class="rel-empty">Uncategorized</span>') +
-            '<button type="button" class="btn btn-primary" data-map-open="' + esc(r[0]) + '">Open canvas</button>' +
-            (editable ? '<button type="button" class="btn" data-map-delete="' + esc(r[0]) + '" data-map-delete-label="' + esc(cellText(r[1])) + '">Delete tree</button>' : "") + '</article>';
+        var branches = processTreeBranches();
+        var editable = canEditDb("workflows:workflows");
+        var business = entityDisplayName(state.activeEntity);
+        var totalSteps = branches.reduce(function (sum, b) { return sum + (b.steps || 0); }, 0);
+        var totalCost = branches.reduce(function (sum, b) { return sum + (b.cost || 0); }, 0);
+        var onTree = {};
+        branches.forEach(function (b) { if (b.workflowId) onTree[b.workflowId] = true; });
+        var wfRows = SEED["workflows:workflows"] ? SEED["workflows:workflows"].rows : [];
+        var offTree = wfRows.filter(function (r) {
+          return (cellText(r[7]) || "Entity 1") === state.activeEntity && !onTree[r[0]];
+        });
+        var columns = PROCESS_CATEGORIES.map(function (c) {
+          var inCat = branches.filter(function (b) { return b.category === c.name; });
+          var catCost = inCat.reduce(function (sum, b) { return sum + (b.cost || 0); }, 0);
+          var nodes = inCat.map(function (b) {
+            return '<div class="ptree-node" style="--tree-cat:' + c.color + '">' +
+              '<button type="button" class="ptree-node-main" data-branch-open="' + esc(b.branchKey) + '" title="Open the ' + esc(b.title) + ' workflow">' +
+              '<span class="ptree-node-title">' + esc(b.title) + "</span>" +
+              '<span class="ptree-node-meta">' + (b.steps || 0) + " step" + (b.steps === 1 ? "" : "s") +
+              (b.cost ? " · " + money(b.cost) + "/mo" : "") +
+              (b.role ? " · " + esc(b.role) : "") +
+              (b.owner ? " · Owner " + esc(b.owner) : "") + "</span></button>" +
+              (editable ? '<button type="button" class="btn btn-small ptree-node-remove" data-branch-remove="' + esc(b.branchKey) + '" data-branch-label="' + esc(b.title) + '" aria-label="Remove the ' + esc(b.title) + ' branch">Remove branch</button>' : "") +
+              "</div>";
+          }).join("");
+          return '<section class="ptree-branch" aria-label="' + c.name + ' branch">' +
+            '<h3><span class="cat-dot" style="background:' + c.color + '"></span>' + c.name + "</h3>" +
+            '<p class="result-note">' + esc(c.meaning) + ". " + inCat.length + " workflow" + (inCat.length === 1 ? "" : "s") +
+            (catCost ? " · " + money(catCost) + "/mo" : "") + "</p>" +
+            (nodes || '<p class="result-note">No workflows on this branch yet.</p>') +
+            "</section>";
         }).join("");
         $("pageInner").innerHTML =
-          '<div class="toolbar"><label class="search-box">' + ICONS.search +
-          '<input id="seedQ" type="search" placeholder="Search process trees…" value="' + esc(state.query) + '" aria-label="Search process trees"></label>' +
-          '<span class="spacer"></span>' +
-          (editable ? '<button type="button" class="btn btn-primary" id="newMapBtn">+ New process tree</button>' : readOnlyTagHtml()) +
-          "</div>" + categoryStripHtml("workflows:process-maps", rows) +
-          (rows.length ? '<div class="tree-cards">' + cards + "</div>"
-            : '<div class="empty-state"><p><strong>No process trees for ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>Create the first one and its steps will start on the canvas.</p></div>');
+          '<div class="toolbar"><span class="spacer"></span>' +
+          (editable ? '<button type="button" class="btn btn-primary" id="newMapBtn">+ Add branch</button>' : readOnlyTagHtml()) +
+          "</div>" +
+          '<section class="ptree" aria-label="Process tree for ' + esc(business) + '">' +
+          '<div class="ptree-root"><h3>Process tree</h3>' +
+          '<p class="result-note">The one process tree for ' + esc(business) + ": how work flows through the business. " +
+          branches.length + " workflow" + (branches.length === 1 ? "" : "s") + " · " + totalSteps + " steps · Total cost: <strong>" +
+          money(totalCost) + "/mo</strong>. Click a workflow to open its builder, where steps, roles, and triggers are edited. Current state only.</p></div>" +
+          '<div class="ptree-branches">' + columns + "</div>" +
+          (editable && offTree.length
+            ? '<div class="ptree-add-existing"><label class="map-f-lbl">Add an existing workflow as a branch' +
+              '<select class="map-f" id="ptreeExisting"><option value="">Pick a workflow</option>' +
+              offTree.map(function (r) { return '<option value="' + esc(r[0]) + '">' + esc(cellText(r[1])) + "</option>"; }).join("") +
+              '</select></label><button type="button" class="btn" id="ptreeAddExisting">Add to tree</button></div>'
+            : "") +
+          "</section>";
         var nm = $("newMapBtn");
         if (nm) nm.addEventListener("click", function () { createProcessTreeFlow({}); });
-        var q = $("seedQ");
-        if (q) q.addEventListener("input", function () {
-          state.query = q.value;
-          var pos = q.selectionStart;
-          renderPage();
-          var q2 = $("seedQ"); if (q2) { q2.focus(); q2.setSelectionRange(pos, pos); }
-        });
-        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-map-open]"), function (el) {
-          el.addEventListener("click", function () { openMap(el.getAttribute("data-map-open")); });
-        });
-        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-map-delete]"), function (el) {
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-branch-open]"), function (el) {
           el.addEventListener("click", function () {
-            var id = el.getAttribute("data-map-delete");
-            var label = el.getAttribute("data-map-delete-label") || id;
-            openModal("Delete this process tree?", 'Delete process tree "' + label + '"? Its canvas and steps are removed from ' + entityDisplayName(state.activeEntity) + ".",
-              '<p class="m-sub" style="margin:0">This cannot be undone.</p>', "Delete tree", function () {
-              closeModal();
-              fetch("/api/maps?id=" + encodeURIComponent(id), { method: "DELETE" })
-              .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, j: j }; }); })
-              .then(function (res) {
-                if (!res.ok) { toast(res.j.error || "Could not delete that process tree."); return; }
-                delete MAPS[id];
-                var sd = seedDb("workflows", "process-maps");
-                if (sd) sd.rows = sd.rows.filter(function (r) { return r[0] !== id; });
-                toast("Process tree deleted: " + label + ".");
-                renderPage();
-              })
-              .catch(function () { toast("Could not delete that process tree."); });
+            var branch = branches.filter(function (b) { return b.branchKey === el.getAttribute("data-branch-open"); })[0];
+            if (branch) openBranchWorkflow(branch);
+          });
+        });
+        Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-branch-remove]"), function (el) {
+          el.addEventListener("click", function () {
+            var key = el.getAttribute("data-branch-remove");
+            var label = el.getAttribute("data-branch-label") || key;
+            openModal("Remove this branch?", 'Remove "' + label + '" from the process tree? The workflow and its builder canvas stay in Workflows; only the branch node goes.',
+              '<p class="m-sub" style="margin:0">You can add it back from this page.</p>', "Remove branch", function () {
+                closeModal();
+                var remaining = branches.filter(function (b) { return b.branchKey !== key; });
+                saveSpineBranches(remaining, key).then(function (res) {
+                  if (!res || res.ok === false || res.error) {
+                    toast("Could not remove that branch. Nothing changed.");
+                    return;
+                  }
+                  toast("Branch removed: " + label + ". The workflow stays in Workflows.");
+                  renderPage();
+                });
               });
+          });
+        });
+        var addExisting = $("ptreeAddExisting");
+        if (addExisting) addExisting.addEventListener("click", function () {
+          var pick = $("ptreeExisting");
+          var wfId = pick ? pick.value : "";
+          if (!wfId) { toast("Pick a workflow first."); return; }
+          var row = seedRow("workflows", "workflows", wfId);
+          var linkedMap = String(seedCustomValue("workflows:workflows", "map", wfId) || "");
+          var branch = {
+            branchKey: linkedMap || "wf:" + wfId, mapId: linkedMap, workflowId: wfId,
+            title: row ? cellText(row[1]) : wfId,
+            category: branchCategoryOf(linkedMap, wfId, row ? cellText(row[1]) : ""),
+            owner: "", role: row ? cellText(row[6]) : "", steps: 0, cost: 0
+          };
+          saveSpineBranches(branches.concat([branch])).then(function (res) {
+            if (!res || res.ok === false || res.error) { toast("Could not add that workflow to the tree."); return; }
+            toast("Added to the process tree: " + branch.title + ".");
+            renderPage();
           });
         });
       }
       /* Workflows, canvas first (Batch E): the Workflows tab opens on
-         the process map canvas strip for the picked workflow, with
+         the builder canvas strip for the picked workflow, with
          the board and table as secondary views below the toggle.
          The full canvas is one click away and stays the place steps
          are moved. */
       var WF_PAGE_MODE = "canvas"; /* canvas | board | table */
       var WF_PAGE_ID = null;
       function workflowCanvasStripHtml(mp) {
-        if (!mp || !mp.current) return '<p class="result-note">No process tree linked yet. Open the workflow to create one, and its steps will draw here.</p>';
+        if (!mp || !mp.current) return '<p class="result-note">No builder canvas yet. Open the workflow to create one, and its steps will draw here.</p>';
         var g = mp.current;
         /* B1: canvas order is graph traversal order, same as the
            step list and a published run. */
         var tasks = orderedTaskNodes(g);
-        if (!tasks.length) return '<p class="result-note">This tree has no steps on its canvas yet. Open the full canvas and place the first step.</p>';
+        if (!tasks.length) return '<p class="result-note">This workflow has no steps on its canvas yet. Open the builder canvas and place the first step.</p>';
         var colors = { person: "#7c6bd9", tool: "#dd7f2e", ai: "#c73e2c", other: "#8a8f98" };
-        return '<div class="wf-canvas-strip" aria-label="Process map canvas">' +
+        return '<div class="wf-canvas-strip" aria-label="Workflow builder canvas">' +
           '<span class="wf-canvas-node wf-canvas-end">Start</span>' +
           tasks.map(function (n) {
             var step = mapStepForNode(g, n);
@@ -23427,10 +24205,10 @@ export function initCrmApp(data, session, options) {
               "<h3>" + esc(cellText(current[1])) + "</h3>" +
               workflowCanvasStripHtml(mp) +
               '<div class="meetings-actions">' +
-              (mp ? '<button type="button" class="btn btn-primary" id="wfOpenCanvas">Open full canvas</button>' : "") +
+              (mp ? '<button type="button" class="btn btn-primary" id="wfOpenCanvas">Open builder canvas</button>' : "") +
               '<button type="button" class="btn" id="wfOpenBuilder">Open workflow</button>' +
               (editable ? '<button type="button" class="btn" id="wfDeleteBtn">Delete workflow</button>' : "") + '</div></section>'
-            : '<div class="empty-state"><p><strong>No workflows for ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>Add the first workflow and link its process tree. The canvas draws here first; the board stays one toggle away.</p></div>') +
+            : '<div class="empty-state"><p><strong>No workflows for ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>Add the first workflow and it joins the process tree as a branch. The canvas draws here first; the board stays one toggle away.</p></div>') +
           (secondary ? '<section class="wf-secondary"><h3>' + (WF_PAGE_MODE === "board" ? "Board" : "Table") + "</h3>" + secondary + "</section>" : "");
         var q = $("seedQ");
         if (q) q.addEventListener("input", function () {
@@ -23446,13 +24224,13 @@ export function initCrmApp(data, session, options) {
           b.addEventListener("click", function () { WF_PAGE_MODE = b.getAttribute("data-wf-mode"); renderPage(); });
         });
         var oc = $("wfOpenCanvas");
-        if (oc && mp) oc.addEventListener("click", function () { openMap(mp.id); });
+        if (oc && mp) oc.addEventListener("click", function () { openMap(mp.id, { canvas: true }); });
         var ob = $("wfOpenBuilder");
         if (ob && current) ob.addEventListener("click", function () { openWorkflow(current[0]); });
         var delWf = $("wfDeleteBtn");
         if (delWf && current) delWf.addEventListener("click", function () {
           var label = cellText(current[1]);
-          openModal("Delete this workflow?", 'Delete workflow "' + label + '"? The workflow record is removed from ' + entityDisplayName(state.activeEntity) + ". Its process tree stays.",
+          openModal("Delete this workflow?", 'Delete workflow "' + label + '"? The workflow record is removed from ' + entityDisplayName(state.activeEntity) + ". Its branch leaves the process tree.",
             '<p class="m-sub" style="margin:0">This cannot be undone.</p>', "Delete workflow", function () {
             closeModal();
             apiCall("/api/seed-rows/delete", { dbKey: dbKey, rowId: current[0] }).then(function (res) {
@@ -23628,7 +24406,7 @@ export function initCrmApp(data, session, options) {
       function mapPlaceSeedSteps() {
         var m = MB.map, g = mapActiveGraph();
         var n = m.seedSteps || 0;
-        if (!n) { toast("This process tree has no recorded steps to place."); return; }
+        if (!n) { toast("This workflow has no recorded steps to place."); return; }
         /* Place only the steps not already on the canvas, so the button stays
            useful after a save: a map saved with a few blocks still offers
            the rest of its recorded steps. New blocks continue the numbering
@@ -23723,7 +24501,7 @@ export function initCrmApp(data, session, options) {
              tree takes its entity from its seed row. */
           if (!map.entity) map.entity = map.seedKey ? mapEntityFromSeed(map.seedKey) : "Entity 1";
         } else {
-          map = { id: id, title: mapTitle(id), seedKey: id, seedSteps: mapSeedSteps(id), current: mapDefaultGraph(), afterA: null, afterB: null, afterC: null, updatedAt: "", entity: mapEntityFromSeed(id) };
+          map = { id: id, title: mapTitle(id), seedKey: id, seedSteps: mapSeedSteps(id), current: mapDefaultGraph(), updatedAt: "", entity: mapEntityFromSeed(id) };
         }
         /* AUTO-PLACE (Stream 3): a seeded tree with recorded steps
            opens with those steps already on the canvas. Decided here,
@@ -23731,7 +24509,7 @@ export function initCrmApp(data, session, options) {
            open places them too. renderMapBuilder runs the placement
            after the first fit, then saves. */
         var autoPlace = !MAPS[id] && (map.seedSteps || 0) > 0 && mapTaskCount(map.current) === 0;
-        MB = { map: map, phase: "current", zoom: 1, pan: { x: 0, y: 0 }, heights: {}, selNode: null, selEdge: null, inspector: null, menu: null, notice: "", dirty: false, fitDone: false, autoPlace: autoPlace, pendingPort: null };
+        MB = { map: map, zoom: 1, pan: { x: 0, y: 0 }, heights: {}, selNode: null, selEdge: null, inspector: null, menu: null, notice: "", dirty: false, fitDone: false, autoPlace: autoPlace, pendingPort: null };
       }
       /* ================= Website editor (V1) =================
          The Puck visual editor lives in React (src/components/website/),
@@ -23907,42 +24685,42 @@ export function initCrmApp(data, session, options) {
           $("pageInner").innerHTML = '<div class="placeholder-box"><h2>Editor did not load</h2><p>The page data could not be read. Try again.</p></div>';
         });
       }
-      function openMap(id) {
-        if (!id) {
-          var nid = mapUid("map");
-          MB = { map: { id: nid, title: "New process tree", seedKey: null, seedSteps: 0, current: mapDefaultGraph(), afterA: null, afterB: null, afterC: null, updatedAt: "", entity: state.activeEntity }, phase: "current", zoom: 1, pan: { x: 0, y: 0 }, heights: {}, selNode: null, selEdge: null, inspector: null, menu: null, notice: "", dirty: false, fitDone: false, autoPlace: false, pendingPort: null };
-        } else {
-          /* AUTO-PLACE (Stream 3): a seeded tree with recorded steps
-             opens with those steps already on the canvas. A tree that
-             only shows Start and End while its table row says 14 steps
-             reads as broken; the Place steps button stays for the
-             rest after a partial save, but the first open never shows
-             an empty canvas for a tree that has recorded steps. */
-          var hadSaved = !!MAPS[id];
-          ensureMapOpen(id);
-          if (!hadSaved && MB.map.seedKey && (MB.map.seedSteps || 0) > 0 && mapTaskCount(MB.map.current) === 0) MB.autoPlace = true;
+      /* Open a builder canvas under Workflows. Without opts.canvas, a
+         canvas that belongs to a workflow opens that workflow: the
+         tree and every list link to workflows, and only the builder
+         buttons ask for the canvas itself. The spine opens the one
+         process tree page. */
+      function openMap(id, opts) {
+        opts = opts || {};
+        if (!id) { createProcessTreeFlow({}); return; }
+        if (MAPS[id] && isSpineMap(MAPS[id])) {
+          state.notFound = null; state.workflowId = null; state.mapId = null;
+          state.module = "workflows"; state.selected = "workflows"; state.sub = "process-maps";
+          closeSidebarMobile(); renderPage();
+          return;
         }
+        if (!opts.canvas) {
+          var wf = workflowForMap(id);
+          if (wf && seedRow("workflows", "workflows", wf.id)) { openWorkflow(wf.id); return; }
+        }
+        /* AUTO-PLACE (Stream 3): a seeded canvas with recorded steps
+           opens with those steps already placed. A canvas that only
+           shows Start and End while its row says 14 steps reads as
+           broken; the Place steps button stays for the rest after a
+           partial save, but the first open never shows an empty
+           canvas for a workflow that has recorded steps. */
+        var hadSaved = !!MAPS[id];
+        ensureMapOpen(id);
+        if (!hadSaved && MB.map.seedKey && (MB.map.seedSteps || 0) > 0 && mapTaskCount(MB.map.current) === 0) MB.autoPlace = true;
         state.notFound = null; state.workflowId = null;
-        state.module = "workflows"; state.selected = "workflows"; state.sub = "process-maps"; state.mapId = MB.map.id;
+        state.module = "workflows"; state.selected = "workflows"; state.sub = "workflows"; state.mapId = MB.map.id;
         closeSidebarMobile();
         renderPage();
       }
-      /* A Future state starts as a copy of Current the first time it is
-         opened, so the toggle never shows a blank canvas for a tree
-         that has a Current state. The copy is saved with the tree, so
-         a peeked-at Future state keeps its starting point. */
+      /* Current state only: the canvas graph is the workflow's one
+         design. Alternate designs never reach the client. */
       function mapActiveGraph() {
-        if (MB.phase === "current") return MB.map.current;
-        var key = MB.phase;
-        if (!MB.map[key]) MB.map[key] = JSON.parse(JSON.stringify(MB.map.current));
-        return MB.map[key];
-      }
-      function mapSetPhase(phase) {
-        if (MB.phase === phase) return;
-        MB.phase = phase;
-        MB.selNode = null; MB.selEdge = null; MB.inspector = null; MB.menu = null; MB.pendingPort = null;
-        MB.fitDone = false;
-        renderMapBuilder();
+        return MB.map.current;
       }
       /* B2: one save sequencer per map, shared by the canvas and
          the workflow builder. Saves run in edit order, each with
@@ -23995,7 +24773,7 @@ export function initCrmApp(data, session, options) {
           cacheConfirmedMap(map, res.revision);
           var st = mapSaveState(map.id);
           MB.dirty = st.status !== "saved";
-          if (showToast && st.status === "saved") toast("Process tree saved.");
+          if (showToast && st.status === "saved") toast("Workflow saved.");
           renderMapBuilder();
           return res;
         });
@@ -24035,30 +24813,26 @@ export function initCrmApp(data, session, options) {
         }).join("");
         return '<div class="' + cls + sel + '" data-node="' + n.id + '" style="left:' + n.x + "px;top:" + n.y + 'px" role="button" tabindex="0" aria-label="' + esc(n.title) + '">' + inner + ports + "</div>";
       }
-      /* Compare Current vs Future A/B/C and run the process
-         (Batch C, IDs 13, 19, 20, 33, 36): labor, cost, wait, and
-         capacity per design, the recorded chosen alternative,
-         publish an immutable version, start a run for a job or
-         order, and move it step by step with AI drafts to review. */
+      /* Current state summary and run panel (Batch C, IDs 19, 20,
+         33, 36): labor, cost, wait, and capacity for the one design
+         Actus keeps, publish an immutable version, start a run for a
+         job or order, and move it step by step with AI drafts to
+         review. */
       function mapCompareHtml() {
         var m = MB.map;
-        var phases = [["current", "Current", m.current], ["afterA", "Future A", m.afterA], ["afterB", "Future B", m.afterB], ["afterC", "Future C", m.afterC]];
-        var rows = phases.map(function (ph) {
-          var d = mapDesignSummary(ph[2] || { steps: [] });
-          var chosen = MB.chosenPhase === ph[0];
-          return "<tr><td><strong>" + ph[1] + "</strong>" + (chosen ? ' <span class="map-badge">Chosen</span>' : "") + "</td><td>" + d.steps + "</td><td>" +
-            d.labor.toFixed(1) + " h/mo</td><td>" + money(d.cost) + "/mo</td><td>" + d.wait + " min</td><td>" + d.handling +
-            " min</td><td>" + (d.capacity === null ? "No human bottleneck" : "about " + d.capacity + " runs/mo" + (d.bottleneck ? " (" + esc(d.bottleneck) + ")" : "")) + "</td><td>" +
-            (d.steps === 0 ? "Not designed yet" : d.estimates ? d.estimates + " estimate(s), not verified" : "Verified") +
-            '</td><td><button type="button" class="btn btn-small" data-choose-phase="' + ph[0] + '">Choose</button></td></tr>';
-        }).join("");
-        return '<section class="map-run-panel"><h3>Compare designs</h3>' +
-          '<p class="result-note">Labor, cost, wait, and estimated capacity for Current and each future. Capacity assumes 160 hours per person per month and adds up the minutes each shared person spends on the paths a run takes, so two steps owned by one person draw on one month. It is an estimate from step times, not measured throughput. A design with unverified steps is an estimate, so savings from it are estimates too.</p>' +
-          '<table class="map-compare"><thead><tr><th>Design</th><th>Steps</th><th>Labor</th><th>Cost</th><th>Wait/run</th><th>Handling/run</th><th>Capacity</th><th>Evidence</th><th></th></tr></thead><tbody>' + rows + "</tbody></table>" +
-          '<h3>Run this process</h3>' +
-          '<p class="result-note">Publish the design on screen as an immutable version, then start a run bound to one job or order. Each step queues for its role, and waiting, handling, and rework are timed from the step events.</p>' +
+        var d = mapDesignSummary(m.current || { steps: [] });
+        var row = "<tr><td><strong>Current state</strong></td><td>" + d.steps + "</td><td>" +
+          d.labor.toFixed(1) + " h/mo</td><td>" + money(d.cost) + "/mo</td><td>" + d.wait + " min</td><td>" + d.handling +
+          " min</td><td>" + (d.capacity === null ? "No human bottleneck" : "about " + d.capacity + " runs/mo" + (d.bottleneck ? " (" + esc(d.bottleneck) + ")" : "")) + "</td><td>" +
+          (d.steps === 0 ? "No steps yet" : d.estimates ? d.estimates + " estimate(s), not verified" : "Verified") +
+          "</td></tr>";
+        return '<section class="map-run-panel"><h3>Current state</h3>' +
+          '<p class="result-note">Labor, cost, wait, and estimated capacity for this workflow as it runs today. Capacity assumes 160 hours per person per month and adds up the minutes each shared person spends on the paths a run takes, so two steps owned by one person draw on one month. It is an estimate from step times, not measured throughput.</p>' +
+          '<table class="map-compare"><thead><tr><th>Design</th><th>Steps</th><th>Labor</th><th>Cost</th><th>Wait/run</th><th>Handling/run</th><th>Capacity</th><th>Evidence</th></tr></thead><tbody>' + row + "</tbody></table>" +
+          '<h3>Run this workflow</h3>' +
+          '<p class="result-note">Publish the Current state as an immutable version, then start a run bound to one job or order. Each step queues for its role, and waiting, handling, and rework are timed from the step events.</p>' +
           '<div class="map-run-actions">' +
-          '<button type="button" class="btn" id="mapPublishBtn">Publish ' + esc(MB.phase === "current" ? "Current" : "Future " + MB.phase.slice(-1)) + ' version</button>' +
+          '<button type="button" class="btn" id="mapPublishBtn">Publish Current state version</button>' +
           /* B3 record picker: database + record id fields, with an
              optional job title. Two same-named jobs stay distinct
              because each intentional start mints a fresh request id. */
@@ -24082,15 +24856,12 @@ export function initCrmApp(data, session, options) {
           .then(function (r) { return r.json(); })
           .then(function (data) {
             if (!$("mapRunsList")) return;
-            if (data.choice) MB.chosenPhase = data.choice.chosen_phase;
             var versions = data.versions || [], runs = data.runs || [];
-            /* The run starts from the design on screen, so the
-               version is the latest published for THIS phase, never
-               a newer publish from another phase. */
-            var phaseVersion = versions.filter(function (v) { return v.phase === MB.phase; })[0];
-            MB.latestVersionId = phaseVersion ? phaseVersion.id : null;
+            /* The run starts from the Current state version most
+               recently published. */
+            MB.latestVersionId = versions.length ? versions[0].id : null;
             var h = "";
-            if (versions.length) h += '<p class="result-note">Published: ' + versions.map(function (v) { return esc(v.phase) + " v" + v.version_no; }).join(", ") + "</p>";
+            if (versions.length) h += '<p class="result-note">Published Current state: ' + versions.map(function (v) { return "v" + v.version_no; }).join(", ") + "</p>";
             if (!runs.length) h += '<p class="result-note">No runs yet. Publish a version, name the job or order, and start the first run.</p>';
             if (runs.length) h += '<h4>Runs (' + runs.length + ')</h4>';
             runs.forEach(function (run, runIdx) {
@@ -24166,17 +24937,9 @@ export function initCrmApp(data, session, options) {
           el.dataset.runBound = "1";
           el.addEventListener(eventName || "click", fn);
         }
-        Array.prototype.forEach.call(document.querySelectorAll("[data-choose-phase]"), function (b) {
-          bindOnce(b, function () {
-            mapRunApi({ action: "choose-design", mapId: MB.map.id, phase: b.getAttribute("data-choose-phase") }).then(function (res) {
-              if (res.error) { toast(res.error); return; }
-              MB.chosenPhase = res.chosenPhase; toast("Chosen alternative recorded."); renderMapBuilder();
-            });
-          });
-        });
         var pub = $("mapPublishBtn");
         bindOnce(pub, function () {
-          mapRunApi({ action: "publish", mapId: MB.map.id, phase: MB.phase, graph: mapActiveGraph() }).then(function (res) {
+          mapRunApi({ action: "publish", mapId: MB.map.id, phase: "current", graph: mapActiveGraph() }).then(function (res) {
             if (res.error) { toast(res.error); return; }
             MB.latestVersionId = res.id; toast("Published version " + res.versionNo + ". It cannot be edited; publish again for changes."); loadMapRuns();
           });
@@ -24193,7 +24956,7 @@ export function initCrmApp(data, session, options) {
         }, "change");
         var start = $("mapStartRunBtn");
         bindOnce(start, function () {
-          if (!MB.latestVersionId) { toast("Publish this design first, then start a run from it."); return; }
+          if (!MB.latestVersionId) { toast("Publish the Current state first, then start a run from it."); return; }
           var title = ($("mapRunLinked") && $("mapRunLinked").value.trim()) || "";
           var linkedDbKey = ($("mapRunDb") && $("mapRunDb").value) || "";
           var linkedRecordId = ($("mapRunRecord") && $("mapRunRecord").value) || "";
@@ -24214,7 +24977,7 @@ export function initCrmApp(data, session, options) {
           }
           start.disabled = true;
           mapRunApi({
-            action: "start-run", versionId: MB.latestVersionId, phase: MB.phase,
+            action: "start-run", versionId: MB.latestVersionId, phase: "current",
             linkedDbKey: linkedDbKey, linkedRecordId: linkedRecordId, linkedTitle: title,
             idempotencyKey: MB.pendingRunStart.requestId,
           }).then(function (res) {
@@ -24274,16 +25037,14 @@ export function initCrmApp(data, session, options) {
         var g = mapActiveGraph();
         var total = mapPhaseTotal(g);
         var mappedCount0 = g.nodes.filter(function (x) { return x.kind === "task"; }).length;
-        var unplaced = MB.phase === "current" ? (m.seedSteps || 0) - mappedCount0 : 0;
+        var unplaced = (m.seedSteps || 0) - mappedCount0;
         /* A tree with recorded steps still to place has no cost inputs yet:
            say so instead of showing $0/mo for a 14-step process. */
         var totalHtml = (total === 0 && unplaced > 0)
           ? "Total cost: <strong>Not mapped yet</strong>"
           : "Total cost: <strong>" + money(total) + "/mo</strong>";
         var seedNote = "";
-        /* Recorded steps belong to the Current state: a Future state is
-           a variant the user shapes by hand, so it never offers them. */
-        if (MB.phase === "current" && m.seedKey && (m.seedSteps || 0) > 0) {
+        if (m.seedKey && (m.seedSteps || 0) > 0) {
           /* Offer the remaining recorded steps even after a save: a tree saved
              with a few blocks still has unmapped steps to place. */
           var mappedCount = g.nodes.filter(function (x) { return x.kind === "task"; }).length;
@@ -24301,30 +25062,27 @@ export function initCrmApp(data, session, options) {
           var pn = mapNodeById(g, MB.pendingPort.nodeId);
           pendingBar = '<div class="map-notice" role="status"><span>Connecting from <strong>' + esc(pn ? pn.title : MB.pendingPort.nodeId) + '</strong>. Press Enter on another node or port to connect, or Escape to cancel.</span><button type="button" class="map-notice-x" id="mapPendingX" aria-label="Cancel connection">✕</button></div>';
         }
-        var phaseBtns = [["current", "Current"], ["afterA", "Future A"], ["afterB", "Future B"], ["afterC", "Future C"]].map(function (ph) {
-          return '<button type="button" class="btn map-phase-btn' + (MB.phase === ph[0] ? " active" : "") + '" data-phase="' + ph[0] + '" aria-pressed="' + (MB.phase === ph[0] ? "true" : "false") + '">' + ph[1] + "</button>";
-        }).join("");
         var overlay = "";
         if (MB.inspector) overlay += mapInspectorHtml();
         if (MB.menu) overlay += mapMenuHtml();
         $("pageInner").innerHTML =
           '<div class="map-wrap">' +
           '<div class="map-toolbar">' +
-          '<button type="button" class="btn" id="mapBack">← Process trees</button>' +
-          '<input id="mapTitleInput" class="map-title-input" type="text" value="' + esc(m.title) + '" aria-label="Process tree title">' +
+          '<button type="button" class="btn" id="mapBack">← Process tree</button>' +
+          '<input id="mapTitleInput" class="map-title-input" type="text" value="' + esc(m.title) + '" aria-label="Workflow name">' +
           '<label class="map-cat-lbl">Category ' + categorySelectHtml("mapCategorySelect", processCategoryOf("workflows:process-maps", m.id)) + "</label>" +
           categoryLegendHtml() +
-          '<span class="map-phase" role="group" aria-label="Current or future state">' + phaseBtns + "</span>" +
+          '<span class="map-phase" aria-label="Current state">Current state</span>' +
           '<span class="map-total" title="Estimated cost of running this process each month, from the time and rate on each step.' + (unplaced > 0 ? " The recorded steps are not on the canvas yet, so there is no cost to show." : "") + '">' + totalHtml + "</span>" +
           '<span class="spacer"></span>' +
           '<span class="map-dirty">' + (MB.dirty ? "Unsaved changes" : "Saved") + "</span>" +
           '<button type="button" class="btn" id="mapZoomOut" aria-label="Zoom out">−</button>' +
           '<span class="map-zoom-lbl" id="mapZoomLbl">' + Math.round(MB.zoom * 100) + '%</span>' +
           '<button type="button" class="btn" id="mapZoomIn" aria-label="Zoom in">+</button>' +
-          '<button type="button" class="btn" id="mapFitBtn" title="Fit the whole tree in view">Fit whole tree</button>' +
+          '<button type="button" class="btn" id="mapFitBtn" title="Fit the whole canvas in view">Fit whole canvas</button>' +
           '<button type="button" class="btn" id="mapAlignBtn">Align</button>' +
           '<button type="button" class="btn" id="mapAddStepBtn">+ Add step</button>' +
-          '<button type="button" class="btn btn-primary" id="mapSaveBtn">Save process tree</button>' +
+          '<button type="button" class="btn btn-primary" id="mapSaveBtn">Save workflow</button>' +
           "</div>" + workflowBarHtml(m.id) + notice + pendingBar + seedNote +
           '<div class="map-canvas" id="mapCanvas">' +
           '<div class="map-stage" id="mapStage" style="transform:translate(' + MB.pan.x + "px," + MB.pan.y + "px) scale(" + MB.zoom + ')">' +
@@ -24521,7 +25279,7 @@ export function initCrmApp(data, session, options) {
       function mapAlign() {
         var g = mapActiveGraph();
         if (isBranchedMap(g.nodes, g.edges)) {
-          MB.notice = "This process tree is branched, so Align leaves it exactly as it is. Align only lines up a straight-line tree.";
+          MB.notice = "This workflow is branched, so Align leaves it exactly as it is. Align only lines up a straight-line workflow.";
           renderMapBuilder();
           return;
         }
@@ -24551,9 +25309,10 @@ export function initCrmApp(data, session, options) {
       }
       function bindMapBuilder() {
         var back = $("mapBack");
-        if (back) back.addEventListener("click", function () { state.mapId = null; state.websitePageId = null; state.workflowId = null; MB = null; renderPage(); });
-        Array.prototype.forEach.call(document.querySelectorAll("[data-phase]"), function (b) {
-          b.addEventListener("click", function () { mapSetPhase(b.getAttribute("data-phase")); });
+        if (back) back.addEventListener("click", function () {
+          state.mapId = null; state.websitePageId = null; state.workflowId = null; MB = null;
+          state.module = "workflows"; state.selected = "workflows"; state.sub = "process-maps";
+          renderPage();
         });
         var px = $("mapPendingX");
         if (px) px.addEventListener("click", function () { MB.pendingPort = null; renderMapBuilder(); });
@@ -24567,7 +25326,7 @@ export function initCrmApp(data, session, options) {
         if (eDel) eDel.addEventListener("click", function (e) { e.stopPropagation(); mapDeleteEdge(MB.selEdge); });
         var ti = $("mapTitleInput");
         if (ti) ti.addEventListener("change", function () {
-          MB.map.title = ti.value.trim() || "New process tree";
+          MB.map.title = ti.value.trim() || "Untitled workflow";
           MB.dirty = true;
           renderCrumb();
           renderMapBuilder();
@@ -25032,7 +25791,7 @@ export function initCrmApp(data, session, options) {
           } else {
             body = "<h3>" + (n.kind === "start" ? "Start" : "End") + "</h3>" +
               '<label class="map-f-lbl">Title<input class="map-f" id="mapNodeTitle" type="text" value="' + esc(n.title) + '"></label>' +
-              '<p class="result-note">Start and End stay on the process tree.</p>';
+              '<p class="result-note">Start and End stay on the builder canvas.</p>';
           }
         }
         return '<div class="map-inspector" id="mapInspector" style="left:' + pos.left + "px;top:" + pos.top + 'px">' +
@@ -25180,7 +25939,7 @@ export function initCrmApp(data, session, options) {
         if (openLink) openLink.addEventListener("click", function () {
           var g = mapActiveGraph();
           var n = mapNodeById(g, MB.inspector.id);
-          if (n && n.subMapId) openMap(n.subMapId);
+          if (n && n.subMapId) openMap(n.subMapId, { canvas: true });
         });
         var nd = $("mapNodeDelete");
         if (nd) nd.addEventListener("click", function () { mapDeleteNode(MB.inspector.id); });
@@ -25199,7 +25958,7 @@ export function initCrmApp(data, session, options) {
         var g = mapActiveGraph();
         if (kind === "start" || kind === "end") {
           if (g.nodes.some(function (n) { return n.kind === kind; })) {
-            toast("This process tree already has a " + (kind === "start" ? "Start" : "End") + ".");
+            toast("This workflow already has a " + (kind === "start" ? "Start" : "End") + ".");
             return;
           }
           var tl = placementTopLeft(kind, { x: cx, y: cy });
@@ -25290,7 +26049,7 @@ export function initCrmApp(data, session, options) {
         var n = mapNodeById(g, id);
         if (!n) return;
         if (n.kind === "start" || n.kind === "end") {
-          toast("Start and End stay on the process tree.");
+          toast("Start and End stay on the builder canvas.");
           return;
         }
         if (n.kind === "gateway-if" || n.kind === "gateway-merge") {
@@ -25356,14 +26115,14 @@ export function initCrmApp(data, session, options) {
       }
 
       /* ================= Full-page workflow builder (Stream 3) ================
-         Clicking a workflow opens the workflow itself, at
-         #/workflows/workflows/:id, a full page: its fields, its linked
-         process tree, and its steps. The tree link stays inside the
-         builder; the row never jumps to the tree. Edit workflow opens
-         this page too, never the record side panel. A workflow's steps
-         are the task blocks of its linked tree: editing a step here
-         edits that tree (and saves it), so the builder and the canvas
-         can never disagree. */
+         Clicking a branch on the one process tree opens its workflow
+         itself, at #/workflows/workflows/:id, a full page: its
+         fields, its builder canvas, its trigger, and its steps. The
+         builder lives here in Workflows; the tree only arranges
+         branches. Edit workflow opens this page too, never the record
+         side panel. A workflow's steps are the task blocks of its
+         builder canvas: editing a step here edits that canvas (and
+         saves it), so the builder and the canvas can never disagree. */
       function openWorkflow(id) {
         var row = seedRow("workflows", "workflows", id);
         if (!row) { toast("That workflow does not exist."); return; }
@@ -25375,18 +26134,17 @@ export function initCrmApp(data, session, options) {
         state.query = ""; state.groupFilter = "all";
         closeSidebarMobile(); renderPage();
       }
-      /* The saved tree behind a workflow, materialized when needed: a
-         tree that has never been opened has no graph in the maps
-         database yet, so its recorded steps are placed (exactly like
-         the first open of the tree) and saved before the builder
-         shows its steps. */
+      /* The saved builder canvas behind a workflow, materialized when
+         needed: a canvas that has never been opened has no graph in
+         the maps database yet, so its recorded steps are placed and
+         saved before the builder shows its steps. */
       function materializeTree(mapId) {
         if (MAPS[mapId]) return MAPS[mapId];
-        var map = { id: mapId, title: mapTitle(mapId), seedKey: mapId, seedSteps: mapSeedSteps(mapId), current: mapDefaultGraph(), afterA: null, afterB: null, afterC: null, updatedAt: "", entity: mapEntityFromSeed(mapId) };
+        var map = { id: mapId, title: mapTitle(mapId), seedKey: mapId, seedSteps: mapSeedSteps(mapId), current: mapDefaultGraph(), updatedAt: "", entity: mapEntityFromSeed(mapId) };
         MAPS[mapId] = map;
         if ((map.seedSteps || 0) > 0) {
           var prevMB = MB;
-          MB = { map: JSON.parse(JSON.stringify(map)), phase: "current", zoom: 1, pan: { x: 0, y: 0 }, heights: {}, selNode: null, selEdge: null, inspector: null, menu: null, notice: "", dirty: false, fitDone: true, autoPlace: false, pendingPort: null };
+          MB = { map: JSON.parse(JSON.stringify(map)), zoom: 1, pan: { x: 0, y: 0 }, heights: {}, selNode: null, selEdge: null, inspector: null, menu: null, notice: "", dirty: false, fitDone: true, autoPlace: false, pendingPort: null };
           mapPlaceSeedSteps();
           var placed = MB.map;
           MB = prevMB;
@@ -25396,8 +26154,8 @@ export function initCrmApp(data, session, options) {
         }
         return MAPS[mapId];
       }
-      /* Persist a tree edited from the workflow builder, keeping the
-         in-memory copy in step so the canvas shows the same steps. */
+      /* Persist a canvas edited from the workflow builder, keeping
+         the in-memory copy in step so the canvas shows the same steps. */
       /* B2: await the revision-confirmed save. The draft object
          stays the in-memory map either way, so a conflict or a
          rejected save never discards the edit on screen, and no
@@ -25446,10 +26204,10 @@ export function initCrmApp(data, session, options) {
         var entityOpts = entityList().map(function (e) { return '<option value="' + esc(e.tag) + '"' + (entity === e.tag ? " selected" : "") + ">" + esc(e.legalName) + "</option>"; }).join("");
         var stepsHtml = "";
         if (!mp) {
-          stepsHtml = '<p class="result-note">No process tree linked yet, so steps have nowhere to live. Create a process tree for ' + esc(entityDisplayName(entity)) + ' and the first step will start on its canvas, assigned to the workflow role.</p>' +
-            '<div class="meetings-actions"><button type="button" class="btn btn-primary" id="wfCreateTree2"' + dis + '>Create process tree</button></div>';
+          stepsHtml = '<p class="result-note">No builder canvas yet, so steps have nowhere to live. Create the builder canvas for ' + esc(entityDisplayName(entity)) + ' and the first step will start on it, assigned to the workflow role.</p>' +
+            '<div class="meetings-actions"><button type="button" class="btn btn-primary" id="wfCreateTree2"' + dis + '>Create builder canvas</button></div>';
         } else if (!taskNodes.length) {
-          stepsHtml = '<p class="result-note">This tree has no steps on its canvas yet. <button type="button" class="btn btn-small" id="wfOpenTree2">Open the process tree</button> and place its recorded steps, or add the first step below.</p>';
+          stepsHtml = '<p class="result-note">This workflow has no steps on its canvas yet. <button type="button" class="btn btn-small" id="wfOpenTree2">Open the builder canvas</button> and place its recorded steps, or add the first step below.</p>';
         } else {
           stepsHtml = '<div class="wf-steps">' + taskNodes.map(function (n, i) {
             var step = mapStepForNode(g, n);
@@ -25476,11 +26234,11 @@ export function initCrmApp(data, session, options) {
           '<input id="wfTitleInput" class="map-title-input" type="text" value="' + esc(name) + '" aria-label="Workflow name"' + dis + '>' +
           '<span class="map-total">' + esc(status) + ' · ' + esc(runs) + ' runs</span>' +
           '<span class="spacer"></span>' +
-          (mp ? '<button type="button" class="btn" id="wfOpenTree">Open process tree</button>' : "") +
+          (mp ? '<button type="button" class="btn" id="wfOpenTree">Open builder canvas</button>' : "") +
           "</div>" +
           (readOnly ? '<p class="result-note role-readonly-note">Read-only for your role. You can view this workflow but not change it.</p>' : "") +
           '<div id="wfSaveNotice">' + wfSaveNoticeHtml(mp) + "</div>" +
-          '<section class="wf-section wf-canvas-first"><h3>Process map</h3>' + workflowCanvasStripHtml(mp) + "</section>" +
+          '<section class="wf-section wf-canvas-first"><h3>Builder canvas</h3>' + workflowCanvasStripHtml(mp) + "</section>" +
           '<div class="wf-fields">' +
           '<label class="map-f-lbl">Trigger<span class="map-f-static" id="wfTriggerLabel">' + esc(trigger || "Manual") + "</span></label>" +
           '<label class="map-f-lbl">Status<select class="map-f" id="wfStatus"' + dis + '>' + ["Active", "Paused"].map(function (s) { return '<option value="' + s + '"' + (status === s ? " selected" : "") + ">" + s + "</option>"; }).join("") + "</select></label>" +
@@ -25494,13 +26252,14 @@ export function initCrmApp(data, session, options) {
              the engine. Free text no longer pretends to execute. */
           '<section class="wf-section" id="wfTriggerSection"><h3>Trigger and runs</h3>' +
           '<p class="result-note">Loading trigger, published versions, and runs...</p></section>' +
-          '<section class="wf-section"><h3>Process tree</h3>' +
-          '<p class="result-note">The workflow\'s steps live on its tree. Open the tree to move blocks on the canvas; edit the steps below to change what they say and cost.</p>' +
-          '<div class="wf-tree-row"><select class="map-f wf-tree-select" id="wfTreeSelect" aria-label="Linked process tree"' + dis + '><option value="">No process tree</option>' + mapSelectOptions(mapId) + "</select>" +
-          (mp ? '<button type="button" class="btn" id="wfOpenTree3">Open process tree</button>' : "") +
-          '<button type="button" class="btn' + (mp ? "" : " btn-primary") + '" id="wfCreateTree"' + dis + '>' + (mp ? "Create a new process tree" : "Create process tree") + "</button>" +
+          '<section class="wf-section"><h3>Process tree branch</h3>' +
+          '<p class="result-note">This workflow sits on the one process tree for ' + esc(entityDisplayName(entity)) + ' as a ' + esc(processCategoryOf("workflows:workflows", wfId) || "Operations") + ' branch. Its steps live on its builder canvas here in Workflows: open the canvas to move blocks, or edit the steps below to change what they say and cost.</p>' +
+          '<div class="wf-tree-row">' +
+          '<button type="button" class="btn" id="wfOpenTreePage">Open process tree</button>' +
+          (mp ? '<button type="button" class="btn" id="wfOpenTree3">Open builder canvas</button>' : "") +
+          (mp ? "" : '<button type="button" class="btn btn-primary" id="wfCreateTree"' + dis + '>Create builder canvas</button>') +
           "</div>" +
-          (mp && mapEntity(mp) !== entity ? '<p class="result-note">The linked tree belongs to ' + esc(entityDisplayName(mapEntity(mp))) + ". This workflow belongs to " + esc(entityDisplayName(entity)) + ". Create a process tree here to link a tree from this business.</p>" : "") +
+          (mp && mapEntity(mp) !== entity ? '<p class="result-note">The linked canvas belongs to ' + esc(entityDisplayName(mapEntity(mp))) + ". This workflow belongs to " + esc(entityDisplayName(entity)) + ".</p>" : "") +
           '<datalist id="wfRoleOptions">' + processTreeRoleOptions(entity).map(function (r) { return '<option value="' + esc(r) + '"></option>'; }).join("") + "</datalist></section>" +
           '<section class="wf-section"><h3>Steps' + (taskNodes.length ? " (" + taskNodes.length + ")" : "") + '</h3>' +
           (mp ? '<p class="result-note">Total cost: <strong id="wfTotal">' + money(total) + '/mo</strong> from the time and rate on each step.</p>' : "") +
@@ -25560,7 +26319,9 @@ export function initCrmApp(data, session, options) {
         }
         var back = $("wfBack");
         if (back) back.addEventListener("click", function () { goToSub("workflows", "workflows"); });
-        function openTree() { if (mp) openMap(mp.id); }
+        function openTree() { if (mp) openMap(mp.id, { canvas: true }); }
+        var treePageBtn = $("wfOpenTreePage");
+        if (treePageBtn) treePageBtn.addEventListener("click", function () { goToSub("workflows", "process-maps"); });
         ["wfOpenTree", "wfOpenTree2", "wfOpenTree3"].forEach(function (id) {
           var b = $(id);
           if (b) b.addEventListener("click", openTree);
@@ -25605,13 +26366,6 @@ export function initCrmApp(data, session, options) {
               entity: wfRow ? (cellText(wfRow[7]) || state.activeEntity) : state.activeEntity,
               category: processCategoryOf("workflows:workflows", wfId)
             });
-          });
-        });
-        var tsel = $("wfTreeSelect");
-        if (tsel) tsel.addEventListener("change", function () {
-          saveCustom("map", tsel.value).then(function (res) {
-            announce(res, tsel.value ? "Linked." : "Link cleared.");
-            if (res.ok) renderWorkflowBuilder();
           });
         });
         loadWorkflowTrigger(wfId, mp, readOnly);
@@ -25704,7 +26458,7 @@ export function initCrmApp(data, session, options) {
           renderWorkflowBuilder();
           wfSaveTree(mp).then(function (res) {
             refreshSaveNotice();
-            announce(res, "Step added to the process tree and saved.");
+            announce(res, "Step added to the workflow and saved.");
             if (!res.ok) renderWorkflowBuilder();
           });
         });
@@ -25749,8 +26503,8 @@ export function initCrmApp(data, session, options) {
             '<label class="map-f-lbl">Filter equals<input class="map-f" id="wfTrigFilterEquals" type="text" value="' + esc(filter.equals || "") + '" placeholder="Exact value (optional)"' + dis + "></label>" +
             '<label class="map-f-lbl">Published version<select class="map-f" id="wfTrigVersion"' + dis + ">" +
             (versions.length
-              ? versions.map(function (v) { return '<option value="' + esc(v.id) + '"' + (versionId === v.id ? " selected" : "") + ">" + esc(v.phase) + " v" + v.version_no + "</option>"; }).join("")
-              : '<option value="">Publish a version on the process tree first</option>') +
+              ? versions.map(function (v) { return '<option value="' + esc(v.id) + '"' + (versionId === v.id ? " selected" : "") + ">Current state v" + v.version_no + "</option>"; }).join("")
+              : '<option value="">Publish a Current state version first</option>') +
             "</select></label>" +
             '<label class="map-f-lbl">Status<span class="map-f-static">' + esc(status) + " (set above)</span></label>" +
             "</div>" +
@@ -25770,7 +26524,7 @@ export function initCrmApp(data, session, options) {
                     (mp ? '<button type="button" class="btn btn-small" data-wf-open-run="' + esc(run.id) + '">Open run</button>' : "") +
                     "</div>";
                 }).join("")
-              : '<p class="result-note">No runs yet. Save an Active trigger, then submit the source form, or start a run from the process tree.</p>');
+              : '<p class="result-note">No runs yet. Save an Active trigger, then submit the source form, or start a run from the builder canvas.</p>');
           function triggerBody() {
             return {
               workflowId: wfId, mapId: mapId,
@@ -25783,7 +26537,7 @@ export function initCrmApp(data, session, options) {
           }
           var saveBtn = $("wfTrigSave");
           if (saveBtn) saveBtn.addEventListener("click", function () {
-            if (!mp) { toast("Link a process tree before saving a trigger."); return; }
+            if (!mp) { toast("Create the builder canvas before saving a trigger."); return; }
             saveBtn.disabled = true;
             mapRunApi(Object.assign({ action: "save-trigger" }, triggerBody())).then(function (res) {
               saveBtn.disabled = false;
@@ -25816,7 +26570,7 @@ export function initCrmApp(data, session, options) {
           });
           Array.prototype.forEach.call(el.querySelectorAll("[data-wf-open-run]"), function (b) {
             b.addEventListener("click", function () {
-              openMap(mp.id);
+              openMap(mp.id, { canvas: true });
               toast("Run " + b.getAttribute("data-wf-open-run") + " is in the Run this process panel below the canvas.");
             });
           });

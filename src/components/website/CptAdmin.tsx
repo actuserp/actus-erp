@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { FieldGroupEditor } from "./FieldGroupEditor";
 import { DeviceToggle, type DeviceId } from "./DeviceToggle";
+import { cptShowInSidebar } from "@/lib/nav-rules.js";
 
 type Json = Record<string, unknown>;
 const SUPPORTS = ["title", "editor", "featured image", "excerpt", "author", "revisions"];
@@ -31,7 +32,7 @@ export function CptAdmin() {
   const [overrideScope, setOverrideScope] = useState<"post" | "template">("post");
   const [form, setForm] = useState({
     label: "", singular: "", slug: "", archive: true, archiveSlug: "", public: true,
-    menuPosition: 20, sitemap: true, schema: "WebPage", dbKey: "website:pages",
+    menuPosition: 20, sitemap: true, showInSidebar: true, schema: "WebPage", dbKey: "website:pages",
     supports: [...SUPPORTS],
   });
 
@@ -68,7 +69,7 @@ export function CptAdmin() {
         settings: {
           singular: form.singular, archive: form.archive,
           archiveSlug: form.archiveSlug || `/${form.slug}`, supports: form.supports,
-          menuPosition: form.menuPosition, sitemap: form.sitemap,
+          menuPosition: form.menuPosition, sitemap: form.sitemap, showInSidebar: form.showInSidebar,
         },
       }),
     });
@@ -173,6 +174,30 @@ export function CptAdmin() {
           </button>
         ))}
       </div>
+      <p>Show in the Website sidebar: a type that is on gets its own sidebar item opening its records list. The choice is saved on the type.</p>
+      <ul>
+        {seeded.map((t) => {
+          const on = cptShowInSidebar(t as { id: string; label: string; settings?: { showInSidebar?: boolean } });
+          return (
+            <li key={"sidebar-" + String(t.id)}>
+              <label>
+                <input type="checkbox" checked={on} onChange={async (e) => {
+                  const j = await api("/api/website/post-types", {
+                    method: "POST",
+                    body: JSON.stringify({
+                      id: String(t.id), label: String(t.label), dbKey: String(t.dbKey),
+                      slugPattern: String(t.slugPattern), public: t.public !== false,
+                      settings: { showInSidebar: e.target.checked },
+                    }),
+                  });
+                  setMsg(j.ok ? `${String(t.label)} sidebar item ${e.target.checked ? "on" : "off"}.` : `Save failed: ${String(j.error ?? "")}`);
+                  void refresh();
+                }} /> {String(t.label)}
+              </label>
+            </li>
+          );
+        })}
+      </ul>
 
       <details style={{ marginTop: 16 }}>
         <summary><strong>Add new post type</strong> (one screen)</summary>
@@ -197,6 +222,7 @@ export function CptAdmin() {
         <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginTop: 10 }}>
           <label><input type="checkbox" checked={form.archive} onChange={(e) => setForm({ ...form, archive: e.target.checked })} /> Archive</label>
           <label><input type="checkbox" checked={form.public} onChange={(e) => setForm({ ...form, public: e.target.checked })} /> Public</label>
+          <label><input type="checkbox" checked={form.showInSidebar} onChange={(e) => setForm({ ...form, showInSidebar: e.target.checked })} /> Show in Website sidebar</label>
           <label><input type="checkbox" checked={form.sitemap} onChange={(e) => setForm({ ...form, sitemap: e.target.checked })} /> Include in sitemap</label>
           {SUPPORTS.map((s) => (
             <label key={s}><input type="checkbox" checked={form.supports.includes(s)}

@@ -19,9 +19,12 @@ working setup and an empty book of business.
   hidden columns, column order, views with their settings, and the
   active view. Databases owned by another business's custom tabs
   stay behind, and so do deleted databases.
-- Process maps and SOPs: every map for the business (Current and
-  Future A, B, and C), with skill and SOP references remapped to the
-  installed copies, plus the SOP library guides.
+- Workflow builder canvases and SOPs: every canvas for the business
+  (Current state only), with skill and SOP references remapped to
+  the installed copies, plus the SOP library guides. A template
+  exported before collect item 10 that carries legacy alternate
+  designs has them preserved in the legacy design archive on
+  install, off every screen.
 - Automations and AI skills: automation rules with counters reset,
   skills with their versions, skill-to-task links, and the AI
   approval mode.

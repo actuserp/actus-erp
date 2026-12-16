@@ -52,6 +52,11 @@ import { ACTUS_POST_TYPES, SEO_SECTION_FIELDS, sectionFields, templateBody } fro
 import { actusStarterPage } from "./website/builder";
 import { createHash } from "node:crypto";
 import { stringifyPuckBody } from "./website/puck-data";
+import { ensureDemoLocations, missingDemoLocations } from "./accounting-reports";
+import {
+  applyProcessTreeConsolidation,
+  planProcessTreeConsolidationFromDb,
+} from "./process-tree";
 
 export const PAYROLL_DB = "hr:payroll";
 export const PAY_STUBS_DB = "hr:pay-stubs";
@@ -578,6 +583,8 @@ export type SweepRepairPlan = {
   websitePagesRescoped: number;
   websiteRepairItems: string[];
   websiteWarnings: string[];
+  /** Accounting Reports locations (collect 9): named preview items. */
+  accountingRepairItems: string[];
   demoTag: string;
 };
 
@@ -744,6 +751,7 @@ export function planSweepRepair(
     websitePagesRescoped: 0,
     websiteRepairItems: [],
     websiteWarnings: [],
+    accountingRepairItems: [],
     demoTag: "",
   };
   const dirty = new Map<string, { dbKey: string; id: string; cells: unknown[] }>();
@@ -1671,6 +1679,26 @@ export function planSweepRepair(
     }
   }
 
+  // Accounting locations (collect item 9, Dec 16, 2026): journal
+  // entries gain a Location column so activity can be assigned to
+  // a place the business operates from. Existing rows keep every
+  // cell; the new cell reads blank (No location) until assigned,
+  // and reports also read the location from the source document
+  // that posted the entry. Named in the preview; once the column
+  // exists the second preview is empty for this item.
+  {
+    const journal = tables.get("accounting:journal-entries");
+    if (journal && colIdx(journal, "Location") < 0) {
+      plan.colUpdates.push({
+        dbKey: "accounting:journal-entries",
+        cols: [...journal.cols, ["Location", "chip"]],
+      });
+      plan.accountingRepairItems.push(
+        "Journal entries gain a Location column for location reporting (existing entries keep their figures and read as No location until assigned)"
+      );
+    }
+  }
+
   // Research notes scoping: real research belongs to Entity 2 when it
   // exists, not to every entity. Adds the Entity column when missing.
   {
@@ -2407,7 +2435,7 @@ export function planSweepRepair(
         insertRow("website:post-types", def.id, {
           "Post type": def.label, Database: "website:pages", "Slug pattern": def.slugPattern,
           Public: "Yes", "Single template": `${def.id}-single`, Schema: def.schema,
-          Settings: JSON.stringify({ singular: def.singular, archiveSlug: def.archiveSlug, archive: Boolean(def.archiveSlug), supports: ["title", "editor", "featured image", "excerpt", "author", "revisions"], menuPosition: 20, sitemap: true }),
+          Settings: JSON.stringify({ singular: def.singular, archiveSlug: def.archiveSlug, archive: Boolean(def.archiveSlug), supports: ["title", "editor", "featured image", "excerpt", "author", "revisions"], menuPosition: 20, sitemap: true, showInSidebar: def.showInSidebar }),
         });
         for (const kind of ["single", "archive"] as const) {
           insertRow("website:templates", `${def.id}-${kind}`, {
@@ -2857,12 +2885,19 @@ export type DataRepairReport = {
     websitePagesRescoped: number;
     websiteRepairItems: string[];
     websiteWarnings: string[];
+    accountingRepairItems: string[];
     dashboardsBackfilled: number;
     savedSearchesBackfilled: number;
     emptyTestOrphansRemoved: string[];
     keptDatabases: { key: string; records: number }[];
   };
   bankFeed: { tagged: number; entity: string };
+  /** One process tree consolidation (collect items 10 and 11):
+   *  named items, plus the branch/step/cost rollup per business. */
+  processTree: {
+    items: string[];
+    totals: Record<string, { branches: number; steps: number; costPerMonth: number }>;
+  };
   items: string[];
   counts: { items: number; websitePagesRescoped: number; keptDatabases: number };
   summary: string;
@@ -3055,6 +3090,23 @@ export async function applyDataRepair(
     savedSearchesBackfilled = demoTag === "Entity 1" ? 0 : Number(searches?.c ?? 0);
   } catch { savedSearchesBackfilled = 0; }
 
+  // Demo locations (collect item 9, Dec 16, 2026): the named
+  // places Demo Company operates from, seeded for the Demo
+  // business tag this install actually uses. Migration 0035 seeds
+  // Entity 1 for fresh installs; an install whose Demo business
+  // carries another tag gets its rows here, named in the preview.
+  // A missing table names nothing: the migration lands first.
+  let demoLocationsMissing: string[] = [];
+  try {
+    demoLocationsMissing = await missingDemoLocations(db, demoTag);
+  } catch { demoLocationsMissing = []; }
+  const accountingRepairItems = [
+    ...sweep.accountingRepairItems,
+    ...(demoLocationsMissing.length
+      ? [`Demo locations ${demoLocationsMissing.join(" and ")} are added for Demo Company (${demoTag})`]
+      : []),
+  ];
+
   // Kept databases (Batch E, Dec 14, 2026): a custom database left
   // behind when its tab was deleted with "keep the data" (the Fire
   // Tab case), or any custom database no tab points at. The repair
@@ -3081,6 +3133,7 @@ export async function applyDataRepair(
   } catch { keptDatabases = []; }
   const emptyTestOrphans: string[] = [];
 
+
   // Changed/summary computation (Dec 13, 2026 doctor fix, separable
   // from the sweep planning above): drop planned writes that match
   // the current rows exactly, so the preview flag only rises on a
@@ -3102,6 +3155,16 @@ export async function applyDataRepair(
   });
   sweep.crmInserts = sweep.crmInserts.filter((c) => !crmBefore.get(c.db)?.has(c.id));
 
+  // One process tree per business, Current state only (collect
+  // items 10 and 11). The plan names every branch, workflow, and
+  // legacy alternate-design archive; rows the sweep is about to
+  // restore ride along so one preview covers them and the next
+  // preview is empty. Applying runs inside the repair transaction.
+  const processTreePlan = await planProcessTreeConsolidationFromDb(db, [
+    ...sweep.inserts.filter((i) => i.dbKey.startsWith("workflows:")),
+    ...sweep.updates.filter((u) => u.dbKey.startsWith("workflows:")),
+  ]);
+
   const sweepChanged =
     sweep.updates.length > 0 ||
     sweep.inserts.length > 0 ||
@@ -3113,7 +3176,9 @@ export async function applyDataRepair(
     sweep.customColInserts.length > 0;
 
   const changed =
+    processTreePlan.changed ||
     sweepChanged ||
+    demoLocationsMissing.length > 0 ||
     dashboardsBackfilled > 0 ||
     savedSearchesBackfilled > 0 ||
     bankFeedTagged > 0 ||
@@ -3191,6 +3256,8 @@ export async function applyDataRepair(
       if (pipelineUpdate) await updateSeedRow(db, PIPELINE_DB, pipelineUpdate.id, pipelineUpdate.cells, actor);
       if (pipelineInsert) await insertSeedRow(db, PIPELINE_DB, String(pipelineInsert[0]), pipelineInsert, actor);
       for (const u of bugUpdates) await updateSeedRow(db, BUGS_DB, u.id, u.cells, actor);
+      if (demoLocationsMissing.length) await ensureDemoLocations(db, demoTag);
+      await applyProcessTreeConsolidation(db, processTreePlan, { actor, today });
       await db.exec("COMMIT");
     } catch (err) {
       try {
@@ -3207,6 +3274,7 @@ export async function applyDataRepair(
   // every record in place for the All databases restore path.
 
   const parts: string[] = [];
+  for (const item of processTreePlan.items) parts.push(item.charAt(0).toLowerCase() + item.slice(1));
   if (payroll.netsFixed.length) parts.push(`${payroll.netsFixed.length} pay-run net${payroll.netsFixed.length === 1 ? "" : "s"} fixed`);
   if (payroll.payDatesSet.length) parts.push(`${payroll.payDatesSet.length} pay date${payroll.payDatesSet.length === 1 ? "" : "s"} set`);
   if (payroll.periodsMoved.length)
@@ -3235,6 +3303,7 @@ export async function applyDataRepair(
       `${sweep.strandedTestNotesRemoved} stranded test research note${sweep.strandedTestNotesRemoved === 1 ? "" : "s"} removed`
     );
   if (bankFeedTagged) parts.push(`${bankFeedTagged} pooled bank feed rows tagged ${bankFeedEntity}`);
+  for (const item of accountingRepairItems) parts.push(item);
   if (sweep.websiteMurphyRetagged) parts.push(`${sweep.websiteMurphyRetagged} website rows scoped to Murphy Bed Plans`);
   if (sweep.websitePagesRescoped) parts.push(`${sweep.websitePagesRescoped} website pages scoped to their owning business`);
   if (dashboardsBackfilled) parts.push(`${dashboardsBackfilled} dashboards scoped to Demo Company`);
@@ -3295,12 +3364,14 @@ export async function applyDataRepair(
       websitePagesRescoped: sweep.websitePagesRescoped,
       websiteRepairItems: sweep.websiteRepairItems,
       websiteWarnings: sweep.websiteWarnings,
+      accountingRepairItems,
       dashboardsBackfilled,
       savedSearchesBackfilled,
       emptyTestOrphansRemoved: emptyTestOrphans,
       keptDatabases,
     },
     bankFeed: { tagged: bankFeedTagged, entity: bankFeedEntity },
+    processTree: { items: processTreePlan.items, totals: processTreePlan.totals },
     items: [...(changed ? [...sweep.websiteRepairItems, ...parts.filter((part) => !part.includes("website pages scoped"))] : []), ...sweep.websiteWarnings],
     counts: { items: (changed ? [...sweep.websiteRepairItems, ...parts.filter((part) => !part.includes("website pages scoped"))].length : 0) + sweep.websiteWarnings.length, websitePagesRescoped: sweep.websitePagesRescoped, keptDatabases: keptDatabases.length },
     summary,

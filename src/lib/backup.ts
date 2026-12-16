@@ -403,6 +403,19 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
     ],
     orderBy: "updated_at, id",
   },
+  // Collect items 10 and 11: legacy alternate designs archived out
+  // of Actus ride along in backups so restoring never loses them.
+  // The process_maps after_* columns above stay in the format for
+  // the same reason: a pre-consolidation backup restores whole, and
+  // the Doctor archives what it finds.
+  process_design_archive: {
+    cols: [
+      { name: "id" }, { name: "entity" }, { name: "map_id" },
+      { name: "map_title" }, { name: "design_key" },
+      { name: "graph_json", json: true }, { name: "archived_at" },
+    ],
+    orderBy: "entity, map_id, design_key",
+  },
   // Batch A P0 (migration 0020): period closes, payroll originator
   // settings, and recovery rehearsal records restore with the books.
   period_closes: {
@@ -769,6 +782,30 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
     ],
     orderBy: "entity, period",
   },
+  // Accounting Reports and locations (migration 0035): named
+  // locations, per-user location grants, and saved report card
+  // layouts travel with the install. A backup taken before 0035
+  // has none of the three; they read as empty in validateBackup.
+  accounting_locations: {
+    cols: [
+      { name: "id" }, { name: "entity" }, { name: "name" }, { name: "status" },
+      { name: "notes" }, { name: "created_at" }, { name: "updated_at" },
+    ],
+    orderBy: "entity, name",
+  },
+  location_access_grants: {
+    cols: [
+      { name: "entity" }, { name: "user_key" }, { name: "location_name" }, { name: "created_at" },
+    ],
+    orderBy: "entity, user_key, location_name",
+  },
+  accounting_report_layouts: {
+    cols: [
+      { name: "entity" }, { name: "user_key" },
+      { name: "layout_json", json: true }, { name: "updated_at" },
+    ],
+    orderBy: "entity, user_key",
+  },
 };
 
 function parseJsonColumn(value: unknown): unknown {
@@ -834,6 +871,9 @@ async function selectTableRows(
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
     if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "user_active_views" || table === "user_layouts" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs" || table.startsWith("widget_") || table === "website_proposals" || table.startsWith("referral")) && isMissingTableError(err)) return [];
+    // Accounting Reports tables (migration 0035) read as empty on
+    // a database that predates them, the same tolerance as above.
+    if ((table === "accounting_locations" || table === "location_access_grants" || table === "accounting_report_layouts") && isMissingTableError(err)) return [];
     // A column added by a later migration (quote_id, migration 0008)
     // does not exist yet on an older database: retry without it and
     // read it as null, so export and counts keep working there. Only
@@ -940,6 +980,7 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
         "user_active_views", "user_layouts",
         "widget_record_creates", "widget_approvals", "widget_drafts",
         "referral_partners", "referrals", "referral_commissions",
+        "accounting_locations", "location_access_grants", "accounting_report_layouts",
       ].includes(name)) {
         tables[name] = [];
         continue;

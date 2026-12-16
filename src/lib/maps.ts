@@ -17,6 +17,7 @@
 
 import type { ActusDb } from "./db";
 import { assertEntityAccess, normalizeEntityTag } from "./company-access";
+import { PROCESS_TREE_SEED_KEY } from "./process-tree";
 
 export type MapGraph = { nodes: unknown[]; edges: unknown[]; steps: unknown[] };
 
@@ -24,10 +25,10 @@ export type SaveMapInput = {
   id: string;
   title: string;
   seedKey?: string | null;
+  /** The Current state graph. Actus keeps no alternate designs:
+   *  legacy ones are archived by the Doctor consolidation and a
+   *  save never writes or clears those columns. */
   current: MapGraph;
-  afterA?: MapGraph | null;
-  afterB?: MapGraph | null;
-  afterC?: MapGraph | null;
   entity?: string | null;
   /** Revision the editor loaded. Omit only for a brand-new map. */
   revision?: number | null;
@@ -75,9 +76,12 @@ async function deleteMapLocked(
   callerEntities: string[] | null
 ): Promise<boolean> {
   const existing = (await db
-    .prepare("SELECT entity FROM process_maps WHERE id = ?")
-    .get(id)) as { entity: string | null } | undefined;
+    .prepare("SELECT entity, seed_key FROM process_maps WHERE id = ?")
+    .get(id)) as { entity: string | null; seed_key?: string | null } | undefined;
   if (!existing) return false;
+  // The one process tree is the spine of the business. Branches come
+  // and go; the tree itself is never deleted through this route.
+  if (existing.seed_key === PROCESS_TREE_SEED_KEY) return false;
   assertEntityAccess(callerEntities, normalizeEntityTag(existing.entity));
   await db.prepare("DELETE FROM process_maps WHERE id = ?").run(id);
   // The seed-row mirror, when present, goes with the tree so lists
@@ -128,16 +132,13 @@ async function saveMapLocked(
       if (withRevision) {
         await db
           .prepare(
-            `UPDATE process_maps SET title = ?, seed_key = ?, current_json = ?, after_a_json = ?,
-             after_b_json = ?, after_c_json = ?, updated_at = ?, revision = ? WHERE id = ?`
+            `UPDATE process_maps SET title = ?, seed_key = ?, current_json = ?,
+             updated_at = ?, revision = ? WHERE id = ?`
           )
           .run(
             input.title,
             input.seedKey ?? null,
             JSON.stringify(input.current),
-            input.afterA ? JSON.stringify(input.afterA) : null,
-            input.afterB ? JSON.stringify(input.afterB) : null,
-            input.afterC ? JSON.stringify(input.afterC) : null,
             today,
             nextRevision,
             input.id
@@ -145,16 +146,13 @@ async function saveMapLocked(
       } else {
         await db
           .prepare(
-            `UPDATE process_maps SET title = ?, seed_key = ?, current_json = ?, after_a_json = ?,
-             after_b_json = ?, after_c_json = ?, updated_at = ? WHERE id = ?`
+            `UPDATE process_maps SET title = ?, seed_key = ?, current_json = ?,
+             updated_at = ? WHERE id = ?`
           )
           .run(
             input.title,
             input.seedKey ?? null,
             JSON.stringify(input.current),
-            input.afterA ? JSON.stringify(input.afterA) : null,
-            input.afterB ? JSON.stringify(input.afterB) : null,
-            input.afterC ? JSON.stringify(input.afterC) : null,
             today,
             input.id
           );
@@ -165,37 +163,38 @@ async function saveMapLocked(
     if (typeof input.revision === "number" && input.revision > 0) {
       throw new MapConflictError(0);
     }
+    if (input.seedKey === PROCESS_TREE_SEED_KEY) {
+      // One process tree per business, enforced at the write path.
+      const spine = (await db
+        .prepare("SELECT id FROM process_maps WHERE seed_key = ? AND entity = ?")
+        .get(PROCESS_TREE_SEED_KEY, entity)) as { id: string } | undefined;
+      if (spine && spine.id !== input.id) throw new MapConflictError(0);
+    }
     if (withRevision) {
       await db
         .prepare(
-          `INSERT INTO process_maps (id, title, seed_key, current_json, after_a_json, after_b_json, after_c_json, updated_at, entity, revision)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+          `INSERT INTO process_maps (id, title, seed_key, current_json, updated_at, entity, revision)
+           VALUES (?, ?, ?, ?, ?, ?, 1)`
         )
         .run(
           input.id,
           input.title,
           input.seedKey ?? null,
           JSON.stringify(input.current),
-          input.afterA ? JSON.stringify(input.afterA) : null,
-          input.afterB ? JSON.stringify(input.afterB) : null,
-          input.afterC ? JSON.stringify(input.afterC) : null,
           today,
           entity
         );
     } else {
       await db
         .prepare(
-          `INSERT INTO process_maps (id, title, seed_key, current_json, after_a_json, after_b_json, after_c_json, updated_at, entity)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO process_maps (id, title, seed_key, current_json, updated_at, entity)
+           VALUES (?, ?, ?, ?, ?, ?)`
         )
         .run(
           input.id,
           input.title,
           input.seedKey ?? null,
           JSON.stringify(input.current),
-          input.afterA ? JSON.stringify(input.afterA) : null,
-          input.afterB ? JSON.stringify(input.afterB) : null,
-          input.afterC ? JSON.stringify(input.afterC) : null,
           today,
           entity
         );

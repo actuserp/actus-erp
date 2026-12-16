@@ -1,7 +1,8 @@
 // /api/process-runs: executable workflows (Batch C, IDs 13-20, 32,
-// 33, 36; Review B3-B6). Publish an immutable version, compare
-// Current against Future A/B/C, record the chosen alternative,
-// start a run bound to a picked record, move it step by step,
+// 33, 36; Review B3-B6). Publish an immutable Current state
+// version (alternate designs are BPIC diagnostic territory and are
+// archived out of Actus), start a run bound to a picked record,
+// move it step by step,
 // acknowledge the frozen step's SOP, version AI skills, run the
 // frozen step's skill into a reviewable draft, and save/preview the
 // typed workflow trigger. Session gated and scoped to a business
@@ -133,21 +134,25 @@ export async function POST(request: Request) {
   const canManage = session.role === "Admin" || session.role === "Manager";
   try {
     if (action === "compare") {
+      // Current state summary only. Any alternate-design graphs a
+      // stale client sends are ignored, never echoed back.
       const graphs = (body.graphs ?? {}) as Partial<Record<Phase, ProcessGraph>>;
-      return authJson({ comparison: compareDesigns(graphs) });
+      return authJson({ comparison: compareDesigns({ current: graphs.current ?? null }) });
     }
     if (action === "publish") {
       if (!canManage) return authJson({ error: "Admin or Manager only" }, 403);
-      const phase = text(body, "phase");
+      const phase = text(body, "phase") || "current";
       if (!isPhase(phase) || !text(body, "mapId") || !body.graph) {
-        return authJson({ error: "Pick a design (Current, Future A, B, or C) and send its graph." }, 400);
+        return authJson({ error: "Actus publishes the Current state only. Send the Current state graph." }, 400);
       }
       return authJson(await publishVersion(db, entity, text(body, "mapId"), phase, body.graph as ProcessGraph, session.name));
     }
     if (action === "choose-design") {
       if (!canManage) return authJson({ error: "Admin or Manager only" }, 403);
-      const phase = text(body, "phase");
-      if (!isPhase(phase) || !text(body, "mapId")) return authJson({ error: "Pick the chosen alternative." }, 400);
+      const phase = text(body, "phase") || "current";
+      if (!isPhase(phase) || !text(body, "mapId")) {
+        return authJson({ error: "Actus keeps the Current state only. Alternate designs belong to the BPIC diagnostic." }, 400);
+      }
       return authJson(await recordDesignChoice(db, entity, text(body, "mapId"), phase, session.name, text(body, "note")));
     }
     if (action === "start-run") {

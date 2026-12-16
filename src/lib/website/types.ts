@@ -46,6 +46,11 @@ export type PostType = {
     supports?: string[];
     menuPosition?: number;
     sitemap?: boolean;
+    // Show this content type as its own item in the Website sidebar.
+    // Absent means the default in src/lib/nav-rules.js applies; an
+    // explicit true or false is the user's choice and is preserved
+    // by repair, reseed, and settings saves.
+    showInSidebar?: boolean;
   };
 };
 

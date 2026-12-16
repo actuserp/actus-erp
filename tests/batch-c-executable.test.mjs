@@ -113,19 +113,18 @@ function fakeDb() {
   };
 }
 
-test("ID 13/14: compare Current and Future A/B/C on labor, cost, wait, capacity", () => {
-  const future = { ...graph, steps: graph.steps.map((s) => ({ ...s, verified: true, waitMinutesPerRun: 60 })) };
-  const cmp = lib.compareDesigns({ current: graph, afterA: future, afterB: null, afterC: null });
-  assert.equal(cmp.length, 4);
-  assert.equal(cmp[0].label, "Current");
+test("ID 13/14: Current state summary on labor, cost, wait, capacity", () => {
+  // Collect item 10: alternate designs left Actus, so the summary
+  // covers the Current state only.
+  const cmp = lib.compareDesigns({ current: graph });
+  assert.equal(cmp.length, 1);
+  assert.equal(cmp[0].label, "Current state");
   assert.ok(cmp[0].laborHoursPerMonth > 0 && cmp[0].costPerMonth > 0);
   assert.equal(cmp[0].waitMinutesPerRun, 3150);
   assert.equal(cmp[0].estimates, 1, "unverified step is an estimate");
   assert.equal(cmp[0].verified, false);
-  assert.equal(cmp[1].verified, true);
-  assert.ok(cmp[1].waitMinutesPerRun < cmp[0].waitMinutesPerRun);
   assert.ok(cmp[0].capacityRunsPerMonth > 0);
-  assert.equal(cmp[2].steps, 0);
+  assert.deepEqual(lib.PHASES, ["current"]);
 });
 
 test("BPIC colors and kind costs: person purple, tool orange, AI red", () => {
@@ -160,15 +159,16 @@ test("ID 15/18: escalation to backup and SOP re-acknowledgment", () => {
 
 test("ID 19/16: publish, run for a job, route a decision, resume, idempotent twice", async () => {
   const db = fakeDb();
-  const v1 = await lib.publishVersion(db, "Entity 1", "map-1", "afterA", graph, "Ada");
+  const v1 = await lib.publishVersion(db, "Entity 1", "map-1", "current", graph, "Ada");
   assert.equal(v1.versionNo, 1);
   // Editing the drawing after publish never touches the version.
   const edited = { ...graph, steps: graph.steps.map((s) => ({ ...s, minutesPerRun: (s.minutesPerRun || 0) + 5 })) };
-  const v2 = await lib.publishVersion(db, "Entity 1", "map-1", "afterA", edited, "Ada");
+  const v2 = await lib.publishVersion(db, "Entity 1", "map-1", "current", edited, "Ada");
   assert.equal(v2.versionNo, 2);
   assert.notEqual(v1.graphHash, v2.graphHash);
-  await lib.recordDesignChoice(db, "Entity 1", "map-1", "afterA", "Ada", "Client chose A");
-  assert.equal((await lib.getDesignChoice(db, "Entity 1", "map-1")).chosen_phase, "afterA");
+  await assert.rejects(
+    lib.publishVersion(db, "Entity 1", "map-1", "afterA", graph, "Ada"),
+    /Current state only/, "alternate designs cannot publish in Actus");
 
   const first = await lib.startRun(db, "Entity 1",
     { versionId: v1.id, linkedDbKey: "projects:jobs", linkedRecordId: "job-9", linkedTitle: "Kitchen remodel", idempotencyKey: "run-key-1" },
@@ -269,7 +269,7 @@ test("source: BPIC colors, panel, migration 0022, and backup carry Batch C", () 
   const css = fs.readFileSync(path.join(root, "src/app/erp/crm.css"), "utf8");
   for (const c of ["#7c6bd9", "#dd7f2e", "#c73e2c"]) assert.ok(css.includes(c), c);
   const js = fs.readFileSync(path.join(root, "src/app/erp/crm-app.js"), "utf8");
-  for (const needle of ["Compare designs", "Run this process", "Run skill", "kind-", "assigneeKind", "data-choose-phase"]) {
+  for (const needle of ["Current state", "Run this workflow", "Run skill", "kind-", "assigneeKind", "Publish Current state version"]) {
     assert.ok(js.includes(needle), needle);
   }
   const sql = fs.readFileSync(path.join(root, "supabase/migrations/0022_executable_workflows.sql"), "utf8");
