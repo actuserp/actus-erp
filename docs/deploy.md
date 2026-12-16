@@ -12,6 +12,11 @@ deploy to Vercel third. The first sign-in needs the seeded Demo
 Company data in place, so seeding comes before the first visit to
 your Vercel address.
 
+Rehearsing this guide, as the maintainer or as a stranger with
+fresh accounts, follows the labelled checklist in
+`docs/self-hosted-rehearsal.md`. An internal rehearsal is not a
+stranger proof, and every report says which one ran.
+
 You need:
 
 - A GitHub account, to hold your copy of the repo
@@ -118,7 +123,9 @@ What each command does:
    the seed again on a seeded database changes nothing and says
    the database is already seeded. Never run the seed with
    `--force` on a database that holds real data. The force flag
-   empties the app tables and loads the sample data again.
+   empties the app tables and loads the sample data again, and it
+   refuses unless `--confirm-reseed=<host:port/db>` names the exact
+   resolved target printed by the command.
 3. `npm run doctor` checks the install end to end and writes a
    report file named `actus-report-YYYY-MM-DD-HHmm.md` in the repo
    folder. The doctor applies any pending migrations, runs the

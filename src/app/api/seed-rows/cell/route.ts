@@ -12,6 +12,7 @@ import { isSecretSeedCell, setIntegrationSecret, SECRET_SAVED_PLACEHOLDER } from
 import { normalizeEntityTag } from "@/lib/company-access";
 import { syncRelationAfterValueEdit } from "@/lib/relation-columns";
 import { syncTemplateBindingFields, validatePuckData, validatePuckDataStrict } from "@/lib/website/puck-data";
+import { detectSeedRowOutboxEvent, enqueueOutboxEvent, ensureOutboxTables, processOutbox } from "@/lib/event-outbox";
 
 export const dynamic = "force-dynamic";
 
@@ -149,6 +150,15 @@ export async function POST(request: Request) {
   }
   cells[body.seedIdx + 1] = effectiveValue;
   const actor = actorName(caller, body.actor);
+  // R05: a quote accepted or job completed transition enqueues its
+  // immutable outbox event in the same transaction as the cell.
+  const outboxEvent = beforeValue !== effectiveValue
+    ? detectSeedRowOutboxEvent({
+        dbKey: parsed.key, rowId: body.rowId, cols,
+        beforeCells, afterCells: cells,
+      })
+    : null;
+  if (outboxEvent) await ensureOutboxTables(db);
   try {
     const cellRowId = body.rowId;
     await withDbTransaction(db, async (tx) => {
@@ -159,6 +169,7 @@ export async function POST(request: Request) {
         cellRowId
       );
       await touchMeta(tx, parsed.key, cellRowId, actor);
+      if (outboxEvent) await enqueueOutboxEvent(tx, outboxEvent);
       await guardSeedRowWrite(tx, parsed.key, cols, beforeCells, cells, caller?.entities, caller?.name);
     });
   } catch (err) {
@@ -230,6 +241,9 @@ export async function POST(request: Request) {
     } catch (err) {
       console.error("[onboarding] hook failed:", err instanceof Error ? err.message : String(err));
     }
+  }
+  if (outboxEvent) {
+    await processOutbox(db, { entity: outboxEvent.entity, limit: 10 }).catch(() => []);
   }
   try {
     await syncRelationAfterValueEdit(db, parsed.key, colId);

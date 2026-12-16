@@ -9,9 +9,19 @@
 // never carry them. Recovery time is recorded on the rehearsal row.
 
 import type { ActusDb } from "./db";
-import { backupCounts, currentCounts, type BackupData } from "./backup";
+import { backupCounts, currentCounts, exportBackup, type BackupData } from "./backup";
+import {
+  compareBackupToRestored,
+  environmentLabel,
+  type BackupComparison,
+  type EnvironmentLabel,
+} from "./self-hosted-rehearsal";
 
 export type RehearsalReport = {
+  /** C03: which proof this was. Internal is not a stranger proof. */
+  environment: EnvironmentLabel;
+  /** Counts, checksums, permissions, and books, backup vs restored. */
+  comparison: BackupComparison | null;
   startedAt: string;
   finishedAt: string;
   durationMs: number;
@@ -105,7 +115,8 @@ export async function verifyRehearsal(
   restoredDb: ActusDb,
   data: BackupData,
   availableAttachments: string[] | null,
-  startedAt: Date
+  startedAt: Date,
+  opts: { kind?: string; label?: string; databaseUrl?: string } = {}
 ): Promise<RehearsalReport> {
   const problems: string[] = [];
   const expected = backupCounts(data);
@@ -146,8 +157,24 @@ export async function verifyRehearsal(
     );
   }
   if (missing.length) problems.push(`Missing attachment files in the blank project: ${missing.join(", ")}`);
+  // C03: counts alone can hide a swapped row. Export the restored
+  // blank project and compare checksums, permissions, and books.
+  let comparison: BackupComparison | null = null;
+  try {
+    comparison = compareBackupToRestored(data, await exportBackup(restoredDb));
+    for (const problem of comparison.problems) {
+      if (!problems.includes(problem)) problems.push(problem);
+    }
+  } catch (err) {
+    problems.push(
+      "Could not compare the restored project with the backup: " +
+        (err instanceof Error ? err.message : String(err))
+    );
+  }
   const finishedAt = new Date();
   return {
+    environment: environmentLabel({}, opts),
+    comparison,
     startedAt: startedAt.toISOString(),
     finishedAt: finishedAt.toISOString(),
     durationMs: finishedAt.getTime() - startedAt.getTime(),

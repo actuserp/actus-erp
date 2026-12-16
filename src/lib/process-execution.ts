@@ -48,6 +48,12 @@ export type ProcessStep = {
   backupUserId?: string; backupName?: string;
   executionMode?: ExecutionMode;
   queue?: string; backupRole?: string; responseMinutes?: number;
+  /** Business role (job) that owns this step, by stable
+   *  business_roles id (R01). Separate from the login permission
+   *  role: holding the job grants no data permissions. The legacy
+   *  free-text role/backupRole stay for steps published before
+   *  business roles existed; new steps carry these ids. */
+  businessRoleId?: string; backupBusinessRoleId?: string;
   minutesPerRun?: number; reworkMinutesPerRun?: number; waitMinutesPerRun?: number;
   hourlyRate?: number; timesPerMonth?: number;
   toolName?: string; toolCostPerMonth?: number;
@@ -392,7 +398,7 @@ export function escalationDue(step: ProcessStep, queuedAtIso: string, nowIso: st
   const limit = num(step.responseMinutes);
   // A named backup person escalates with no backup role set
   // (Codex PR46); requiring the role left person-only backups dead.
-  const hasBackup = !!(step.backupRole || "").trim() || !!(step.backupUserId || "").trim() || !!(step.backupName || "").trim();
+  const hasBackup = !!(step.backupRole || "").trim() || !!(step.backupUserId || "").trim() || !!(step.backupName || "").trim() || !!(step.backupBusinessRoleId || "").trim();
   if (!limit || !hasBackup) return false;
   return Date.parse(nowIso) - Date.parse(queuedAtIso) > limit * 60000;
 }
@@ -458,7 +464,61 @@ export type StepOwnership = {
   assigneeUserId: string; assigneeName: string;
   queueRole: string; queueMemberIds: string[];
   backupUserId: string; backupName: string; backupRole: string; backupMemberIds: string[];
+  /** R01: the business role (job) behind the queue, when the step
+   *  names one by id or its legacy role text maps to exactly one.
+   *  legacyMapping flags a legacy role name that cannot be mapped
+   *  safely (it also names a login permission role, or matches
+   *  several business roles): those steps keep the old permission
+   *  queue behavior and are listed for a human to repoint. */
+  businessRoleId: string; backupBusinessRoleId: string;
+  legacyMapping: "by-id" | "mapped" | "ambiguous" | "unmapped" | "none";
+  /** R02: the person or business-role queue holding the current
+   *  visit after a transfer or a start. Set by the caller from the
+   *  run row; empty when the visit is still in its queue. */
+  holderUserId: string; holderBusinessRoleId: string;
 };
+
+type BusinessRoleRow = { id: string; name: string; status: string };
+type RoleAssignmentRow = {
+  business_role_id: string; user_id: string; kind: string;
+  effective_from: string; effective_to: string;
+};
+/** Business roles and assignments for one business, or empty on a
+ *  pre-0037 install (the step then resolves the legacy way). */
+async function loadBusinessRoles(db: ActusDb, entity: string): Promise<{
+  roles: BusinessRoleRow[]; assignments: RoleAssignmentRow[]; permissionRoleNames: string[];
+}> {
+  try {
+    const roles = (await db.prepare("SELECT * FROM business_roles WHERE entity=?")
+      .all(entity)) as unknown as BusinessRoleRow[];
+    const assignments = (await db.prepare("SELECT * FROM role_assignments WHERE entity=?")
+      .all(entity)) as unknown as RoleAssignmentRow[];
+    let permissionRoleNames: string[] = [];
+    try {
+      const rows = (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key=?")
+        .all("users:roles-and-permissions")) as { cells: string }[];
+      permissionRoleNames = rows.map((r) => {
+        try { return String((JSON.parse(r.cells) as unknown[])[1] ?? ""); } catch { return ""; }
+      }).filter(Boolean);
+    } catch { /* permission names unknown: mapping stays cautious below */ }
+    return { roles, assignments, permissionRoleNames };
+  } catch {
+    return { roles: [], assignments: [], permissionRoleNames: [] };
+  }
+}
+/** Occupants of a business role right now: primary first, then
+ *  backups, over half-open effective intervals. */
+export function occupantsAt(
+  assignments: RoleAssignmentRow[], businessRoleId: string, atIso: string
+): { primaryUserIds: string[]; backupUserIds: string[] } {
+  const active = assignments.filter((a) =>
+    a.business_role_id === businessRoleId &&
+    a.effective_from <= atIso && (!a.effective_to || atIso < a.effective_to));
+  return {
+    primaryUserIds: active.filter((a) => a.kind === "primary").map((a) => a.user_id),
+    backupUserIds: active.filter((a) => a.kind === "backup").map((a) => a.user_id),
+  };
+}
 /** Resolve a frozen step's owner and queues to stable user ids. A
  *  name-only legacy step resolves its assignee by exact name match
  *  against active users in this business; role and backup-role
@@ -473,7 +533,7 @@ export async function resolveStepOwnership(
   // The queue label may be free text ("Office queue"); membership
   // comes from the step role, or from the queue when it names a role.
   const queueRole = (step?.role || step?.queue || "").trim();
-  return {
+  const base: StepOwnership = {
     assigneeUserId: (step?.assigneeUserId || "").trim() || byName(step?.assigneeName),
     assigneeName: (step?.assigneeName || "").trim(),
     queueRole,
@@ -482,7 +542,66 @@ export async function resolveStepOwnership(
     backupName: (step?.backupName || "").trim(),
     backupRole: (step?.backupRole || "").trim(),
     backupMemberIds: membersOf(step?.backupRole),
+    businessRoleId: (step?.businessRoleId || "").trim(),
+    backupBusinessRoleId: (step?.backupBusinessRoleId || "").trim(),
+    legacyMapping: "none",
+    holderUserId: "", holderBusinessRoleId: "",
   };
+  if (!step) return base;
+  const { roles, assignments, permissionRoleNames } = await loadBusinessRoles(db, entity);
+  const activeRoles = roles.filter((r) => r.status === "active");
+  const at = nowIso();
+  const applyRole = (roleId: string, backup: boolean) => {
+    const role = activeRoles.find((r) => r.id === roleId);
+    if (!role) return false;
+    const occ = occupantsAt(assignments, roleId, at);
+    // The job queue is its primary occupant; a vacant job is an
+    // empty queue nobody may take from, never a fallthrough to a
+    // same-named login permission role.
+    if (backup) {
+      base.backupRole = role.name;
+      base.backupMemberIds = [...new Set([...occ.primaryUserIds, ...occ.backupUserIds])];
+    } else {
+      base.queueRole = role.name;
+      base.queueMemberIds = occ.primaryUserIds;
+    }
+    return true;
+  };
+  if (base.businessRoleId) {
+    base.legacyMapping = "by-id";
+    if (!applyRole(base.businessRoleId, false)) base.queueMemberIds = [];
+  } else if (queueRole) {
+    // Legacy step: map its role text only when it names exactly one
+    // active business role and does not also name a login
+    // permission role. Anything else is flagged ambiguous and keeps
+    // the old queue, so a rename can never silently reassign work.
+    const matches = activeRoles.filter((r) => r.name.trim().toLowerCase() === queueRole.toLowerCase());
+    const permissionNames = new Set([
+      ...permissionRoleNames.map((n) => n.trim().toLowerCase()),
+      ...users.map((u) => u.role.trim().toLowerCase()),
+    ]);
+    if (matches.length === 1 && !permissionNames.has(queueRole.toLowerCase())) {
+      base.businessRoleId = matches[0].id;
+      base.legacyMapping = "mapped";
+      applyRole(matches[0].id, false);
+    } else if (matches.length > 0) {
+      base.legacyMapping = "ambiguous";
+    } else {
+      base.legacyMapping = "unmapped";
+    }
+  }
+  if (base.backupBusinessRoleId) {
+    if (!applyRole(base.backupBusinessRoleId, true)) base.backupMemberIds = [];
+  } else if (base.backupRole) {
+    const matches = activeRoles.filter(
+      (r) => r.name.trim().toLowerCase() === base.backupRole.toLowerCase());
+    const permissionNames = new Set(permissionRoleNames.map((n) => n.trim().toLowerCase()));
+    if (matches.length === 1 && !permissionNames.has(base.backupRole.toLowerCase())) {
+      base.backupBusinessRoleId = matches[0].id;
+      applyRole(matches[0].id, true);
+    }
+  }
+  return base;
 }
 
 /** Who may take a step right now. Before escalation: the named
@@ -492,7 +611,17 @@ export async function resolveStepOwnership(
 export function actorMayTakeStep(
   actor: ProcessActor & { legacy?: boolean }, ownership: StepOwnership, escalated: boolean
 ): boolean {
+  // R02: a transferred or started visit belongs to its holder. The
+  // queue and the backup queue no longer apply until the holder
+  // moves it on or a manager transfers it again.
+  if (ownership.holderUserId) return actor.id !== "" && actor.id === ownership.holderUserId;
+  if (ownership.holderBusinessRoleId) {
+    return ownership.queueMemberIds.includes(actor.id) || ownership.backupMemberIds.includes(actor.id);
+  }
   if (escalated) {
+    if (ownership.backupBusinessRoleId && !ownership.backupUserId) {
+      return ownership.backupMemberIds.includes(actor.id);
+    }
     if (ownership.backupUserId) return actor.id !== "" && actor.id === ownership.backupUserId;
     if (ownership.backupName && !ownership.backupRole) return !!actor.legacy && actor.name === ownership.backupName;
     if (ownership.backupMemberIds.length) return ownership.backupMemberIds.includes(actor.id);
@@ -506,6 +635,9 @@ export function actorMayTakeStep(
     return !!actor.legacy && actor.name === ownership.assigneeName;
   }
   if (ownership.queueMemberIds.length) return ownership.queueMemberIds.includes(actor.id);
+  // A business-role queue with no occupant is vacant: nobody takes
+  // it, and a same-named permission role does not inherit the job.
+  if (ownership.businessRoleId) return false;
   if (ownership.queueRole) return actor.role === ownership.queueRole || !!actor.legacy;
   return true;
 }
@@ -615,13 +747,13 @@ async function queueNode(
   while (current && guard++ < 50) {
     if (current.kind === "end") {
       await addEvent(db, String(run.id), String(run.entity), current, "completed", actor, keyPrefix + ":end", "", at);
-      await db.prepare("UPDATE process_runs SET status='completed',current_node_id=?,completed_at=? WHERE id=?")
+      await db.prepare("UPDATE process_runs SET status='completed',current_node_id=?,completed_at=?,holder_user_id='',holder_business_role_id='' WHERE id=?")
         .run(current.id, at, String(run.id));
       return "completed";
     }
     if (current.kind === "gateway-if") {
       await addEvent(db, String(run.id), String(run.entity), current, "queued", actor, keyPrefix + ":decision:" + current.id, "", at);
-      await db.prepare("UPDATE process_runs SET status='waiting-decision',current_node_id=? WHERE id=?").run(current.id, String(run.id));
+      await db.prepare("UPDATE process_runs SET status='waiting-decision',current_node_id=?,holder_user_id='',holder_business_role_id='' WHERE id=?").run(current.id, String(run.id));
       return "waiting-decision";
     }
     if (current.kind === "task" || current.kind === "sub-process") {
@@ -637,7 +769,7 @@ async function queueNode(
         ).run(newId("ev"), String(run.id), String(run.entity), current.id, current.stepId ?? "", "queued", a.name, a.id,
           step?.queue || step?.role || "", step?.role || step?.assigneeName || "", "", keyPrefix + ":queued:" + current.id, at);
       }
-      await db.prepare("UPDATE process_runs SET status='running',current_node_id=? WHERE id=?").run(current.id, String(run.id));
+      await db.prepare("UPDATE process_runs SET status='running',current_node_id=?,holder_user_id='',holder_business_role_id='' WHERE id=?").run(current.id, String(run.id));
       return "running";
     }
     current = nextNodes(graph, current.id)[0];
@@ -738,15 +870,15 @@ export async function startRun(
       if (raced) {
         // The hollow row never started, so the retry may rebind it
         // to the version it names before completing it.
-        await tx.prepare("UPDATE process_runs SET version_id=?,map_id=?,status=?,current_node_id=?,completed_at=? WHERE id=?")
+        await tx.prepare("UPDATE process_runs SET version_id=?,map_id=?,status=?,current_node_id=?,completed_at=?,holder_user_id='',holder_business_role_id='' WHERE id=?")
           .run(input.versionId, String(version.map_id), initial.status, initial.node.id, initial.status === "completed" ? at : "", id);
       } else {
         await tx.prepare(
-          `INSERT INTO process_runs (id,entity,version_id,map_id,linked_db_key,linked_record_id,linked_title,status,current_node_id,idempotency_key,started_by,started_by_id,workflow_id,trigger_id,started_at,completed_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+          `INSERT INTO process_runs (id,entity,version_id,map_id,linked_db_key,linked_record_id,linked_title,status,current_node_id,idempotency_key,started_by,started_by_id,workflow_id,trigger_id,started_at,completed_at,revision,holder_user_id,holder_business_role_id)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
         ).run(id, entity, input.versionId, String(version.map_id), input.linkedDbKey ?? "",
           input.linkedRecordId ?? "", input.linkedTitle ?? "", initial.status, initial.node.id,
-          input.idempotencyKey, actor.name, actor.id, input.workflowId ?? "", input.triggerId ?? "", at, initial.status === "completed" ? at : "");
+          input.idempotencyKey, actor.name, actor.id, input.workflowId ?? "", input.triggerId ?? "", at, initial.status === "completed" ? at : "", 1, "", "");
       }
       const dupEvent = await tx.prepare(
         "SELECT id FROM process_step_events WHERE run_id=? AND idempotency_key=?"
@@ -775,6 +907,24 @@ export async function startRun(
   }
 }
 
+/** Identity of the current visit to a node: the idempotency key of
+ *  the queued/reopened event that opened it, plus how many visits
+ *  came before. A transfer names this key, so a handoff aimed at a
+ *  visit that already moved on is refused instead of landing on
+ *  the next visit to the same step. */
+export function currentVisitKey(events: Record<string, unknown>[], nodeId: string): string {
+  const nodeEvents = events.filter((e) => e.node_id === nodeId);
+  let visits = 0;
+  let key = "";
+  for (const e of nodeEvents) {
+    if (e.event_type === "queued" || e.event_type === "reopened") {
+      visits++;
+      key = String(e.idempotency_key ?? "");
+    }
+  }
+  return key ? `${nodeId}#${visits}:${key}` : `${nodeId}#0`;
+}
+
 export async function getRun(db: ActusDb, entity: string, runId: string) {
   const run = (await db.prepare("SELECT * FROM process_runs WHERE id=? AND entity=?").get(runId, entity)) as
     Record<string, unknown> | undefined;
@@ -793,6 +943,10 @@ export async function getRun(db: ActusDb, entity: string, runId: string) {
     currentNode,
     currentStep: currentNode?.stepId ? graph?.steps.find((st) => st.id === currentNode.stepId) ?? null : null,
     events,
+    visitKey: currentNode ? currentVisitKey(events, currentNode.id) : "",
+    revision: Number(run.revision ?? 1) || 1,
+    holderUserId: String(run.holder_user_id ?? ""),
+    holderBusinessRoleId: String(run.holder_business_role_id ?? ""),
     timing: summarizeEvents(events.map((e) => ({
       nodeId: String(e.node_id), stepId: String(e.step_id),
       eventType: String(e.event_type), actor: String(e.actor), createdAt: String(e.created_at),
@@ -872,6 +1026,30 @@ export async function transitionRun(
     };
     const actor = normalizeActor(actorInput);
     const ownership = await resolveStepOwnership(tx, entity, step);
+    ownership.holderUserId = String(run.holder_user_id ?? "");
+    ownership.holderBusinessRoleId = String(run.holder_business_role_id ?? "");
+    if (ownership.holderBusinessRoleId) {
+      const { assignments } = await loadBusinessRoles(tx, entity);
+      const occ = occupantsAt(assignments, ownership.holderBusinessRoleId, at);
+      ownership.queueMemberIds = [...new Set([...occ.primaryUserIds, ...occ.backupUserIds])];
+    }
+    // R02: while a transfer waits for acceptance, the visit belongs
+    // to nobody yet. The destination accepts first (with the SOP
+    // acknowledgment); the person who handed it off cannot keep
+    // working it, and the destination cannot start before accepting.
+    let pendingTransfer: Record<string, unknown> | undefined;
+    try {
+      const transfers = (await tx.prepare("SELECT * FROM process_run_transfers WHERE entity=? AND run_id=?")
+        .all(entity, runId)) as Record<string, unknown>[];
+      pendingTransfer = transfers.find((t) =>
+        (t.status === "pending-acceptance" || t.status === "escalated") &&
+        String(t.visit_key) === currentVisitKey(detail.events, node.id));
+    } catch { pendingTransfer = undefined; }
+    const requireNoPendingTransfer = () => {
+      if (pendingTransfer) {
+        throw new Error("This step is waiting for its new holder to accept the handoff. They accept it first, then the work continues on the same visit.");
+      }
+    };
     const requireAssignment = () => {
       // Review B5: only the assignee (by stable id) or the role
       // queue may take a step; after escalation only the backup
@@ -906,9 +1084,14 @@ export async function transitionRun(
         throw new Error("Only a step can be started.");
       }
       if (startedEvent) throw new Error("This step is already started for this visit.");
+      requireNoPendingTransfer();
       requireAssignment();
       await requireSopAck();
       await addEvent(tx, runId, entity, node, "started", actor, input.idempotencyKey, input.note ?? "", at);
+      if (actor.id) {
+        await tx.prepare("UPDATE process_runs SET holder_user_id=?,holder_business_role_id='' WHERE id=?")
+          .run(actor.id, runId);
+      }
     } else if (input.action === "complete-step") {
       if (status === "waiting-decision" || node.kind === "gateway-if") {
         throw new Error("This is a decision. Pick one of its branches instead of completing it.");
@@ -926,10 +1109,15 @@ export async function transitionRun(
       if (!startedEvent) {
         throw new Error("Start this step before completing it, so the SOP acknowledgment and the handling time are recorded.");
       }
+      requireNoPendingTransfer();
       requireAssignment();
       const starterId = String(startedEvent.actor_id ?? "");
       const sameStarter = starterId && actor.id ? starterId === actor.id : String(startedEvent.actor) === actor.name;
-      if (!sameStarter && !escalated && !ownership.assigneeUserId && !ownership.assigneeName) {
+      // An accepted handoff continues the original visit: the
+      // replacement completes work the original holder started, and
+      // the original started event (and its elapsed time) stays.
+      const acceptedHolder = !!actor.id && ownership.holderUserId === actor.id;
+      if (!sameStarter && !acceptedHolder && !escalated && !ownership.assigneeUserId && !ownership.assigneeName) {
         throw new Error(`This step was started by ${String(startedEvent.actor)}. Only they can complete it.`);
       }
       await requireSopAck();
@@ -948,12 +1136,14 @@ export async function transitionRun(
     } else if (input.action === "reopen-step") {
       requireStatus(["running"], "reopen this step");
       if (!startedEvent) throw new Error("This step has not been started for this visit, so there is nothing to reopen.");
+      requireNoPendingTransfer();
       requireAssignment();
       await addEvent(tx, runId, entity, node, "reopened", actor, input.idempotencyKey, input.note ?? "", at);
       await tx.prepare("UPDATE process_runs SET status='running' WHERE id=?").run(runId);
     } else if (input.action === "choose-branch") {
       requireStatus(["waiting-decision"], "choose a branch");
       if (node.kind !== "gateway-if") throw new Error("The current step is not a decision.");
+      requireNoPendingTransfer();
       const edge = graph.edges.find((e) => e.id === input.edgeId && e.from === node.id);
       if (!edge) throw new Error("Pick one of the decision branches.");
       await addEvent(tx, runId, entity, node, "completed", actor, input.idempotencyKey, edge.label || edge.id, at);
@@ -976,14 +1166,19 @@ export async function transitionRun(
         (e) => e.node_id === node.id && (e.event_type === "queued" || e.event_type === "reopened"));
       if (step && queued && escalationDue(step, String(queued.created_at), at)) {
         await addEvent(tx, runId, entity, node, "escalated", actor, input.idempotencyKey,
-          `Unclaimed past ${step.responseMinutes} minutes; backup ${step.backupName || step.backupRole} takes it.`, at,
-          step.queue || "", step.backupRole || "");
+          `Unclaimed past ${step.responseMinutes} minutes; backup ${step.backupName || ownership.backupRole || step.backupRole} takes it.`, at,
+          step.queue || "", ownership.backupRole || step.backupRole || "");
       } else {
         await addEvent(tx, runId, entity, node, "escalation-checked", actor, input.idempotencyKey, "Not due yet.", at);
       }
     } else {
       throw new Error("Unknown run action: " + input.action);
     }
+    // Every move bumps the run revision, so a manager transfer
+    // aimed at the state before this move conflicts instead of
+    // landing on a visit that has already changed (R02).
+    await tx.prepare("UPDATE process_runs SET revision=? WHERE id=?")
+      .run((Number(run.revision ?? 1) || 1) + 1, runId);
     return { ...(await getRun(tx, entity, runId))!, duplicate: false };
   });
 }
@@ -1196,13 +1391,60 @@ export async function lookupLinkedRecord(
 // exactly once per event id; a duplicate event is ignored and a
 // Paused workflow suppresses new starts. Preview evaluates the same
 // contract against a sample payload and writes nothing.
+export const TRIGGER_EVENT_TYPES = [
+  "form-submitted", "quote-accepted", "invoice-overdue",
+  "payment-received", "job-completed", "manual",
+] as const;
+export type TriggerEventType = (typeof TRIGGER_EVENT_TYPES)[number];
+export type TriggerCondition = { field: string; op: string; value: unknown };
+export type TriggerFilter = {
+  field?: string; equals?: string; contains?: string;
+  conditions?: TriggerCondition[];
+};
 export type WorkflowTrigger = {
   id: string; entity: string; workflow_id: string; map_id: string;
   event_type: string; source_id: string; filter_json: string;
-  version_id: string; status: string;
+  version_id: string; previous_version_id?: string; status: string;
+  paused_reason?: string;
   created_by_id: string; updated_at: string;
-  filter: { field?: string; equals?: string; contains?: string };
+  filter: TriggerFilter;
 };
+/** Typed conditions from a stored filter, legacy field/equals folded in. */
+export function triggerConditions(filter: TriggerFilter | undefined): TriggerCondition[] {
+  const out: TriggerCondition[] = [];
+  for (const c of filter?.conditions ?? []) {
+    if (c && typeof c.field === "string" && c.field && typeof c.op === "string" && c.op) {
+      out.push({ field: c.field, op: c.op, value: c.value });
+    }
+  }
+  if (filter?.field && filter.equals !== undefined && filter.equals !== "") {
+    out.push({ field: filter.field, op: "eq", value: filter.equals });
+  }
+  if (filter?.field && filter.contains) {
+    out.push({ field: filter.field, op: "contains", value: filter.contains });
+  }
+  return out;
+}
+export function evalTriggerCondition(c: TriggerCondition, payload: Record<string, unknown>): boolean {
+  const actual = payload[c.field];
+  const want = c.value;
+  switch (c.op) {
+    case "eq": return String(actual ?? "") === String(want ?? "");
+    case "neq": return String(actual ?? "") !== String(want ?? "");
+    case "gt": return Number(actual) > Number(want);
+    case "gte": return Number(actual) >= Number(want);
+    case "lt": return Number(actual) < Number(want);
+    case "lte": return Number(actual) <= Number(want);
+    case "contains": return String(actual ?? "").toLowerCase().includes(String(want ?? "").toLowerCase());
+    case "in": {
+      const list = Array.isArray(want) ? want.map(String) : String(want ?? "").split(",").map((x) => x.trim());
+      return list.includes(String(actual ?? ""));
+    }
+    case "empty": return actual === undefined || actual === null || actual === "";
+    case "not-empty": return !(actual === undefined || actual === null || actual === "");
+    default: return false;
+  }
+}
 function triggerFromRow(r: Record<string, unknown>): WorkflowTrigger {
   let filter: WorkflowTrigger["filter"] = {};
   try { filter = JSON.parse(String(r.filter_json || "{}")); } catch { filter = {}; }
@@ -1218,19 +1460,19 @@ export async function saveWorkflowTrigger(
   db: ActusDb, entity: string,
   input: {
     workflowId: string; mapId: string; eventType: string; sourceId?: string;
-    filter?: { field?: string; equals?: string; contains?: string };
-    versionId: string; status: string;
+    filter?: TriggerFilter;
+    versionId: string; status: string; pausedReason?: string;
   },
   actorInput: ActorInput
 ) {
   if (!input.workflowId || !input.mapId) throw new Error("Link a process tree before saving a trigger.");
-  if (input.eventType !== "form-submitted" && input.eventType !== "manual") {
-    throw new Error("Pick a trigger event: Form submitted or Manual only.");
+  if (!(TRIGGER_EVENT_TYPES as readonly string[]).includes(input.eventType)) {
+    throw new Error("Pick a trigger event: Form submitted, Quote accepted, Invoice overdue, Payment received, Job completed, or Manual only.");
   }
   if (input.status !== "Active" && input.status !== "Paused") {
     throw new Error("Trigger status is Active or Paused.");
   }
-  if (input.eventType === "form-submitted") {
+  if (input.eventType !== "manual") {
     if (!input.versionId) throw new Error("Publish a version and select it for the trigger.");
     const version = await getVersion(db, entity, input.versionId);
     if (!version) throw new Error("That published version does not exist for this business.");
@@ -1241,18 +1483,53 @@ export async function saveWorkflowTrigger(
   const actor = normalizeActor(actorInput);
   const existing = await getWorkflowTrigger(db, entity, input.workflowId);
   const id = existing?.id ?? newId("trig");
-  const filterJson = JSON.stringify(input.filter ?? {});
-  if (existing) {
-    await db.prepare(
-      `UPDATE process_workflow_triggers SET map_id=?,event_type=?,source_id=?,filter_json=?,version_id=?,status=?,updated_at=? WHERE id=?`
-    ).run(input.mapId, input.eventType, input.sourceId ?? "", filterJson, input.versionId ?? "",
-      input.status, nowIso(), id);
-  } else {
-    await db.prepare(
-      `INSERT INTO process_workflow_triggers (id,entity,workflow_id,map_id,event_type,source_id,filter_json,version_id,status,created_by_id,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)`
-    ).run(id, entity, input.workflowId, input.mapId, input.eventType, input.sourceId ?? "",
-      filterJson, input.versionId ?? "", input.status, actor.id, nowIso());
+  const cleanFilter: TriggerFilter = {
+    ...(input.filter ?? {}),
+    conditions: triggerConditions(input.filter).filter(
+      (c) => !(input.filter?.field === c.field && (c.op === "eq" || c.op === "contains") && input.filter?.conditions === undefined)
+    ),
+  };
+  const filterJson = JSON.stringify(cleanFilter);
+  // R05: changing the selected version keeps the previous one on
+  // the trigger, and Paused carries its reason, so the builder can
+  // show what changed and why starts are suppressed.
+  const previousVersionId =
+    existing && existing.version_id && existing.version_id !== (input.versionId ?? "")
+      ? existing.version_id
+      : existing?.previous_version_id ?? "";
+  const pausedReason =
+    input.status === "Paused"
+      ? (input.pausedReason ?? existing?.paused_reason ?? "Paused in the workflow builder.")
+      : "";
+  try {
+    if (existing) {
+      await db.prepare(
+        `UPDATE process_workflow_triggers SET map_id=?,event_type=?,source_id=?,filter_json=?,version_id=?,previous_version_id=?,status=?,paused_reason=?,updated_at=? WHERE id=?`
+      ).run(input.mapId, input.eventType, input.sourceId ?? "", filterJson, input.versionId ?? "",
+        previousVersionId, input.status, pausedReason, nowIso(), id);
+    } else {
+      await db.prepare(
+        `INSERT INTO process_workflow_triggers (id,entity,workflow_id,map_id,event_type,source_id,filter_json,version_id,previous_version_id,status,paused_reason,created_by_id,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      ).run(id, entity, input.workflowId, input.mapId, input.eventType, input.sourceId ?? "",
+        filterJson, input.versionId ?? "", previousVersionId, input.status, pausedReason, actor.id, nowIso());
+    }
+  } catch {
+    // Pre-migration install (0037 not applied yet): save the legacy
+    // columns so the trigger still works; previous version and
+    // paused reason land once the doctor applies the migration.
+    if (existing) {
+      await db.prepare(
+        `UPDATE process_workflow_triggers SET map_id=?,event_type=?,source_id=?,filter_json=?,version_id=?,status=?,updated_at=? WHERE id=?`
+      ).run(input.mapId, input.eventType, input.sourceId ?? "", filterJson, input.versionId ?? "",
+        input.status, nowIso(), id);
+    } else {
+      await db.prepare(
+        `INSERT INTO process_workflow_triggers (id,entity,workflow_id,map_id,event_type,source_id,filter_json,version_id,status,created_by_id,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+      ).run(id, entity, input.workflowId, input.mapId, input.eventType, input.sourceId ?? "",
+        filterJson, input.versionId ?? "", input.status, actor.id, nowIso());
+    }
   }
   return getWorkflowTrigger(db, entity, input.workflowId);
 }
@@ -1264,33 +1541,33 @@ export type TriggerEvent = {
 };
 /** Pure contract check shared by preview and firing. */
 export function evaluateTrigger(
-  trigger: Pick<WorkflowTrigger, "event_type" | "source_id" | "status" | "filter" | "version_id">,
+  trigger: Pick<WorkflowTrigger, "event_type" | "source_id" | "status" | "filter" | "version_id"> &
+    Partial<Pick<WorkflowTrigger, "paused_reason">>,
   event: TriggerEvent, workflowStatus = ""
 ): { wouldStart: boolean; reason: string } {
   if (trigger.event_type !== event.eventType) {
     return { wouldStart: false, reason: `Event is ${event.eventType}; this trigger listens for ${trigger.event_type}.` };
   }
   if (trigger.source_id && trigger.source_id !== "*" && event.sourceId && trigger.source_id !== event.sourceId) {
-    return { wouldStart: false, reason: "The submission came from a different form than the trigger source." };
+    return { wouldStart: false, reason: "The event came from a different source than the trigger source." };
   }
-  const f = trigger.filter ?? {};
-  if (f.field) {
-    const value = String(event.payload?.[f.field] ?? "");
-    if (f.equals !== undefined && f.equals !== "" && value !== f.equals) {
-      return { wouldStart: false, reason: `Filter: ${f.field} is "${value}", not "${f.equals}".` };
-    }
-    if (f.contains && !value.toLowerCase().includes(f.contains.toLowerCase())) {
-      return { wouldStart: false, reason: `Filter: ${f.field} does not contain "${f.contains}".` };
+  for (const c of triggerConditions(trigger.filter)) {
+    if (!evalTriggerCondition(c, event.payload ?? {})) {
+      return {
+        wouldStart: false,
+        reason: `Condition: ${c.field} ${c.op} ${JSON.stringify(c.value)} does not match "${String(event.payload?.[c.field] ?? "")}".`,
+      };
     }
   }
   if (trigger.status !== "Active" || (workflowStatus && workflowStatus !== "Active")) {
-    return { wouldStart: false, reason: "Paused: new starts are suppressed until the workflow is Active." };
+    const why = trigger.paused_reason ? ` ${trigger.paused_reason}` : "";
+    return { wouldStart: false, reason: `Paused: new starts are suppressed until the workflow is Active.${why}` };
   }
   if (!trigger.version_id) return { wouldStart: false, reason: "No published version is selected for this trigger." };
   return { wouldStart: true, reason: "Matching event: the selected published version would start once." };
 }
 
-async function workflowRow(db: ActusDb, workflowId: string) {
+export async function workflowRowForTrigger(db: ActusDb, workflowId: string) {
   try {
     const row = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key=? AND id=?")
       .get("workflows:workflows", workflowId)) as { cells: string } | undefined;
@@ -1315,7 +1592,7 @@ export async function fireWorkflowTrigger(
   if (prior && prior.status !== "failed") {
     return { started: false, duplicate: true, status: String(prior.status), runId: String(prior.run_id ?? ""), reason: "Duplicate event ignored: this event was already processed." };
   }
-  const wf = await workflowRow(db, trigger.workflow_id);
+  const wf = await workflowRowForTrigger(db, trigger.workflow_id);
   const verdict = evaluateTrigger(trigger, event, wf?.status ?? "");
   const recordEvent = async (status: string, runId: string) => {
     if (prior) {

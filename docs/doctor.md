@@ -39,7 +39,16 @@ npm run doctor -- --expectations <path>   use a different expectations file
 npm run doctor -- --skip-migrations       check only, apply nothing
 npm run doctor -- --prelaunch             before first launch: skip only the server listener check
 npm run doctor -- --port <number>         server port to probe, default 3000
+npm run doctor -- --env-label <label>     name this environment in the report
+npm run doctor -- --expected-target <host/db>  refuse before connecting on a wrong target
+npm run doctor -- --rehearsal-kind <kind> internal-rehearsal or stranger-self-hosted
 ```
+
+The report header names the environment label, the rehearsal kind,
+and the redacted database target. An internal rehearsal is not a
+stranger proof; see `docs/self-hosted-rehearsal.md`. On a wrong
+expected target the doctor applies no migrations, runs no repair
+preview, and overwrites nothing.
 
 ## Guardrails
 

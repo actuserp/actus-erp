@@ -217,3 +217,58 @@ export function movePersonalPin(pins: PersonalPin[], key: string, dir: -1 | 1): 
   [out[idx], out[next]] = [out[next], out[idx]];
   return out;
 }
+
+/* ---------------- home preference (R03) ---------------- */
+
+export type HomePreference = "process-tree" | "my-day";
+
+/** Roles whose day starts on the one process tree by default. */
+export const OPS_LEAD_ROLES = ["Admin", "Manager", "Field lead", "Operations lead", "Owner"] as const;
+
+export function isOpsLeadRole(role: string): boolean {
+  return (OPS_LEAD_ROLES as readonly string[]).includes((role ?? "").trim());
+}
+
+/** Saved choice wins; otherwise operations leads land on the
+ *  process tree and everyone else on My Day. */
+export function resolveHomePreference(
+  role: string,
+  saved?: string | null
+): HomePreference {
+  if (saved === "process-tree" || saved === "my-day") return saved;
+  return isOpsLeadRole(role) ? "process-tree" : "my-day";
+}
+
+export async function getHomePreference(
+  db: ActusDb,
+  input: { entity: string; userKey: string; role: string }
+): Promise<{ home: HomePreference; saved: HomePreference | null }> {
+  try {
+    const row = (await db
+      .prepare("SELECT home FROM user_home_preferences WHERE entity=? AND user_key=?")
+      .get(input.entity, input.userKey)) as { home: string } | undefined;
+    const saved = row?.home === "process-tree" || row?.home === "my-day" ? row.home : null;
+    return { home: resolveHomePreference(input.role, saved), saved };
+  } catch {
+    // Pre-migration install: the role default still applies.
+    return { home: resolveHomePreference(input.role, null), saved: null };
+  }
+}
+
+export async function setHomePreference(
+  db: ActusDb,
+  input: { entity: string; userKey: string; home: string }
+): Promise<HomePreference> {
+  if (!input.entity.trim()) throw new Error("Pick a business first.");
+  if (!input.userKey) throw new Error("Sign in to save your home preference.");
+  if (input.home !== "process-tree" && input.home !== "my-day") {
+    throw new Error("Home is the process tree or My Day.");
+  }
+  await db
+    .prepare(
+      "INSERT INTO user_home_preferences (entity, user_key, home, updated_at) VALUES (?, ?, ?, ?) " +
+        "ON CONFLICT (entity, user_key) DO UPDATE SET home = EXCLUDED.home, updated_at = EXCLUDED.updated_at"
+    )
+    .run(input.entity, input.userKey, input.home, new Date().toISOString());
+  return input.home;
+}

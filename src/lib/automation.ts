@@ -39,6 +39,7 @@ import {
 } from "./automation/store";
 import { resolveNativeAction, type ActionContext, type ActionResult } from "./automation/actions";
 import type { ActusDb } from "./db";
+import { ensureOutboxTables, processOutbox, scanOverdueInvoices } from "./event-outbox";
 
 
 export type AutomationEvent = {
@@ -671,6 +672,16 @@ async function latestDeal(db: ActusDb, stage: string): Promise<{ id: string } | 
 // ticks are harmless.
 export async function tickAutomations(db: ActusDb): Promise<RuleRunResult[]> {
   const results: RuleRunResult[] = [];
+  // R05: the tick is the outbox clock. Overdue invoices enqueue
+  // once per due revision, then a bounded dispatch claims pending
+  // deliveries (including retries whose backoff has elapsed).
+  try {
+    await ensureOutboxTables(db);
+    await scanOverdueInvoices(db);
+    await processOutbox(db, { limit: 50, workerId: "automation-tick" });
+  } catch (err) {
+    console.error("[outbox] tick failed:", err instanceof Error ? err.message : String(err));
+  }
   const rules = (await loadRules(db)).filter((r) => r.status === "On");
   const today = localToday();
   for (const rule of rules) {

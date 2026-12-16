@@ -43,6 +43,7 @@ import { accountIdByCode, type CoaRow } from "./accounting";
 import { logStripePayment } from "./audit";
 import { allocateJournalIds, withJournalLock } from "./journal-posting";
 import { assertPeriodOpen, lockPeriodBusiness } from "./period-close";
+import { enqueueOutboxEvent, ensureOutboxTables, processOutbox } from "./event-outbox";
 
 export const INVOICES_DB = "accounting:invoices-and-payments";
 export const PAYMENTS_DB = "accounting:payments";
@@ -279,6 +280,7 @@ async function recordStripePaymentLocked(
   await ensureStripeColumn(db, PAYMENTS_DB, COL_STRIPE_PAYMENT_ID, "Stripe payment");
   await ensureStripeColumn(db, INVOICES_DB, COL_STRIPE_SESSION_ID, "Stripe session");
   await ensureStripeColumn(db, INVOICES_DB, COL_STRIPE_PAYMENT_INTENT_ID, "Stripe payment intent");
+  await ensureOutboxTables(db).catch(() => undefined);
 
   const amount = centsToDollars(input.amountCents);
   const date = input.date || localToday();
@@ -443,6 +445,22 @@ async function recordStripePaymentLocked(
     await assertPeriodOpen(db, entity, date);
     const done = await finishInvoiceTotals(db, input.invoiceId);
     if (input.eventId) await markEvent(db, input.eventId, "recorded", input.invoiceId, payId);
+    // R05: payment-received joins the payment transaction. The
+    // payment row is the source record; a duplicate webhook returns
+    // above and enqueues nothing.
+    await enqueueOutboxEvent(db, {
+      entity,
+      eventType: "payment-received",
+      sourceId: PAYMENTS_DB,
+      recordDbKey: PAYMENTS_DB,
+      recordId: payId,
+      recordRevision: "1",
+      payload: {
+        title: payNumber, invoice: marker, invoiceId: input.invoiceId,
+        amount, date, method, status: done.status,
+      },
+      origin: "stripe",
+    });
     auditInfo = { payNumber, paidBefore: done.paid - amount, paidAfter: done.paid };
     return {
       ok: true,
@@ -461,6 +479,7 @@ async function recordStripePaymentLocked(
   // 2026, item 7): invoice id, payment number, amount, and the paid
   // total before/after. Duplicates return early above and are not
   // logged: only a fresh recording is an event worth proving.
+  if (auditInfo) await processOutbox(outerDb, { limit: 10 }).catch(() => []);
   const audit = auditInfo as { payNumber: string; paidBefore: number; paidAfter: number } | null;
   if (audit) {
     await logStripePayment(outerDb, input.actor ?? "Stripe", input.invoiceId, audit.payNumber, amount, audit.paidBefore, audit.paidAfter);

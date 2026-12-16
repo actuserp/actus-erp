@@ -8,6 +8,7 @@ import { filterAuditTrailRows, filterMultiCompanyRows, filterSeedRows, filterSee
 import { listLocationGrants } from "@/lib/accounting-reports";
 import { guardSeedRowWrite, seedRowWriteDenial } from "@/lib/write-guards";
 import { activeEntityFor } from "@/lib/active-entity";
+import { detectSeedRowOutboxEvent, enqueueOutboxEvent, ensureOutboxTables, processOutbox } from "@/lib/event-outbox";
 
 export const dynamic = "force-dynamic";
 
@@ -227,6 +228,11 @@ export async function POST(request: Request) {
       cells[slugIdx + 1] = slug;
     }
   }
+  const outboxEvent = detectSeedRowOutboxEvent({
+    dbKey: parsed.key, rowId: id, cols, beforeCells: null, afterCells: cells,
+    entityFallback: entity,
+  });
+  if (outboxEvent) await ensureOutboxTables(db);
   try {
     await withDbTransaction(db, async (tx) => {
       const db = tx;
@@ -256,6 +262,7 @@ export async function POST(request: Request) {
       await insertVal.run(parsed.key, c.col_id, id, JSON.stringify(isCategory ? "" : seedDefaultFor(c.type, labels)));
     }
     await insertMeta(db, parsed.key, id, localToday(), actor);
+    if (outboxEvent) await enqueueOutboxEvent(db, outboxEvent);
       await guardSeedRowWrite(db, parsed.key, cols, null, cells, caller?.entities, caller?.name);
     });
   } catch (err) {
@@ -265,6 +272,7 @@ export async function POST(request: Request) {
     }
     throw err;
   }
+  if (outboxEvent) await processOutbox(db, { entity: outboxEvent.entity, limit: 10 }).catch(() => []);
   // Flow automation: a blank new row can be a Pending approval request.
   // Engine errors never fail the save.
   let effects: AutomationEffect[] = [];
