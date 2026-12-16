@@ -37,7 +37,7 @@ export async function GET(request: Request) {
   // Location restriction: the same grant filter the boot payload
   // applies, so a location-restricted user cannot read other
   // locations' rows through this list API either.
-  const locationGrants = caller
+  const locationGrants = caller && caller.role !== "Admin" && caller.role !== "Owner"
     ? locationGrantsByEntity(caller.role, await listLocationGrants(db, [caller.name, caller.email || ""]))
     : null;
   if (caller?.entities || locationGrants) {

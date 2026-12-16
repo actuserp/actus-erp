@@ -140,7 +140,7 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
   // invoice, expense, bill, journal, quote, order, project, or job
   // rows in the boot payload. Admin and Owner bypass; no grant rows
   // means no narrowing, so existing users keep working.
-  const locationGrants = caller
+  const locationGrants = caller && caller.role !== "Admin" && caller.role !== "Owner"
     ? locationGrantsByEntity(caller.role, await listLocationGrants(db, [caller.name, caller.email || ""]))
     : null;
   const seed: Record<string, { cols: unknown; rows: unknown[] }> = {};
