@@ -129,11 +129,9 @@ export default async function UsagePage() {
       )}
       {hosted ? (
         <>
-          <h2>Transparent usage is coming soon</h2>
+          <h2>Hosted lab metering</h2>
           <p>
-            This page will show your usage against your plan, live, so a move to the next tier
-            never feels arbitrary. You will be able to see the meter moving and see why. Nothing
-            here is live yet.
+            Metering core is built in the synthetic hosted lab: measured values or explicit unavailable, duplicate-safe receipts, corrections, 70/90/100 percent alerts, no silent upgrade. Provider stats are not connected yet, so no hosted meter here is a bill.
           </p>
           <p>When it arrives, each meter will show four things:</p>
           <ul>
