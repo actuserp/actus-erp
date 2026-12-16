@@ -3449,6 +3449,65 @@ export function initCrmApp(data, session, options) {
           return { id: r[0], tag: r[1], legalName: r[2], taxId: r[3], currency: r[4], fiscalYearEnd: r[5], invoicePrefix: r[6], bankAccounts: r[7], status: r[8] };
         });
       }
+      /* BUSINESS CAPABILITIES (Batch A item 4): a specialized
+         workspace belongs to a configured business, never to a
+         literal entity slot. Mirror of src/lib/business-capabilities.ts:
+         explicit configuration (a workspace tab installed for that
+         business) wins, then a unique legal-name match, then the
+         unique business owning the capability's data. No match or
+         an ambiguous match is null, so the capability stays hidden
+         instead of leaking into the wrong business. A BPIC-style
+         business created third in a fresh install resolves exactly
+         like one created second. */
+      function capabilityBusinessTag(legalNames, dataOwnerTags, configuredTag) {
+        var businesses = entityList();
+        var tags = {};
+        businesses.forEach(function (b) { if (b.tag) tags[b.tag] = true; });
+        if (configuredTag && tags[configuredTag]) return configuredTag;
+        var wanted = {};
+        (legalNames || []).forEach(function (n) { wanted[String(n).trim().toLowerCase()] = true; });
+        var byName = businesses.filter(function (b) {
+          return b.tag && wanted[String(b.legalName || "").trim().toLowerCase()];
+        });
+        if (byName.length === 1) return byName[0].tag;
+        if (byName.length > 1) return null;
+        var owners = [];
+        (dataOwnerTags || []).forEach(function (t) {
+          if (t && tags[t] && owners.indexOf(t) === -1) owners.push(t);
+        });
+        return owners.length === 1 ? owners[0] : null;
+      }
+      function bpicBusinessTag() {
+        var configured = null;
+        (WORKSPACE_TABS || []).forEach(function (t) {
+          if (configured) return;
+          if (t && t.entity && (String(t.target || "").indexOf("bpic:") === 0 || t.parentKey === "bpic")) {
+            configured = t.entity;
+          }
+        });
+        var owners = [];
+        ((DBS.deals && DBS.deals.records) || []).forEach(function (rec) {
+          if (rec && rec.diagStage) owners.push(rec.entity || "Entity 1");
+        });
+        Object.keys(SEED || {}).forEach(function (dbKey) {
+          if (dbKey.indexOf("bpic:") !== 0) return;
+          var sd = SEED[dbKey];
+          var idx = -1;
+          (sd.cols || []).forEach(function (c, i) { if (c[0] === "Entity") idx = i; });
+          if (idx === -1) return;
+          (sd.rows || []).forEach(function (r) { if (r[idx + 1]) owners.push(String(r[idx + 1])); });
+        });
+        return capabilityBusinessTag(["Business Process Improvement Consultant"], owners, configured);
+      }
+      /* The BPIC capability is on only in its configured business
+         and only while its module switch is on. My Day, the
+         sidebar workspace, and bpic:* row visibility all ask this
+         instead of comparing against a literal slot. */
+      function activeBusinessHasBpic() {
+        var tag = bpicBusinessTag();
+        return !!tag && state.activeEntity === tag
+          && (typeof researchModuleEnabled !== "function" || researchModuleEnabled("bpic"));
+      }
       function entityAccessFor(userName) {
         var sd = SEED["users:entity-access"];
         var fallback = { allowed: entityList().map(function (e) { return e.tag; }), def: "Entity 1" };
@@ -3461,7 +3520,7 @@ export function initCrmApp(data, session, options) {
       function allowedEntities() { return entityAccessFor(effectiveUserName()).allowed; }
       function canAccessEntity(tag) { return allowedEntities().indexOf(tag) !== -1; }
       function entityTagOf(dbKey, row) {
-        if (dbKey.indexOf("bpic:") === 0) return "Entity 2";
+        if (dbKey.indexOf("bpic:") === 0) return (typeof bpicBusinessTag === "function" ? bpicBusinessTag() : "Entity 2") || "__no-bpic-business__";
         if (dbKey.indexOf("mbp:") === 0) return "Entity 5";
         var sd = SEED[dbKey];
         if (!sd) return null;
@@ -3484,7 +3543,7 @@ export function initCrmApp(data, session, options) {
          it belongs to the active entity. Admin tables (entities, access)
          are never scoped. Untagged rows default to Entity 1. */
       function dbEntityHome(dbKey) {
-        if (dbKey.indexOf("bpic:") === 0 || dbKey.indexOf("research:") === 0 || dbKey === "projects:research-notes") return "Entity 2";
+        if (dbKey.indexOf("bpic:") === 0 || dbKey.indexOf("research:") === 0 || dbKey === "projects:research-notes") return bpicBusinessTag() || "__no-bpic-business__";
         if (dbKey.indexOf("mbp:") === 0) return "Entity 5";
         return null;
       }
@@ -3493,7 +3552,7 @@ export function initCrmApp(data, session, options) {
            audit page. Scoping it to the active entity made the table,
            its sidebar count, and the standalone total disagree. */
         if (dbKey === "users:entities" || dbKey === "users:entity-access" || dbKey === "users:audit-trail") return true;
-        var home = (dbKey.indexOf("bpic:") === 0 || dbKey.indexOf("research:") === 0 || dbKey === "projects:research-notes") ? "Entity 2" : (dbKey.indexOf("mbp:") === 0 ? "Entity 5" : null);
+        var home = typeof dbEntityHome === "function" ? dbEntityHome(dbKey) : null;
         var tag = entityTagOf(dbKey, row);
         /* Research notes carry an Entity column once repair has run.
            An explicit tag governs visibility, so a note created while
@@ -3561,7 +3620,7 @@ export function initCrmApp(data, session, options) {
       }
       function entityScopeNote(dbKey, sd, shownRows) {
         if (!sd || !sd.rows.length || shownRows.length) return "";
-        if (dbKey.indexOf("bpic:") === 0 && state.activeEntity !== "Entity 2") {
+        if (dbKey.indexOf("bpic:") === 0 && !activeBusinessHasBpic()) {
           return "This database belongs to Business Process Improvement Consultant. Switch businesses above to see its records.";
         }
         if (dbKey.indexOf("mbp:") === 0 && state.activeEntity !== "Entity 5") {
@@ -7251,7 +7310,7 @@ export function initCrmApp(data, session, options) {
           return { moduleId: m.id, label: m.label, key: "module:" + m.id, subs: subs };
         });
         ["bpic", "research", "mbp"].forEach(function (mid) {
-          if ((mid === "bpic" || mid === "research") && state.activeEntity !== "Entity 2") return;
+          if ((mid === "bpic" || mid === "research") && !activeBusinessHasBpic()) return;
           if (mid === "mbp" && state.activeEntity !== "Entity 5") return;
           var subs = (SUBPAGES[mid] || []).map(function (s) {
             var label = s.db && DBS[s.db] ? DBS[s.db].label : s.label;
@@ -7497,7 +7556,7 @@ export function initCrmApp(data, session, options) {
            reached by hash route, All databases, or search still
            switches the entity to its home entity first (see
            ensureWorkspaceEntity). */
-        if (m.id === "bpic" || m.id === "research") return state.activeEntity === "Entity 2" && researchModuleEnabled("bpic");
+        if (m.id === "bpic" || m.id === "research") return activeBusinessHasBpic();
         /* MBP WORKSPACE: the MBP group shows only while Entity 5
            (Murphy Bed Plans) is active, and while the MBP switch in
            Settings, Modules is on. */
@@ -7510,7 +7569,7 @@ export function initCrmApp(data, session, options) {
          render) so the entity switch happens exactly once per
          navigation, not on every render. */
       function workspaceEntityFor(moduleId) {
-        if (moduleId === "bpic" || moduleId === "research") return "Entity 2";
+        if (moduleId === "bpic" || moduleId === "research") return bpicBusinessTag();
         if (moduleId === "mbp") return "Entity 5";
         return null;
       }
@@ -16403,8 +16462,8 @@ export function initCrmApp(data, session, options) {
          filter runs. Tasks and workflows carry an Entity column and go
          through seedRowVisible; deals already went through
          crmRecordVisible; meetings carry no Entity column and are
-         treated as Entity 1. In Entity 2 the BPIC lists are added
-         (out.bpic): open outreach tasks, diagnostics in flight (Entity 2
+         treated as Entity 1. In the configured BPIC business the BPIC lists are added
+         (out.bpic): open outreach tasks, diagnostics in flight (that business's
          deals whose diagStage is booked, delivered, proposed, or active),
          and open issues. In Entity 5 the MBP lists are added
          (out.mbp): content due today, orders to fulfill, and recent
@@ -16498,15 +16557,15 @@ export function initCrmApp(data, session, options) {
             else if (item.due && item.due > TODAY && item.due <= soon) { out.upcoming.push(item); out.meetingsSoon.push(item); }
           });
         }
-        /* BPIC (Entity 2): outreach, prospects, and issues carry no
+        /* BPIC capability business: outreach, prospects, and issues carry no
            assignee and no due date in the seed, so they do not fit the
            overdue / today / upcoming buckets above; they get their own
            sections in renderMyDay, one row each, so each section count
            is the entity-visible total for that status. seedRowVisible
            is the same predicate the database lists use (bpic:* rows
-           belong to Entity 2), so these lists are empty in Entity 1
+           belong to the BPIC business), so these lists are empty elsewhere
            and Entity 1 work never leaks in here. */
-        if (state.activeEntity === "Entity 2") {
+        if (activeBusinessHasBpic()) {
           var otRows = SEED["bpic:outreach-tasks"] ? SEED["bpic:outreach-tasks"].rows : [];
           var otTask = colIdx("bpic:outreach-tasks", "Task");
           var otStatus = colIdx("bpic:outreach-tasks", "Status");
@@ -16519,7 +16578,7 @@ export function initCrmApp(data, session, options) {
             });
           }
           /* DIAGNOSTICS IN FLIGHT: reads the diagnostic pipeline's
-             real state — Entity 2 deals (crm:deals) with a diagStage
+             real state — that business's deals (crm:deals) with a diagStage
              in one of the in-flight stages. "Lead" is not in flight
              yet and "Done" is finished, so neither is listed. This
              replaced the 32cd41b proxy (bpic:companies Status New)
@@ -16610,7 +16669,7 @@ export function initCrmApp(data, session, options) {
         var person = effectiveUserName();
         var role = currentUserRole(person);
         var items = myDayItems(person, role);
-        var isBpic = state.activeEntity === "Entity 2";
+        var isBpic = activeBusinessHasBpic();
         var isMbp = state.activeEntity === "Entity 5";
         var headNote = isBpic
           ? "BPIC work for Business Process Improvement Consultant: outreach, diagnostics in flight, and open issues."
@@ -24337,7 +24396,7 @@ export function initCrmApp(data, session, options) {
           '<div class="ptree-root"><h3>Process tree</h3>' +
           '<p class="result-note">The one process tree for ' + esc(business) + ": how work flows through the business. " +
           branches.length + " workflow" + (branches.length === 1 ? "" : "s") + " · " + totalSteps + " steps · Total cost: <strong>" +
-          money(totalCost) + "/mo</strong>. Click a workflow to open its builder, where steps, roles, and triggers are edited. Current state only.</p></div>" +
+          money(totalCost) + "/mo</strong>. Click a workflow to open its builder, where steps, roles, and triggers are edited.</p></div>" +
           '<div class="ptree-branches">' + columns + "</div>" +
           (editable && offTree.length
             ? '<div class="ptree-add-existing"><label class="map-f-lbl">Add an existing workflow as a branch' +

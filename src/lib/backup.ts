@@ -990,6 +990,14 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
         "user_active_views", "user_layouts",
         "widget_record_creates", "widget_approvals", "widget_drafts",
         "referral_partners", "referrals", "referral_commissions",
+        // Migration 0034 (process design archive), 0035 (locations,
+        // grants, report layouts), and 0036 (brand kits): a backup
+        // taken before any of them has none of these tables. They
+        // read as empty here, and restoreWarnings names the loss
+        // when the current install has rows the backup lacks, so
+        // restoring an older backup is never a silent wipe of the
+        // newer tables (security review highs 1 and 11).
+        "process_design_archive",
         "accounting_locations", "location_access_grants", "accounting_report_layouts", "brand_kits",
       ].includes(name)) {
         tables[name] = [];
@@ -1180,6 +1188,14 @@ export type BackupCounts = {
   widgetPackages: number;
   widgetInstalls: number;
   widgetData: number;
+  /** Rows in the tables migrations 0034-0036 added. An older backup
+   *  reads them as zero, which restoreWarnings turns into a named
+   *  loss warning instead of a silent wipe. */
+  processDesignArchive: number;
+  accountingLocations: number;
+  locationAccessGrants: number;
+  accountingReportLayouts: number;
+  brandKits: number;
   totalRows: number;
 };
 
@@ -1207,6 +1223,11 @@ function countsFromTables(tables: Record<string, Record<string, unknown>[]>): Ba
     widgetPackages: (tables.widget_packages ?? []).length,
     widgetInstalls: (tables.widget_installs ?? []).length,
     widgetData: (tables.widget_data ?? []).length,
+    processDesignArchive: (tables.process_design_archive ?? []).length,
+    accountingLocations: (tables.accounting_locations ?? []).length,
+    locationAccessGrants: (tables.location_access_grants ?? []).length,
+    accountingReportLayouts: (tables.accounting_report_layouts ?? []).length,
+    brandKits: (tables.brand_kits ?? []).length,
     totalRows: total,
   };
 }
@@ -1275,6 +1296,27 @@ export function restoreWarnings(current: BackupCounts, backup: BackupCounts): st
     warnings.push(
       `Backup has widget installs but no widget data; this install has ${current.widgetData} widget data rows. Restoring will remove that saved widget data.`
     );
+  }
+  // Tables migrations 0034-0036 added: an older backup has none of
+  // them, and restore deletes before inserting, so any rows here
+  // would vanish. Name each loss so the acknowledgment covers it.
+  const newerTables: [keyof BackupCounts, string][] = [
+    ["processDesignArchive", "archived legacy process designs"],
+    ["accountingLocations", "accounting locations"],
+    ["locationAccessGrants", "location access grants"],
+    ["accountingReportLayouts", "saved report layouts"],
+    ["brandKits", "brand kits"],
+  ];
+  for (const [key, label] of newerTables) {
+    const have = Number(current[key] ?? 0);
+    const incoming = Number(backup[key] ?? 0);
+    if (incoming < have) {
+      warnings.push(
+        incoming === 0
+          ? `Backup has no ${label} (it may predate them); this install has ${have}. Restoring will remove ${have === 1 ? "it" : `all ${have}`}.`
+          : `Backup has ${incoming} ${label}; this install has ${have}. Restoring will remove ${have - incoming}.`
+      );
+    }
   }
   return warnings;
 }

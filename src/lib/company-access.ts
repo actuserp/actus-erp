@@ -74,6 +74,40 @@ export function filterSeedRows<T extends unknown[]>(
   return rows.filter((r) => seedRowVisible(dbKey, cols, r, entities, callerName));
 }
 
+/**
+ * Audit rows (users:audit-trail) have no Entity column; the business
+ * is named in the change text. A row is visible only when every
+ * business it names is one the caller is assigned to, the same rule
+ * the boot payload applies in state.ts. Rows naming no business
+ * (install-wide events) stay visible.
+ */
+export function filterAuditTrailRows<T extends unknown[]>(
+  rows: T[],
+  entities: string[] | null | undefined
+): T[] {
+  if (!entities) return rows;
+  return rows.filter((r) => {
+    const text = r.map((c) => String(c ?? "")).join(" ");
+    const tags = text.match(/Entity \d+/g) || [];
+    return tags.every((t) => entities.includes(t));
+  });
+}
+
+/**
+ * The multi-company list (users:multi-company) names companies by
+ * legal name and has no Entity column. Keep only rows whose company
+ * name belongs to a business the caller is assigned to; the caller
+ * passes those legal names (from the already-filtered entities
+ * table). An empty name set keeps nothing.
+ */
+export function filterMultiCompanyRows<T extends unknown[]>(
+  rows: T[],
+  legalNames: Set<string> | null | undefined
+): T[] {
+  if (!legalNames) return rows;
+  return rows.filter((r) => legalNames.has(String(r[1] ?? "")));
+}
+
 /** CRM records carry the tag in their `entity` field. */
 export function crmRecordVisible(record: Record<string, unknown>, entities: string[] | null | undefined): boolean {
   if (!entities) return true;

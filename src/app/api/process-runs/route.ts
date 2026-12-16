@@ -166,7 +166,7 @@ export async function POST(request: Request) {
       const linkedRecordId = text(body, "linkedRecordId");
       let linkedTitle = text(body, "linkedTitle");
       if (linkedDbKey || linkedRecordId) {
-        const record = await lookupLinkedRecord(db, linkedDbKey, linkedRecordId);
+        const record = await lookupLinkedRecord(db, entity, linkedDbKey, linkedRecordId);
         if (!record) return authJson({ error: "That linked record does not exist. Pick a record again." }, 400);
         if (!linkedTitle) linkedTitle = record.title;
       }
@@ -292,8 +292,8 @@ export async function POST(request: Request) {
       // Linked record context: the step's own link wins, then the
       // record the run was started for.
       const linked = (step.linkDbKey && step.linkRecordId)
-        ? await lookupLinkedRecord(db, step.linkDbKey, step.linkRecordId)
-        : await lookupLinkedRecord(db, String(detail.run.linked_db_key ?? ""), String(detail.run.linked_record_id ?? ""));
+        ? await lookupLinkedRecord(db, entity, step.linkDbKey, step.linkRecordId)
+        : await lookupLinkedRecord(db, entity, String(detail.run.linked_db_key ?? ""), String(detail.run.linked_record_id ?? ""));
       const context = [
         `Step: ${step.title}`,
         detail.run.linked_title ? `Job: ${String(detail.run.linked_title)}` : "",

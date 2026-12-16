@@ -24,12 +24,19 @@
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
 import { resolveConstraintEntity } from "@/lib/constraints";
-import { canViewColumn, listColumnAccess } from "@/lib/column-access";
+import {
+  callerFromSession,
+  callerIdentityKeys,
+  callerOwnsPersonal,
+  canViewColumn,
+  isDisplayNameUnique,
+  listColumnAccess,
+} from "@/lib/column-access";
 import {
   authorizeWidgetBridge,
   backfillWidgetTabStamps,
   compareVersions,
-  draftWidgetFromPrompt,
+  draftWidgetFromPromptResult,
   evaluateFormula,
   fetchGithubWidgetManifest,
   findWidgetInstallById,
@@ -99,7 +106,9 @@ export async function GET(request: Request) {
     const names = await businessNames(db);
     await backfillWidgetTabStamps(db, entity);
     const library = await listWidgetLibrary(db, entity);
-    const installs = await listWidgetInstalls(db, entity, session.email || session.name);
+    const caller = callerFromSession(session);
+    const nameUnique = await isDisplayNameUnique(db, caller.name);
+    const installs = await listWidgetInstalls(db, entity, callerIdentityKeys(caller, { nameUnique }));
     return authJson({
       entity,
       entityName: names.get(entity) ?? "",
@@ -160,9 +169,34 @@ export async function POST(request: Request) {
   // functions re-check the same rule, so a failed lookup here
   // still cannot widen access.
   let storedScope: string | null = null;
+  // C01 legacy parity: a personal install owned by display name
+  // (saved before the caller carried email) stays manageable and
+  // openable by its owner, and only its owner. The name key is
+  // offered only when that display name is unique, so a second
+  // person with the same name gets nothing of the first person's.
+  const caller = callerFromSession(session);
+  let ownerKeysCache: string[] | null = null;
+  const ownerKeys = async (): Promise<string[]> => {
+    if (!ownerKeysCache) {
+      ownerKeysCache = callerIdentityKeys(caller, {
+        nameUnique: await isDisplayNameUnique(db, caller.name),
+      });
+    }
+    return ownerKeysCache;
+  };
+  let effectiveOwnerEmail = ownerEmail;
   if (installId && ["enable", "disable", "update", "uninstall"].includes(action)) {
     const stored = await findWidgetInstallById(db, entity, installId).catch(() => null);
     storedScope = stored ? stored.scope : null;
+    if (
+      stored &&
+      stored.scope === "user" &&
+      callerOwnsPersonal(stored.ownerEmail, caller, {
+        nameUnique: await isDisplayNameUnique(db, caller.name),
+      })
+    ) {
+      effectiveOwnerEmail = stored.ownerEmail;
+    }
   }
   const needsManage =
     (["install", "enable", "disable", "update", "uninstall", "install-github"].includes(action) &&
@@ -192,13 +226,13 @@ export async function POST(request: Request) {
       case "enable":
       case "disable": {
         const install = await setWidgetEnabled(
-          db, entity, slug, scope, ownerEmail, action === "enable", session.name, installId,
+          db, entity, slug, scope, effectiveOwnerEmail, action === "enable", session.name, installId,
           { canManageBusiness: manage }
         );
         return authJson({ ok: true, install });
       }
       case "update": {
-        const install = await updateWidget(db, entity, slug, scope, ownerEmail, session.name, {
+        const install = await updateWidget(db, entity, slug, scope, effectiveOwnerEmail, session.name, {
           installId: installId || undefined,
           releaseId: releaseId || undefined,
           canManageBusiness: manage,
@@ -207,7 +241,7 @@ export async function POST(request: Request) {
       }
       case "uninstall": {
         const result = await uninstallWidget(
-          db, entity, slug, scope, ownerEmail,
+          db, entity, slug, scope, effectiveOwnerEmail,
           {
             deleteData: body.deleteData === true,
             installId: installId || undefined,
@@ -226,7 +260,21 @@ export async function POST(request: Request) {
         // from personal trials.
         const prompt = String(body.prompt ?? "").trim();
         if (!prompt) return authJson({ error: "Describe the widget first." }, 400);
-        const manifest = draftWidgetFromPrompt(prompt, session.name);
+        // Unsupported honesty: a request the typed blocks cannot
+        // build (invoice approval, dispatch board, profitability)
+        // answers 422 naming the missing block. Nothing is drafted
+        // or saved, so it can never silently become a sales order
+        // queue or another wrong type.
+        const drafted = draftWidgetFromPromptResult(prompt, session.name);
+        if (!drafted.ok) {
+          return authJson({
+            ok: false, unsupported: true,
+            requested: drafted.unsupported.requested,
+            missingBlock: drafted.unsupported.missingBlock,
+            error: drafted.unsupported.reason,
+          }, 422);
+        }
+        const manifest = drafted.manifest;
         const checked = validateManifest(manifest);
         if (!checked.ok) return authJson({ error: checked.errors.join(" ") }, 400);
         await saveWidgetDraft(db, {
@@ -392,7 +440,7 @@ export async function POST(request: Request) {
           : action.startsWith("approval-") ? "approvals:request" as const
           : undefined;
         const { install, pkg } = await authorizeWidgetBridge(db, {
-          entity, ownerEmail,
+          entity, ownerEmail, ownerKeys: await ownerKeys(),
           installId: installId || undefined,
           slug: slug || undefined,
           scope,
@@ -484,7 +532,6 @@ export async function POST(request: Request) {
         // adapter's owner and stage columns.
         const source = String(body.source ?? "");
         const rules = (await listColumnAccess(db))[source] || {};
-        const caller = { name: session.name, role: session.role, email: session.email };
         if (!canViewColumn(rules["entity"], caller) || !canViewColumn(rules["stage"], caller)) {
           return authJson({ error: "You do not have access to the pipeline columns this widget counts." }, 403);
         }

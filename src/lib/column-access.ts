@@ -65,7 +65,107 @@ export type ColumnAccessInput = {
 export type Caller = { name: string; role: string; userId?: string; email?: string; entities?: string[]; defaultEntity?: string } | null;
 
 /** A Supabase session user, as getSessionUser returns it. */
-export type SessionLike = { name: string; role: string; userId: string; entities?: string[]; defaultEntity?: string } | null;
+export type SessionLike = { name: string; role: string; userId: string; email?: string; entities?: string[]; defaultEntity?: string } | null;
+
+/**
+ * The one typed caller constructor for a signed-in session (C01).
+ * Every boot path builds its caller here so no path can drop the
+ * email or the stable profile id: the ERP server component (SSR
+ * payload), /api/state (client bootstrap and the standalone shell,
+ * which fetches it), /api/workspace-tabs, and /api/seed-rows.
+ * Personal widget tabs are owned by email (legacy rows by display
+ * name) and location grants are keyed by name or email, so a
+ * caller without email silently lost personal tabs and shipped
+ * unrestricted locations in the SSR payload (review finding 4).
+ * Undefined fields stay absent rather than present-but-undefined.
+ */
+export function callerFromSession(session: NonNullable<SessionLike>): NonNullable<Caller> {
+  const email = typeof session.email === "string" ? session.email.trim() : "";
+  return {
+    name: session.name,
+    role: session.role,
+    userId: session.userId,
+    ...(email ? { email } : {}),
+    ...(session.entities ? { entities: session.entities } : {}),
+    ...(session.defaultEntity ? { defaultEntity: session.defaultEntity } : {}),
+  };
+}
+
+function identityKey(value: unknown): string {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+/**
+ * Every key a personal row may be owned by for this caller, most
+ * specific first: email, display name (legacy), stable profile id.
+ * Blank and duplicate keys are dropped. Name is included only
+ * when it is not known to be shared: pass nameUnique=false when
+ * another profile carries the same display name, so a legacy
+ * name-keyed row never resolves to the wrong person.
+ */
+export function callerIdentityKeys(
+  caller: { email?: string; name?: string; userId?: string } | null | undefined,
+  opts?: { nameUnique?: boolean }
+): string[] {
+  if (!caller) return [];
+  const raw = [caller.email, opts?.nameUnique === false ? "" : caller.name, caller.userId];
+  const out: string[] = [];
+  for (const value of raw) {
+    const key = typeof value === "string" ? value.trim() : "";
+    if (key && !out.some((k) => identityKey(k) === identityKey(key))) out.push(key);
+  }
+  return out;
+}
+
+/**
+ * Whether a personal (user-scope) row owned by `owner` belongs to
+ * this caller. Owner filtering stays intact: an empty owner or an
+ * unidentified caller never matches, and another user's email or
+ * profile id never matches. Legacy rows owned by display name
+ * match only when that name is unique (opts.nameUnique !== false);
+ * an ambiguous name fails closed until reconciliation, per C01.
+ */
+export function callerOwnsPersonal(
+  owner: unknown,
+  caller: Caller,
+  opts?: { nameUnique?: boolean }
+): boolean {
+  const wanted = identityKey(owner);
+  if (!wanted || !caller) return false;
+  return callerIdentityKeys(caller, opts).some((k) => identityKey(k) === wanted);
+}
+
+/**
+ * Whether exactly one users:users profile carries this display
+ * name. Legacy name-keyed ownership resolves only then. A missing
+ * roster or an unreadable one answers false (fail closed for the
+ * name fallback; email and profile-id ownership are unaffected).
+ */
+export async function isDisplayNameUnique(db: ActusDb, name: string): Promise<boolean> {
+  const wanted = identityKey(name);
+  if (!wanted) return false;
+  try {
+    const colsRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get("users:users")) as
+      | { cols: string }
+      | undefined;
+    if (!colsRow) return false;
+    const cols = JSON.parse(colsRow.cols) as [string, string?][];
+    const nameIdx = cols.findIndex((c) => c[0] === "User" || c[0] === "Name");
+    const ni = nameIdx >= 0 ? nameIdx : 0;
+    const rows = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ?").all("users:users")) as {
+      cells: string;
+    }[];
+    let count = 0;
+    for (const r of rows) {
+      const cells = JSON.parse(r.cells) as unknown[];
+      if (identityKey(String(cells[ni + 1] ?? "")) === wanted) count += 1;
+      if (count > 1) return false;
+    }
+    return count === 1;
+  } catch {
+    return false;
+  }
+}
 
 function asList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -245,7 +345,10 @@ export async function firstNonEditableColumn(
  * indexes come from the labels ("User" or "Name", "Role"), with the
  * first/second-column positions as fallback.
  */
-export async function lookupUserByName(db: ActusDb, name: string): Promise<{ name: string; role: string; userId: string } | null> {
+export async function lookupUserByName(
+  db: ActusDb,
+  name: string
+): Promise<{ name: string; role: string; userId: string; email?: string } | null> {
   try {
     const colsRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get("users:users")) as { cols: string } | undefined;
     if (!colsRow) return null;
@@ -254,6 +357,7 @@ export async function lookupUserByName(db: ActusDb, name: string): Promise<{ nam
     // role is cells[2]. Labels win when present, positions are the fallback.
     const nameIdx = cols.findIndex((c) => c[0] === "User" || c[0] === "Name");
     const roleIdx = cols.findIndex((c) => c[0] === "Role");
+    const emailIdx = cols.findIndex((c) => c[0] === "Email");
     const ni = nameIdx >= 0 ? nameIdx : 0;
     const ri = roleIdx >= 0 ? roleIdx : 1;
     const rows = (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = ? ORDER BY position ASC").all("users:users")) as {
@@ -263,7 +367,16 @@ export async function lookupUserByName(db: ActusDb, name: string): Promise<{ nam
     for (const r of rows) {
       const cells = JSON.parse(r.cells) as unknown[];
       if (String(cells[ni + 1] ?? "").trim().toLowerCase() === name.trim().toLowerCase()) {
-        return { name: String(cells[ni + 1] ?? name).trim(), role: String(cells[ri + 1] ?? ""), userId: String(cells[0] ?? r.id ?? "") };
+        // Email travels with the preview/actor caller too (C01):
+        // without it a preview-as-user boot lost that user's
+        // personal tabs and email-keyed location grants.
+        const email = emailIdx >= 0 ? String(cells[emailIdx + 1] ?? "").trim() : "";
+        return {
+          name: String(cells[ni + 1] ?? name).trim(),
+          role: String(cells[ri + 1] ?? ""),
+          userId: String(cells[0] ?? r.id ?? ""),
+          ...(email ? { email } : {}),
+        };
       }
     }
     return null;
@@ -282,16 +395,7 @@ export async function resolveActingUser(
   session: SessionLike,
   actorName?: string | null
 ): Promise<Caller> {
-  if (session) {
-    return {
-      name: session.name,
-      ...((session as { email?: string }).email ? { email: (session as { email?: string }).email } : {}),
-      role: session.role,
-      userId: session.userId,
-      ...(session.entities ? { entities: session.entities } : {}),
-      ...(session.defaultEntity ? { defaultEntity: session.defaultEntity } : {}),
-    };
-  }
+  if (session) return callerFromSession(session);
   if (typeof actorName === "string" && actorName.trim() !== "") {
     const user = await lookupUserByName(db, actorName.trim());
     if (!user) return null;

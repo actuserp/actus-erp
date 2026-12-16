@@ -331,7 +331,7 @@ test("lib identity: session wins, else the actor name resolves to its role, unkn
   const db = accessDb([], users);
   assert.deepEqual(await resolveActingUser(db, ADMIN, "Sam Viewer"), ADMIN, "a session beats the actor field");
   assert.deepEqual(await resolveActingUser(db, null, "Sam Viewer"), { name: "Sam Viewer", role: "Viewer", userId: "u2" });
-  assert.deepEqual(await resolveActingUser(db, null, "Brendan Steele"), { name: "Brendan Steele", role: "Admin", userId: "u1" });
+  assert.deepEqual(await resolveActingUser(db, null, "Brendan Steele"), { name: "Brendan Steele", role: "Admin", userId: "u1", email: "actuserp@gmail.com" });
   assert.equal(await resolveActingUser(db, null, "Nobody Here"), null);
   assert.equal(await resolveActingUser(db, null, null), null);
 });

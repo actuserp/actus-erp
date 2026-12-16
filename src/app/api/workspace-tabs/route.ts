@@ -1,6 +1,6 @@
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
-import { resolveActingUser } from "@/lib/column-access";
+import { callerFromSession, callerOwnsPersonal, isDisplayNameUnique, resolveActingUser } from "@/lib/column-access";
 import {
   configureWorkspaceTab,
   createWorkspaceTab,
@@ -72,10 +72,17 @@ export async function GET(request: Request) {
   const session = await getSessionUser(request);
   if (!session) return authJson({ error: "Not signed in" }, 401);
   const db = getDb();
+  // Same shared caller and owner rule as the boot payload (C01):
+  // email or stable profile id always match, a legacy
+  // display-name owner matches only when that name is unique.
+  // The old email-or-name check hid legacy name-owned tabs here
+  // while loadState showed them.
+  const caller = callerFromSession(session);
+  const nameUnique = await isDisplayNameUnique(db, caller.name);
   const tabs = (await listWorkspaceTabs(db)).filter((t) => {
     if (!session.entities.includes(t.entity)) return false;
     const w = (t.config as { widget?: { scope?: string; ownerEmail?: string } }).widget;
-    return w?.scope !== "user" || w.ownerEmail === (session.email || session.name);
+    return w?.scope !== "user" || callerOwnsPersonal(w.ownerEmail, caller, { nameUnique });
   });
   return authJson({ ok: true, tabs, modes: await listWorkspaceModes(db) });
 }

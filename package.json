@@ -36,7 +36,8 @@
     "test:e2e": "node --test tests/smoke.test.mjs",
     "tauri:dev": "cargo tauri dev --manifest-path src-tauri/Cargo.toml",
     "tauri:build": "cargo tauri build --manifest-path src-tauri/Cargo.toml",
-    "typecheck": "node scripts/write-version.mjs && next typegen && tsc --noEmit --skipLibCheck false"
+    "typecheck": "node scripts/write-version.mjs && next typegen && tsc --noEmit --skipLibCheck false",
+    "baseline": "node scripts/baseline-inventory.mjs"
   },
   "version": "0.1.0"
 }

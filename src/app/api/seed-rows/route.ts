@@ -1,12 +1,12 @@
 import { getDb, withDbTransaction } from "@/lib/db";
-import { getSessionUser } from "@/lib/auth";
+import { getSessionUser, supabaseAuthConfigured } from "@/lib/auth";
 import { insertMeta, jsonResponse, localToday, parseDbKey, seedDefaultFor } from "@/lib/crm-server";
 import { canViewColumn, listColumnAccess, resolveActingUser } from "@/lib/column-access";
 import { handleAutomationEvent, type AutomationEffect } from "@/lib/automation";
 import { AUDIT_DB_KEY, AUDIT_IMMUTABLE_ERROR, actorName, auditDbLabel, isAuditTrailDb, logAudit, seedRowEntity } from "@/lib/audit";
-import { filterSeedRows, filterSeedRowsByLocation, locationGrantsByEntity } from "@/lib/company-access";
+import { filterAuditTrailRows, filterMultiCompanyRows, filterSeedRows, filterSeedRowsByLocation, locationGrantsByEntity } from "@/lib/company-access";
 import { listLocationGrants } from "@/lib/accounting-reports";
-import { guardSeedRowWrite } from "@/lib/write-guards";
+import { guardSeedRowWrite, seedRowWriteDenial } from "@/lib/write-guards";
 import { activeEntityFor } from "@/lib/active-entity";
 
 export const dynamic = "force-dynamic";
@@ -38,7 +38,7 @@ export async function GET(request: Request) {
   // applies, so a location-restricted user cannot read other
   // locations' rows through this list API either.
   const locationGrants = caller && caller.role !== "Admin" && caller.role !== "Owner"
-    ? locationGrantsByEntity(caller.role, await listLocationGrants(db, [caller.name, caller.email || ""]))
+    ? locationGrantsByEntity(caller.role, await listLocationGrants(db, [caller.name, caller.email || "", caller.userId || ""]))
     : null;
   if (caller?.entities || locationGrants) {
     const cols = JSON.parse(dbRow.cols) as [string, string?][];
@@ -59,6 +59,33 @@ export async function GET(request: Request) {
       entryCells = filterSeedRowsByLocation("accounting:journal-entries", entryCols, entryCells, locationGrants);
       const visible = new Set(entryCells.map((r) => String(r[0])));
       cells = cells.filter((r) => visible.has(String(r[2] ?? "")));
+    }
+    // Tables with no Entity column that still carry another
+    // business's data (security review high 5): audit rows name
+    // their business in the change text, and the multi-company
+    // list names companies. The boot payload filters both; this
+    // list API must too, or it hands back what the payload hid.
+    if (caller?.entities && parsed.key === "users:audit-trail") {
+      cells = filterAuditTrailRows(cells, caller.entities);
+    }
+    if (caller?.entities && parsed.key === "users:multi-company") {
+      const entColsRow = (await db
+        .prepare("SELECT cols FROM seed_dbs WHERE key = 'users:entities'")
+        .get()) as { cols: string } | undefined;
+      const entCols = entColsRow ? (JSON.parse(entColsRow.cols) as [string, string?][]) : [];
+      const legalIdx = entCols.findIndex((c) => c[0] === "Legal name");
+      const tagIdx = entCols.findIndex((c) => c[0] === "Entity");
+      const entRows = (await db
+        .prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:entities'")
+        .all()) as { cells: string }[];
+      const names = new Set(
+        entRows
+          .map((r) => JSON.parse(r.cells) as unknown[])
+          .filter((c) => caller.entities!.includes(String(c[(tagIdx >= 0 ? tagIdx : 0) + 1] ?? "")))
+          .map((c) => String(c[(legalIdx >= 0 ? legalIdx : 1) + 1] ?? ""))
+          .filter(Boolean)
+      );
+      cells = filterMultiCompanyRows(cells, names);
     }
   }
   if (caller && caller.role !== "Admin") {
@@ -92,8 +119,19 @@ export async function POST(request: Request) {
   if (isAuditTrailDb(body.dbKey)) return jsonResponse({ error: AUDIT_IMMUTABLE_ERROR }, 403);
   const db = getDb();
   const session = await getSessionUser(request);
-  const caller = await resolveActingUser(db, session, body.actor);
-  const actor = actorName(caller, body.actor);
+  // Security review high 3: when Supabase Auth is configured the
+  // session profile is the only identity. A Supabase user with no
+  // (or a deactivated) profile gets 401, and the body actor name is
+  // never trusted, so nobody can impersonate an existing user to
+  // mint an Admin profile in users:users. With no auth configured
+  // (local development) the actor-name fallback stays, as before.
+  if (supabaseAuthConfigured() && !session) {
+    return jsonResponse({ error: "Not signed in" }, 401);
+  }
+  const caller = await resolveActingUser(db, session, session ? null : body.actor);
+  const actor = actorName(caller, session ? null : body.actor);
+  const denial = seedRowWriteDenial(body.dbKey, caller?.role);
+  if (denial) return jsonResponse({ error: denial }, 403);
   const parsed = await parseDbKey(db, body.dbKey);
   if (!parsed || parsed.kind !== "seed") return jsonResponse({ error: "unknown seeded database" }, 404);
   const dbRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(parsed.key)) as { cols: string } | undefined;

@@ -7,7 +7,7 @@ import type { ActusDb } from "./db";
 import fs from "node:fs";
 import path from "node:path";
 import { readSeedJson, seedDataDir } from "./seed";
-import { canViewColumn, listColumnAccess, type Caller, type ColumnAccessRule } from "./column-access";
+import { callerOwnsPersonal, canViewColumn, listColumnAccess, type Caller, type ColumnAccessRule } from "./column-access";
 import { listColumnOrders } from "./column-order";
 import { computeCombinedReports } from "./entity-reports";
 import type { CoaRow, EntityInfo, JournalLine } from "./entity-reports";
@@ -15,7 +15,7 @@ import { collectEntrySources, repairBooks, type RepairEntity } from "./journal-r
 import type { CoaRow as AcctCoaRow, EntryRow as AcctEntryRow, LineRow as AcctLineRow } from "./accounting";
 import { loadDashboards, loadSavedSearches } from "./saved-search";
 import { listWorkspaceModes, listWorkspaceTabs } from "./workspace-tabs";
-import { listPersonalActiveViews, listPersonalLayouts, personalUserKey } from "./personal-layout";
+import { listPersonalActiveViews, listPersonalLayouts, personalUserKeys } from "./personal-layout";
 import { crmRecordVisible, filterSeedRows, filterSeedRowsByLocation, locationGrantsByEntity, normalizeEntityTag } from "./company-access";
 import { listLocationGrants } from "./accounting-reports";
 import { migrateLegacyIntegrationSecrets, scrubSecretSeedRows, integrationSecretStatus } from "./integration-secrets";
@@ -141,7 +141,7 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
   // rows in the boot payload. Admin and Owner bypass; no grant rows
   // means no narrowing, so existing users keep working.
   const locationGrants = caller && caller.role !== "Admin" && caller.role !== "Owner"
-    ? locationGrantsByEntity(caller.role, await listLocationGrants(db, [caller.name, caller.email || ""]))
+    ? locationGrantsByEntity(caller.role, await listLocationGrants(db, [caller.name, caller.email || "", caller.userId || ""]))
     : null;
   const seed: Record<string, { cols: unknown; rows: unknown[] }> = {};
   const seedDbRows = (await db.prepare("SELECT key, cols FROM seed_dbs ORDER BY key ASC").all()) as {
@@ -443,10 +443,25 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
   // workspace and every other entity in the full workspace.
   const allWorkspaceTabs = await listWorkspaceTabs(db);
   const allWorkspaceModes = await listWorkspaceModes(db);
+  // Legacy personal rows may be owned by display name. That name
+  // resolves only when exactly one profile carries it (C01); a
+  // shared name fails closed instead of showing one person's tab
+  // or layout to the other. The roster is already in the payload
+  // seed, so this costs no extra query. Email and stable profile
+  // id ownership are unaffected either way.
+  const callerNameKey = String(caller?.name || "").trim().toLowerCase();
+  const rosterRows = (seed["users:users"]?.rows as unknown[][] | undefined) ?? [];
+  const rosterCols = (seed["users:users"]?.cols as [string, string?][] | undefined) ?? [];
+  const rosterNameIdx = rosterCols.findIndex((c) => c[0] === "User" || c[0] === "Name");
+  const nameUnique =
+    !!callerNameKey &&
+    rosterRows.filter(
+      (r) => String(r[(rosterNameIdx >= 0 ? rosterNameIdx : 0) + 1] ?? "").trim().toLowerCase() === callerNameKey
+    ).length === 1;
   const workspaceTabs = allWorkspaceTabs.filter((t) => {
     if (caller?.entities && !caller.entities.includes(t.entity)) return false;
     const w = (t.config as { widget?: { scope?: string; ownerEmail?: string } }).widget;
-    if (w?.scope === "user") return !!caller && (w.ownerEmail === caller.email || w.ownerEmail === caller.name);
+    if (w?.scope === "user") return callerOwnsPersonal(w.ownerEmail, caller ?? null, { nameUnique });
     return true;
   });
   const workspaceModes = caller?.entities
@@ -454,10 +469,12 @@ export async function loadState(db: ActusDb, caller?: Caller): Promise<Record<st
     : allWorkspaceModes;
   // C1: my layout travels with my boot payload only. Team
   // defaults (activeViews, workspaceTabs) stay shared; personal
-  // view choices and pins are keyed by the caller.
-  const personalKey = personalUserKey(caller);
-  const personalActiveViews = personalKey ? await listPersonalActiveViews(db, personalKey) : {};
-  const personalLayouts = personalKey ? await listPersonalLayouts(db, personalKey) : {};
+  // view choices and pins are keyed by the caller. Reads merge
+  // the canonical email key with legacy name/profile-id keys so
+  // a layout saved before the caller carried email survives.
+  const personalKeys = personalUserKeys(caller, { nameUnique });
+  const personalActiveViews = personalKeys.length ? await listPersonalActiveViews(db, personalKeys) : {};
+  const personalLayouts = personalKeys.length ? await listPersonalLayouts(db, personalKeys) : {};
 
   // Per-column access (Dec 11, 2026) and per-database column order, both
   // shipped to the client so it can hide columns and order them without

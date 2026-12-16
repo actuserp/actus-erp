@@ -125,7 +125,7 @@ liveTest("entity switching: the entities load, and BPIC maps to Entity 2", async
   // module switches the active entity to Entity 2, instead of the rail
   // button gating on the active entity.
   const appSrc = fs.readFileSync(path.join(root, "src", "app", "erp", "crm-app.js"), "utf8");
-  assert.match(appSrc, /moduleId === "bpic"[^}]*return "Entity 2"/);
+  assert.match(appSrc, /moduleId === "bpic"[^}]*return bpicBusinessTag\(\)/);
   assert.match(appSrc, /if \(!state\.page\) ensureWorkspaceEntity\(state\.module\);/);
   // The private subpages overlay lists the BPIC group.
   if (privateSeedDir()) {
@@ -243,7 +243,12 @@ function loadMyDayItems(appSrc, SEED, DBS, activeEntity) {
   // and the rest must NOT be parameters: a parameter would shadow the
   // declaration.)
   const body =
+    extractFn(appSrc, "capabilityBusinessTag") +
+    extractFn(appSrc, "bpicBusinessTag") +
+    extractFn(appSrc, "activeBusinessHasBpic") +
     extractFn(appSrc, "entityTagOf") +
+    extractFn(appSrc, "dbEntityHome") +
+    extractFn(appSrc, "demoHomeTag") +
     extractFn(appSrc, "isEntityScopedDb") +
     extractFn(appSrc, "seedRowVisible") +
     extractFn(appSrc, "crmCompanyById") +
@@ -267,6 +272,9 @@ function loadMyDayItems(appSrc, SEED, DBS, activeEntity) {
     "seedRow",
     "findSub",
     "BPIC_DIAG_STAGES",
+    "WORKSPACE_TABS",
+    "entityList",
+    "researchModuleEnabled",
     body
   );
   return factory(
@@ -283,7 +291,10 @@ function loadMyDayItems(appSrc, SEED, DBS, activeEntity) {
     () => null,
     () => null,
     () => null,
-    ["Lead", "Diagnostic booked", "Diagnostic delivered", "Support plan proposed", "Support plan active", "Done"]
+    ["Lead", "Diagnostic booked", "Diagnostic delivered", "Support plan proposed", "Support plan active", "Done"],
+    [],
+    () => (SEED["users:entities"]?.rows || []).map((r) => ({ tag: r[1], legalName: r[2], status: r[8] })),
+    () => true
   );
 }
 

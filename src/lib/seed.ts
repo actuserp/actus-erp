@@ -687,6 +687,19 @@ export function retagActusDraftRows(seed: SeedJson): string {
 }
 
 export async function seedDatabase(db: ActusDb): Promise<void> {
+  // Businesses that already have process maps before this seed runs.
+  // seed --force truncates the seed tables but process_maps survive
+  // on purpose ("user-edited maps survive a reseed"), so the
+  // consolidation at the end must not archive, clear, or rewrite
+  // those businesses' trees unpreviewed (security review high 2);
+  // they consolidate through the Doctor preview instead.
+  const preExistingMapEntities = new Set<string>();
+  try {
+    const rows = (await db.prepare("SELECT entity FROM process_maps").all()) as { entity: string | null }[];
+    for (const r of rows) preExistingMapEntities.add(String(r.entity || "").trim() || "Entity 1");
+  } catch {
+    // No maps table yet: a fresh install, nothing to protect.
+  }
   // Overlay reads: on a private install (seed-data-private/ present)
   // the private seed merges over the public Demo-only seed, so a fresh
   // private install gets all five entities; a public install gets Demo
@@ -1007,7 +1020,13 @@ export async function seedDatabase(db: ActusDb): Promise<void> {
   // seed script, whose resolve hook maps extensionless imports.
   const { planProcessTreeConsolidationFromDb, applyProcessTreeConsolidation } =
     await import("./process-tree");
-  const treePlan = await planProcessTreeConsolidationFromDb(db);
+  // Scoped to the businesses this seed just created, minus any that
+  // already had maps before the seed (see preExistingMapEntities).
+  const seededEntities = ((seed["users:entities"]?.rows || []) as unknown[][])
+    .map((r) => String(r[1] || "").trim())
+    .filter(Boolean);
+  const consolidateEntities = seededEntities.filter((e) => !preExistingMapEntities.has(e));
+  const treePlan = await planProcessTreeConsolidationFromDb(db, [], { entities: consolidateEntities });
   if (treePlan.changed) {
     await db.exec("BEGIN");
     try {

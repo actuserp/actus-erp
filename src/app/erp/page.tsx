@@ -4,6 +4,7 @@ import { getOnboardingStatus } from "@/lib/company-onboarding";
 import { getSessionUserFromHeaders, supabaseAuthUsersExist } from "@/lib/auth";
 import { decideOnboardingAccess } from "@/lib/onboarding-access";
 import { loadMaps, loadState } from "@/lib/state";
+import { callerFromSession } from "@/lib/column-access";
 import { ensureProcessCategoryColumns } from "@/lib/process-categories";
 import versionInfo from "@/lib/version.json";
 import CrmApp from "./CrmApp";
@@ -46,13 +47,11 @@ export default async function CrmPage() {
     });
     if (access === "allow") redirect("/onboarding");
   }
-  const caller = {
-    name: session.name,
-    role: session.role,
-    userId: session.userId,
-    entities: session.entities,
-    defaultEntity: session.defaultEntity,
-  };
+  // Shared typed caller (C01): email and stable profile id ride
+  // along, so personal widget tabs, pins/views, and email-keyed
+  // location grants filter the SSR payload exactly as /api/state
+  // does. The hand-built caller here used to omit email.
+  const caller = callerFromSession(session);
   await ensureProcessCategoryColumns(getDb());
   const data = {
     ...(await loadState(getDb(), caller)),

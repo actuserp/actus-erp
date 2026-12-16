@@ -71,6 +71,18 @@ export function supabaseAnonKey(): string | undefined {
   return process.env.SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || undefined;
 }
 
+/**
+ * Whether Supabase Auth is configured on this install. When it is,
+ * identity comes from the session only: a caller-supplied actor name
+ * is never trusted, and a Supabase user with no Active profile is
+ * not signed in. When it is not (local development with no auth
+ * setup), the older actor-name fallback stays available so local
+ * tooling keeps working; middleware still gates the real app.
+ */
+export function supabaseAuthConfigured(): boolean {
+  return Boolean(supabaseUrl() && supabaseAnonKey());
+}
+
 export function supabaseEnv(): { url: string; anonKey: string } {
   const url = supabaseUrl();
   const anonKey = supabaseAnonKey();

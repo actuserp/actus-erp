@@ -12,6 +12,7 @@
 
 import crypto from "node:crypto";
 import type { ActusDb } from "./db";
+import { normalizeEntityTag } from "./company-access";
 // @ts-ignore -- pure JS shared with the workflow builder (allowJs, no checkJs)
 import { orderedTaskNodes } from "./workflow-graph.js";
 
@@ -1139,27 +1140,45 @@ export function frozenStepSkillPrompt(
 }
 
 /** Resolve a linked record (picker fields, Review B3) to a title and
- *  a compact context string, from seed_rows or crm_records. Returns
- *  null when the record does not exist in this install. */
+ *  a compact context string, from seed_rows or crm_records, scoped
+ *  to the run's business (security review high 6). A record from
+ *  another business reads as missing, so neither its title nor its
+ *  context can land on this business's run or in a skill proposal.
+ *  Seeded tables with no Entity column (users, audit trail, entity
+ *  access, journal lines, and the other install-wide tables) fail
+ *  closed: their rows carry no business to scope by, and several
+ *  are exactly the tables a linked-record picker must never read.
+ *  Returns null when the record does not exist in this business. */
 export async function lookupLinkedRecord(
-  db: ActusDb, dbKey: string, recordId: string
+  db: ActusDb, entity: string, dbKey: string, recordId: string
 ): Promise<{ dbKey: string; recordId: string; title: string; context: string } | null> {
-  if (!dbKey || !recordId) return null;
+  if (!entity || !dbKey || !recordId) return null;
+  const wanted = normalizeEntityTag(entity);
   try {
     if (dbKey.startsWith("crm:")) {
+      const table = dbKey.slice(4);
+      if (table !== "deals" && table !== "contacts" && table !== "companies") return null;
       const row = (await db.prepare("SELECT data FROM crm_records WHERE db=? AND id=?")
-        .get(dbKey.slice(4), recordId)) as { data: string } | undefined;
+        .get(table, recordId)) as { data: string } | undefined;
       if (!row) return null;
       const data = JSON.parse(row.data) as Record<string, unknown>;
+      if (normalizeEntityTag(data.entity) !== wanted) return null;
       return {
         dbKey, recordId, title: String(data.name ?? recordId),
         context: JSON.stringify(data).slice(0, 2000),
       };
     }
+    const dbRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key=?")
+      .get(dbKey)) as { cols: string } | undefined;
+    if (!dbRow) return null;
+    const cols = JSON.parse(dbRow.cols) as [string, string?][];
+    const entityIdx = cols.findIndex((c) => c[0] === "Entity");
+    if (entityIdx < 0) return null;
     const row = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key=? AND id=?")
       .get(dbKey, recordId)) as { cells: string } | undefined;
     if (!row) return null;
     const cells = JSON.parse(row.cells) as unknown[];
+    if (normalizeEntityTag(cells[entityIdx + 1]) !== wanted) return null;
     return {
       dbKey, recordId, title: String(cells[1] ?? recordId),
       context: cells.map((c) => String(c ?? "")).join(" | ").slice(0, 2000),

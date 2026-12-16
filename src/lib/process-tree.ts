@@ -557,8 +557,18 @@ export type ConsolidationDbPlan = ConsolidationPlan & { hasRevisionColumn: boole
 
 export async function planProcessTreeConsolidationFromDb(
   db: ActusDb,
-  extraSeedRows: { dbKey: string; id: string; cells: unknown[] }[] = []
+  extraSeedRows: { dbKey: string; id: string; cells: unknown[] }[] = [],
+  opts: { entities?: string[] } = {}
 ): Promise<ConsolidationDbPlan> {
+  // Scoped planning (security review high 2): when entities are
+  // named, only those businesses' maps, list rows, workflows, and
+  // legacy designs enter the plan, so a demo load or a seed can
+  // never archive, clear, or rewrite another business's tree.
+  // Unscoped planning is the Doctor preview, which names every
+  // change before anything applies. An empty entity list plans
+  // nothing.
+  const scope = opts.entities ? new Set(opts.entities.map((e) => normalizeEntityTag(e))) : null;
+  const inScope = (entity: unknown) => !scope || scope.has(normalizeEntityTag(entity));
   const empty: ConsolidationDbPlan = {
     changed: false,
     items: [],
@@ -676,8 +686,17 @@ export async function planProcessTreeConsolidationFromDb(
     legacyChoices = [];
   }
 
+  const scopedWorkflowRows = workflowSeedRows
+    .map((r) => ({
+      id: r.id,
+      title: cellText(r.cells[1]),
+      role: cellText(r.cells[6]),
+      entity: normalizeEntityTag(cellText(r.cells[7])),
+    }))
+    .filter((r) => inScope(r.entity));
+  const scopedWorkflowIds = new Set(scopedWorkflowRows.map((r) => r.id));
   const plan = planProcessTreeConsolidation({
-    maps: mapRows.map((r) => ({
+    maps: mapRows.filter((r) => inScope(r.entity)).map((r) => ({
       id: String(r.id),
       title: String(r.title ?? ""),
       seedKey: (r.seed_key as string | null) ?? null,
@@ -689,23 +708,26 @@ export async function planProcessTreeConsolidationFromDb(
         { key: "afterC", graph: parseJson(r.after_c_json) },
       ],
     })),
-    treeRows: treeSeedRows.map((r) => ({
-      id: r.id,
-      title: cellText(r.cells[1]),
-      steps: Number(r.cells[2]) || 0,
-      owner: cellText(r.cells[3]),
-      entity: normalizeEntityTag(cellText(r.cells[5])),
-    })),
-    workflowRows: workflowSeedRows.map((r) => ({
-      id: r.id,
-      title: cellText(r.cells[1]),
-      role: cellText(r.cells[6]),
-      entity: normalizeEntityTag(cellText(r.cells[7])),
-    })),
+    treeRows: treeSeedRows
+      .map((r) => ({
+        id: r.id,
+        title: cellText(r.cells[1]),
+        steps: Number(r.cells[2]) || 0,
+        owner: cellText(r.cells[3]),
+        entity: normalizeEntityTag(cellText(r.cells[5])),
+      }))
+      .filter((r) => inScope(r.entity)),
+    workflowRows: scopedWorkflowRows,
     categories,
-    workflowMapLinks,
-    legacyVersions,
-    legacyChoices,
+    // A link from another business's workflow must not claim or
+    // relink a canvas inside the scope.
+    workflowMapLinks: scope
+      ? Object.fromEntries(
+          Object.entries(workflowMapLinks).filter(([wfId]) => scopedWorkflowIds.has(wfId))
+        )
+      : workflowMapLinks,
+    legacyVersions: legacyVersions.filter((v) => inScope(v.entity)),
+    legacyChoices: legacyChoices.filter((c) => inScope(c.entity)),
     archivedKeys,
   });
   return { ...plan, hasRevisionColumn };

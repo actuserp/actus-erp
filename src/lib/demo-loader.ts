@@ -51,6 +51,9 @@ export type DemoLoadResult = {
   entityId: string;
   legalName: string;
   counts: { crm: number; seedRows: number; customValues: number; maps: number };
+  /** What the scoped process-tree consolidation did, named. It only
+   *  ever touches the demo entity just loaded. */
+  consolidation: string[];
 };
 
 // Where a target entity already has data, for the refusal message.
@@ -67,6 +70,16 @@ async function entityDataSummary(db: ActusDb, tag: string): Promise<string[]> {
     }
   }
   if (crmCount > 0) found.push(`${crmCount} CRM record${crmCount === 1 ? "" : "s"}`);
+  // Process maps are data too: a named target with canvases is not
+  // empty, and loading a demo must never consolidate (archive and
+  // clear) maps somebody already drew there.
+  try {
+    const maps = (await db.prepare("SELECT entity FROM process_maps").all()) as { entity: string | null }[];
+    const n = maps.filter((m) => (m.entity || "Entity 1") === tag).length;
+    if (n > 0) found.push(`${n} process map${n === 1 ? "" : "s"}`);
+  } catch {
+    // No maps table yet: no maps to protect.
+  }
   const dbs = await db.prepare("SELECT key, cols FROM seed_dbs").all() as { key: string; cols: string }[];
   for (const sdb of dbs) {
     // The entity's own row in users:entities is not "data in the entity":
@@ -296,7 +309,11 @@ export async function loadVerticalDemo(
       await mapsDb.exec("COMMIT");
       // One process tree: the demo entity ships consolidated too, so
       // its branches sit on the single tree from the first open.
-      const treePlan = await planProcessTreeConsolidationFromDb(db);
+      // Scoped to the demo entity only (security review high 2):
+      // loading a demo never archives, clears, or rewrites another
+      // business's tree. Other businesses consolidate through the
+      // Doctor preview, where every change is named first.
+      const treePlan = await planProcessTreeConsolidationFromDb(db, [], { entities: [entityTag] });
       if (treePlan.changed) {
         await db.exec("BEGIN");
         try {
@@ -314,6 +331,7 @@ export async function loadVerticalDemo(
         entityId,
         legalName,
         counts: { ...counts, maps: vertical.maps.length },
+        consolidation: treePlan.items,
       };
     } catch (err) {
       await mapsDb.exec("ROLLBACK");
