@@ -11,7 +11,7 @@ are ready to put your own copy online, see [docs/deploy.md](deploy.md).
 - Git
 - Node.js version 22
 - Docker Desktop
-- Supabase CLI
+- Supabase CLI version 3 (tested with 3.6.0). Version 3 refuses the old `inbucket` config section; the shipped `supabase/config.toml` already uses the current names, so a fresh install needs no config edits.
 
 ## 1. Install Node.js 22
 

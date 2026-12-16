@@ -15,6 +15,17 @@
 -- Applied by scripts/db-migrate.mjs, tracked in schema_migrations.
 -- Runs inside one transaction; do not add BEGIN/COMMIT here.
 
-INSERT INTO storage.buckets (id, name, public)
-VALUES ('actus-uploads', 'actus-uploads', false)
-ON CONFLICT (id) DO NOTHING;
+-- Guarded (audit F12): on plain Postgres there is no storage schema,
+-- and the migration must still apply so a clean stack reaches the
+-- end. On Supabase the bucket is created private, and a bucket that
+-- somehow exists as public is made private. Repeating this file
+-- changes nothing the second time.
+DO $$
+BEGIN
+  IF to_regclass('storage.buckets') IS NOT NULL THEN
+    INSERT INTO storage.buckets (id, name, public)
+    VALUES ('actus-uploads', 'actus-uploads', false)
+    ON CONFLICT (id) DO UPDATE SET public = false
+    WHERE storage.buckets.public IS DISTINCT FROM false;
+  END IF;
+END $$;

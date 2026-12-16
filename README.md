@@ -18,7 +18,7 @@ Download it, run it, deploy your own copy. Actus is open source and a la carte. 
 
 - Node.js version 22
 - Docker Desktop (for the local Supabase stack)
-- Supabase CLI (for the local Supabase stack)
+- Supabase CLI version 3, tested with 3.6.0 (for the local Supabase stack)
 - Git
 
 ## Run it locally
@@ -33,7 +33,7 @@ cp .env.example .env.local
 npm ci
 npm run db:migrate
 npm run seed
-npm run doctor -- --expectations scripts/doctor-expectations-fresh.json
+npm run doctor -- --prelaunch --expectations scripts/doctor-expectations-fresh.json
 npm run dev
 ```
 
@@ -41,11 +41,22 @@ Fill in `.env.local` from the `supabase start` output before the migrate step, a
 
 Then open http://localhost:3000/erp and choose "Set up your sign-in". Enter your email, a password of at least 8 characters, and the `ACTUS_BOOTSTRAP_SECRET` value from `.env.local`. The seed loads one company, Demo Company, and it opens in the starter workspace with CRM, Processes and process trees, Projects, Meetings, My Day, and the Library.
 
-To check a fresh install end to end, run `npm run doctor -- --expectations scripts/doctor-expectations-fresh.json` in the install folder. It applies pending migrations, runs the health checks, previews the data repair without applying it, verifies the accounting anchors, and writes one report file. See [docs/doctor.md](docs/doctor.md).
+To check a fresh install end to end before the first launch, run `npm run doctor -- --prelaunch --expectations scripts/doctor-expectations-fresh.json` in the install folder. It applies pending migrations, runs the health checks, previews the data repair without applying it, verifies the accounting anchors, and writes one report file. See [docs/doctor.md](docs/doctor.md).
 
 ## Deploy your own copy
 
 Self-deploy guide: [docs/deploy.md](docs/deploy.md). The short version: create your own Supabase project, run `npm run db:migrate`, `npm run seed`, and `npm run doctor` from your computer against that project, set the environment variables in Vercel, then import your copy of the repo and deploy. Open your Vercel address with `/erp` at the end and set up your sign-in with the bootstrap secret.
+
+## Development checks
+
+From a fresh checkout with no `.next` folder and no generated version file, one command generates both and type checks the whole repo with library checks on:
+
+```sh
+npm ci
+npm run typecheck
+```
+
+`npm run typecheck` writes `src/lib/version.json` from `package.json` and git, generates the Next.js route types, then runs `tsc --noEmit --skipLibCheck false`. It exits zero on a clean tree. The version pill then reads the package version, build date, and commit from that generated file.
 
 ## Auditing Actus
 

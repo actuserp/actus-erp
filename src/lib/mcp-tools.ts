@@ -6,10 +6,10 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { readSeedJson, seedDataDir } from "./seed";
+import { CRM_COLS, readSeedJson, seedDataDir } from "./seed";
 import { displayValue, getDbRows, loadSavedSearches, runSavedSearch, type DbCol } from "./saved-search";
 import type { ActusDb } from "./db";
-import { canViewColumn, listColumnAccess, type Caller } from "./column-access";
+import { canViewColumn, listColumnAccess, type Caller, type ColumnAccessRule } from "./column-access";
 import { normalizeEntityTag } from "./company-access";
 import { SECRET_DB_KEYS, redactSecretText } from "./integration-secrets";
 
@@ -100,61 +100,251 @@ async function scopedRows(
   return { cols: data.cols, rows };
 }
 
-export async function listDatabases(db: ActusDb, scope?: ReadScope): Promise<McpDbInfo[]> {
-  const out: McpDbInfo[] = [];
-  const crmMeta = readJsonFile<Record<string, { label?: string }>>("crm.json", {});
-  for (const name of ["deals", "contacts", "companies"]) {
-    let count = await db.prepare("SELECT COUNT(*) AS c FROM crm_records WHERE db = ?").get(name) as { c: number };
-    if (scope?.entity) {
-      const data = await getDbRows(db, "crm:" + name);
-      if (data) count = { c: (await scopedRows(db, "crm:" + name, data, scope)).rows.length };
-    }
-    out.push({
-      key: "crm:" + name,
-      module: "crm",
-      label: crmMeta[name]?.label ?? name,
-      kind: "crm",
-      rowCount: count.c,
-    });
+// ---------------------------------------------------------------------------
+// Batched catalog (audit F37). One request reads the catalog once:
+// seed database definitions, custom columns, and user database labels
+// in three statements total, however many databases the install has.
+// Counts and search then work from that catalog instead of loading
+// every database row by row. Before this, listing the catalog for a
+// scoped caller loaded every row of every database, and one chat
+// question repeated that scan for the catalog plus once per keyword.
+// ---------------------------------------------------------------------------
+
+export type CatalogEntry = {
+  key: string;
+  module: string;
+  label: string;
+  kind: "crm" | "seed";
+  cols: DbCol[];
+  /** Base columns stored in the row cells; custom columns follow. */
+  baseCount: number;
+};
+export type Catalog = { entries: CatalogEntry[]; byKey: Map<string, CatalogEntry> };
+
+function seedColType(raw: string | undefined, index: number): string {
+  if (index === 0) return "title";
+  switch (raw) {
+    case "chip": return "status";
+    case "money": return "money";
+    case "number": return "number";
+    case "date": return "date";
+    case "file": return "file";
+    case "place": return "place";
+    case "checkbox": return "checkbox";
+    default: return "text";
   }
-  // Overlay read: a private install's subpages add the bpic/mbp rail sections.
+}
+
+export async function loadCatalog(db: ActusDb): Promise<Catalog> {
+  const crmMeta = readJsonFile<Record<string, { label?: string }>>("crm.json", {});
   let subpages: Record<string, Subpage[]> = {};
   try {
     subpages = readSeedJson<Record<string, Subpage[]>>("subpages.json");
   } catch {
     subpages = {};
   }
+  const [seedDbRows, customRows, userRows] = await Promise.all([
+    db.prepare("SELECT key, module, sub_key, cols FROM seed_dbs ORDER BY key ASC").all() as Promise<
+      { key: string; module: string; sub_key: string; cols: string }[]
+    >,
+    db.prepare("SELECT db_key, col_id, label, type FROM custom_cols ORDER BY db_key ASC, position ASC").all() as Promise<
+      { db_key: string; col_id: string; label: string; type: string }[]
+    >,
+    (async () => {
+      try {
+        return (await db.prepare("SELECT module, sub_key, label FROM user_dbs").all()) as {
+          module: string; sub_key: string; label: string;
+        }[];
+      } catch {
+        return [];
+      }
+    })(),
+  ]);
+  const customsByKey = new Map<string, { col_id: string; label: string; type: string }[]>();
+  for (const c of customRows) {
+    const list = customsByKey.get(c.db_key) ?? [];
+    list.push(c);
+    customsByKey.set(c.db_key, list);
+  }
+  const withCustoms = (key: string, base: DbCol[]): DbCol[] => {
+    const baseIds = new Set(base.map((c) => c.id));
+    const customs = (customsByKey.get(key) ?? [])
+      .filter((c) => !baseIds.has(c.col_id))
+      .map((c) => ({ id: c.col_id, label: c.label ?? c.col_id, type: c.type, custom: true }));
+    return base.concat(customs);
+  };
+  const entries: CatalogEntry[] = [];
+  for (const name of ["deals", "contacts", "companies"]) {
+    const base = CRM_COLS[name].map((c) => ({ id: c.id, label: c.label, type: c.type }));
+    entries.push({
+      key: "crm:" + name,
+      module: "crm",
+      label: crmMeta[name]?.label ?? name,
+      kind: "crm",
+      cols: withCustoms("crm:" + name, base),
+      baseCount: base.length,
+    });
+  }
   const userLabels = new Map<string, string>();
-  try {
-    const rows = await db.prepare("SELECT module, sub_key, label FROM user_dbs").all() as {
-      module: string;
-      sub_key: string;
-      label: string;
-    }[];
-    for (const r of rows) userLabels.set(r.module + ":" + r.sub_key, r.label);
-  } catch {
-    // Databases created before the user_dbs table existed: none.
-  }
-  const seedRows = await db.prepare("SELECT key, module, sub_key FROM seed_dbs ORDER BY key ASC").all() as {
-    key: string;
-    module: string;
-    sub_key: string;
-  }[];
-  for (const s of seedRows) {
-    // Secret settings never reach AI or MCP reads (audit Batch 1).
+  for (const r of userRows) userLabels.set(r.module + ":" + r.sub_key, r.label);
+  for (const s of seedDbRows) {
     if (SECRET_DB_KEYS.has(s.key)) continue;
-    let count = await db.prepare("SELECT COUNT(*) AS c FROM seed_rows WHERE db_key = ?").get(s.key) as { c: number };
-    if (scope?.entity) {
-      const data = await getDbRows(db, s.key);
-      if (data) count = { c: (await scopedRows(db, s.key, data, scope)).rows.length };
-    }
-    const label =
-      userLabels.get(s.module + ":" + s.sub_key) ??
-      (subpages[s.module] ?? []).find((p) => p.key === s.sub_key)?.label ??
-      s.sub_key;
-    out.push({ key: s.key, module: s.module, label, kind: "seed", rowCount: count.c });
+    const rawCols = JSON.parse(s.cols) as [string, string?][];
+    const base = rawCols.map((c, i) => ({ id: "c" + i, label: c[0], type: seedColType(c[1], i) }));
+    entries.push({
+      key: s.key,
+      module: s.module,
+      label:
+        userLabels.get(s.module + ":" + s.sub_key) ??
+        (subpages[s.module] ?? []).find((p) => p.key === s.sub_key)?.label ??
+        s.sub_key,
+      kind: "seed",
+      cols: withCustoms(s.key, base),
+      baseCount: base.length,
+    });
   }
-  return out;
+  return { entries, byKey: new Map(entries.map((e) => [e.key, e])) };
+}
+
+/** Cell index (id cell plus base index) of a base column, or -1. */
+function baseCellIndex(entry: CatalogEntry, col: DbCol | undefined): number {
+  if (!col || col.custom) return -1;
+  const idx = entry.cols.indexOf(col);
+  return idx >= 0 && idx < entry.baseCount ? idx + 1 : -1;
+}
+
+function entityColumn(entry: CatalogEntry): DbCol | undefined {
+  return entry.cols.find((c) => c.label === "Entity" || c.id === "entity");
+}
+
+/**
+ * Scoped row counts for the whole catalog in a handful of statements:
+ * one grouped count for CRM, one for seed rows with the entity cell
+ * picked per database by a CASE over the catalog, and small exact
+ * reads for the two tables whose scope is not an entity cell
+ * (journal lines belong to their entry, audit rows name their
+ * business in the change text). Totals match the row-by-row scope
+ * rules in rowInScope and scopedRows exactly.
+ */
+async function catalogCounts(
+  db: ActusDb,
+  catalog: Catalog,
+  scope?: ReadScope
+): Promise<Map<string, number>> {
+  const counts = new Map<string, number>();
+  for (const e of catalog.entries) counts.set(e.key, 0);
+  const entity = scope?.entity ?? null;
+
+  const crmRows = (await db
+    .prepare(
+      entity
+        ? "SELECT db, COUNT(*) AS c FROM crm_records " +
+            "WHERE COALESCE(NULLIF(TRIM(data::jsonb ->> 'entity'), ''), 'Entity 1') = ? GROUP BY db"
+        : "SELECT db, COUNT(*) AS c FROM crm_records GROUP BY db"
+    )
+    .all(...(entity ? [entity] : []))) as { db: string; c: number }[];
+  for (const r of crmRows) {
+    if (counts.has("crm:" + r.db)) counts.set("crm:" + r.db, Number(r.c));
+  }
+
+  const seedEntries = catalog.entries.filter((e) => e.kind === "seed");
+  if (!entity) {
+    const rows = (await db
+      .prepare("SELECT db_key, COUNT(*) AS c FROM seed_rows GROUP BY db_key")
+      .all()) as { db_key: string; c: number }[];
+    for (const r of rows) if (counts.has(r.db_key)) counts.set(r.db_key, Number(r.c));
+    return counts;
+  }
+
+  // Normal seed tables: no entity column counts every row, an entity
+  // column counts rows whose normalized tag is this business, and
+  // users:entities counts only its own tag row. users:entity-access
+  // never counts for a scoped caller.
+  const params: (string | number)[] = [];
+  const cases: string[] = [];
+  for (const e of seedEntries) {
+    if (e.key === "users:entity-access" || e.key === "accounting:journal-lines" || e.key === "users:audit-trail") continue;
+    const cell = baseCellIndex(e, entityColumn(e));
+    if (cell < 0) {
+      cases.push("WHEN db_key = ? THEN TRUE");
+      params.push(e.key);
+    } else if (e.key === "users:entities") {
+      cases.push("WHEN db_key = ? THEN cells::jsonb ->> ? = ?");
+      params.push(e.key, cell, entity);
+    } else {
+      cases.push(
+        "WHEN db_key = ? THEN COALESCE(NULLIF(TRIM(cells::jsonb ->> ?), ''), 'Entity 1') = ?"
+      );
+      params.push(e.key, cell, entity);
+    }
+  }
+  if (cases.length) {
+    const rows = (await db
+      .prepare(
+        "SELECT db_key, COUNT(*) AS c FROM seed_rows WHERE CASE " +
+          cases.join(" ") +
+          " ELSE FALSE END GROUP BY db_key"
+      )
+      .all(...params)) as { db_key: string; c: number }[];
+    for (const r of rows) if (counts.has(r.db_key)) counts.set(r.db_key, Number(r.c));
+  }
+
+  // Journal lines: visible when their entry is in scope.
+  const lines = catalog.byKey.get("accounting:journal-lines");
+  const entriesDb = catalog.byKey.get("accounting:journal-entries");
+  if (lines && entriesDb) {
+    const entryCell = baseCellIndex(lines, lines.cols.find((c) => c.label === "Entry"));
+    const entityCell = baseCellIndex(entriesDb, entityColumn(entriesDb));
+    if (entryCell >= 0 && entityCell >= 0) {
+      const rows = (await db
+        .prepare(
+          "SELECT COUNT(*) AS c FROM seed_rows l WHERE l.db_key = 'accounting:journal-lines' " +
+            "AND l.cells::jsonb ->> ? IN (" +
+            "SELECT id FROM seed_rows WHERE db_key = 'accounting:journal-entries' " +
+            "AND COALESCE(NULLIF(TRIM(cells::jsonb ->> ?), ''), 'Entity 1') = ?)"
+        )
+        .get(entryCell, entityCell, entity)) as { c: number };
+      counts.set(lines.key, Number(rows.c));
+    }
+  }
+  // Audit trail: a row is in scope when every business tag in its
+  // text is this business. Read that one table's cells and apply the
+  // exact rule.
+  if (catalog.byKey.has("users:audit-trail")) {
+    const rows = (await db
+      .prepare(
+        "SELECT r.cells, COALESCE(string_agg(cv.value, ' '), '') AS custom_text " +
+          "FROM seed_rows r LEFT JOIN custom_values cv " +
+          "ON cv.db_key = r.db_key AND cv.row_id = r.id " +
+          "WHERE r.db_key = 'users:audit-trail' GROUP BY r.id, r.cells"
+      )
+      .all()) as { cells: string; custom_text: string }[];
+    let n = 0;
+    for (const r of rows) {
+      const cells = (JSON.parse(r.cells) as unknown[]).slice(1);
+      const tags =
+        (cells.map((c) => String(c ?? "")).join(" ") + " " + r.custom_text).match(/Entity \d+/g) || [];
+      if (tags.every((t) => t === entity)) n++;
+    }
+    counts.set("users:audit-trail", n);
+  }
+  return counts;
+}
+
+export async function listDatabases(
+  db: ActusDb,
+  scope?: ReadScope,
+  catalog?: Catalog
+): Promise<McpDbInfo[]> {
+  const cat = catalog ?? (await loadCatalog(db));
+  const counts = await catalogCounts(db, cat, scope);
+  return cat.entries.map((e) => ({
+    key: e.key,
+    module: e.module,
+    label: e.label,
+    kind: e.kind,
+    rowCount: counts.get(e.key) ?? 0,
+  }));
 }
 
 export async function getRecord(db: ActusDb, dbKey: string, id: string, scope?: ReadScope): Promise<{ dbKey: string; id: string; columns: DbCol[]; values: Record<string, string> }> {
@@ -190,30 +380,301 @@ export async function listRecords(
   };
 }
 
+function likePattern(needle: string): string {
+  return "%" + needle.replace(/[\\%_]/g, (c) => "\\" + c) + "%";
+}
+
+type CandidateRow = {
+  entry: CatalogEntry;
+  id: string;
+  position: number;
+  values: Record<string, unknown>;
+};
+
+/**
+ * Search every database for one term (audit F37).
+ *
+ * The catalog and the caller's column permissions load once. SQL
+ * prefilters candidate rows by raw text, by custom-column values,
+ * and by relation markers pointing at records whose display name
+ * matches, so relation-name matches are not lost. Scope and field
+ * permissions are applied to candidates before any matching or
+ * ranking: a value the caller may not see can never produce a match,
+ * and matches come back in catalog order, then row position, capped
+ * at 50, exactly as the old full scan returned them. Only candidate
+ * rows are read; page bodies in unopened databases never load.
+ */
 export async function searchRecords(
   db: ActusDb,
   query: string,
   dbKey?: string,
-  scope?: ReadScope
+  scope?: ReadScope,
+  catalog?: Catalog
 ): Promise<{ query: string; matches: { dbKey: string; id: string; matchedColumns: string[]; values: Record<string, string> }[] }> {
   const needle = query.toLowerCase();
-  const keys = (dbKey ? [dbKey] : (await listDatabases(db, scope)).map((d) => d.key)).filter(
-    (k) => !SECRET_DB_KEYS.has(k)
+  const pattern = likePattern(query);
+  const cat = catalog ?? (await loadCatalog(db));
+  const entries = (dbKey ? cat.entries.filter((e) => e.key === dbKey) : cat.entries).filter(
+    (e) => !SECRET_DB_KEYS.has(e.key)
   );
-  const matches: { dbKey: string; id: string; matchedColumns: string[]; values: Record<string, string> }[] = [];
-  for (const key of keys) {
-    const raw = await getDbRows(db, key);
-    if (!raw) throw new Error("unknown database: " + key);
-    const data = await scopedRows(db, key, raw, scope);
-    for (const row of data.rows) {
-      const values = await displayRow(db, data.cols, row.values);
-      const matchedColumns = data.cols
-        .filter((c) => (values[c.id] ?? "").toLowerCase().includes(needle))
-        .map((c) => c.id);
-      if (matchedColumns.length > 0) {
-        matches.push({ dbKey: key, id: row.id, matchedColumns, values });
-        if (matches.length >= 50) return { query, matches };
+  if (dbKey && entries.length === 0) throw new Error("unknown database: " + dbKey);
+  const entryOrder = new Map(cat.entries.map((e, i) => [e.key, i]));
+
+  // Column permissions once for the whole search, not once per
+  // database. Hidden columns are blanked before matching.
+  let access: Record<string, Record<string, ColumnAccessRule>> = {};
+  if (scope?.caller && scope.caller.role !== "Admin") {
+    access = await listColumnAccess(db);
+  }
+  const hiddenFor = (key: string): Set<string> => {
+    if (!scope?.caller || scope.caller.role === "Admin") return new Set();
+    const caller = scope.caller;
+    const rules = access[key] || {};
+    return new Set(
+      Object.keys(rules).filter(
+        (colId) => colId !== "c0" && colId !== "name" && !canViewColumn(rules[colId], caller)
+      )
+    );
+  };
+
+  // Relation targets whose display name matches: rows pointing at
+  // them match on the resolved name, so their markers join the
+  // candidate prefilter.
+  const [crmTargets, seedTargets] = await Promise.all([
+    db.prepare(
+      "SELECT db, id, data::jsonb ->> 'name' AS name FROM crm_records WHERE data::jsonb ->> 'name' ILIKE ?"
+    ).all(pattern) as Promise<{ db: string; id: string; name: string }[]>,
+    db.prepare(
+      "SELECT db_key, id, cells::jsonb ->> 1 AS name FROM seed_rows WHERE cells::jsonb ->> 1 ILIKE ?"
+    ).all(pattern) as Promise<{ db_key: string; id: string; name: string }[]>,
+  ]);
+  const displayNames = new Map<string, string>();
+  const markers: string[] = [];
+  const crmMarker = { companies: "@co:", contacts: "@ct:", deals: "@dl:" } as Record<string, string>;
+  for (const t of crmTargets) {
+    const marker = (crmMarker[t.db] ?? "") + t.id;
+    if (crmMarker[t.db]) {
+      markers.push(marker);
+      displayNames.set(marker, t.name ?? marker);
+    }
+  }
+  for (const t of seedTargets) {
+    const marker = "@sb:" + t.db_key + ":" + t.id;
+    markers.push(marker);
+    displayNames.set(marker, t.name ?? marker);
+  }
+  const markerClause = markers.length
+    ? " OR " + markers.map(() => "cells LIKE ?").join(" OR ")
+    : "";
+  const markerParams = markers.map((m) => "%" + m.replace(/[\\%_]/g, (c) => "\\" + c) + "%");
+  const crmMarkerClause = markers.length
+    ? " OR " + markers.map(() => "data LIKE ?").join(" OR ")
+    : "";
+
+  const seedKeys = entries.filter((e) => e.kind === "seed").map((e) => e.key);
+  const crmKeys = entries.filter((e) => e.kind === "crm");
+  const candidates: CandidateRow[] = [];
+
+  if (seedKeys.length) {
+    const keyPlaceholders = seedKeys.map(() => "?").join(", ");
+    const rows = (await db
+      .prepare(
+        "SELECT db_key, id, cells, position FROM seed_rows WHERE db_key IN (" +
+          keyPlaceholders +
+          ") AND (cells ILIKE ?" +
+          markerClause +
+          " OR EXISTS (SELECT 1 FROM custom_values cv WHERE cv.db_key = seed_rows.db_key " +
+          "AND cv.row_id = seed_rows.id AND cv.value ILIKE ?)) " +
+          "ORDER BY db_key ASC, position ASC"
+      )
+      .all(...seedKeys, pattern, ...markerParams, pattern)) as {
+      db_key: string; id: string; cells: string; position: number;
+    }[];
+    // Custom-column values for the candidate rows only.
+    const customByRow = new Map<string, Map<string, unknown>>();
+    if (rows.length) {
+      const valueRows = (await db
+        .prepare(
+          "SELECT db_key, col_id, row_id, value FROM custom_values WHERE db_key IN (" +
+            keyPlaceholders +
+            ") AND row_id IN (SELECT id FROM seed_rows WHERE db_key IN (" +
+            keyPlaceholders +
+            ") AND (cells ILIKE ?" +
+            markerClause +
+            " OR EXISTS (SELECT 1 FROM custom_values cv2 WHERE cv2.db_key = seed_rows.db_key " +
+            "AND cv2.row_id = seed_rows.id AND cv2.value ILIKE ?)))"
+        )
+        .all(...seedKeys, ...seedKeys, pattern, ...markerParams, pattern)) as {
+        db_key: string; col_id: string; row_id: string; value: string | null;
+      }[];
+      for (const v of valueRows) {
+        let val: unknown = v.value;
+        if (v.value != null) {
+          try { val = JSON.parse(v.value); } catch { val = v.value; }
+        }
+        const mapKey = v.db_key + "\0" + v.row_id;
+        const byCol = customByRow.get(mapKey) ?? new Map<string, unknown>();
+        byCol.set(v.col_id, val ?? "");
+        customByRow.set(mapKey, byCol);
       }
+    }
+    for (const r of rows) {
+      const entry = cat.byKey.get(r.db_key);
+      if (!entry) continue;
+      const cells = JSON.parse(r.cells) as unknown[];
+      const customs = customByRow.get(r.db_key + "\0" + r.id);
+      const values: Record<string, unknown> = {};
+      let baseIdx = 0;
+      for (const c of entry.cols) {
+        if (c.custom) values[c.id] = customs?.get(c.id) ?? "";
+        else values[c.id] = cells[baseIdx++ + 1] ?? "";
+      }
+      candidates.push({ entry, id: r.id, position: Number(r.position), values });
+    }
+  }
+
+  if (crmKeys.length) {
+    const names = crmKeys.map((e) => e.key.slice(4));
+    const rows = (await db
+      .prepare(
+        "SELECT db, id, data, position FROM crm_records WHERE db IN (" +
+          names.map(() => "?").join(", ") +
+          ") AND (data ILIKE ?" +
+          crmMarkerClause +
+          ") ORDER BY db ASC, position ASC"
+      )
+      .all(...names, pattern, ...markerParams)) as {
+      db: string; id: string; data: string; position: number;
+    }[];
+    const owners = (() => {
+      try {
+        return JSON.parse(
+          fs.readFileSync(path.join(seedDataDir(), "owners.json"), "utf8")
+        ) as { name: string }[];
+      } catch {
+        return [{ name: "Ron Burgundy" }];
+      }
+    })();
+    for (const r of rows) {
+      const entry = cat.byKey.get("crm:" + r.db);
+      if (!entry) continue;
+      const rec = JSON.parse(r.data) as Record<string, unknown>;
+      const values: Record<string, unknown> = {};
+      for (const c of entry.cols) {
+        if (c.id === "owner") {
+          const o = owners[typeof rec.owner === "number" ? rec.owner : 0];
+          values[c.id] = o ? o.name : "";
+        } else values[c.id] = rec[c.id] ?? "";
+      }
+      candidates.push({ entry, id: String(rec.id ?? r.id), position: Number(r.position), values });
+    }
+  }
+
+  // Journal lines scope by their entry, as in scopedRows.
+  let visibleEntries: Set<string> | null = null;
+  if (scope?.entity && candidates.some((c) => c.entry.key === "accounting:journal-lines")) {
+    const entriesDb = cat.byKey.get("accounting:journal-entries");
+    const entityCell = entriesDb ? baseCellIndex(entriesDb, entityColumn(entriesDb)) : -1;
+    if (entriesDb && entityCell >= 0) {
+      const rows = (await db
+        .prepare(
+          "SELECT id FROM seed_rows WHERE db_key = 'accounting:journal-entries' " +
+            "AND COALESCE(NULLIF(TRIM(cells::jsonb ->> ?), ''), 'Entity 1') = ?"
+        )
+        .all(entityCell, scope.entity)) as { id: string }[];
+      visibleEntries = new Set(rows.map((r) => r.id));
+    }
+  }
+
+  // Scope and permissions before matching or ranking.
+  const inScope = candidates.filter((c) => {
+    if (!rowInScope(c.entry.key, c.entry.cols, { id: c.id, values: c.values }, scope)) return false;
+    if (scope?.entity && c.entry.key === "accounting:journal-lines" && visibleEntries) {
+      const entryCol = c.entry.cols.find((col) => col.label === "Entry");
+      if (entryCol && !visibleEntries.has(String(c.values[entryCol.id] ?? ""))) return false;
+    }
+    if (scope?.entity && c.entry.key === "users:audit-trail") {
+      const tags = Object.values(c.values).join(" ").match(/Entity \d+/g) || [];
+      if (!tags.every((t) => t === scope.entity)) return false;
+    }
+    return true;
+  });
+  for (const c of inScope) {
+    const hidden = hiddenFor(c.entry.key);
+    for (const colId of hidden) c.values[colId] = "";
+  }
+  inScope.sort(
+    (a, b) =>
+      (entryOrder.get(a.entry.key) ?? 0) - (entryOrder.get(b.entry.key) ?? 0) ||
+      a.position - b.position
+  );
+
+  // Resolve relation display names for candidate values in two
+  // batched reads, only for markers not already resolved above.
+  const wanted = new Set<string>();
+  for (const c of inScope) {
+    for (const v of Object.values(c.values)) {
+      const s = String(v ?? "");
+      if (s.startsWith("@") && !displayNames.has(s)) wanted.add(s);
+    }
+  }
+  if (wanted.size) {
+    const crmWanted = [...wanted].filter((m) => /^@(co|ct|dl):/.test(m));
+    const seedWanted = [...wanted].filter((m) => m.startsWith("@sb:"));
+    if (crmWanted.length) {
+      const ids = crmWanted.map((m) => m.split(":")[1]);
+      const rows = (await db
+        .prepare(
+          "SELECT db, id, data::jsonb ->> 'name' AS name FROM crm_records WHERE id IN (" +
+            ids.map(() => "?").join(", ") +
+            ")"
+        )
+        .all(...ids)) as { db: string; id: string; name: string }[];
+      for (const r of rows) {
+        const marker = (crmMarker[r.db] ?? "") + r.id;
+        if (crmMarker[r.db]) displayNames.set(marker, r.name ?? marker);
+      }
+    }
+    if (seedWanted.length) {
+      const pairs = seedWanted
+        .map((m) => m.split(":"))
+        .filter((parts) => parts.length === 4)
+        .map((parts) => ({ key: parts[1] + ":" + parts[2], id: parts[3] }));
+      if (pairs.length) {
+        const rows = (await db
+          .prepare(
+            "SELECT db_key, id, cells::jsonb ->> 1 AS name FROM seed_rows WHERE (db_key, id) IN (" +
+              pairs.map(() => "(?, ?)").join(", ") +
+              ")"
+          )
+          .all(...pairs.flatMap((p) => [p.key, p.id]))) as {
+          db_key: string; id: string; name: string;
+        }[];
+        for (const r of rows) {
+          displayNames.set("@sb:" + r.db_key + ":" + r.id, r.name ?? "");
+        }
+      }
+    }
+  }
+  const display = (raw: unknown): string => {
+    if (raw == null) return "";
+    const s = String(raw);
+    if (!s.startsWith("@")) return s;
+    return displayNames.get(s) ?? s;
+  };
+
+  const matches: { dbKey: string; id: string; matchedColumns: string[]; values: Record<string, string> }[] = [];
+  for (const c of inScope) {
+    const values: Record<string, string> = {};
+    for (const col of c.entry.cols) {
+      values[col.id] = redactSecretText(display(c.values[col.id]));
+    }
+    const matchedColumns = c.entry.cols
+      .filter((col) => (values[col.id] ?? "").toLowerCase().includes(needle))
+      .map((col) => col.id);
+    if (matchedColumns.length > 0) {
+      matches.push({ dbKey: c.entry.key, id: c.id, matchedColumns, values });
+      if (matches.length >= 50) break;
     }
   }
   return { query, matches };

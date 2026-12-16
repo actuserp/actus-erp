@@ -21,11 +21,27 @@ import { Pool } from "pg";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  DEFAULT_DATABASE_URL,
+  loadEnvFiles,
+  resolveDatabaseTarget,
+  targetLine,
+} from "./env-loader.mjs";
 
-export const DEFAULT_DATABASE_URL = "postgresql://postgres:postgres@localhost:54322/postgres";
+export { DEFAULT_DATABASE_URL };
 
 export function databaseUrl() {
   return process.env.DATABASE_URL || DEFAULT_DATABASE_URL;
+}
+
+/**
+ * Load .env/.env.local and resolve the one target database, the
+ * same way seed and the doctor do (audit F11). Throws before any
+ * connection when a deployment target is missing.
+ */
+export function resolveMigrateTarget({ root = process.cwd(), env = process.env, override = "", deployment = false } = {}) {
+  const { sources } = loadEnvFiles(root, env);
+  return resolveDatabaseTarget({ env, sources, override, deployment });
 }
 
 export function migrationsDir() {
@@ -111,9 +127,14 @@ async function backfillFromSupabaseCli(client, files, applied) {
   }
 }
 
-export async function runMigrations(pool) {
+export async function runMigrations(pool, opts = {}) {
   const ownPool = !pool;
-  const p = pool ?? new Pool({ connectionString: databaseUrl() });
+  let p = pool;
+  if (!p) {
+    const resolved = opts.target || resolveMigrateTarget(opts);
+    if (!opts.quietTarget) console.log(targetLine(resolved, "Migrating database"));
+    p = new Pool({ connectionString: resolved.url });
+  }
   try {
     const files = listMigrationFiles();
     if (files.length === 0) {
@@ -160,7 +181,12 @@ const isMain =
   process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isMain) {
-  runMigrations().catch((err) => {
+  const argv = process.argv.slice(2);
+  const overrideArg = argv.find((a) => a.startsWith("--database-url="));
+  runMigrations(null, {
+    override: overrideArg ? overrideArg.slice("--database-url=".length) : "",
+    deployment: argv.includes("--deployment"),
+  }).catch((err) => {
     console.error("db:migrate failed: " + describeDbError(err));
     process.exit(1);
   });

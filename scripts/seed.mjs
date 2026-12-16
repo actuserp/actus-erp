@@ -36,6 +36,26 @@ export async function resolve(specifier, context, nextResolve) {
 }`;
 register(`data:text/javascript,${encodeURIComponent(TS_RESOLVE_HOOK)}`);
 
+const { loadEnvFiles, resolveDatabaseTarget, targetLine } = await import("./env-loader.mjs");
+// Audit F11: seed resolves the same explicit target as db:migrate
+// and the doctor, from the process environment over .env.local over
+// .env, and prints the redacted host and database before any write.
+// A deployment setup with no DATABASE_URL aborts here, before any
+// connection, instead of seeding the local default. --force always
+// needs an explicit target: it truncates, so it never runs against
+// a guessed database.
+const seedArgv = process.argv.slice(2);
+const seedOverride = seedArgv.find((a) => a.startsWith("--database-url="));
+const { sources: seedEnvSources } = loadEnvFiles(process.cwd(), process.env);
+const seedTarget = resolveDatabaseTarget({
+  env: process.env,
+  sources: seedEnvSources,
+  override: seedOverride ? seedOverride.slice("--database-url=".length) : "",
+  deployment: seedArgv.includes("--deployment"),
+  requireExplicit: seedArgv.includes("--force"),
+});
+console.log(targetLine(seedTarget, "Seeding database"));
+process.env.DATABASE_URL = seedTarget.url;
 const { runMigrations, describeDbError } = await import("./db-migrate.mjs");
 const { seedDatabase } = await import("../src/lib/seed.ts");
 const { getDb, closeDb } = await import("../src/lib/db.ts");
@@ -73,7 +93,7 @@ const TRUNCATE_TABLES = [
 ];
 
 async function main() {
-  await runMigrations();
+  await runMigrations(null, { target: seedTarget, quietTarget: true });
   const db = getDb();
 
   const seeded = await db.prepare("SELECT value FROM meta WHERE key = 'seeded'").get();

@@ -613,6 +613,11 @@ export function initCrmApp(data, session, options) {
          record panel; read-only columns show their value as static text. */
       function seedPanelFields(sd, dbKey, row) {
         return schemaFor(dbKey).filter(function (col) {
+          /* Page and post bodies load on demand in the editor and are
+             blank in the boot payload (audit F37), so the generic
+             panel never offers a Body field that could overwrite the
+             real body from blank. The editor owns the body. */
+          if (col.label === "Body" && (dbKey === "website:pages" || dbKey === "website:posts" || dbKey === "website:page-versions")) return false;
           if (/^entity$/i.test(col.label) && dbKey !== "users:entities" && dbKey !== "users:entity-access") return false;
           return colCanView(dbKey, col.id);
         }).map(function (col) {

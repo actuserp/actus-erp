@@ -36,6 +36,7 @@
 import type { ActusDb } from "./db";
 import { getDbRows } from "./saved-search";
 import { localToday } from "./crm-server";
+import { normalizeEntityTag } from "./company-access";
 import {
   countCategories,
   loadCategorizedProcesses,
@@ -433,23 +434,40 @@ async function rowsByLabel(
   for (const c of data.cols) byLabel.set(c.label, c.id);
   const entityCol = byLabel.get("Entity");
   const out: Record<string, unknown>[] = [];
+  const includedIds: string[] = [];
   for (const row of data.rows) {
+    // Audit F18: a blank Entity cell is unassigned, and unassigned
+    // reads as the default business everywhere else in the app
+    // (normalizeEntityTag), so it counts for that business only.
+    // Before this, blank rows counted for every business, and a
+    // business with no rows of its own still got a verdict built
+    // from another business's unassigned work.
+    if (entityLabel && entityCol) {
+      if (normalizeEntityTag(row.values[entityCol]) !== entityLabel) continue;
+    }
     const values: Record<string, unknown> = {};
     for (const [label, id] of byLabel) values[label] = row.values[id] ?? "";
-    if (entityLabel && entityCol) {
-      const ent = str(row.values[entityCol]);
-      if (ent !== "" && ent !== entityLabel) continue;
-    }
     out.push(values);
+    includedIds.push(row.id);
   }
+  // Freshness reads only the rows this business actually included.
+  // No included rows means no timestamp: another business editing
+  // its rows must not move this business's age or verdict.
   let lastUpdated = "";
-  try {
-    const meta = (await db
-      .prepare("SELECT MAX(updated_at) AS m FROM record_meta WHERE db_key = ?")
-      .get(dbKey)) as { m: string | null } | undefined;
-    lastUpdated = str(meta?.m).slice(0, 10);
-  } catch {
-    lastUpdated = "";
+  if (includedIds.length > 0) {
+    try {
+      const placeholders = includedIds.map(() => "?").join(", ");
+      const meta = (await db
+        .prepare(
+          "SELECT MAX(updated_at) AS m FROM record_meta WHERE db_key = ? AND row_id IN (" +
+            placeholders +
+            ")"
+        )
+        .get(dbKey, ...includedIds)) as { m: string | null } | undefined;
+      lastUpdated = str(meta?.m).slice(0, 10);
+    } catch {
+      lastUpdated = "";
+    }
   }
   return {
     rows: out,
