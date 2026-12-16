@@ -1,4 +1,4 @@
-import { getDb } from "@/lib/db";
+import { getDb, withDbTransaction } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
 import { resolveActingUser } from "@/lib/column-access";
 import { deleteMeta, jsonResponse, parseDbKey } from "@/lib/crm-server";
@@ -33,24 +33,21 @@ export async function POST(request: Request) {
   } catch {
     doomedCells = [];
   }
+  const cols = (await seedCols(db, parsed.key)) || [];
   try {
-    const cols = (await seedCols(db, parsed.key)) || [];
-    await guardSeedRowWrite(db, parsed.key, cols, doomedCells.length ? doomedCells : null, null, caller?.entities, caller?.name);
-  } catch (err) {
-    const status = (err as { status?: number }).status ?? 500;
-    return jsonResponse({ error: err instanceof Error ? err.message : "That delete was refused." }, status);
-  }
-  await db.exec("BEGIN");
-  try {
-    await db.prepare("DELETE FROM seed_rows WHERE db_key = ? AND id = ?").run(parsed.key, body.rowId);
-    await db.prepare("DELETE FROM custom_values WHERE db_key = ? AND row_id = ?").run(parsed.key, body.rowId);
+    const deleteRowId = body.rowId;
+    await withDbTransaction(db, async (tx) => {
+      const db = tx;
+      await guardSeedRowWrite(db, parsed.key, cols, doomedCells.length ? doomedCells : null, null, caller?.entities, caller?.name);
+    await db.prepare("DELETE FROM seed_rows WHERE db_key = ? AND id = ?").run(parsed.key, deleteRowId);
+    await db.prepare("DELETE FROM custom_values WHERE db_key = ? AND row_id = ?").run(parsed.key, deleteRowId);
     // A process tree is a list row plus a saved canvas. Deleting
     // only the row left the canvas behind and the list rebuilt the
     // tree from it on reload, so the delete never stuck.
     if (parsed.key === "workflows:process-maps") {
-      await deleteProcessTreeCanvas(db, body.rowId);
+      await deleteProcessTreeCanvas(db, deleteRowId);
     }
-    await deleteMeta(db, parsed.key, body.rowId);
+    await deleteMeta(db, parsed.key, deleteRowId);
     // Deleting a journal entry header also deletes its lines: a header
     // deleted on its own leaves orphan lines behind that keep the books
     // out of balance. Lines reference their entry by raw id in cells[2].
@@ -69,15 +66,19 @@ export async function POST(request: Request) {
         } catch {
           continue;
         }
-        if (String(cells[2] ?? "") !== body.rowId) continue;
+        if (String(cells[2] ?? "") !== deleteRowId) continue;
         await delLine.run(line.id);
         await delLineVals.run(line.id);
         await deleteMeta(db, "accounting:journal-lines", line.id);
       }
     }
-    await db.exec("COMMIT");
+      await guardSeedRowWrite(db, parsed.key, cols, doomedCells.length ? doomedCells : null, null, caller?.entities, caller?.name);
+    });
   } catch (err) {
-    await db.exec("ROLLBACK");
+    const status = (err as { status?: number }).status ?? 500;
+    if (status !== 500) {
+      return jsonResponse({ error: err instanceof Error ? err.message : "That delete was refused." }, status);
+    }
     throw err;
   }
   const auditId = await logAudit(db, {

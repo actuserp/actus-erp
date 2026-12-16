@@ -7424,7 +7424,7 @@ export function initCrmApp(data, session, options) {
         var side = el.closest("[data-side]");
         if (side && side.getAttribute("data-side") !== "account") {
           var sideKey = side.getAttribute("data-side");
-          var sideHref = sideKey === "library" ? "/erp#/workflows/sop-library-and-knowledge-base"
+          var sideHref = sideKey === "library" ? "/widgets?entity=" + encodeURIComponent(state.activeEntity)
             : sideKey === "meetings" ? "/erp#/meetings/meetings"
             : sideKey === "mytasks" ? "/erp#/reporting/my-day" : "/erp#/account/customization";
           return { kind: "side", key: "side:" + sideKey, id: sideKey, label: side.getAttribute("aria-label") || sideKey, icon: "doc", href: sideHref };
@@ -7865,8 +7865,11 @@ export function initCrmApp(data, session, options) {
       }
       function finishDeleteCustomTab(tab, deleteData) {
         var targets = tabDatabaseTargets(tab);
-        api.workspaceTab({ action: "delete", entity: state.activeEntity, id: tab.id, deleteData: deleteData }).then(function (res) {
-          if (!res || !res.ok) { toast("Could not delete that tab."); return; }
+        api.workspaceTab({ action: "delete", entity: tab.entity || state.activeEntity, id: tab.id, deleteData: deleteData }).then(function (res) {
+          if (!res || !res.ok || !res.deleted || res.deleted.id !== tab.id) {
+            toast((res && res.error) || "Could not delete that tab. It is still in the sidebar.");
+            return;
+          }
           if (deleteData && targets.length && !res.dataDeleted) {
             toast("Could not delete that tab and its data. The database is still there.");
             return;
@@ -8131,7 +8134,7 @@ export function initCrmApp(data, session, options) {
             '<span class="ic">' + smallIcon(icon) + '</span><span class="lbl">' + esc(label) + "</span></button>";
         }
         host.innerHTML =
-          (sidebarTabVisible("side:library") ? item("library", "folder", "Library", "SOP library and knowledge base", !state.page && state.module === "workflows" && state.sub === "sop-library-and-knowledge-base") : "") +
+          (sidebarTabVisible("side:library") ? item("library", "folder", "Library", "Widget Library", false) : "") +
           /* MEETINGS (Batch 3, Dec 11, 2026): Meetings had no sidebar
              button of its own, only the Library group that contains
              it. The button opens the meetings group directly; it shows
@@ -22591,7 +22594,7 @@ export function initCrmApp(data, session, options) {
         else if (db) href = "/erp#/crm/" + db.getAttribute("data-db");
         else if (side) {
           var k = side.getAttribute("data-side");
-          if (k === "library") href = "/erp#/workflows/sop-library-and-knowledge-base";
+          if (k === "library") href = "/widgets?entity=" + encodeURIComponent(state.activeEntity);
           else if (k === "meetings") href = "/erp#/meetings/meetings";
           else if (k === "mytasks") href = "/erp#/reporting/my-day";
           else if (k === "customize") href = "/erp#/account/customization";
@@ -22656,13 +22659,10 @@ export function initCrmApp(data, session, options) {
         var key = b.getAttribute("data-side");
         if (key === "account") { e.stopPropagation(); openAccountMenu(b); return; }
         if (key === "library") {
-          /* Library opens the SOP library under Processes. It used
-             to open Meetings, duplicating the Meetings button. */
-          state.notFound = null; state.page = null; PROPS_OPEN = {};
-          state.module = "workflows"; state.selected = "workflows"; state.sub = "sop-library-and-knowledge-base"; state.mapId = null; state.workflowId = null; state.websitePageId = null;
-          state.query = ""; state.groupFilter = "all";
-          closeSidebarMobile(); renderPage();
-          snapRailCollapsed();
+          /* Library opens the Widget Library for the active
+             business. It used to open the SOP library under
+             Processes, which is still reachable from Processes. */
+          window.location.href = "/widgets?entity=" + encodeURIComponent(state.activeEntity);
           return;
         }
         if (key === "meetings") {

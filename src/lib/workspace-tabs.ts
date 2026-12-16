@@ -44,7 +44,7 @@
 // Demo opens in the starter view and the doctor brings the tables
 // in on launch.
 
-import type { ActusDb } from "./db";
+import { withDbTransaction, type ActusDb } from "./db";
 import { logAuditEvent } from "./audit";
 import { deleteDatabase, isCoreCrmDbKey } from "./delete-database";
 
@@ -530,11 +530,12 @@ export async function createWorkspaceTab(db: ActusDb, input: CreateTabInput): Pr
   const config = cleanConfig(input.kind, input.config || {});
   const id = newTabId();
 
-  await db.exec("BEGIN");
-  try {
+  let position = 0;
+  await withDbTransaction(db, async (tx) => {
+    const db = tx;
     if (input.kind === "database") {
-      target = await createTabDatabase(db, parentKey, label, TAB_DATABASE_COLS);
-    }
+        target = await createTabDatabase(db, parentKey, label, TAB_DATABASE_COLS);
+      }
     const maxPos = (await db
       .prepare("SELECT COALESCE(MAX(position), -1) AS m FROM workspace_tabs WHERE entity = ? AND parent_key = ?")
       .get(entity, parentKey)) as { m: number };
@@ -543,15 +544,15 @@ export async function createWorkspaceTab(db: ActusDb, input: CreateTabInput): Pr
        an interleaved position can sit near the top, so a fresh rail
        tab starts past the bottom zone floor instead of max + 1. */
     const rawPosition = Number(maxPos.m) + 1;
-    const position = parentKey === "" ? Math.max(900000, rawPosition) : rawPosition;
+    position = parentKey === "" ? Math.max(900000, rawPosition) : rawPosition;
     await db
       .prepare(
         "INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)"
       )
       .run(id, entity, parentKey, input.kind, label, icon, target, JSON.stringify(config), position, input.actor);
-    await db.exec("COMMIT");
-    try {
-      await logAuditEvent(db, {
+  });
+  try {
+    await logAuditEvent(db, {
         dbKey: "users:entities",
         dbLabel: "Entities",
         rowId: id,
@@ -565,15 +566,7 @@ export async function createWorkspaceTab(db: ActusDb, input: CreateTabInput): Pr
     } catch {
       // Audit is best-effort.
     }
-    return { id, entity, parentKey, kind: input.kind, label, icon, target, config, position, visible: true };
-  } catch (err) {
-    try {
-      await db.exec("ROLLBACK");
-    } catch {
-      // Nothing to roll back.
-    }
-    throw err;
-  }
+  return { id, entity, parentKey, kind: input.kind, label, icon, target, config, position, visible: true };
 }
 
 /**
@@ -728,22 +721,13 @@ export async function reorderWorkspaceTabs(
   ids: string[],
   actor: string
 ): Promise<WorkspaceTab[]> {
-  await db.exec("BEGIN");
-  try {
+  await withDbTransaction(db, async (tx) => {
     for (let i = 0; i < ids.length; i++) {
-      await db
+      await tx
         .prepare("UPDATE workspace_tabs SET position = ?, updated_at = now() WHERE id = ? AND entity = ? AND parent_key = ?")
         .run(i, ids[i], entity, parentKey);
     }
-    await db.exec("COMMIT");
-  } catch (err) {
-    try {
-      await db.exec("ROLLBACK");
-    } catch {
-      // Nothing to roll back.
-    }
-    throw err;
-  }
+  });
   try {
     await logAuditEvent(db, {
       dbKey: "users:entities",
@@ -784,8 +768,9 @@ export async function duplicateWorkspaceTab(
     const src = rowToTab(row);
     const label = cleanLabel(isRoot ? src.label + " copy" : src.label);
     let target = src.target;
-    await db.exec("BEGIN");
-    try {
+    let tab: WorkspaceTab | null = null;
+    await withDbTransaction(db, async (tx) => {
+      const db = tx;
       /* A database tab, and a link tab pointing at a custom
          database, both duplicate into a fresh empty database with
          the same columns. Sharing the original target would let
@@ -811,18 +796,15 @@ export async function duplicateWorkspaceTab(
       await db
         .prepare("INSERT INTO workspace_tabs (id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)")
         .run(newId, entity, parentKey, copyKind, label, src.icon, copyKind === "page" ? "" : target, JSON.stringify(config), position, actor);
-      await db.exec("COMMIT");
-      const tab: WorkspaceTab = { id: newId, entity, parentKey, kind: copyKind, label, icon: src.icon, target: copyKind === "page" ? "" : target, config, position, visible: true };
-      created.push(tab);
-      const children = (await db
-        .prepare("SELECT id FROM workspace_tabs WHERE parent_key = ? AND entity = ? ORDER BY position")
-        .all(sourceId, entity)) as { id: string }[];
-      for (const child of children) await copyOne(child.id, newId, false);
-      return tab;
-    } catch (err) {
-      try { await db.exec("ROLLBACK"); } catch { /* nothing */ }
-      throw err;
-    }
+      tab = { id: newId, entity, parentKey, kind: copyKind, label, icon: src.icon, target: copyKind === "page" ? "" : target, config, position, visible: true };
+    });
+    const made = tab as unknown as WorkspaceTab;
+    created.push(made);
+    const children = (await db
+      .prepare("SELECT id FROM workspace_tabs WHERE parent_key = ? AND entity = ? ORDER BY position")
+      .all(sourceId, entity)) as { id: string }[];
+    for (const child of children) await copyOne(child.id, made.id, false);
+    return made;
   }
   const rootRow = (await db
     .prepare("SELECT parent_key FROM workspace_tabs WHERE id = ? AND entity = ?")
@@ -862,6 +844,48 @@ export async function deleteWorkspaceTab(
   dataDeleted: boolean;
   deletedTargets: string[];
 }> {
+  // One transaction on a checked-out client for the whole delete:
+  // the tab rows, any database data the caller chose to delete, and
+  // the gone-check inside commit or roll back together, so Move to
+  // Trash confirming can never report success while the tab stays.
+  const out = await withDbTransaction(db, (tx) => deleteWorkspaceTabInTx(tx, entity, id, actor, options));
+  try {
+    await logAuditEvent(db, {
+      dbKey: "users:entities",
+      dbLabel: "Entities",
+      rowId: id,
+      title: "Tab deleted",
+      detail:
+        out.deletedTargets.length > 0
+          ? `Deleted the tab "${out.deleted.label}" in ${entity} and its database data.`
+          : `Deleted the tab "${out.deleted.label}" in ${entity}. Its data was kept.`,
+      actor,
+      entity,
+      before: out.deleted.label,
+      after: "",
+    });
+  } catch {
+    // Audit is best-effort, and it runs after the commit on purpose:
+    // a caught database error inside the transaction would poison it
+    // and turn the commit into a silent rollback.
+  }
+  return out;
+}
+
+async function deleteWorkspaceTabInTx(
+  db: ActusDb,
+  entity: string,
+  id: string,
+  actor: string,
+  options: { deleteData?: boolean } = {}
+): Promise<{
+  deleted: WorkspaceTab;
+  childIds: string[];
+  childTabs: WorkspaceTab[];
+  dataDeleted: boolean;
+  deletedTargets: string[];
+}> {
+  void actor;
   const row = (await db
     .prepare(
       "SELECT id, entity, parent_key, kind, label, icon, target, config, position, visible, created_by, updated_at FROM workspace_tabs WHERE id = ? AND entity = ?"
@@ -917,38 +941,21 @@ export async function deleteWorkspaceTab(
       if (exists) await deleteDatabase(db, target);
     }
   }
-  await db.exec("BEGIN");
-  try {
-    for (const childId of childIds) {
-      await db.prepare("DELETE FROM workspace_tabs WHERE id = ? AND entity = ?").run(childId, entity);
-    }
-    await db.prepare("DELETE FROM workspace_tabs WHERE id = ? AND entity = ?").run(id, entity);
-    await db.exec("COMMIT");
-  } catch (err) {
-    try {
-      await db.exec("ROLLBACK");
-    } catch {
-      // Nothing to roll back.
-    }
-    throw err;
+  for (const childId of childIds) {
+    await db.prepare("DELETE FROM workspace_tabs WHERE id = ? AND entity = ?").run(childId, entity);
   }
-  try {
-    await logAuditEvent(db, {
-      dbKey: "users:entities",
-      dbLabel: "Entities",
-      rowId: id,
-      title: "Tab deleted",
-      detail:
-        deletedTargets.length > 0
-          ? `Deleted the tab "${tab.label}" in ${entity} and its database data.`
-          : `Deleted the tab "${tab.label}" in ${entity}. Its data was kept.`,
-      actor,
-      entity,
-      before: tab.label,
-      after: "",
-    });
-  } catch {
-    // Audit is best-effort.
+  // Delete-data cleanup in deleteDatabase already removes tabs
+  // pointing at the deleted database, including this one, so the
+  // row count here can be zero. The gone-check below is the proof.
+  await db.prepare("DELETE FROM workspace_tabs WHERE id = ? AND entity = ?").run(id, entity);
+  const stillThere = await db
+    .prepare("SELECT id FROM workspace_tabs WHERE id = ? AND entity = ?")
+    .get(id, entity);
+  const orphanChildren = (await db
+    .prepare("SELECT id FROM workspace_tabs WHERE parent_key = ? AND entity = ?")
+    .all(id, entity)) as { id: string }[];
+  if (stillThere || orphanChildren.length) {
+    throw new Error("That tab could not be deleted. It is still in " + entity + ".");
   }
   return {
     deleted: tab,
@@ -1002,8 +1009,8 @@ export async function configureWorkspaceTab(
   }
   const template = input.template ? TAB_TEMPLATES[input.template] : undefined;
   if (input.template && !template) throw new Error("That template does not exist.");
-  await db.exec("BEGIN");
-  try {
+  await withDbTransaction(db, async (tx) => {
+    const db = tx;
     if (input.kind === "database") {
       target = await createTabDatabase(db, tab.parentKey, tab.label, template ? template.cols : TAB_DATABASE_COLS);
     }
@@ -1016,11 +1023,7 @@ export async function configureWorkspaceTab(
         "UPDATE workspace_tabs SET kind = ?, label = ?, icon = ?, target = ?, config = ?, updated_at = now() WHERE id = ? AND entity = ?"
       )
       .run(tab.kind, tab.label, tab.icon, tab.target, JSON.stringify(tab.config), id, entity);
-    await db.exec("COMMIT");
-  } catch (err) {
-    try { await db.exec("ROLLBACK"); } catch { /* nothing */ }
-    throw err;
-  }
+  });
   try {
     await logAuditEvent(db, {
       dbKey: "users:entities", dbLabel: "Entities", rowId: id,

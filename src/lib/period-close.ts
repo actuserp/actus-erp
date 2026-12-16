@@ -9,7 +9,7 @@
 // in an open period. Reopening needs an admin, a reason, and leaves
 // an audit entry naming who reopened it and why.
 
-import type { ActusDb } from "./db";
+import { withDbTransaction, type ActusDb } from "./db";
 import { logAudit } from "./audit";
 
 export type PeriodClose = {
@@ -115,6 +115,20 @@ export async function assertPeriodOpen(db: ActusDb, entity: string, date: string
   if (closed) throw new PeriodClosedError(entity, date);
 }
 
+/**
+ * Serialize period close, reopen, and journal posting for one
+ * business across processes (audit F10). The advisory transaction
+ * lock is taken before any period row is read and held until the
+ * surrounding transaction commits, so a posting either commits
+ * entirely before a close lands or waits, re-reads the period under
+ * the lock, and is refused with no rows written. It can never commit
+ * into a period that closed while it was in flight. Call only inside
+ * a transaction; outside one the lock would release at statement end.
+ */
+export async function lockPeriodBusiness(db: ActusDb, entity: string): Promise<void> {
+  await db.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get("actus-period:" + entity);
+}
+
 export async function closePeriod(
   db: ActusDb,
   input: { entity: string; periodStart: string; periodEnd: string; actor: string }
@@ -122,6 +136,14 @@ export async function closePeriod(
   assertIsoDate(input.periodStart, "Period start");
   assertIsoDate(input.periodEnd, "Period end");
   if (input.periodEnd < input.periodStart) throw new Error("Period end must be on or after period start.");
+  return withDbTransaction(db, (tx) => closePeriodInTx(tx, input));
+}
+
+async function closePeriodInTx(
+  db: ActusDb,
+  input: { entity: string; periodStart: string; periodEnd: string; actor: string }
+): Promise<PeriodClose> {
+  await lockPeriodBusiness(db, input.entity);
   const existing = await closedPeriodFor(db, input.entity, input.periodStart);
   if (existing && existing.periodStart === input.periodStart && existing.periodEnd === input.periodEnd) {
     return existing;
@@ -155,6 +177,15 @@ export async function reopenPeriod(
 ): Promise<PeriodClose> {
   const reason = input.reason.trim();
   if (!reason) throw new Error("Reopening a closed period needs a reason for the audit trail.");
+  return withDbTransaction(db, (tx) => reopenPeriodInTx(tx, { ...input, reason }));
+}
+
+async function reopenPeriodInTx(
+  db: ActusDb,
+  input: { entity: string; periodStart: string; periodEnd: string; actor: string; reason: string }
+): Promise<PeriodClose> {
+  const reason = input.reason;
+  await lockPeriodBusiness(db, input.entity);
   const rows = await listPeriodCloses(db, input.entity);
   const target = rows.find(
     (r) => r.periodStart === input.periodStart && r.periodEnd === input.periodEnd && r.status === "closed"

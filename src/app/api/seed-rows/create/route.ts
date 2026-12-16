@@ -1,4 +1,4 @@
-import { getDb } from "@/lib/db";
+import { getDb, withDbTransaction } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
 import { resolveActingUser } from "@/lib/column-access";
 import { insertMeta, jsonResponse, localToday, parseDbKey } from "@/lib/crm-server";
@@ -70,23 +70,28 @@ export async function POST(request: Request) {
   if (body.customValues && isProcessCategory(body.customValues.category)) {
     body.cells = applyCategoryToCells(cols, body.cells, body.customValues.category);
   }
+  const createCells = body.cells;
+  const createId = body.id;
+  let duplicate = false;
   try {
-    await guardSeedRowWrite(db, parsed.key, cols, null, body.cells, caller?.entities, caller?.name);
-  } catch (err) {
-    const status = (err as { status?: number }).status ?? 500;
-    return jsonResponse({ error: err instanceof Error ? err.message : "That create was refused." }, status);
-  }
-  const existing = await db.prepare("SELECT id FROM seed_rows WHERE db_key = ? AND id = ?").get(parsed.key, body.id);
-  if (existing) return jsonResponse({ error: "a row with that id already exists" }, 409);
-  const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = ?").get(parsed.key)) as {
-    m: number;
-  };
-  await db.exec("BEGIN");
-  try {
+    await withDbTransaction(db, async (tx) => {
+      const db = tx;
+      // Guard inside the transaction: the journal period lock is
+      // taken before the period read and held through commit, then
+      // rechecked below (audit F10).
+      await guardSeedRowWrite(db, parsed.key, cols, null, createCells, caller?.entities, caller?.name);
+      const existing = await db.prepare("SELECT id FROM seed_rows WHERE db_key = ? AND id = ?").get(parsed.key, createId);
+      if (existing) {
+        duplicate = true;
+        return;
+      }
+      const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = ?").get(parsed.key)) as {
+        m: number;
+      };
     await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?)").run(
       parsed.key,
-      body.id,
-      JSON.stringify(body.cells),
+      createId,
+      JSON.stringify(createCells),
       pos.m + 1
     );
     const known = (await db.prepare("SELECT col_id FROM custom_cols WHERE db_key = ?").all(parsed.key)) as { col_id: string }[];
@@ -94,7 +99,7 @@ export async function POST(request: Request) {
     const insertVal = await db.prepare("INSERT INTO custom_values (db_key, col_id, row_id, value) VALUES (?, ?, ?, ?)");
     for (const [colId, value] of Object.entries(body.customValues || {})) {
       if (!knownIds.has(colId)) continue;
-      await insertVal.run(parsed.key, colId, body.id, JSON.stringify(value ?? ""));
+      await insertVal.run(parsed.key, colId, createId, JSON.stringify(value ?? ""));
     }
     // A new workflow or process tree gets a starting category from its
     // title when the caller did not pick one. The user can change it
@@ -104,14 +109,19 @@ export async function POST(request: Request) {
       knownIds.has("category") &&
       !(body.customValues && "category" in body.customValues)
     ) {
-      await insertVal.run(parsed.key, "category", body.id, JSON.stringify(defaultCategoryFor({ title: String(body.cells[1] ?? "") })));
+      await insertVal.run(parsed.key, "category", createId, JSON.stringify(defaultCategoryFor({ title: String(createCells[1] ?? "") })));
     }
-    await insertMeta(db, parsed.key, body.id, localToday(), actor);
-    await db.exec("COMMIT");
+    await insertMeta(db, parsed.key, createId, localToday(), actor);
+      await guardSeedRowWrite(db, parsed.key, cols, null, createCells, caller?.entities, caller?.name);
+    });
   } catch (err) {
-    await db.exec("ROLLBACK");
+    const status = (err as { status?: number }).status ?? 500;
+    if (status !== 500) {
+      return jsonResponse({ error: err instanceof Error ? err.message : "That create was refused." }, status);
+    }
     throw err;
   }
+  if (duplicate) return jsonResponse({ error: "a row with that id already exists" }, 409);
   // Audit trail (bug 8): the create is logged after the commit, so an
   // audit failure can never roll back the row itself.
   const auditId = await logAudit(db, {

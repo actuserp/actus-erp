@@ -8,7 +8,7 @@
 
 import type { ActusDb } from "./db";
 import { CompanyAccessError, normalizeEntityTag, rowEntityTag, seedRowVisible } from "./company-access";
-import { assertPeriodOpen } from "./period-close";
+import { assertPeriodOpen, lockPeriodBusiness } from "./period-close";
 import { secretCellSpec } from "./integration-secrets";
 
 export async function seedCols(db: ActusDb, dbKey: string): Promise<[string, string?][] | null> {
@@ -80,7 +80,16 @@ export async function guardSeedRowWrite(
       throw err;
     }
   }
+  // Journal writes take the per-business period lock before the
+  // period is read (audit F10). The generic seed-row routes run this
+  // guard inside their transaction and again before commit, so the
+  // lock is held from the first period read through the write.
   if (dbKey === "accounting:journal-entries") {
+    const businesses = new Set<string>();
+    for (const cells of [before, after]) {
+      if (cells) businesses.add(normalizeEntityTag(cells[4]));
+    }
+    for (const entity of [...businesses].sort()) await lockPeriodBusiness(db, entity);
     for (const cells of [before, after]) {
       if (!cells) continue;
       await assertPeriodOpen(db, normalizeEntityTag(cells[4]), String(cells[2] ?? ""));
@@ -88,13 +97,18 @@ export async function guardSeedRowWrite(
   }
   if (dbKey === "accounting:journal-lines") {
     const entryIdx = cols.findIndex((c) => c[0] === "Entry");
+    const entries: { date: string; entity: string }[] = [];
     for (const cells of [before, after]) {
       if (!cells || entryIdx < 0) continue;
       const entry = await journalEntryDateEntity(db, String(cells[entryIdx + 1] ?? ""));
-      if (entry) {
-        if (entities && !entities.includes(entry.entity)) throw new CompanyAccessError();
-        await assertPeriodOpen(db, entry.entity, entry.date);
-      }
+      if (entry) entries.push(entry);
+    }
+    for (const entity of [...new Set(entries.map((e) => e.entity))].sort()) {
+      await lockPeriodBusiness(db, entity);
+    }
+    for (const entry of entries) {
+      if (entities && !entities.includes(entry.entity)) throw new CompanyAccessError();
+      await assertPeriodOpen(db, entry.entity, entry.date);
     }
   }
 }

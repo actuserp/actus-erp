@@ -19,15 +19,26 @@
 //   - `?` placeholders are translated to Postgres `$1, $2, ...`.
 //   - `INSERT OR IGNORE` is translated to `ON CONFLICT DO NOTHING`.
 //   - `PRAGMA table_info(name)` is translated to information_schema.
-//   - Transactions use one shared connection: every query in this
-//     process goes through the same pg.Client, so BEGIN / COMMIT /
-//     ROLLBACK work exactly the way they did on the old single SQLite
-//     connection, with no per-request checkout to get wrong. (An
-//     earlier Pool + AsyncLocalStorage design could not work: a store
-//     set inside exec("BEGIN") does not propagate back to the caller's
-//     async context, so transactions silently ran on the wrong
-//     connection. One connection per process is also the right shape
-//     for a local app and for one serverless function instance.)
+//   - A unit of work that must commit or roll back together runs
+//     through db.withTransaction(callback): a client is checked out
+//     of the pool for that unit alone, the callback receives a handle
+//     bound to that client, and the client is released in a finally
+//     block. Two overlapping units therefore never share a
+//     transaction, so one request cannot commit or roll back another
+//     request's writes (audit F06). A nested withTransaction, on the
+//     transaction handle or on the root handle inside the callback,
+//     passes the same client through instead of checking out a
+//     second one. AsyncLocalStorage carries the transaction handle
+//     into helpers that call getDb() themselves; it is entered by
+//     withTransaction around the callback, never by exec("BEGIN"),
+//     because a store set inside exec does not propagate back to the
+//     caller's async context.
+//   - Legacy call sites that still drive exec("BEGIN") / COMMIT by
+//     hand keep the old shared connection, so their transaction
+//     boundaries keep working until they migrate to withTransaction.
+//     Ledger, period-close, payroll-adjacent, seed-row, and tab
+//     writes migrated in audit Batch 3. New code must use
+//     withTransaction, never a hand-driven BEGIN.
 //   - There is no auto-seed and no auto-schema here. The database must
 //     be migrated and seeded first (supabase/migrations + npm run seed).
 //     getDb() fails loudly when the meta table is missing, with the
@@ -39,7 +50,8 @@
 //   - There is no getAuthDb(). Credentials and sessions are Supabase
 //     Auth now; see src/lib/auth.ts.
 
-import { Client, types as pgTypes } from "pg";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { Client, Pool, types as pgTypes, type PoolClient } from "pg";
 import { redactSecretText } from "./integration-secrets";
 
 // COUNT(*) and other int8 columns come back as strings from node-postgres
@@ -64,6 +76,13 @@ export interface ActusDb {
   prepare(sql: string): Statement;
   exec(sql: string): Promise<void>;
   query<T = Record<string, unknown>>(sql: string, params?: DbValue[]): Promise<{ rows: T[]; rowCount: number }>;
+  /**
+   * Run one unit of work on a checked-out pool client: BEGIN, the
+   * callback with a handle bound to that client, COMMIT on success,
+   * ROLLBACK on any throw, and the client released in finally either
+   * way. Nested calls pass the same client through.
+   */
+  withTransaction<T>(fn: (tx: ActusDb) => Promise<T>): Promise<T>;
 }
 
 const DEFAULT_DATABASE_URL = "postgresql://postgres:postgres@localhost:54322/postgres";
@@ -99,14 +118,53 @@ function getClient(): Promise<Client> {
   return clientPromise;
 }
 
-/** Close the connection. Used by one-shot scripts (npm run seed); the server never calls this. */
+let pool: Pool | null = null;
+
+// Pool for withTransaction checkouts. One client per unit of work, so
+// overlapping requests hold separate transactions. The pool is lazy:
+// importing this module never opens a connection.
+function getPool(): Pool {
+  if (!pool) {
+    const connectionString = databaseUrl();
+    pool = new Pool({
+      connectionString,
+      max: 10,
+      ssl: connectionString.includes("sslmode=require") ? { rejectUnauthorized: false } : undefined,
+    });
+    pool.on("error", (err) => {
+      console.error("[actus-db] pool error:", redactSecretText(err instanceof Error ? err.message : String(err)));
+    });
+  }
+  return pool;
+}
+
+/** Pool checkout counts, for health checks and transaction tests. */
+export function getDbPoolStats(): { total: number; idle: number; waiting: number } {
+  if (!pool) return { total: 0, idle: 0, waiting: 0 };
+  return { total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount };
+}
+
+// The transaction handle for the unit of work running in this async
+// context, if any. Root-handle queries route to it, so a helper that
+// calls getDb() inside a withTransaction callback joins that unit
+// instead of writing on the shared connection beside it.
+const txContext = new AsyncLocalStorage<ActusDb>();
+
+/** Close the connections. Used by one-shot scripts (npm run seed); the server never calls this. */
 export async function closeDb(): Promise<void> {
+  if (pool) {
+    const p = pool;
+    pool = null;
+    await p.end().catch(() => {});
+  }
   if (clientPromise) {
     const p = clientPromise;
     clientPromise = null;
     const c = await p.catch(() => null);
     if (c) await c.end().catch(() => {});
   }
+  migratedCheckDone = false;
+  migratedCheckPromise = null;
 }
 
 // Translate `?` placeholders to Postgres `$1, $2, ...`, skipping `?`
@@ -174,71 +232,149 @@ function translateSql(sql: string): { text: string; pragmaTable?: string } {
   return { text: translatePlaceholders(text) };
 }
 
+type Queryable = Pick<Client, "query"> | Pick<PoolClient, "query">;
+
 async function runQuery<T = Record<string, unknown>>(
   sql: string,
-  params: DbValue[]
+  params: DbValue[],
+  bound?: Queryable
 ): Promise<{ rows: T[]; rowCount: number }> {
   await ensureMigrated();
   const { text, pragmaTable } = translateSql(sql);
   const values = (pragmaTable ? [pragmaTable, ...params] : params).map((v) => (v === undefined ? null : v));
-  const res = await (await getClient()).query(text, values);
+  const client = bound ?? (await getClient());
+  const res = await client.query(text, values);
   return { rows: (res.rows ?? []) as T[], rowCount: res.rowCount ?? 0 };
 }
 
-function toStatement(sql: string): Statement {
+function toStatement(sql: string, bound?: Queryable): Statement {
   return {
     async get<T = Record<string, unknown>>(...params: DbValue[]): Promise<T | undefined> {
-      const { rows } = await runQuery<T>(sql, params);
+      const { rows } = await runQuery<T>(sql, params, bound);
       return rows[0];
     },
     async all<T = Record<string, unknown>>(...params: DbValue[]): Promise<T[]> {
-      const { rows } = await runQuery<T>(sql, params);
+      const { rows } = await runQuery<T>(sql, params, bound);
       return rows;
     },
     async run(...params: DbValue[]): Promise<StatementResult> {
-      const { rowCount } = await runQuery(sql, params);
+      const { rowCount } = await runQuery(sql, params, bound);
       return { changes: rowCount };
     },
   };
 }
 
-
-async function execSql(sql: string): Promise<void> {
+async function execSql(sql: string, bound?: Queryable): Promise<void> {
   await ensureMigrated();
-  // BEGIN / COMMIT / ROLLBACK and multi-statement DDL all go through
-  // the one shared connection, so transaction boundaries just work.
-  // node-postgres sends multi-statement strings as one simple query.
-  await (await getClient()).query(sql);
+  // On a transaction handle this runs on the checked-out client. On
+  // the root handle, legacy BEGIN / COMMIT / ROLLBACK and
+  // multi-statement DDL go through the one shared connection, so
+  // hand-driven transaction boundaries keep working until those
+  // call sites migrate to withTransaction. node-postgres sends
+  // multi-statement strings as one simple query.
+  const client = bound ?? (await getClient());
+  await client.query(sql);
 }
 
 let migratedCheckDone = false;
+let migratedCheckPromise: Promise<void> | null = null;
 
 async function ensureMigrated(): Promise<void> {
   if (migratedCheckDone) return;
-  const { rows } = await (await getClient()).query(
-    "SELECT to_regclass('public.meta') AS t"
-  );
-  if (!rows[0]?.t) {
-    throw new Error(
-      "Actus database is not set up yet (table meta is missing). Run the local Supabase stack and seed it first: " +
-        "supabase start, then npm run db:migrate && npm run seed. See docs/local-supabase-setup.md."
-    );
+  if (!migratedCheckPromise) {
+    migratedCheckPromise = (async () => {
+      const { rows } = await (await getClient()).query("SELECT to_regclass('public.meta') AS t");
+      if (!rows[0]?.t) {
+        throw new Error(
+          "Actus database is not set up yet (table meta is missing). Run the local Supabase stack and seed it first: " +
+            "supabase start, then npm run db:migrate && npm run seed. See docs/local-supabase-setup.md."
+        );
+      }
+      migratedCheckDone = true;
+    })();
+    migratedCheckPromise.catch(() => {
+      migratedCheckPromise = null;
+    });
   }
-  migratedCheckDone = true;
+  return migratedCheckPromise;
 }
 
-function createDb(): ActusDb {
-  return {
+function createDb(bound?: PoolClient): ActusDb {
+  const db: ActusDb = {
     prepare(sql: string): Statement {
-      return toStatement(sql);
+      // Root handle inside a transaction callback: route to the
+      // checked-out client for that unit of work.
+      const tx = bound ? undefined : txContext.getStore();
+      if (tx) return tx.prepare(sql);
+      return toStatement(sql, bound);
     },
     async exec(sql: string): Promise<void> {
-      await execSql(sql);
+      const tx = bound ? undefined : txContext.getStore();
+      if (tx) return tx.exec(sql);
+      await execSql(sql, bound);
     },
     async query<T = Record<string, unknown>>(sql: string, params: DbValue[] = []): Promise<{ rows: T[]; rowCount: number }> {
-      return runQuery<T>(sql, params);
+      const tx = bound ? undefined : txContext.getStore();
+      if (tx) return tx.query<T>(sql, params);
+      return runQuery<T>(sql, params, bound);
+    },
+    async withTransaction<T>(fn: (tx: ActusDb) => Promise<T>): Promise<T> {
+      // Nested unit: pass the same checked-out client through. An
+      // inner throw propagates to the outer unit, which rolls back
+      // the whole thing; there is no partial inner commit.
+      if (bound) return fn(db);
+      const ambient = txContext.getStore();
+      if (ambient) return fn(ambient);
+      await ensureMigrated();
+      const client = await getPool().connect();
+      const tx = createDb(client);
+      let released = false;
+      const release = (destroy?: Error) => {
+        if (released) return;
+        released = true;
+        client.release(destroy);
+      };
+      try {
+        await client.query("BEGIN");
+        const result = await txContext.run(tx, () => fn(tx));
+        await client.query("COMMIT");
+        return result;
+      } catch (err) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          // A client that cannot roll back is destroyed, not pooled.
+          release(err instanceof Error ? err : new Error(String(err)));
+        }
+        throw err;
+      } finally {
+        release();
+      }
     },
   };
+  return db;
+}
+
+/**
+ * withTransaction for a handle that may be a test double without the
+ * method: fall back to hand-driven BEGIN / COMMIT on that handle so
+ * the unit still commits or rolls back as one.
+ */
+export async function withDbTransaction<T>(db: ActusDb, fn: (tx: ActusDb) => Promise<T>): Promise<T> {
+  if (typeof db.withTransaction === "function") return db.withTransaction(fn);
+  await db.exec("BEGIN");
+  try {
+    const result = await fn(db);
+    await db.exec("COMMIT");
+    return result;
+  } catch (err) {
+    try {
+      await db.exec("ROLLBACK");
+    } catch {
+      // Nothing to roll back.
+    }
+    throw err;
+  }
 }
 
 export function getDb(): ActusDb {

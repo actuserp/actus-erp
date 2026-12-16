@@ -19,7 +19,7 @@
 // abort the whole transaction in Postgres, roll every delete back,
 // and leave the database behind after its tab was already gone.
 
-import type { ActusDb } from "./db";
+import { withDbTransaction, type ActusDb } from "./db";
 
 export function isCoreCrmDbKey(dbKey: string): boolean {
   return dbKey === "crm:deals" || dbKey === "crm:contacts" || dbKey === "crm:companies";
@@ -114,8 +114,8 @@ export async function deleteDatabase(
         .get(row.module, row.sub_key)
     : undefined;
   let deletedSearches = 0;
-  await db.exec("BEGIN");
-  try {
+  await withDbTransaction(db, async (tx) => {
+    const db = tx;
     const byKey = async (table: string): Promise<void> => {
       await db.prepare(`DELETE FROM ${table} WHERE db_key = ?`).run(dbKey);
     };
@@ -197,11 +197,7 @@ export async function deleteDatabase(
         )
         .run("deleted-db:" + dbKey);
     }
-    await db.exec("COMMIT");
-  } catch (err) {
-    await db.exec("ROLLBACK");
-    throw err;
-  }
+  });
   // Tabs that pointed at this database go with it, so no sidebar
   // entry opens a database that no longer exists. After the commit,
   // and tolerant of a database that predates migration 0014.

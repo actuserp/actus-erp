@@ -24,13 +24,13 @@
 // stays unposted forever and re-accepting it returns alreadyPosted
 // with no entry, so the seeded anchors never move.
 //
-// The whole accept runs under the journal lock in one transaction
-// (Batch A P0), so two accepts cannot interleave on the shared
-// connection or claim the same journal number. The column is created
+// The whole accept runs under the journal lock in one transaction on
+// a checked-out pool client (audit F06), so two accepts cannot
+// interleave or claim the same journal number. The column is created
 // here first with IF NOT EXISTS so accept still works on a database
 // whose owner has not run `npm run db:migrate` yet.
 import type { ActusDb } from "./db";
-import { getDb } from "./db";
+import { getDb, withDbTransaction } from "./db";
 import { accountIdByCode, type CoaRow } from "./accounting";
 import { feedTxnJson, type FeedTxnRow } from "./bank-feed";
 import { postJournalEntry, withJournalLock } from "./journal-posting";
@@ -185,15 +185,5 @@ export async function postFeedTransaction(
   txnId: string,
   opts: { accountId?: string | null; entity?: string | null } = {}
 ): Promise<PostFeedTransactionResult> {
-  return withJournalLock(async () => {
-    await db.exec("BEGIN");
-    try {
-      const result = await postFeedTransactionInTx(db, txnId, opts);
-      await db.exec("COMMIT");
-      return result;
-    } catch (err) {
-      try { await db.exec("ROLLBACK"); } catch { /* nothing to roll back */ }
-      throw err;
-    }
-  });
+  return withJournalLock(() => withDbTransaction(db, (tx) => postFeedTransactionInTx(tx, txnId, opts)));
 }

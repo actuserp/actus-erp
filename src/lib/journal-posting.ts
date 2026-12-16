@@ -1,28 +1,32 @@
 // Shared journal posting (Batch A P0, Dec 14, 2026).
 //
-// One balanced entry plus its lines, in one transaction, with the
-// entry id, line ids, and JE number allocated atomically: postings
-// serialize on an in-process queue (the app holds one Postgres
-// connection per process, so interleaved BEGINs would merge two
-// postings into one transaction) and take a Postgres advisory
-// transaction lock, so a second process cannot claim the same
-// number either. The period-close lock is checked inside the same
-// transaction. A failed posting leaves no entry and no lines.
+// One balanced entry plus its lines, in one transaction on a
+// checked-out pool client (db.withTransaction, audit F06), with the
+// entry id, line ids, and JE number allocated atomically under a
+// Postgres advisory transaction lock, so a second process cannot
+// claim the same number either. The per-business period lock is
+// taken before the period is read and held through commit, with the
+// period rechecked after the inserts (audit F10): a posting either
+// commits before a close lands or is refused with no rows. A failed
+// posting leaves no entry and no lines.
 //
 // An entry is [id, number, date, memo, entity]; a line is [id, label,
 // entryId, accountId, debit, credit, memo].
-import type { ActusDb } from "./db";
+import { withDbTransaction, type ActusDb } from "./db";
 import { insertMeta, localToday } from "./crm-server";
-import { assertIsoDate, assertPeriodOpen, isIsoDate } from "./period-close";
+import { assertIsoDate, assertPeriodOpen, isIsoDate, lockPeriodBusiness } from "./period-close";
 
 export const ENTRIES_DB = "accounting:journal-entries";
 export const LINES_DB = "accounting:journal-lines";
 
 const CREATED_BY = "Ron Burgundy";
 
-// Serialize journal postings in this process. Callers that already
-// own a transaction (bank-feed accept wraps its whole flow) pass
-// inTransaction and take the lock themselves via withJournalLock.
+// Serialize journal postings in this process for callers whose whole
+// flow must not interleave with another posting in this process
+// (bank-feed accept, Stripe payment, expense posting). Cross-process
+// safety comes from the advisory locks inside the transaction, not
+// from this queue. Callers that already own a transaction pass
+// inTransaction.
 let journalQueue: Promise<unknown> = Promise.resolve();
 export function withJournalLock<T>(fn: () => Promise<T>): Promise<T> {
   const run = journalQueue.then(fn, fn);
@@ -76,12 +80,7 @@ export async function allocateJournalIds(
   db: ActusDb,
   lineCount: number
 ): Promise<{ entryId: string; entryNumber: string; lineIds: string[] }> {
-  try {
-    await db.prepare("SELECT pg_advisory_xact_lock(hashtext('actus-journal-posting'))").get();
-  } catch {
-    // A fixture database without the function still gets the
-    // in-process queue; the scan below stays correct there.
-  }
+  await db.prepare("SELECT pg_advisory_xact_lock(hashtext('actus-journal-posting'))").get();
   const jeMax = await maxSuffix(db, ENTRIES_DB, /^je(\d+)$/, null);
   const numMax = await maxSuffix(db, ENTRIES_DB, /^JE-(\d+)$/, 1);
   const jlMax = await maxSuffix(db, LINES_DB, /^jl(\d+)$/, null);
@@ -128,6 +127,9 @@ function validate(input: PostJournalEntryInput): JournalLineInput[] {
 
 async function postInTransaction(db: ActusDb, input: PostJournalEntryInput): Promise<PostedJournalEntry> {
   const lines = validate(input);
+  // Business lock before the period read, held through commit by the
+  // surrounding transaction (audit F10).
+  await lockPeriodBusiness(db, input.entity);
   await assertPeriodOpen(db, input.entity, input.date);
   const { entryId, entryNumber, lineIds } = await allocateJournalIds(db, lines.length);
   const memo = input.reversalOf ? `Reversal of ${input.reversalOf}: ${input.memo}` : input.memo;
@@ -139,27 +141,17 @@ async function postInTransaction(db: ActusDb, input: PostJournalEntryInput): Pro
     await insertSeedRow(db, LINES_DB, lineIds[i], [lineIds[i], label, entryId, l.accountId, l.debit, l.credit, memo]);
     await insertMeta(db, LINES_DB, lineIds[i], localToday(), CREATED_BY);
   }
+  // Recheck under the same lock before commit: if the period closed
+  // in a way the lock ordering could not see, this throw rolls the
+  // entry and its lines back instead of landing in a closed period.
+  await assertPeriodOpen(db, input.entity, input.date);
   return { entryId, entryNumber };
 }
 
 export async function postJournalEntry(db: ActusDb, input: PostJournalEntryInput): Promise<PostedJournalEntry> {
   validate(input);
   if (input.inTransaction) return postInTransaction(db, input);
-  return withJournalLock(async () => {
-    await db.exec("BEGIN");
-    try {
-      const posted = await postInTransaction(db, input);
-      await db.exec("COMMIT");
-      return posted;
-    } catch (err) {
-      try {
-        await db.exec("ROLLBACK");
-      } catch {
-        // Nothing to roll back.
-      }
-      throw err;
-    }
-  });
+  return withDbTransaction(db, (tx) => postInTransaction(tx, input));
 }
 
 /**

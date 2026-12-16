@@ -1,5 +1,5 @@
 import type { ActusDb } from "@/lib/db";
-import { getDb } from "@/lib/db";
+import { getDb, withDbTransaction } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
 import { baseSchema, insertMeta, jsonResponse, localToday, parseDbKey, touchMeta } from "@/lib/crm-server";
 import { firstNonEditableColumn, resolveActingUser } from "@/lib/column-access";
@@ -133,19 +133,26 @@ export async function POST(request: Request) {
     effectiveValue = "";
   }
   cells[body.seedIdx + 1] = effectiveValue;
+  const actor = actorName(caller, body.actor);
   try {
-    await guardSeedRowWrite(db, parsed.key, cols, beforeCells, cells, caller?.entities, caller?.name);
+    const cellRowId = body.rowId;
+    await withDbTransaction(db, async (tx) => {
+      await guardSeedRowWrite(tx, parsed.key, cols, beforeCells, cells, caller?.entities, caller?.name);
+      await tx.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = ? AND id = ?").run(
+        JSON.stringify(cells),
+        parsed.key,
+        cellRowId
+      );
+      await touchMeta(tx, parsed.key, cellRowId, actor);
+      await guardSeedRowWrite(tx, parsed.key, cols, beforeCells, cells, caller?.entities, caller?.name);
+    });
   } catch (err) {
     const status = (err as { status?: number }).status ?? 500;
-    return jsonResponse({ error: err instanceof Error ? err.message : "That change was refused." }, status);
+    if (status !== 500) {
+      return jsonResponse({ error: err instanceof Error ? err.message : "That change was refused." }, status);
+    }
+    throw err;
   }
-  await db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = ? AND id = ?").run(
-    JSON.stringify(cells),
-    parsed.key,
-    body.rowId
-  );
-  const actor = actorName(caller, body.actor);
-  await touchMeta(db, parsed.key, body.rowId, actor);
   // Audit trail (bug 8): a no-op write (same value) logs nothing.
   // The before/after values ride on the entry so the audit viewer can
   // show what changed, not just that it changed.

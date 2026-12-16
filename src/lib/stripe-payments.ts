@@ -37,12 +37,12 @@
 // dollars. Amounts are rounded to the cent, never invented.
 
 import type { ActusDb } from "./db";
-import { getDb } from "./db";
+import { getDb, withDbTransaction } from "./db";
 import { insertMeta, localToday, touchMeta } from "./crm-server";
 import { accountIdByCode, type CoaRow } from "./accounting";
 import { logStripePayment } from "./audit";
 import { allocateJournalIds, withJournalLock } from "./journal-posting";
-import { assertPeriodOpen } from "./period-close";
+import { assertPeriodOpen, lockPeriodBusiness } from "./period-close";
 
 export const INVOICES_DB = "accounting:invoices-and-payments";
 export const PAYMENTS_DB = "accounting:payments";
@@ -284,8 +284,9 @@ async function recordStripePaymentLocked(
   const date = input.date || localToday();
   const stripePaymentId = input.stripePaymentId;
 
-  await db.exec("BEGIN");
-  try {
+  let auditInfo: { payNumber: string; paidBefore: number; paidAfter: number } | null = null;
+  const result = await withDbTransaction<RecordStripePaymentResult>(db, async (tx) => {
+    db = tx;
     // Duplicate webhook delivery: recognised by event id alone.
     if (input.eventId) {
       const seen = (await db
@@ -293,7 +294,6 @@ async function recordStripePaymentLocked(
         .get(input.eventId)) as { payment_id: string } | undefined;
       if (seen) {
         const done = await finishInvoiceTotals(db, input.invoiceId);
-        await db.exec("COMMIT");
         return {
           ok: true,
           alreadyRecorded: true,
@@ -315,7 +315,6 @@ async function recordStripePaymentLocked(
     if (existingPaymentId) {
       if (input.eventId) await markEvent(db, input.eventId, "duplicate", input.invoiceId, existingPaymentId);
       const done = await finishInvoiceTotals(db, input.invoiceId);
-      await db.exec("COMMIT");
       return {
         ok: true,
         alreadyRecorded: true,
@@ -344,7 +343,6 @@ async function recordStripePaymentLocked(
           await writeCustom(db, INVOICES_DB, COL_STRIPE_PAYMENT_INTENT_ID, input.invoiceId, stripePaymentId);
         }
         const upgraded = await finishInvoiceTotals(db, input.invoiceId);
-        await db.exec("COMMIT");
         return {
           ok: true,
           alreadyRecorded: true,
@@ -381,6 +379,7 @@ async function recordStripePaymentLocked(
     // entity (from the invoice's own posting entry, Entity 1 when
     // the invoice has none).
     const entity = await invoiceEntity(db, invoice);
+    await lockPeriodBusiness(db, entity);
     await assertPeriodOpen(db, entity, date);
     const allocated = await allocateJournalIds(db, 2);
     const jeId = allocated.entryId;
@@ -434,22 +433,11 @@ async function recordStripePaymentLocked(
       await writeCustom(db, INVOICES_DB, COL_STRIPE_PAYMENT_INTENT_ID, input.invoiceId, stripePaymentId);
     }
 
+    // Period recheck under the business lock before commit (F10).
+    await assertPeriodOpen(db, entity, date);
     const done = await finishInvoiceTotals(db, input.invoiceId);
     if (input.eventId) await markEvent(db, input.eventId, "recorded", input.invoiceId, payId);
-    await db.exec("COMMIT");
-    // The payment is logged in the audit trail after the commit (Dec 10,
-    // 2026, item 7): invoice id, payment number, amount, and the paid
-    // total before/after. Duplicates return early above and are not
-    // logged: only a fresh recording is an event worth proving.
-    await logStripePayment(
-      db,
-      input.actor ?? "Stripe",
-      input.invoiceId,
-      payNumber,
-      amount,
-      done.paid - amount,
-      done.paid
-    );
+    auditInfo = { payNumber, paidBefore: done.paid - amount, paidAfter: done.paid };
     return {
       ok: true,
       alreadyRecorded: false,
@@ -462,10 +450,16 @@ async function recordStripePaymentLocked(
       amountPaid: done.paid,
       amountOwed: done.owed,
     };
-  } catch (err) {
-    await db.exec("ROLLBACK");
-    throw err;
+  });
+  // The payment is logged in the audit trail after the commit (Dec 10,
+  // 2026, item 7): invoice id, payment number, amount, and the paid
+  // total before/after. Duplicates return early above and are not
+  // logged: only a fresh recording is an event worth proving.
+  const audit = auditInfo as { payNumber: string; paidBefore: number; paidAfter: number } | null;
+  if (audit) {
+    await logStripePayment(db, input.actor ?? "Stripe", input.invoiceId, audit.payNumber, amount, audit.paidBefore, audit.paidAfter);
   }
+  return result;
 }
 
 /** Entity of an invoice, from its own posting entry; Entity 1 default. */
