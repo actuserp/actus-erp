@@ -108,7 +108,7 @@ test("expected seed counts match the recorded Demo-only baseline (Dec 11, 2026)"
   // builder: + 2 Actus starter draft rows (site and page) = 1,940.
   assert.deepEqual(expectedSeedCounts(path.join(root, "seed-data"), NO_PRIVATE_DIR), {
     crm: 151,
-    seedRows: 1948,
+    seedRows: 1953,
     databases: 179,
   });
 });
@@ -159,11 +159,11 @@ test("expected seed counts add the private seed when seed-data-private/ is prese
       },
     };
     fs.writeFileSync(path.join(privDir, "crm.json"), JSON.stringify(privCrm));
-    assert.deepEqual(expectedSeedCounts(pubDir, privDir), { crm: 152, seedRows: 1987, databases: 180 });
+    assert.deepEqual(expectedSeedCounts(pubDir, privDir), { crm: 152, seedRows: 1992, databases: 180 });
     // And the same public dir without the private bundle stays Demo-only.
     assert.deepEqual(expectedSeedCounts(pubDir, path.join(tmp, "no-such-private-dir")), {
       crm: 151,
-      seedRows: 1948,
+      seedRows: 1953,
       databases: 179,
     });
   } finally {
@@ -308,11 +308,11 @@ function seedDb(counts) {
 }
 
 test("seed check passes when live counts match the seed files", async () => {
-  const check = await checkSeed(seedDb({ databases: 179, seedRows: 1948, crm: 151 }), undefined, NO_PRIVATE_DIR);
+  const check = await checkSeed(seedDb({ databases: 179, seedRows: 1953, crm: 151 }), undefined, NO_PRIVATE_DIR);
   assert.equal(check.id, "seed");
   assert.equal(check.status, "pass");
   assert.match(check.detail, /179 of 179/);
-  assert.match(check.detail, /1,948 of 1,948/);
+  assert.match(check.detail, /1,953 of 1,953/);
   assert.match(check.detail, /151 of 151/);
 });
 
@@ -419,7 +419,7 @@ test("runHealthChecks returns exactly the six v1 checks, in order", async () => 
     get: (sql) => {
       if (sql.includes("SELECT 1")) return { ok: 1 };
       if (sql.includes("FROM seed_dbs")) return { c: 179 };
-      if (sql.includes("FROM seed_rows")) return { c: 1948 };
+      if (sql.includes("FROM seed_rows")) return { c: 1953 };
       if (sql.includes("FROM crm_records")) return { c: 151 };
       return undefined;
     },

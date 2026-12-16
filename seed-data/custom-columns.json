@@ -515,7 +515,12 @@
     "wf1": "pm1",
     "wf2": "pm3",
     "wf3": "pm2",
-    "wf4": "pm4"
+    "wf4": "pm4",
+    "wf-tree-pm5": "pm5",
+    "wf-tree-pm6": "pm6",
+    "wf-tree-pm7": "pm7",
+    "wf-tree-pm8": "pm8",
+    "wf-tree-pm-e1-onboarding": "pm-e1-onboarding"
    },
    "category": {
     "wf1": "Demand",
@@ -525,7 +530,12 @@
     "wf5": "Supply",
     "wf6": "Operations",
     "wf7": "Operations",
-    "wf8": "Demand"
+    "wf8": "Demand",
+    "wf-tree-pm5": "Demand",
+    "wf-tree-pm6": "Supply",
+    "wf-tree-pm7": "Supply",
+    "wf-tree-pm8": "Operations",
+    "wf-tree-pm-e1-onboarding": "Supply"
    }
   },
   "sales:quotes-and-proposals": {
