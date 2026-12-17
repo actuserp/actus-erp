@@ -600,13 +600,21 @@ export async function POST(request: Request) {
         // The bridge: authorized against the exact installed
         // release. Scope, owner, and permissions come from the
         // install row and its signed manifest, never the frame.
+        // Least privilege per action (Codex PR #53): the shared
+        // list load is a read, so a read-only report widget
+        // (Retainer Exceptions, records:read) loads without ever
+        // declaring approvals:request, and an approval queue
+        // loads on the permission it already declares. Requesting
+        // and deciding each need their own permission.
         const permission =
           action === "data-get" ? "data:read-own" as const
           : action === "data-set" ? "data:write-own" as const
           : action === "record-counts" ? "records:read-counts" as const
           : action === "record-create" ? "records:create" as const
           : action === "retainer-task" ? "tasks:create" as const
-          : action.startsWith("approval-") ? "approvals:request" as const
+          : action === "approval-list" ? ["records:read", "approvals:request"] as const
+          : action === "approval-request" ? "approvals:request" as const
+          : action === "approval-decide" ? "approvals:decide" as const
           : undefined;
         const { install, pkg } = await authorizeWidgetBridge(db, {
           entity, ownerEmail, ownerKeys: await ownerKeys(),
@@ -653,7 +661,7 @@ export async function POST(request: Request) {
           });
           return authJson({ ok: true, ...result });
         }
-        if (action.startsWith("approval-")) {
+        if (action.startsWith("approval-") || action === "retainer-task") {
           const actorRoles = await actorBusinessRoles(db, entity, session);
           const approvalData = async (message = "") => {
             const appKind = widgetAppKind(pkg.manifest);
@@ -687,19 +695,6 @@ export async function POST(request: Request) {
           if (action === "approval-list") {
             return authJson({ ok: true, data: await approvalData() });
           }
-          if (action === "approval-request") {
-            const result = await requestWidgetApproval(db, {
-              entity, install, manifest: pkg.manifest,
-              actor: session.name, role: session.role,
-              orderId: String(body.orderId ?? ""),
-              processMapId: String(body.processMapId ?? ""),
-              idempotencyKey: String(body.idempotencyKey ?? ""),
-            });
-            return authJson({
-              ok: true, ...result,
-              data: await approvalData("Approval requested. A manager decides next."),
-            });
-          }
           if (action === "retainer-task") {
             const receipt = await createRetainerFollowUpTask(db, {
               entity, install, manifest: pkg.manifest,
@@ -713,6 +708,19 @@ export async function POST(request: Request) {
               data: await approvalData(receipt.replayed
                 ? "That follow-up task already exists; nothing was duplicated."
                 : "Follow-up task created."),
+            });
+          }
+          if (action === "approval-request") {
+            const result = await requestWidgetApproval(db, {
+              entity, install, manifest: pkg.manifest,
+              actor: session.name, role: session.role,
+              orderId: String(body.orderId ?? ""),
+              processMapId: String(body.processMapId ?? ""),
+              idempotencyKey: String(body.idempotencyKey ?? ""),
+            });
+            return authJson({
+              ok: true, ...result,
+              data: await approvalData("Approval requested. A manager decides next."),
             });
           }
           const result = await decideWidgetApproval(db, {

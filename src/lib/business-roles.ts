@@ -941,13 +941,28 @@ export async function transferRunVisit(
     const snaps = await runSnapshots(tx, entity);
     const snap = snaps.find((s) => String(s.run.id) === input.runId)!;
     const owner = runOwnerIds(snap, roles, assignments, permNames, at);
-    const fromUserId = (input.fromUserId || "").trim() || owner.userIds[0] || snap.holderUserId || "";
+    // The actual holder is derived server-side, never trusted from
+    // the caller (Codex PR #52): an accepted holder first, then the
+    // person who started this visit, then the step owner (named
+    // assignee or role occupants) for a visit nobody has claimed.
+    // A caller-supplied fromUserId names the departing person in a
+    // manager departure transfer; it grants a non-manager nothing.
+    const actualHolderIds = snap.holderUserId
+      ? [snap.holderUserId]
+      : snap.starterId
+        ? [snap.starterId]
+        : owner.userIds;
+    const suppliedFrom = (input.fromUserId || "").trim();
+    const fromUserId = suppliedFrom || actualHolderIds[0] || owner.userIds[0] || "";
     // Authorization: a manager transfers anyone's visit; the holder
     // may hand their own visit directly to a named replacement.
     // Nobody else, and the destination never pulls work to itself.
-    const direct = !!actor.id && (actor.id === fromUserId || actor.id === snap.holderUserId || actor.id === snap.starterId);
+    const direct = !!actor.id && actualHolderIds.includes(actor.id);
     if (!isManager(actor) && !direct) {
       throw new Error("Only an Admin or Manager, or the person holding the step, can transfer this visit.");
+    }
+    if (!isManager(actor) && suppliedFrom && suppliedFrom !== actor.id) {
+      throw new Error("A direct handoff names the person holding the step as the one handing off. A manager transfers someone else's visit.");
     }
     if (destUser && actor.id === destUser && !isManager(actor)) {
       throw new Error("The replacement cannot pull the step to themselves. The holder or a manager hands it over, then the replacement accepts.");

@@ -628,16 +628,55 @@ export async function isMcpWritesEnabled(db: ActusDb, entityId: string): Promise
   return settings.mcpWritesEnabled;
 }
 
-/** AI requests recorded today for one business (proposal rows are
- *  the request ledger; chat has no table, so this counts step runs). */
-export async function aiRequestsToday(db: ActusDb, entityId: string, at = new Date()): Promise<number> {
+/** Record one AI request in the budget ledger (migration 0042).
+ *  Chat calls land here; workflow step runs already land in
+ *  ai_step_proposals, so they are not recorded twice. Only the
+ *  business, kind, provider, provider key id (a reference, never
+ *  a key value), model, actor, and time are stored: no prompt, no
+ *  reply, no secret. A pre-0042 install reads as not recorded and
+ *  chat keeps working until the Doctor applies the migration;
+ *  any other failure throws so the budget cannot be bypassed by
+ *  a silently failing ledger. */
+export async function recordAiRequest(
+  db: ActusDb,
+  input: {
+    entity: string; kind: string; provider?: string;
+    providerKeyId?: string; model?: string; actor?: string; at?: Date;
+  }
+): Promise<boolean> {
   try {
-    const day = at.toISOString().slice(0, 10);
-    const row = (await db.prepare(
-      "SELECT COUNT(*) AS n FROM ai_step_proposals WHERE entity = ? AND created_at LIKE ?"
-    ).get(entityId, day + "%")) as { n: number } | undefined;
-    return Number(row?.n) || 0;
-  } catch { return 0; }
+    await db.prepare(
+      "INSERT INTO ai_request_log (id, entity, kind, provider, provider_key_id, model, actor, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+    ).run(
+      newId("air"), input.entity, input.kind || "chat",
+      input.provider ?? "", input.providerKeyId ?? "",
+      input.model ?? "", input.actor ?? "",
+      (input.at ?? new Date()).toISOString()
+    );
+    return true;
+  } catch (err) {
+    if (isMissingTableError(err)) return false;
+    throw err;
+  }
+}
+
+/** AI requests recorded today for one business: workflow step
+ *  proposals plus recorded chat requests, so the daily budget
+ *  covers both. Each ledger is counted on its own, so a missing
+ *  table on a pre-migration install counts as zero for that
+ *  ledger instead of hiding the other. */
+export async function aiRequestsToday(db: ActusDb, entityId: string, at = new Date()): Promise<number> {
+  const day = at.toISOString().slice(0, 10) + "%";
+  let total = 0;
+  for (const table of ["ai_step_proposals", "ai_request_log"]) {
+    try {
+      const row = (await db.prepare(
+        `SELECT COUNT(*) AS n FROM ${table} WHERE entity = ? AND created_at LIKE ?`
+      ).get(entityId, day)) as { n: number } | undefined;
+      total += Number(row?.n) || 0;
+    } catch { /* pre-migration ledger counts as zero */ }
+  }
+  return total;
 }
 
 // ---------------------------------------------------------------------------

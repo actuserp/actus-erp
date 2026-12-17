@@ -283,7 +283,14 @@ test("baseline inventory reports build, counts, hashes, skips, and cleanliness",
   assert.ok(report.data.seedTables > 0 && report.data.migrations > 0 && report.data.testFiles > 0);
   assert.deepEqual(report.skips, []);
   assert.deepEqual(report.expectedFailures, []);
-  assert.equal(report.clean, true, JSON.stringify(report.inventory.secretFiles));
+  assert.deepEqual(report.inventory.secretFiles, []);
+  assert.deepEqual(report.inventory.privateSeedFiles, []);
+  // A checkout under test has node_modules (and often .next) in it:
+  // those are recorded build artifacts and make the report not
+  // clean (Codex PR #51). Clean means no secrets, no private seed,
+  // and no artifacts, exactly.
+  assert.equal(report.clean, report.inventory.buildArtifacts.length === 0,
+    JSON.stringify(report.inventory.buildArtifacts));
   assert.deepEqual(report.data.entities, [{ tag: "Entity 1", legalName: "Demo Company", status: "Demo" }],
     "public artifact carries fictional demo data only");
 

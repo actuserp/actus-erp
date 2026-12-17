@@ -19,6 +19,7 @@ import {
   getDecryptedApiKey,
   getSettings,
   listApiKeys,
+  recordAiRequest,
   resolveEntity,
   type AiChatMessage,
 } from "@/lib/ai";
@@ -80,6 +81,15 @@ export async function POST(request: Request) {
       ...history,
       { role: "user", content: message },
     ];
+    // Record the chat request in the budget ledger before the
+    // provider call, so a failed call still counts and the daily
+    // budget cannot be outrun (Codex PR #53). No prompt, reply,
+    // or key value is stored.
+    await recordAiRequest(db, {
+      entity, kind: "chat", provider: provider.id,
+      providerKeyId: found.key.id, model: selection.model,
+      actor: session.name,
+    });
     const started = Date.now();
     const reply = await chatWithProvider(provider, { ...found.key, model: selection.model }, found.secret, messages);
     const explanation = buildAiExplanation({
@@ -87,7 +97,7 @@ export async function POST(request: Request) {
       model: selection.model, promptVersion: "chatbot-grounding-v1", entity,
       owner: session.name, requestedAction: "Answer from ERP records",
       evidence: grounded.sources, asOf: grounded.asOf, missingEvidence: grounded.missingEvidence,
-      before: message, after: reply, requestsUsedToday: usedToday,
+      before: message, after: reply, requestsUsedToday: usedToday + 1,
       dailyRequestBudget: settings.dailyRequestBudget, latencyMs: Date.now() - started,
     });
     return authJson({

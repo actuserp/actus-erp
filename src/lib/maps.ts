@@ -163,9 +163,11 @@ async function saveMapLocked(
         if (spine && spine.id !== input.id) throw new MapConflictError(currentRevision);
       }
       if (nextSeedKey && nextSeedKey !== existingSeedKey) {
+        // Seed keys are unique per business, not globally: another
+        // business holding the same key (its own spine) is no clash.
         const clash = (await db
-          .prepare("SELECT id FROM process_maps WHERE seed_key = ? AND id <> ?")
-          .get(nextSeedKey, input.id)) as { id: string } | undefined;
+          .prepare("SELECT id FROM process_maps WHERE seed_key = ? AND entity = ? AND id <> ?")
+          .get(nextSeedKey, entity, input.id)) as { id: string } | undefined;
         if (clash?.id && clash.id !== input.id) throw new MapConflictError(currentRevision);
       }
       const nextRevision = currentRevision + 1;
@@ -211,9 +213,11 @@ async function saveMapLocked(
       if (spine && spine.id !== input.id) throw new MapConflictError(0);
     }
     if (input.seedKey) {
+      // Per business, as on update: a second business creates its
+      // own spine with the same seed key.
       const clash = (await db
-        .prepare("SELECT id FROM process_maps WHERE seed_key = ? AND id <> ?")
-        .get(input.seedKey, input.id)) as { id: string } | undefined;
+        .prepare("SELECT id FROM process_maps WHERE seed_key = ? AND entity = ? AND id <> ?")
+        .get(input.seedKey, entity, input.id)) as { id: string } | undefined;
       if (clash?.id && clash.id !== input.id) throw new MapConflictError(0);
     }
     if (withRevision) {
