@@ -3274,18 +3274,40 @@ async function runRepair(db: ActusDb, opts: RepairOptions): Promise<DataRepairRe
     savedSearchesBackfilled = 0;
   }
   const starters: {id: string; entity: string; name: string; definition: string}[] = [];
+  // Starter pipeline reports created before the Codex PR #56 fix
+  // stored empty filters, so Won and Lost deals counted in a total
+  // the page labels open deals only. Repair only the exact stored
+  // starter shape with empty filters; a report the owner edited
+  // (any filter present) is left alone.
+  const starterUpdates: {id: string; entity: string; name: string; definition: string; previous: string}[] = [];
+  const pipelineFilters = [
+    {colId: "stage", op: "is_not", value: "Won"},
+    {colId: "stage", op: "is_not", value: "Lost"},
+  ];
   if (brandKitEntities.some(e => e.tag !== sweep.demoTag)) {
-    const existing = await db.prepare("SELECT id, kind, entity FROM saved_searches ORDER BY id").all() as {id: string; kind: string; entity: string}[];
+    const existing = await db.prepare("SELECT id, kind, entity, name, definition FROM saved_searches ORDER BY id").all() as {id: string; kind: string; entity: string; name: string; definition: string}[];
     const status = tablesBefore.get("projects:tasks")?.cols.findIndex(([label]) => label === "Status") ?? -1;
     for (const {tag} of brandKitEntities) {
-      if (tag === sweep.demoTag || existing.some(row => row.kind === "report" && row.entity === tag)) continue;
+      if (tag === sweep.demoTag) continue;
+      const pipelineId = "starter-" + createHash("sha256").update(JSON.stringify([tag, "crm:deals"])).digest("hex").slice(0, 24);
+      const stored = existing.find(row => row.id === pipelineId && row.kind === "report" && row.entity === tag);
+      if (stored) {
+        try {
+          const def = JSON.parse(stored.definition) as {dbKey?: string; filters?: unknown[]; groupBy?: string; metric?: string};
+          if (def.dbKey === "crm:deals" && def.groupBy === "stage" && Array.isArray(def.filters) && def.filters.length === 0) {
+            starterUpdates.push({id: stored.id, entity: tag, name: stored.name, previous: stored.definition,
+              definition: JSON.stringify({...def, filters: pipelineFilters})});
+          }
+        } catch { /* an unreadable definition is the owner's to fix */ }
+      }
+      if (existing.some(row => row.kind === "report" && row.entity === tag)) continue;
       for (const [name, dbKey, groupBy, metric] of [
         ["Pipeline by stage", "crm:deals", "stage", "sum:value"],
         ["Tasks by status", "projects:tasks", "c" + (status >= 0 ? status : 1), "count"],
       ]) {
         const id = "starter-" + createHash("sha256").update(JSON.stringify([tag, dbKey])).digest("hex").slice(0, 24);
         if (!existing.some(row => row.id === id)) starters.push({id, entity: tag, name,
-          definition: JSON.stringify({dbKey, filters: [], groupBy, metric})});
+          definition: JSON.stringify({dbKey, filters: dbKey === "crm:deals" ? pipelineFilters : [], groupBy, metric})});
       }
     }
   }
@@ -3382,6 +3404,7 @@ async function runRepair(db: ActusDb, opts: RepairOptions): Promise<DataRepairRe
 
   const changed =
     starters.length > 0 ||
+    starterUpdates.length > 0 ||
     processTreePlan.changed ||
     sweepChanged ||
     demoLocationsMissing.length > 0 ||
@@ -3403,6 +3426,12 @@ async function runRepair(db: ActusDb, opts: RepairOptions): Promise<DataRepairRe
         "VALUES (?, 'report', ?, ?, 'None', (SELECT COALESCE(MAX(position), -1) + 1 FROM saved_searches), ?) ON CONFLICT (id) DO NOTHING"
       ).run(row.id, row.name, row.definition, row.entity);
       if (inserted.changes === 0) throw new RepairPreviewChanged();
+    }
+    for (const row of starterUpdates) {
+      const updated = await db.prepare(
+        "UPDATE saved_searches SET definition = ? WHERE id = ? AND entity = ? AND definition = ?"
+      ).run(row.definition, row.id, row.entity, row.previous);
+      if (updated.changes === 0) throw new RepairPreviewChanged();
     }
     for (const c of sweep.colUpdates) {
       await db.prepare("UPDATE seed_dbs SET cols = ? WHERE key = ?").run(JSON.stringify(c.cols), c.dbKey);
@@ -3511,6 +3540,9 @@ async function runRepair(db: ActusDb, opts: RepairOptions): Promise<DataRepairRe
   for (const item of brandKitItems) parts.push(item);
   for (const row of starters) parts.push('Add report "' + row.name + '" for ' +
     (brandKitEntities.find(e => e.tag === row.entity)?.legalName || row.entity) + ' (' + row.entity + ')');
+  for (const row of starterUpdates) parts.push('Report "' + row.name + '" for ' +
+    (brandKitEntities.find(e => e.tag === row.entity)?.legalName || row.entity) + ' (' + row.entity +
+    ') counts open deals only: Won and Lost are excluded');
   if (sweep.websiteMurphyRetagged) parts.push(`${sweep.websiteMurphyRetagged} website rows scoped to Murphy Bed Plans`);
   if (sweep.websitePagesRescoped) parts.push(`${sweep.websitePagesRescoped} website pages scoped to their owning business`);
   if (dashboardsBackfilled) parts.push(`${dashboardsBackfilled} dashboards scoped to Demo Company`);
@@ -3572,7 +3604,7 @@ async function runRepair(db: ActusDb, opts: RepairOptions): Promise<DataRepairRe
   const previewToken = createHash("sha256").update(JSON.stringify({
     items, warnings, counts, sweep, payroll, rolesUpdates, pipelineUpdate, pipelineInsert,
     bugUpdates, bankFeedEntity, bankFeedTagged, dashboardsBackfilled, savedSearchesBackfilled,
-    brandKitsMissing, demoLocationsMissing, starters, processTreePlan,
+    brandKitsMissing, demoLocationsMissing, starters, starterUpdates, processTreePlan,
   })).digest("hex");
   if (!dryRun) {
     if (opts.previewToken !== undefined && opts.previewToken !== previewToken) throw new RepairPreviewChanged();

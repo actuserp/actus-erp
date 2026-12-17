@@ -21,6 +21,7 @@ import {
   type DashboardBlock,
 } from "./charting";
 import { SECRET_DB_KEYS, redactSecretText } from "./integration-secrets";
+import { LOCATION_SCOPED_DBS, normalizeEntityTag } from "./company-access";
 
 export type SavedFilter = {
   colId: string;
@@ -70,7 +71,7 @@ export type DashboardLayout = {
 };
 
 export type DbCol = { id: string; label: string; type: string; custom?: boolean };
-export type DbRow = { id: string; values: Record<string, unknown> };
+export type DbRow = { id: string; values: Record<string, unknown>; displayValues?: Record<string, string> };
 
 function readOwners(): { name: string }[] {
   try {
@@ -270,7 +271,8 @@ export async function runSavedSearch(
   def: SavedSearchDef,
   today: string = localToday(),
   hiddenColIds: Iterable<string> = [],
-  scopeEntity?: string | null
+  scopeEntity?: string | null,
+  locationGrants?: Map<string, Set<string>> | null
 ): Promise<RunResult | null> {
   const raw = await getDbRows(db, def.dbKey);
   if (!raw) return null;
@@ -308,6 +310,37 @@ export async function runSavedSearch(
         (Object.values(r.values).join(" ").match(/Entity \d+/g) || []).every(tag => tag === scopeEntity)) };
     } else if (def.dbKey === "users:entity-access" || def.dbKey === "users:multi-company") {
       return { dbKey: def.dbKey, cols: [], rows: [], groups: [], total: 0, moneyTotals: {}, accessDenied: true };
+    }
+  }
+  // Location restriction (Codex PR #56): a non-admin granted only
+  // some locations in a business must not see other locations' rows
+  // through a server-run report, its totals, or its CSV. Same rule
+  // as seedRowLocationVisible for list views: no grant rows for a
+  // business means no narrowing there, and a blank Location reads
+  // as No location. Journal lines carry no Location of their own,
+  // so they follow their entry.
+  if (locationGrants && locationGrants.size) {
+    const rowVisible = (cols: DbCol[], row: DbRow): boolean => {
+      const entityCol = cols.find((c) => c.label === "Entity" || c.id === "entity");
+      const entity = normalizeEntityTag(entityCol ? row.values[entityCol.id] : scopeEntity);
+      const granted = locationGrants.get(entity);
+      if (!granted) return true;
+      const locationCol = cols.find((c) => c.label === "Location" || c.id === "location");
+      if (!locationCol) return true;
+      const location = String(row.values[locationCol.id] ?? "").trim();
+      if (!location) return granted.has("__none__") || granted.has("No location");
+      return granted.has(location);
+    };
+    if (LOCATION_SCOPED_DBS.has(def.dbKey)) {
+      data = { cols: data.cols, rows: data.rows.filter((r) => rowVisible(data.cols, r)) };
+    } else if (def.dbKey === "accounting:journal-lines") {
+      const entries = await getDbRows(db, "accounting:journal-entries");
+      const parent = data.cols.find((c) => c.label === "Entry");
+      if (entries && parent) {
+        const visible = new Set(entries.rows.filter((r) => rowVisible(entries.cols, r)).map((r) => r.id));
+        data = { cols: data.cols, rows: data.rows.filter((r) =>
+          visible.has(String(r.values[parent.id] ?? "").replace(/^@sb:accounting:journal-entries:/, ""))) };
+      }
     }
   }
   // Restrict both exported cells and derived values. An inaccessible
@@ -400,6 +433,24 @@ export async function runSavedSearch(
       if (an != null && bn != null) return (an - bn) * dir;
       return String(av ?? "").localeCompare(String(bv ?? "")) * dir;
     });
+  }
+  // Display values (Codex PR #56): relation markers resolve to the
+  // linked record's name for rendering, while values stay raw for
+  // money math and CSV resolution. Ungrouped reports previously
+  // showed "@co:..." in the table even though CSV resolved names.
+  const displayCache = new Map<string, string>();
+  for (const row of rows) {
+    const displayValues: Record<string, string> = {};
+    for (const c of data.cols) {
+      const raw = row.values[c.id];
+      if (typeof raw === "string" && raw.startsWith("@")) {
+        if (!displayCache.has(raw)) displayCache.set(raw, await displayValue(db, raw, scopeEntity));
+        displayValues[c.id] = displayCache.get(raw)!;
+      } else {
+        displayValues[c.id] = raw == null ? "" : String(raw);
+      }
+    }
+    row.displayValues = displayValues;
   }
   return { dbKey: def.dbKey, cols: data.cols, rows, groups, total, moneyTotals };
 }

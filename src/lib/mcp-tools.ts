@@ -10,7 +10,8 @@ import { CRM_COLS, readSeedJson, seedDataDir } from "./seed";
 import { displayValue, getDbRows, loadSavedSearches, runSavedSearch, type DbCol } from "./saved-search";
 import type { ActusDb } from "./db";
 import { canViewColumn, listColumnAccess, type Caller, type ColumnAccessRule } from "./column-access";
-import { normalizeEntityTag } from "./company-access";
+import { locationGrantsByEntity, normalizeEntityTag } from "./company-access";
+import { listLocationGrants } from "./accounting-reports";
 import { SECRET_DB_KEYS, redactSecretText } from "./integration-secrets";
 
 /** Who a read runs for: one business, plus field permissions when a user is known. */
@@ -731,7 +732,11 @@ export async function runSavedSearchById(db: ActusDb, idOrName: string, scope?: 
     hidden = Object.keys(rules).filter((colId) => !canViewColumn(rules[colId], caller));
   }
   if (SECRET_DB_KEYS.has(search.def.dbKey)) throw new Error("unknown saved search: " + idOrName);
-  const result = await runSavedSearch(db, search.def, undefined, hidden, scope?.entity ?? null);
+  const caller = scope?.caller;
+  const locationGrants = caller && caller.role !== "Admin" && caller.role !== "Owner"
+    ? locationGrantsByEntity(caller.role, await listLocationGrants(db, [caller.name, caller.email || "", caller.userId || ""]))
+    : null;
+  const result = await runSavedSearch(db, search.def, undefined, hidden, scope?.entity ?? null, locationGrants);
   if (!result) throw new Error("saved search points at an unknown database: " + search.def.dbKey);
   // Read-only: unlike the REST run-report route, this does NOT stamp the
   // search's Last run date. Reading must not write.
