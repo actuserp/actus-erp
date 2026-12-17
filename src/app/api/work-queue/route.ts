@@ -5,7 +5,7 @@
 // Session gated and scoped to a business the user may access.
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
-import { resolveConstraintEntity } from "@/lib/constraints";
+
 import { loadWorkQueue, workQueueForUser } from "@/lib/work-queue";
 import {
   getHomePreference,
@@ -21,7 +21,8 @@ export async function GET(request: Request) {
   if (!session) return authJson({ error: "Not signed in" }, 401);
   const db = getDb();
   const params = new URL(request.url).searchParams;
-  const entity = resolveConstraintEntity(session, params.get("entity"));
+  const entity = (params.get("entity") ?? session.defaultEntity).trim();
+  if (!entity || !session.entities.includes(entity)) return authJson({ error: "Business access required." }, 403);
   try {
     const queue = await loadWorkQueue(db, entity);
     const home = await getHomePreference(db, {
@@ -30,7 +31,7 @@ export async function GET(request: Request) {
       role: session.role,
     });
     return authJson({
-      ...queue,
+      entity, queue,
       mine: workQueueForUser(queue, {
         id: session.userId, name: session.name, role: session.role,
       }),
@@ -53,10 +54,8 @@ export async function POST(request: Request) {
   } catch {
     return authJson({ error: "Send a JSON body with an action." }, 400);
   }
-  const entity = resolveConstraintEntity(
-    session,
-    typeof body.entity === "string" ? body.entity : null
-  );
+  const entity = (typeof body.entity === "string" ? body.entity : session.defaultEntity).trim();
+  if (!entity || !session.entities.includes(entity)) return authJson({ error: "Business access required." }, 403);
   try {
     if (body.action === "set-home") {
       const home = await setHomePreference(getDb(), {

@@ -781,7 +781,9 @@ export function WebsiteBlockView({
             <img src={str(p, "image")} alt={str(p, "alt")} style={{ width: "100%", borderRadius: 10, marginBottom: 24 }} />
           ) : null}
           <h1 style={{ fontFamily: design.fontHeading, fontSize: headingSize, lineHeight: 1.1, margin: "0 0 16px", letterSpacing: "-0.02em" }}>
-            {str(p, "heading")}
+            {p.id === "home-hero" && !dark && str(p, "heading").endsWith(".")
+              ? <>{str(p, "heading").slice(0, -1)}<span style={{color: design.colorSecondary}}>.</span></>
+              : str(p, "heading")}
           </h1>
           {str(p, "subheading") ? (
             <p style={{ fontSize: 19, lineHeight: 1.55, margin: centered && !sideMedia ? "0 auto 28px" : "0 0 28px", opacity: 0.88, maxWidth: 720 }}>
@@ -1380,6 +1382,10 @@ export function WebsiteBlockView({
 const ANIMATION_CSS = `
 @keyframes actus-fade-up { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
 @keyframes actus-fade-in { from { opacity: 0; } to { opacity: 1; } }
+.actus-site > main { max-width: none; width: 100%; padding: 0; margin: 0; }
+.actus-site header { margin-bottom: 0; }
+.actus-site [data-block-id="home-hero"] h1 { max-width: 850px; margin-inline: auto !important; text-wrap: balance; letter-spacing: -.045em !important; }
+.actus-site [data-block-id="home-tour"] [role="tablist"] { column-gap: clamp(4px, 1.25vw, 20px) !important; }
 .actus-site .actus-anim-fade-up { animation: actus-fade-up 0.6s ease both; }
 .actus-site .actus-dropdown, .wb-site .actus-dropdown { display: none; position: absolute; left: 50%; transform: translateX(-50%); top: calc(100% + 10px); min-width: 560px; max-width: 92vw; grid-template-columns: repeat(3, 1fr); gap: 2px 14px; background: #fff; border: 1px solid #e3e6e9; border-radius: 12px; box-shadow: 0 18px 44px rgba(0,0,0,.16); padding: 16px; z-index: 50; }
 .actus-site .actus-submenu:hover .actus-dropdown, .actus-site .actus-submenu:focus-within .actus-dropdown, .wb-site .actus-submenu:hover .actus-dropdown, .wb-site .actus-submenu:focus-within .actus-dropdown { display: grid; } .actus-site .actus-dropdown::before, .wb-site .actus-dropdown::before { content: ""; position: absolute; left: 0; right: 0; top: -12px; height: 12px; }

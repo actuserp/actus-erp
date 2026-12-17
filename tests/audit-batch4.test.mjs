@@ -86,7 +86,7 @@ test("F11: env precedence, override wins, deployment missing aborts pre-connect"
 // --- F12: Supabase CLI v3 config ---------------------------------------------
 
 test("F12: config.toml loads on Supabase CLI v3 with no ignored keys", () => {
-  const config = read("supabase/config.toml");
+  const config = read("supabase/config.toml").replace(/\r\n/g, "\n");
   assert.doesNotMatch(config, /^\[inbucket\]/m, "v3 refuses the inbucket section");
   assert.match(config, /^\[local_smtp\]/m);
   assert.doesNotMatch(config, /^\[auth\]\nenabled = true\nport =/m, "auth.port is ignored by the CLI");

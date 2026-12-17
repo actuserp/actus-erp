@@ -15,7 +15,7 @@ type HealthCheck = { id: string; label: string; status: "pass" | "fail"; detail:
 type HealthReport = { ok: boolean; checkedAt: string; checks: HealthCheck[]; versionLabel?: string };
 type Changeset = { id: string; siteId: string; createdAt: string; converted: number; created: number; designCaptured: boolean };
 type RestorePreview = { changeset: Changeset; plan: { lines: string[]; conflicts: { id: string; slug: string; reason: string }[] } };
-type RepairReport = { ok: boolean; preview: boolean; previewToken?: string; changed: boolean; items: string[]; counts: { items: number; websitePagesRescoped: number; keptDatabases: number }; summary: string; error?: string };
+type RepairReport = { ok: boolean; preview: boolean; previewToken?: string; changed: boolean; warnings: string[]; remaining?: string[]; items: string[]; counts: { items: number; websitePagesRescoped: number; keptDatabases: number }; summary: string; error?: string };
 
 function HealthInner() {
   const { confirm, confirmModal } = useConfirm();
@@ -61,26 +61,6 @@ function HealthInner() {
     finally { setRepairBusy(false); }
   }, []);
 
-  const runRepair = useCallback(async () => {
-    if (!repair || repair.items.length === 0) return;
-    if (!(await confirm({
-      title: `Run doctor repair for these ${repair.items.length} item(s)?`,
-      body: "Exactly these previewed items will run. If the data changed since the preview, the repair stops and asks for a fresh preview.",
-      items: repair.items,
-      confirmLabel: "Run repair",
-    }))) return;
-    setRepairBusy(true); setRepairError("");
-    try {
-      const res = await fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preview: false, previewToken: repair.previewToken }) });
-      const body = (await res.json()) as RepairReport;
-      if (!res.ok) { setRepairError(body.error ?? `Repair failed (HTTP ${res.status}).`); if (res.status === 409) await previewRepair(); return; }
-      setRepairResult(body);
-      await previewRepair();
-      await recheck();
-    } catch { setRepairError("Could not run the doctor repair."); }
-    finally { setRepairBusy(false); }
-  }, [repair, previewRepair, recheck, confirm]);
-
   const loadChangesets = useCallback(async () => {
     try {
       const res = await fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ listChangesets: true }) });
@@ -88,6 +68,27 @@ function HealthInner() {
       if (res.ok && body.changesets) setChangesets(body.changesets);
     } catch { /* rollback list is best effort */ }
   }, []);
+
+  const runRepair = useCallback(async () => {
+    if (!repair?.changed || repair.items.length === 0) return;
+    if (!(await confirm({
+      title: `Run doctor repair for these ${repair.items.length} item(s)?`,
+      body: "Exactly these previewed items will run. If the data changed since the preview, the repair stops and asks for a fresh preview.",
+      items: repair.items,
+      confirmLabel: "Run repair",
+    }))) return;
+    setRepairBusy(true); setRepairError(""); setRepairResult(null);
+    try {
+      const res = await fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preview: false, previewToken: repair.previewToken }) });
+      const body = (await res.json()) as RepairReport;
+      if (!res.ok) { if (res.status === 409) await previewRepair(); setRepairError(body.error ?? `Repair failed (HTTP ${res.status}).`); return; }
+      setRepairResult(body);
+      await previewRepair();
+      await recheck();
+      await loadChangesets();
+    } catch { setRepairError("Could not run the doctor repair."); }
+    finally { setRepairBusy(false); }
+  }, [repair, previewRepair, recheck, confirm, loadChangesets]);
 
   const previewRestore = useCallback(async (id: string) => {
     setRestoreNote("");
@@ -190,14 +191,15 @@ function HealthInner() {
         <p>Repair preview is read-only. Review every exact item, then run repair only if the list is right.</p>
         <p>
           <button onClick={previewRepair} disabled={repairBusy}>{repairBusy ? "Working…" : "Refresh repair preview"}</button>{" "}
-          <button onClick={runRepair} disabled={repairBusy || !repair || repair.items.length === 0}>Run repair</button>
+          <button onClick={runRepair} disabled={repairBusy || !repair?.changed || repair.items.length === 0}>Run repair</button>
         </p>
         {repairError ? <p style={{ background: "#fef2f2", border: "1px solid #fecaca", padding: "0.75rem", borderRadius: 8 }}>{repairError}</p> : null}
-        {repairResult ? <p><strong>Last repair result:</strong> {repairResult.counts.items} item(s) repaired. {repairResult.summary}</p> : null}
+        {repairResult ? <p><strong>Last repair result:</strong> {repairResult.summary} {repairResult.remaining?.length === 0 && "The second preview is empty."}</p> : null}
         {repair ? (
           <div>
             <p><strong>{repair.preview ? "Repair preview" : "Repair result"}:</strong> {repair.counts.items} item(s), {repair.counts.websitePagesRescoped} website page/site move(s), {repair.counts.keptDatabases} kept database(s) left in place.</p>
-            {repair.items.length ? <ul>{repair.items.map((item) => <li key={item}>{item}</li>)}</ul> : <p>Nothing to repair. A second preview is empty, so the repair is idempotent.</p>}
+            {repair.items.length ? <ul>{repair.items.map((item) => <li key={item}>{item}</li>)}</ul> : <p>Nothing to repair.</p>}
+            {repair.warnings?.length ? <><strong>Warnings · left untouched</strong><ul>{repair.warnings.map(w => <li key={w}>{w}</li>)}</ul></> : null}
             <p>{repair.summary}</p>
           </div>
         ) : <p>{repairBusy ? "Loading repair preview..." : "No repair preview yet."}</p>}

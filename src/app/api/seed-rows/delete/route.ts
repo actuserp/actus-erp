@@ -33,21 +33,28 @@ export async function POST(request: Request) {
   // Audit trail (bug 8): capture the title before the delete removes it.
   // A journal-entry header delete also drops its lines (below); the
   // trail logs the header only, not every line.
-  const doomed = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?").get(parsed.key, body.rowId) as
-    | { cells: string }
-    | undefined;
   let doomedCells: unknown[] = [];
-  try {
-    doomedCells = doomed ? (JSON.parse(doomed.cells) as unknown[]) : [];
-  } catch {
-    doomedCells = [];
-  }
   const cols = (await seedCols(db, parsed.key)) || [];
   try {
     const deleteRowId = body.rowId;
     await withDbTransaction(db, async (tx) => {
       const db = tx;
+      const stored = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ? FOR UPDATE")
+        .get(parsed.key, deleteRowId) as { cells: string } | undefined;
+      if (!stored) throw Object.assign(new Error("Record no longer exists."), {status: 404});
+      doomedCells = JSON.parse(stored.cells) as unknown[];
+      if (!Array.isArray(doomedCells) || !doomedCells.length) throw Object.assign(new Error("Invalid record."), {status: 409});
       await guardSeedRowWrite(db, parsed.key, cols, doomedCells.length ? doomedCells : null, null, caller?.entities, caller?.name);
+      if (parsed.key === "sales:quotes-and-proposals") {
+        const lineCols = await seedCols(db, "sales:quote-lines");
+        const index = lineCols?.findIndex(([name]) => name === "Quote") ?? -1;
+        if (index >= 0) {
+          const lines = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = 'sales:quote-lines'").all() as {cells: string}[];
+          if (lines.some(line => String(JSON.parse(line.cells)[index + 1] ?? "").replace(/^@sb:sales:quotes-and-proposals:/, "") === deleteRowId)) {
+            throw Object.assign(new Error("Move or remove the linked quote lines before deleting this quote."), {status: 409});
+          }
+        }
+      }
     await db.prepare("DELETE FROM seed_rows WHERE db_key = ? AND id = ?").run(parsed.key, deleteRowId);
     await db.prepare("DELETE FROM custom_values WHERE db_key = ? AND row_id = ?").run(parsed.key, deleteRowId);
     // A process tree is a list row plus a saved canvas. Deleting

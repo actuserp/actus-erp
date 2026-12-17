@@ -509,7 +509,8 @@ liveTest("live: backup recording makes the latest backup the one just downloaded
   assert.equal(before.when, "2026-12-08", "the latest seeded backup is Dec 8, not Dec 7");
   await recordBackupDownload(liveDb, { name: "actus-backup-2026-12-11.json", sizeBytes: 1234567, actor: "Test" });
   const after = await latestBackup(liveDb);
-  assert.equal(after.when, new Date().toISOString().slice(0, 10), "the recorded download is dated today and is now the latest backup");
+  const { localToday } = await import("../src/lib/crm-server.ts");
+  assert.equal(after.when, localToday(), "the recorded download is dated today and is now the latest backup");
   assert.equal(after.name, "actus-backup-2026-12-11.json");
   assert.equal(after.location, "Download");
   assert.equal(after.size, "1.2 MB");

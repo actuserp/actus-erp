@@ -221,7 +221,7 @@ export async function getUserById(db: ActusDb, userId: string): Promise<ActusUse
   return {
     id: String(cells[0] ?? ""),
     name: String(cells[1] ?? ""),
-    role: String(cells[2] ?? ""),
+    role: String(cells[2] ?? "").trim(),
     status: String(cells[4] ?? ""),
     email: emailIdx >= 0 ? String(cells[emailIdx + 1] ?? "") : "",
   };
@@ -308,7 +308,8 @@ export async function getEntityAccess(db: ActusDb, userName: string): Promise<En
       .split(",")
       .map((e) => e.trim())
       .filter(Boolean);
-    return { entities, defaultEntity: String(cells[3] ?? "") || entities[0] || "Entity 1" };
+    const requested = String(cells[3] ?? "").trim();
+    return { entities, defaultEntity: entities.includes(requested) ? requested : entities[0] || "" };
   }
   return { entities: ["Entity 1"], defaultEntity: "Entity 1" };
 }

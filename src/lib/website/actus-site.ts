@@ -3,7 +3,7 @@
 // publishes. Answer-first copy, FAQ, internal links, and SEO fields
 // follow the AI recommendation plan in the goal files.
 import { ACTUS_FOOTER, ACTUS_HEADER_LINKS } from "./actus-footer";
-import { makeBlock, type PuckData } from "./puck-data";
+import { makeBlock, stableStarterBlocks, type PuckData } from "./puck-data";
 import { DEFAULT_DESIGN } from "./builder";
 import { ACTUS_TOUR_ITEMS } from "./product-tour";
 
@@ -174,7 +174,7 @@ export function actusSitePageData(pageIn: ActusSitePage): PuckData {
     footerColumns: ACTUS_FOOTER.columns, copyright: ACTUS_FOOTER.copyright,
     socialLinks: ACTUS_FOOTER.socialLinks, footerNewsletter: ACTUS_FOOTER.newsletter,
     footerContact: ACTUS_FOOTER.contact, aiLink: ACTUS_FOOTER.aiLink };
-  return { root: { props: { title: page.title, design } }, zones: {}, content: [
+  return stableStarterBlocks({ root: { props: { title: page.title, design } }, zones: {}, content: [
     makeBlock("Hero", { heading: page.title, subheading: page.answer, ctaLabel: "Join the waitlist", ctaHref: "/waitlist", align: "left", background: "dark" }),
     makeBlock("Text", { heading: page.faq[0], text: page.faq[1] }),
     makeBlock("Features", { heading: "What you get", subheading: page.answer,
@@ -270,7 +270,7 @@ export function actusSitePageData(pageIn: ActusSitePage): PuckData {
       ? [makeBlock("ContactForm", { heading: "Your feature ideas welcome", subheading: "Business type, problem, workaround, and frequency. Requests land in CRM.", buttonLabel: "Send feature request", formId: "wf-feature-request", formKind: "feature" })]
       : []),
     makeBlock("Button", { label: "Join the waitlist", href: "/waitlist" }),
-  ] };
+  ] });
 }
 
 /**

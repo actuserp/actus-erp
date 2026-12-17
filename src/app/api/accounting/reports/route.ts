@@ -19,7 +19,7 @@ import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
 import { CompanyAccessError, normalizeEntityTag } from "@/lib/company-access";
 import { personalUserKey } from "@/lib/personal-layout";
-import { collectEntrySources, repairBooks, type RepairEntity } from "@/lib/journal-repair";
+import { collectEntrySources, repairBooks, repairHomeEntity, type RepairEntity } from "@/lib/journal-repair";
 import type { CoaRow as AcctCoaRow, EntryRow as AcctEntryRow, LineRow as AcctLineRow } from "@/lib/accounting";
 import {
   REPORT_CARDS,
@@ -61,7 +61,10 @@ function cell(table: SeedTable, row: unknown[], label: string): unknown {
   return idx >= 0 ? row[idx + 1] : undefined;
 }
 const text = (v: unknown): string => (v == null ? "" : String(v));
-const money = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+const money = (v: unknown): number => {
+  const amount = typeof v === "string" ? Number(v.trim().replace(/[$,]/g, "")) : v;
+  return typeof amount === "number" && Number.isFinite(amount) ? amount : 0;
+};
 const markerId = (v: unknown, dbKey: string): string =>
   text(v).replace("@sb:" + dbKey + ":", "");
 
@@ -72,6 +75,15 @@ function todayIso(): string {
 }
 
 export async function GET(request: Request) {
+  try {
+    return await readReports(request);
+  } catch (err) {
+    console.error("Accounting reports failed", err);
+    return authJson({error: "Could not load accounting reports. Check the database connection and migrations."}, 500);
+  }
+}
+
+async function readReports(request: Request) {
   const session = await getSessionUser(request);
   if (!session) return authJson({ error: "Not signed in" }, 401);
   const db = getDb();
@@ -84,7 +96,7 @@ export async function GET(request: Request) {
     .split("|").map((s) => s.trim()).filter(Boolean);
   const layoutEntity = normalizeEntityTag(url.searchParams.get("entity") || session.defaultEntity);
 
-  const [coaDb, entriesDb, linesDb, entitiesDb, invoicesDb, billsDb, billPaymentsDb, expensesDb, paymentsDb] =
+  const [coaDb, entriesDb, linesDb, entitiesDb, invoicesDb, billsDb, billPaymentsDb, expensesDb, paymentsDb, bankDb, payrollDb] =
     await Promise.all([
       seedTable(db, "accounting:chart-of-accounts"),
       seedTable(db, "accounting:journal-entries"),
@@ -95,6 +107,8 @@ export async function GET(request: Request) {
       seedTable(db, "accounting:bill-payments"),
       seedTable(db, "accounting:expenses-and-receipts"),
       seedTable(db, "accounting:payments"),
+      seedTable(db, "accounting:bank-transactions"),
+      seedTable(db, "hr:payroll"),
     ]);
 
   const entities = entitiesDb.rows.map((r) => ({
@@ -147,13 +161,19 @@ export async function GET(request: Request) {
     payments: paymentsDb.rows,
     expenses: expensesDb.rows,
     billPayments: billPaymentsDb.rows,
+    bankTransactions: bankDb.rows,
+    payRuns: payrollDb.rows,
   });
+  // Never assign an ambiguous deleted business to whichever user
+  // opened a report. With no Demo, infer a home only for a sole business.
+  const activeEntity = allEntities.length === 1 && allEntities.includes(layoutEntity) ? layoutEntity : "Entity 1";
+  const documentEntity = (value: unknown) => repairHomeEntity(normalizeEntityTag(value), repairEntities, activeEntity);
   const repaired = repairBooks(
     entriesDb.rows as unknown as AcctEntryRow[],
     linesDb.rows as unknown as AcctLineRow[],
     sources,
     coaDb.rows as unknown as AcctCoaRow[],
-    { entities: repairEntities }
+    { entities: repairEntities, activeEntity }
   );
   const entryLocationById = new Map<string, string>();
   for (const r of entriesDb.rows) {
@@ -167,7 +187,7 @@ export async function GET(request: Request) {
     dueDate: text(cell(invoicesDb, r, "Due date")),
     status: text(cell(invoicesDb, r, "Status")),
     location: text(cell(invoicesDb, r, "Location")),
-    entity: normalizeEntityTag(cell(invoicesDb, r, "Entity")),
+    entity: documentEntity(cell(invoicesDb, r, "Entity")),
     journalEntry: text(cell(invoicesDb, r, "Journal entry")),
   }));
   const bills: ReportBill[] = billsDb.rows.map((r) => ({
@@ -178,7 +198,7 @@ export async function GET(request: Request) {
     amount: money(cell(billsDb, r, "Amount")),
     owed: money(cell(billsDb, r, "Amount owed")),
     location: text(cell(billsDb, r, "Location")),
-    entity: normalizeEntityTag(cell(billsDb, r, "Entity")),
+    entity: documentEntity(cell(billsDb, r, "Entity")),
     journalEntry: text(cell(billsDb, r, "Journal entry")),
   }));
   const expenses: ReportExpense[] = expensesDb.rows.map((r) => ({
@@ -187,7 +207,7 @@ export async function GET(request: Request) {
     amount: money(cell(expensesDb, r, "Amount")),
     date: text(cell(expensesDb, r, "Date")),
     location: text(cell(expensesDb, r, "Location")),
-    entity: normalizeEntityTag(cell(expensesDb, r, "Entity")),
+    entity: documentEntity(cell(expensesDb, r, "Entity")),
     journalEntry: text(cell(expensesDb, r, "Journal entry")),
   }));
 
@@ -218,14 +238,14 @@ export async function GET(request: Request) {
     billPayments: billPaymentsDb.rows.map((r) => ({
       billId: markerId(cell(billPaymentsDb, r, "Bill"), "accounting:vendor-bills"),
       amount: money(cell(billPaymentsDb, r, "Amount")),
-      entity: normalizeEntityTag(cell(billPaymentsDb, r, "Entity")),
+      entity: documentEntity(cell(billPaymentsDb, r, "Entity")),
       journalEntry: text(cell(billPaymentsDb, r, "Journal entry")),
     })),
     expenses,
     payments: paymentsDb.rows.map((r) => ({
       invoiceId: markerId(cell(paymentsDb, r, "Invoice"), "accounting:invoices-and-payments"),
       amount: money(cell(paymentsDb, r, "Amount")),
-      entity: normalizeEntityTag(cell(paymentsDb, r, "Entity")),
+      entity: documentEntity(cell(paymentsDb, r, "Entity")),
       journalEntry: text(cell(paymentsDb, r, "Journal entry")),
     })),
     entities,

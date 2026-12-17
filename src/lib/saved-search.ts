@@ -82,7 +82,7 @@ function readOwners(): { name: string }[] {
 
 // Display text for a stored cell: relation markers resolve to the linked
 // record's name, so grouping by Company or Deal groups by name, not marker.
-export async function displayValue(db: ActusDb, raw: unknown): Promise<string> {
+export async function displayValue(db: ActusDb, raw: unknown, entity?: string | null): Promise<string> {
   if (raw == null) return "";
   const s = String(raw);
   if (!s.startsWith("@")) return s;
@@ -93,15 +93,24 @@ export async function displayValue(db: ActusDb, raw: unknown): Promise<string> {
       | { data: string }
       | undefined;
     if (!row) return s;
-    const rec = JSON.parse(row.data) as { name?: string };
+    const rec = JSON.parse(row.data) as { name?: string; entity?: string };
+    if (entity && (rec.entity || "Entity 1") !== entity) return "";
     return rec.name ?? s;
   }
   if (parts[0] === "@sb" && parts.length === 4) {
+    const target = parts[1] + ":" + parts[2];
+    if (SECRET_DB_KEYS.has(target)) return "";
     const row = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?").get(parts[1] + ":" + parts[2], parts[3]) as
       | { cells: string }
       | undefined;
     if (!row) return s;
     const cells = JSON.parse(row.cells) as unknown[];
+    if (entity) {
+      const meta = await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(target) as {cols: string} | undefined;
+      if (!meta) return "";
+      const idx = (JSON.parse(meta.cols) as string[][]).findIndex(c => c[0] === "Entity");
+      if (idx >= 0 && (cells[idx + 1] || "Entity 1") !== entity) return "";
+    }
     return cells.length > 1 ? String(cells[1] ?? "") : s;
   }
   return s;
@@ -200,13 +209,13 @@ function filterValue(f: SavedFilter, row: DbRow, today: string): string {
   return f.value ?? "";
 }
 
-export async function matchSavedFilter(db: ActusDb, row: DbRow, f: SavedFilter, today: string): Promise<boolean> {
+export async function matchSavedFilter(db: ActusDb, row: DbRow, f: SavedFilter, today: string, entity?: string | null): Promise<boolean> {
   // A filter row with no value yet is still being typed in the chart
   // settings: it must not filter anything.
   if (f.op !== "is_empty" && f.op !== "is_not_empty" && f.op !== "lt_col" && f.op !== "gt_col" && !f.value) return true;
   const col = f.colId;
   const raw = row.values[col];
-  const v = await displayValue(db, raw);
+  const v = await displayValue(db, raw, entity);
   const fv = filterValue(f, row, today);
   const vl = v.toLowerCase();
   const fl = fv.toLowerCase();
@@ -287,21 +296,38 @@ export async function runSavedSearch(
           (r) => (String(r.values[entityCol.id] ?? "").trim() || "Entity 1") === scopeEntity
         ),
       };
+    } else if (def.dbKey === "accounting:journal-lines") {
+      const entries = await getDbRows(db, "accounting:journal-entries");
+      const tag = entries?.cols.find(c => c.label === "Entity");
+      const parent = raw.cols.find(c => c.label === "Entry");
+      const ids = new Set(entries?.rows.filter(r => tag && (r.values[tag.id] || "Entity 1") === scopeEntity).map(r => r.id));
+      data = { cols: raw.cols, rows: raw.rows.filter(r => parent &&
+        ids.has(String(r.values[parent.id]).replace(/^@sb:accounting:journal-entries:/, ""))) };
+    } else if (def.dbKey === "users:audit-trail") {
+      data = { cols: raw.cols, rows: raw.rows.filter(r =>
+        (Object.values(r.values).join(" ").match(/Entity \d+/g) || []).every(tag => tag === scopeEntity)) };
+    } else if (def.dbKey === "users:entity-access" || def.dbKey === "users:multi-company") {
+      return { dbKey: def.dbKey, cols: [], rows: [], groups: [], total: 0, moneyTotals: {}, accessDenied: true };
     }
   }
-  // Column access (Dec 12, 2026): a chart that reads a column the
-  // caller cannot see returns no data at all, so totals never reveal
-  // hidden values. Reports keep their table behavior; the guard is
-  // for chart definitions.
+  // Restrict both exported cells and derived values. An inaccessible
+  // grouping or filter must not disclose information through a count.
+  const hidden = new Set(hiddenColIds);
   const chartCfg = def.chart ? normalizeChartConfig(def.chart) : null;
-  if (chartCfg && chartBlockedColumn(chartCfg, hiddenColIds)) {
-    return { dbKey: def.dbKey, cols: data.cols, rows: [], groups: [], total: 0, moneyTotals: {}, accessDenied: true };
+  const reads = [def.groupBy, def.sortBy, def.metric?.replace(/^sum:/, ""),
+    ...(def.filters || []).flatMap(f => [f.colId, f.valueCol])];
+  if (hidden.size) {
+    data = { cols: data.cols.filter(c => !hidden.has(c.id)), rows: data.rows };
+    if (reads.some(id => id && hidden.has(id)) || (chartCfg && chartBlockedColumn(chartCfg, hidden))) {
+      return { dbKey: def.dbKey, cols: data.cols, rows: [], groups: [], total: 0, moneyTotals: {}, accessDenied: true };
+    }
+    for (const row of data.rows) for (const id of hidden) delete row.values[id];
   }
   const filtered: DbRow[] = [];
   for (const r of data.rows) {
     let ok = true;
     for (const f of def.filters || []) {
-      if (!(await matchSavedFilter(db, r, f, today))) {
+      if (!(await matchSavedFilter(db, r, f, today, scopeEntity))) {
         ok = false;
         break;
       }
@@ -334,7 +360,7 @@ export async function runSavedSearch(
     const chartRows = [];
     for (const r of filtered) {
       const values: Record<string, unknown> = { ...r.values };
-      for (const c of displayCols) values[c] = await displayValue(db, r.values[c]);
+      for (const c of displayCols) values[c] = await displayValue(db, r.values[c], scopeEntity);
       chartRows.push({ values, raws: r.values });
     }
     const agg = aggregateChart(chartRows, chartCfg, { xIsDate: xCol?.type === "date", today });
@@ -344,7 +370,7 @@ export async function runSavedSearch(
     const by = new Map<string, { value: number; count: number }>();
     const metricCol = def.metric && def.metric.startsWith("sum:") ? def.metric.slice(4) : null;
     for (const r of filtered) {
-      const label = await displayValue(db, r.values[def.groupBy]) || "(No value)";
+      const label = await displayValue(db, r.values[def.groupBy], scopeEntity) || "(No value)";
       const cur = by.get(label) ?? { value: 0, count: 0 };
       cur.count += 1;
       if (metricCol) {

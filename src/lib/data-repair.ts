@@ -37,14 +37,14 @@
 // from a hardcoded "should be" value, except the canonical pay stubs,
 // which are the seed's own stubs (the test pins seed and lib to the
 // same rows, so they cannot drift apart).
-import type { ActusDb } from "./db";
+import { withDbTransaction, type ActusDb } from "./db";
 import { localToday } from "./crm-server";
 import { bpicSeededPage, isUnchangedBpicSeedBody } from "./website/bpic-pages";
 import { actusSeoStarterBody, isUnchangedActusStarterBody } from "./website/actus-seo";
 import fs from "node:fs";
 import path from "node:path";
 import { ACTUS_ALL_PAGES, ACTUS_SITE_PAGES, actusSitePageData, isUnchangedGeneratedActusBody } from "./website/actus-site";
-import { belongsToActusSite, buildConversionChangeset, describeConversionPlan, planConversion, planSeoUpserts, templateIdFor, type ConversionSnapshot, type SeoExisting } from "./website/site-conversion";
+import { refreshActusDesign, belongsToActusSite, buildConversionChangeset, describeConversionPlan, planConversion, planSeoUpserts, templateIdFor, type ConversionSnapshot, type SeoExisting } from "./website/site-conversion";
 import { ACTUS_FOOTER, ACTUS_HEADER_LINKS } from "./website/actus-footer";
 import { ACTUS_MARKETING_MEDIA } from "./website/product-tour";
 import { LEGACY_ACTUS_DRAFTS } from "./website/actus-site-legacy";
@@ -823,6 +823,7 @@ export function planSweepRepair(
   };
   const bpicTag = tagByLegal("Business Process Improvement Consultant", "Entity 2");
   const murphyTag = tagByLegal("Murphy Bed Plans", "Entity 5");
+  const actusSiteName = (value: unknown) => /^Actus ERP(?: website| site)?$/i.test(String(value ?? "").trim());
   const actusTagAll = (() => {
     for (const [tag, name] of legalByTagAll) if (name.trim().toLowerCase() === "actus erp") return tag;
     // Fallback: the business that owns an Actus ERP site row. A legal
@@ -832,7 +833,7 @@ export function planSweepRepair(
     if (sites) {
       const sEntityIdx = colIdx(sites, "Entity");
       for (const cells of sites.rows.values()) {
-        if (String(cells[1] || "").trim() !== "Actus ERP") continue;
+        if (!actusSiteName(cells[1])) continue;
         const tag = sEntityIdx >= 0 ? String(cells[sEntityIdx + 1] || "") : "";
         // Never the Demo business: a fresh public seed carries the
         // Actus site under Demo and must stay a Doctor no-op.
@@ -859,7 +860,8 @@ export function planSweepRepair(
   const actusSiteAliases = (): string[] => {
     const sites = tables.get("website:sites");
     const current = sites ? [...sites.rows.entries()]
-      .filter(([, cells]) => String(cells[1] || "").trim() === "Actus ERP")
+      .filter(([, cells]) => actusSiteName(cells[1]) && (!actusTagAll || colIdx(sites, "Entity") < 0
+        || cells[colIdx(sites, "Entity") + 1] === actusTagAll))
       .map(([sid]) => sid) : [];
     // Aliases deleted earlier in this same plan still name the
     // Actus site for pages that have not normalized yet.
@@ -871,7 +873,7 @@ export function planSweepRepair(
     if (sites.rows.has("wb-site-actus")) return "wb-site-actus";
     const sEntityIdx = colIdx(sites, "Entity");
     for (const [sid, cells] of sites.rows.entries()) {
-      if (String(cells[1] || "").trim() === "Actus ERP" && actusTagAll
+      if (actusSiteName(cells[1]) && actusTagAll
         && (sEntityIdx < 0 || String(cells[sEntityIdx + 1] || "") === actusTagAll)) return sid;
     }
     const aliases = actusSiteAliases();
@@ -1193,7 +1195,7 @@ export function planSweepRepair(
       // site; restoring the seeded wb-site-actus next to it split
       // drafts across two site ids and quarantined half of them.
       if (dbKey === "website:sites" && id === "wb-site-actus"
-        && [...table.rows.values()].some((c) => String(c[1] || "").trim() === "Actus ERP")) return;
+        && actusSiteAliases().length) return;
       if (dbKey === "website:pages" && id === "wb-actus-home") {
         const slugIdx = colIdx(table, "Slug");
         if (slugIdx >= 0 && [...table.rows.values()].some((c) => String(c[slugIdx + 1] || "") === "actus-home")) return;
@@ -1344,9 +1346,8 @@ export function planSweepRepair(
       }
     }
 
-    // 0g. Entity access for the seeded demo users: complete the
-    //     allowed list when it misses the Demo entity (Champ Kind and
-    //     Veronica Corningstone were left with partial lists).
+    // Replace only an obsolete Demo tag. A partial or empty business
+    // assignment may be intentional, even for a seeded profile.
     {
       const access = tables.get("users:entity-access");
       const seedUsers = new Set((bundle.seed["users:users"]?.rows ?? []).map((r) => String(r[1] || "")));
@@ -1360,10 +1361,10 @@ export function planSweepRepair(
             .split(",")
             .map((s) => s.trim())
             .filter(Boolean);
-          if (allowed.includes(demoTag) && entityTags.every((t) => allowed.includes(t))) continue;
+          if (!allowed.includes("Entity 1") || entityTags.includes("Entity 1")) continue;
           const next = cells.slice();
-          next[allowedIdx + 1] = entityTags.join(", ");
-          if (!entityTags.includes(String(next[defaultIdx + 1] || ""))) next[defaultIdx + 1] = entityTags[0];
+          next[allowedIdx + 1] = [...new Set(allowed.map(tag => tag === "Entity 1" ? demoTag : tag))].join(", ");
+          if (next[defaultIdx + 1] === "Entity 1") next[defaultIdx + 1] = demoTag;
           recordUpdate("users:entity-access", id, next);
           if (!plan.entityAccessFixed.includes(user)) plan.entityAccessFixed.push(user);
         }
@@ -1456,6 +1457,10 @@ export function planSweepRepair(
       if (!value || value.startsWith("@")) continue;
       const target = titles.get(value);
       if (!target) continue;
+      const sourceEntity = colIdx(table, "Entity");
+      const dest = tables.get(targetDb);
+      const destEntity = dest ? colIdx(dest, "Entity") : -1;
+      if (sourceEntity >= 0 && destEntity >= 0 && dest?.rows.get(target)?.[destEntity + 1] !== cells[sourceEntity + 1]) continue;
       const next = touch(dbKey, id);
       if (next) {
         next[idx + 1] = prefix + target;
@@ -1643,7 +1648,7 @@ export function planSweepRepair(
     }
   }
 
-  // Entity-access completion: every user has a row, blanks are filled.
+  // Keep explicit assignments. Never widen access to fix a default.
   {
     const users = tables.get("users:users");
     const access = tables.get("users:entity-access");
@@ -1656,12 +1661,12 @@ export function planSweepRepair(
         have.add(user);
         const allowed = String(peek("users:entity-access", id)?.[allowedIdx + 1] || "").trim();
         const def = String(peek("users:entity-access", id)?.[defaultIdx + 1] || "").trim();
-        if (!allowed || !entityTags.includes(def)) {
+        const assigned = allowed.split(",").map(tag => tag.trim()).filter(tag => entityTags.includes(tag));
+        if (assigned.length && !assigned.includes(def)) {
           const next = touch("users:entity-access", id);
           if (next) {
-            if (!allowed) next[allowedIdx + 1] = entityTags.join(", ");
-            if (!entityTags.includes(def)) next[defaultIdx + 1] = entityTags[0];
-            plan.entityAccessFixed.push(user);
+            next[defaultIdx + 1] = assigned[0];
+            if (!plan.entityAccessFixed.includes(user)) plan.entityAccessFixed.push(user);
           }
         }
       }
@@ -1678,7 +1683,7 @@ export function planSweepRepair(
         plan.inserts.push({
           dbKey: "users:entity-access",
           id,
-          cells: [id, user, entityTags.join(", "), entityTags[0]],
+          cells: [id, user, demoTag, demoTag],
         });
         plan.entityAccessAdded.push(user);
       }
@@ -1832,7 +1837,7 @@ export function planSweepRepair(
         // the Actus site and draft, while BPIC Home and Contact sat
         // scoped to another business than their Consulting site and
         // showed in no business at all.
-        if (name === "Actus ERP" && actusTag) owner = actusTag;
+        if (actusSiteName(name) && actusTag && (id === "wb-site-actus" || !owner || current === demoOwner || owner === actusTag)) owner = actusTag;
         else if (name === "Consulting site" && bpicTag) owner = bpicTag;
         else if (!owner) owner = demoOwner;
         if (name && owner) siteOwner.set(name, owner);
@@ -1849,7 +1854,7 @@ export function planSweepRepair(
       if (actusTag) {
         const canonical = actusSiteIdNow();
         for (const [id, cells] of [...sitesTable.rows.entries()]) {
-          if (id === canonical || String(cells[1] || "").trim() !== "Actus ERP") continue;
+          if (id === canonical || !actusSiteAliases().includes(id)) continue;
           const plannedIdx = plan.inserts.findIndex((i) => i.dbKey === "website:sites" && i.id === id);
           if (plannedIdx >= 0) plan.inserts.splice(plannedIdx, 1);
           else plan.deletes.push({ dbKey: "website:sites", id });
@@ -1871,7 +1876,7 @@ export function planSweepRepair(
       for (const [id, cells] of [...table.rows]) {
         const current = String(cells[entityIdx + 1] || "");
         const siteName = siteIdx >= 0 ? String(cells[siteIdx + 1] || "") : "";
-        const isActusDraft = id.startsWith("wb-actus-") || siteName === "Actus ERP" || siteName === "wb-site-actus" || actusSiteAliases().includes(siteName);
+        const isActusDraft = id.startsWith("wb-actus-") || actusSiteName(siteName) && (!current || current === actusTag || current === demoOwner) || siteName === "wb-site-actus" || actusSiteAliases().includes(siteName);
         // Known seeded pages are authoritative over the ambiguous
         // Main site label: Home, Contact, Careers, and Services
         // belong to BPIC, and the Murphy bed plans page belongs to
@@ -2043,7 +2048,7 @@ export function planSweepRepair(
       const seedSite = (bundle.seed["website:sites"]?.rows ?? []).find((r) => String(r[0]) === "wb-site-actus");
       if (owner && sitesTable && seedSite && !sitesTable.rows.has("wb-site-actus")) {
         const entityIdx = colIdx(sitesTable, "Entity");
-        const already = [...sitesTable.rows.values()].some((cells) => String(cells[1] || "") === "Actus ERP");
+        const already = actusSiteAliases().length > 0;
         if (!already && entityIdx >= 0) {
           const cells = seedSite.slice();
           while (cells.length <= entityIdx + 1) cells.push("");
@@ -2505,7 +2510,17 @@ export function planSweepRepair(
           entity: actusTagAll, body: bodyIdx >= 0 ? String(cells[bodyIdx + 1] || "") : "",
           template: templateIdx >= 0 ? String(cells[templateIdx + 1] || "") : "",
         }));
-      const conversion = planConversion(rows, siteId, { homeStarter: actusStarterPage(), siteAliases });
+      // A deleted site ID on a known starter draft is recoverable. A
+      // registered second site or a shared slug alone is never evidence.
+      const knownSites = new Set<string>();
+      for (const [id, cells] of tables.get("website:sites")?.rows ?? []) {
+        knownSites.add(id);
+        knownSites.add(String(cells[1] ?? ""));
+      }
+      const recoverSeedIds = new Set(rows.filter((r) =>
+        (r.id === "wb-actus-home" || r.id === "wb-actus-" + r.slug) && !knownSites.has(r.site)
+      ).map((r) => r.id));
+      const conversion = planConversion(rows, siteId, { homeStarter: actusStarterPage(), siteAliases, recoverSeedIds });
       let converted = 0;
       for (const change of conversion.changes) {
         const cells = mutate("website:pages", change.id);
@@ -2694,7 +2709,7 @@ export function planSweepRepair(
             { label: "llms.txt", href: "/llms.txt" },
           ]);
           const next: Record<string, unknown> = {
-            ...design0,
+            ...refreshActusDesign(design0, actusStarterPage()),
             headerText: design0.headerText || "Actus ERP",
             logoImage: design0.logoImage || "/actus-logo.svg",
             headerCtaLabel: design0.headerCtaLabel || "Join the waitlist",
@@ -2762,6 +2777,12 @@ export function planSweepRepair(
           site: siteIdx >= 0 ? String(cells[siteIdx + 1] || "") : "",
           template: templateIdx >= 0 ? String(cells[templateIdx + 1] || "") : "",
           body: bodyIdx >= 0 ? String(cells[bodyIdx + 1] || "") : "",
+        });
+        // Earlier repair phases may have already migrated legacy SEO
+        // copy or a stale site reference. Undo must restore the input.
+        conversion.rollback = conversion.rollback.map(snapshot => {
+          const original = tablesIn.get("website:pages")?.rows.get(snapshot.id);
+          return original ? snapshotOf(snapshot.id, original) : snapshot;
         });
         const created = plan.inserts
           .filter((i) => i.dbKey === "website:pages" && i.id.startsWith("wb-actus-"))
@@ -2875,13 +2896,13 @@ export function planSweepRepair(
   return plan;
 }
 
-async function readAllSeedTables(db: ActusDb): Promise<Map<string, SeedTable>> {
+async function readAllSeedTables(db: ActusDb, orphans: Set<string>): Promise<Map<string, SeedTable>> {
   const tables = new Map<string, SeedTable>();
   const dbs = (await db.prepare("SELECT key, cols FROM seed_dbs").all()) as { key: string; cols: string }[];
-  for (const d of dbs) {
+  for (const d of dbs.sort((a, b) => a.key.localeCompare(b.key))) {
     tables.set(d.key, { cols: JSON.parse(d.cols) as [string, string?][], rows: new Map() });
   }
-  const rows = (await db.prepare("SELECT db_key, id, cells FROM seed_rows ORDER BY position ASC").all()) as {
+  const rows = (await db.prepare("SELECT db_key, id, cells FROM seed_rows ORDER BY position ASC, db_key, id").all()) as {
     db_key: string;
     id: string;
     cells: string;
@@ -2889,6 +2910,7 @@ async function readAllSeedTables(db: ActusDb): Promise<Map<string, SeedTable>> {
   for (const r of rows) {
     const table = tables.get(r.db_key);
     if (table) table.rows.set(r.id, JSON.parse(r.cells) as unknown[]);
+    else orphans.add(r.db_key + "/" + r.id);
   }
   return tables;
 }
@@ -2900,7 +2922,7 @@ async function readAllCrm(db: ActusDb): Promise<Map<string, Map<string, Record<s
     id: string;
     data: string;
   }[];
-  for (const r of rows) {
+  for (const r of rows.sort((a, b) => a.db.localeCompare(b.db) || a.id.localeCompare(b.id))) {
     if (!out.has(r.db)) out.set(r.db, new Map());
     try {
       out.get(r.db)?.set(r.id, JSON.parse(r.data) as Record<string, unknown>);
@@ -2914,7 +2936,7 @@ async function readAllCrm(db: ActusDb): Promise<Map<string, Map<string, Record<s
 // --- Apply -----------------------------------------------------------------
 
 async function readSeedRows(db: ActusDb, dbKey: string): Promise<{ id: string; cells: unknown[] }[]> {
-  const rows = (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = ? ORDER BY position ASC").all(dbKey)) as {
+  const rows = (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = ? ORDER BY position ASC, id").all(dbKey)) as {
     id: string;
     cells: string;
   }[];
@@ -2932,12 +2954,13 @@ async function insertSeedRow(db: ActusDb, dbKey: string, id: string, cells: unkn
   const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM seed_rows WHERE db_key = ?").get(dbKey)) as {
     m: number;
   };
-  await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?)").run(
+  const inserted = await db.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES (?, ?, ?, ?) ON CONFLICT (db_key, id) DO NOTHING").run(
     dbKey,
     id,
     JSON.stringify(cells),
     pos.m + 1
   );
+  if (inserted?.changes === 0) throw new RepairPreviewChanged();
   await db
     .prepare(
       "INSERT INTO record_meta (db_key, row_id, created_at, created_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?) " +
@@ -2949,6 +2972,9 @@ async function insertSeedRow(db: ActusDb, dbKey: string, id: string, cells: unkn
 
 export type DataRepairReport = {
   changed: boolean;
+  previewToken: string;
+  warnings: string[];
+  remaining?: string[];
   payroll: PayrollFix;
   roles: { updated: { role: string; from: number; to: number }[]; unknownRoles: string[] };
   pipeline: { updated: boolean; inserted: boolean; open: number; value: number; winRate: string; label: string };
@@ -2997,10 +3023,25 @@ export type DataRepairReport = {
  * are duplicated chart rows, closed seeded bank accounts, and the
  * stranded TEST Alpha and TEST Beta research notes.
  */
-export async function applyDataRepair(
-  db: ActusDb,
-  opts: { actor?: string; dryRun?: boolean; today?: string } = {}
-): Promise<DataRepairReport> {
+export class RepairPreviewChanged extends Error {}
+
+type RepairOptions = { actor?: string; dryRun?: boolean; today?: string; previewToken?: string };
+
+export async function applyDataRepair(db: ActusDb, opts: RepairOptions = {}): Promise<DataRepairReport> {
+  if (opts.dryRun) return runRepair(db, opts);
+  const result = await withDbTransaction(db, async (tx) => {
+    if (typeof db.withTransaction === "function") await tx.exec("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
+    return runRepair(tx, opts);
+  });
+  if (result.changed) {
+    const check = await runRepair(db, { ...opts, dryRun: true });
+    result.remaining = check.items;
+    if (check.changed) result.summary = "Repair committed, but these items still need review: " + check.items.join("; ");
+  }
+  return result;
+}
+
+async function runRepair(db: ActusDb, opts: RepairOptions): Promise<DataRepairReport> {
   const actor = opts.actor || "Ron Burgundy";
   const dryRun = opts.dryRun === true;
   const today = opts.today || localToday();
@@ -3017,14 +3058,24 @@ export async function applyDataRepair(
     bundle.existingCustomValues = new Set(cv.map((r) => r.db_key + "|" + r.col_id + "|" + r.row_id));
     const cc = (await db.prepare("SELECT db_key, col_id FROM custom_cols").all()) as { db_key: string; col_id: string }[];
     bundle.existingCustomCols = new Set(cc.map((r) => r.db_key + "|" + r.col_id));
-  } catch {
+  } catch (error) {
+    if (typeof db.withTransaction === "function") throw error;
     bundle.existingCustomValues = new Set();
     bundle.existingCustomCols = new Set();
   }
-  const tablesBefore = await readAllSeedTables(db);
+  const orphans = new Set<string>();
+  const tablesBefore = await readAllSeedTables(db, orphans);
+  const warnings = [...orphans].map((key) => "Missing database definition for " + key + ". Row left untouched.");
   const crmBefore = await readAllCrm(db);
   const sweep = planSweepRepair(tablesBefore, crmBefore, bundle);
   const demoTag = sweep.demoTag || "Entity 1";
+  const seen = new Set<string>();
+  sweep.inserts = sweep.inserts.filter(({dbKey, id}) => {
+    const key = dbKey + "/" + id;
+    if (orphans.has(key) || seen.has(key) || tablesBefore.get(dbKey)?.rows.has(id)) return false;
+    seen.add(key);
+    return true;
+  });
 
   const runs = await readSeedRows(db, PAYROLL_DB);
   const stubs = await readSeedRows(db, PAY_STUBS_DB);
@@ -3042,7 +3093,7 @@ export async function applyDataRepair(
   const users = await readSeedRows(db, USERS_DB);
   const roleCounts = new Map<string, number>();
   for (const u of users) {
-    const role = String(u.cells[2] || "");
+    const role = String(u.cells[2] || "").trim();
     if (role) roleCounts.set(role, (roleCounts.get(role) || 0) + 1);
   }
   const rolesRows = await readSeedRows(db, ROLES_DB);
@@ -3080,7 +3131,8 @@ export async function applyDataRepair(
   ];
   const pipeById = new Map(pipeRows.map((r) => [r.id, r]));
   for (const r of sweptPipe) pipeById.set(r.id, r);
-  const current = [...pipeById.values()].find((r) => String(r.cells[1] || "") === label);
+  const snapshotId = "pa-" + today.slice(0, 7).replace("-", "");
+  const current = [...pipeById.values()].find((r) => String(r.cells[1] || "") === label && (!r.cells[5] || r.cells[5] === demoTag));
   let pipelineUpdated = false;
   let pipelineInserted = false;
   let pipelineInsert: unknown[] | null = null;
@@ -3096,8 +3148,10 @@ export async function applyDataRepair(
       pipelineUpdate = { id: current.id, cells };
       pipelineUpdated = true;
     }
+  } else if (deals.length && label && pipeById.has(snapshotId)) {
+    warnings.push("Pipeline snapshot ID " + snapshotId + " already belongs to another record. Left untouched.");
   } else if (deals.length > 0 && label) {
-    pipelineInsert = ["pa-" + today.slice(0, 7).replace("-", ""), label, String(stats.open), stats.value, stats.winRate, demoTag];
+    pipelineInsert = [snapshotId, label, String(stats.open), stats.value, stats.winRate, demoTag];
     pipelineInserted = true;
   }
 
@@ -3153,7 +3207,8 @@ export async function applyDataRepair(
         .get()) as { c: number } | undefined;
       bankFeedTagged = Number(pooled?.c ?? 0);
     }
-  } catch {
+  } catch (error) {
+    if (typeof db.withTransaction === "function") throw error;
     // No Plaid tables or no entity column yet: nothing to tag.
     bankFeedTagged = 0;
     bankFeedEntity = "";
@@ -3169,13 +3224,19 @@ export async function applyDataRepair(
       .prepare("SELECT COUNT(*) AS c FROM dashboard_layouts WHERE entity IS NULL OR entity = '' OR entity = 'Entity 1'")
       .get()) as { c: number } | undefined;
     dashboardsBackfilled = demoTag === "Entity 1" ? 0 : Number(dash?.c ?? 0);
-  } catch { dashboardsBackfilled = 0; }
+  } catch (error) {
+    if (typeof db.withTransaction === "function") throw error;
+    dashboardsBackfilled = 0;
+  }
   try {
     const searches = (await db
       .prepare("SELECT COUNT(*) AS c FROM saved_searches WHERE entity IS NULL OR entity = '' OR entity = 'Entity 1'")
       .get()) as { c: number } | undefined;
     savedSearchesBackfilled = demoTag === "Entity 1" ? 0 : Number(searches?.c ?? 0);
-  } catch { savedSearchesBackfilled = 0; }
+  } catch (error) {
+    if (typeof db.withTransaction === "function") throw error;
+    savedSearchesBackfilled = 0;
+  }
 
   // Demo locations (collect item 9, Dec 16, 2026): the named
   // places Demo Company operates from, seeded for the Demo
@@ -3186,7 +3247,10 @@ export async function applyDataRepair(
   let demoLocationsMissing: string[] = [];
   try {
     demoLocationsMissing = await missingDemoLocations(db, demoTag);
-  } catch { demoLocationsMissing = []; }
+  } catch (error) {
+    if (typeof db.withTransaction === "function") throw error;
+    demoLocationsMissing = [];
+  }
   // Brand Kit (Dec 16, 2026): every business gets one brand board
   // under Marketing/advertising. The tab itself ships in
   // subpages.json; the repair adds the missing kit records, named
@@ -3201,7 +3265,30 @@ export async function applyDataRepair(
       .map((r) => ({ tag: String(r.cells[1] || ""), legalName: String(r.cells[2] || "") }))
       .filter((e) => e.tag);
     brandKitsMissing = await missingBrandKits(db, brandKitEntities.map((e) => e.tag));
-  } catch { brandKitEntities = []; brandKitsMissing = []; }
+  } catch (error) {
+    if (typeof db.withTransaction === "function") throw error;
+    brandKitEntities = []; brandKitsMissing = [];
+  }
+  if (brandKitEntities.some(e => e.tag === "Entity 1")) {
+    dashboardsBackfilled = 0;
+    savedSearchesBackfilled = 0;
+  }
+  const starters: {id: string; entity: string; name: string; definition: string}[] = [];
+  if (brandKitEntities.some(e => e.tag !== sweep.demoTag)) {
+    const existing = await db.prepare("SELECT id, kind, entity FROM saved_searches ORDER BY id").all() as {id: string; kind: string; entity: string}[];
+    const status = tablesBefore.get("projects:tasks")?.cols.findIndex(([label]) => label === "Status") ?? -1;
+    for (const {tag} of brandKitEntities) {
+      if (tag === sweep.demoTag || existing.some(row => row.kind === "report" && row.entity === tag)) continue;
+      for (const [name, dbKey, groupBy, metric] of [
+        ["Pipeline by stage", "crm:deals", "stage", "sum:value"],
+        ["Tasks by status", "projects:tasks", "c" + (status >= 0 ? status : 1), "count"],
+      ]) {
+        const id = "starter-" + createHash("sha256").update(JSON.stringify([tag, dbKey])).digest("hex").slice(0, 24);
+        if (!existing.some(row => row.id === id)) starters.push({id, entity: tag, name,
+          definition: JSON.stringify({dbKey, filters: [], groupBy, metric})});
+      }
+    }
+  }
   const brandKitItems = brandKitsMissing.map((tag) => {
     const legal = brandKitEntities.find((e) => e.tag === tag)?.legalName || tag;
     return tag === demoTag
@@ -3233,12 +3320,18 @@ export async function applyDataRepair(
       try {
         const r = (await db.prepare("SELECT COUNT(*) AS c FROM workspace_tabs WHERE target = ?").get(c.key)) as { c: number } | undefined;
         refs = Number(r?.c ?? 0);
-      } catch { refs = 0; }
+      } catch (error) {
+        if (typeof db.withTransaction === "function") throw error;
+        refs = 0;
+      }
       if (refs > 0) continue;
       const rows = (await db.prepare("SELECT COUNT(*) AS c FROM seed_rows WHERE db_key = ?").get(c.key)) as { c: number } | undefined;
       keptDatabases.push({ key: c.key, records: Number(rows?.c ?? 0) });
     }
-  } catch { keptDatabases = []; }
+  } catch (error) {
+    if (typeof db.withTransaction === "function") throw error;
+    keptDatabases = [];
+  }
   const emptyTestOrphans: string[] = [];
 
 
@@ -3251,7 +3344,6 @@ export async function applyDataRepair(
     const before = tablesBefore.get(u.dbKey)?.rows.get(u.id);
     return !before || JSON.stringify(before) !== JSON.stringify(u.cells);
   });
-  sweep.inserts = sweep.inserts.filter((i) => !tablesBefore.get(i.dbKey)?.rows.has(i.id));
   sweep.deletes = sweep.deletes.filter((d) => tablesBefore.get(d.dbKey)?.rows.has(d.id));
   sweep.colUpdates = sweep.colUpdates.filter((c) => {
     const before = tablesBefore.get(c.dbKey)?.cols;
@@ -3262,6 +3354,11 @@ export async function applyDataRepair(
     return !before || JSON.stringify(before) !== JSON.stringify(c.data);
   });
   sweep.crmInserts = sweep.crmInserts.filter((c) => !crmBefore.get(c.db)?.has(c.id));
+  sweep.restoredRows = Math.min(sweep.restoredRows, sweep.inserts.length);
+  sweep.restoredCrm = sweep.crmInserts.length;
+  const websiteWrites = [...sweep.updates, ...sweep.inserts, ...sweep.deletes, ...sweep.colUpdates].filter(w => w.dbKey.startsWith("website:"));
+  if (!websiteWrites.length) sweep.websiteRepairItems = [];
+  sweep.websitePagesRescoped = websiteWrites.filter(w => w.dbKey === "website:pages" || w.dbKey === "website:sites").length;
 
   // One process tree per business, Current state only (collect
   // items 10 and 11). The plan names every branch, workflow, and
@@ -3284,6 +3381,7 @@ export async function applyDataRepair(
     sweep.customColInserts.length > 0;
 
   const changed =
+    starters.length > 0 ||
     processTreePlan.changed ||
     sweepChanged ||
     demoLocationsMissing.length > 0 ||
@@ -3298,86 +3396,82 @@ export async function applyDataRepair(
     pipelineInserted ||
     bugUpdates.length > 0;
 
-  if (!dryRun && changed) {
-    await db.exec("BEGIN");
-    try {
-      for (const c of sweep.colUpdates) {
-        await db.prepare("UPDATE seed_dbs SET cols = ? WHERE key = ?").run(JSON.stringify(c.cols), c.dbKey);
-      }
-      for (const d of sweep.deletes) {
-        await db.prepare("DELETE FROM seed_rows WHERE db_key = ? AND id = ?").run(d.dbKey, d.id);
-        await db.prepare("DELETE FROM record_meta WHERE db_key = ? AND row_id = ?").run(d.dbKey, d.id);
-        await db.prepare("DELETE FROM custom_values WHERE db_key = ? AND row_id = ?").run(d.dbKey, d.id);
-      }
-      for (const u of sweep.updates) await updateSeedRow(db, u.dbKey, u.id, u.cells, actor);
-      for (const i of sweep.inserts) await insertSeedRow(db, i.dbKey, i.id, i.cells, actor);
-      for (const c of sweep.crmUpdates) {
-        await db.prepare("UPDATE crm_records SET data = ? WHERE db = ? AND id = ?").run(JSON.stringify(c.data), c.db, c.id);
-      }
-      for (const c of sweep.crmInserts) {
-        const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM crm_records WHERE db = ?").get(c.db)) as {
-          m: number;
-        };
-        await db
-          .prepare("INSERT INTO crm_records (db, id, data, position) VALUES (?, ?, ?, ?)")
-          .run(c.db, c.id, JSON.stringify(c.data), pos.m + 1);
-        await db
-          .prepare(
-            "INSERT INTO record_meta (db_key, row_id, created_at, created_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?) " +
-              "ON CONFLICT (db_key, row_id) DO UPDATE SET updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by"
-          )
-          .run("crm:" + c.db, c.id, today, actor, today, actor);
-      }
-      for (const c of sweep.customColInserts) {
-        await db
-          .prepare(
-            "INSERT INTO custom_cols (db_key, col_id, label, type, options, target, multi, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
-              "ON CONFLICT (db_key, col_id) DO NOTHING"
-          )
-          .run(c.dbKey, c.colId, c.label, c.type, c.options ? JSON.stringify(c.options) : null, c.target, c.multi, c.position);
-      }
-      for (const v of sweep.customValueInserts) {
-        await db
-          .prepare(
-            "INSERT INTO custom_values (db_key, col_id, row_id, value) VALUES (?, ?, ?, ?) " +
-              "ON CONFLICT (db_key, col_id, row_id) DO NOTHING"
-          )
-          .run(v.dbKey, v.colId, v.rowId, JSON.stringify(v.value));
-      }
-      if (dashboardsBackfilled > 0) {
-        await db.prepare(
-          "UPDATE dashboard_layouts SET entity = ? WHERE entity IS NULL OR entity = '' OR entity = 'Entity 1'"
-        ).run(demoTag);
-      }
-      if (savedSearchesBackfilled > 0) {
-        await db.prepare(
-          "UPDATE saved_searches SET entity = ? WHERE entity IS NULL OR entity = '' OR entity = 'Entity 1'"
-        ).run(demoTag);
-      }
-      if (bankFeedTagged > 0 && bankFeedEntity) {
-        await db
-          .prepare("UPDATE bank_feed_txns SET entity = ? WHERE entity IS NULL OR entity = ''")
-          .run(bankFeedEntity);
-      }
-      for (const u of payroll.updates) await updateSeedRow(db, PAYROLL_DB, u.id, u.cells, actor);
-      for (const row of payroll.stubInserts) await insertSeedRow(db, PAY_STUBS_DB, String(row[0]), row, actor);
-      for (const u of rolesUpdates) await updateSeedRow(db, ROLES_DB, u.id, u.cells, actor);
-      if (pipelineUpdate) await updateSeedRow(db, PIPELINE_DB, pipelineUpdate.id, pipelineUpdate.cells, actor);
-      if (pipelineInsert) await insertSeedRow(db, PIPELINE_DB, String(pipelineInsert[0]), pipelineInsert, actor);
-      for (const u of bugUpdates) await updateSeedRow(db, BUGS_DB, u.id, u.cells, actor);
-      if (demoLocationsMissing.length) await ensureDemoLocations(db, demoTag);
-      if (brandKitsMissing.length) await ensureBrandKits(db, { entities: brandKitEntities, demoTag, actor });
-      await applyProcessTreeConsolidation(db, processTreePlan, { actor, today });
-      await db.exec("COMMIT");
-    } catch (err) {
-      try {
-        await db.exec("ROLLBACK");
-      } catch {
-        // Nothing to roll back.
-      }
-      throw err;
+  const applyWrites = async () => {
+    for (const row of starters) {
+      const inserted = await db.prepare(
+        "INSERT INTO saved_searches (id, kind, name, definition, schedule, position, entity) " +
+        "VALUES (?, 'report', ?, ?, 'None', (SELECT COALESCE(MAX(position), -1) + 1 FROM saved_searches), ?) ON CONFLICT (id) DO NOTHING"
+      ).run(row.id, row.name, row.definition, row.entity);
+      if (inserted.changes === 0) throw new RepairPreviewChanged();
     }
-  }
+    for (const c of sweep.colUpdates) {
+      await db.prepare("UPDATE seed_dbs SET cols = ? WHERE key = ?").run(JSON.stringify(c.cols), c.dbKey);
+    }
+    for (const d of sweep.deletes) {
+      await db.prepare("DELETE FROM seed_rows WHERE db_key = ? AND id = ?").run(d.dbKey, d.id);
+      await db.prepare("DELETE FROM record_meta WHERE db_key = ? AND row_id = ?").run(d.dbKey, d.id);
+      await db.prepare("DELETE FROM custom_values WHERE db_key = ? AND row_id = ?").run(d.dbKey, d.id);
+    }
+    for (const u of sweep.updates) await updateSeedRow(db, u.dbKey, u.id, u.cells, actor);
+    for (const i of sweep.inserts) await insertSeedRow(db, i.dbKey, i.id, i.cells, actor);
+    for (const c of sweep.crmUpdates) {
+      await db.prepare("UPDATE crm_records SET data = ? WHERE db = ? AND id = ?").run(JSON.stringify(c.data), c.db, c.id);
+    }
+    for (const c of sweep.crmInserts) {
+      const pos = (await db.prepare("SELECT COALESCE(MAX(position), -1) AS m FROM crm_records WHERE db = ?").get(c.db)) as {
+        m: number;
+      };
+      await db
+        .prepare("INSERT INTO crm_records (db, id, data, position) VALUES (?, ?, ?, ?)")
+        .run(c.db, c.id, JSON.stringify(c.data), pos.m + 1);
+      await db
+        .prepare(
+          "INSERT INTO record_meta (db_key, row_id, created_at, created_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?) " +
+            "ON CONFLICT (db_key, row_id) DO UPDATE SET updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by"
+        )
+        .run("crm:" + c.db, c.id, today, actor, today, actor);
+    }
+    for (const c of sweep.customColInserts) {
+      await db
+        .prepare(
+          "INSERT INTO custom_cols (db_key, col_id, label, type, options, target, multi, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
+            "ON CONFLICT (db_key, col_id) DO NOTHING"
+        )
+        .run(c.dbKey, c.colId, c.label, c.type, c.options ? JSON.stringify(c.options) : null, c.target, c.multi, c.position);
+    }
+    for (const v of sweep.customValueInserts) {
+      await db
+        .prepare(
+          "INSERT INTO custom_values (db_key, col_id, row_id, value) VALUES (?, ?, ?, ?) " +
+            "ON CONFLICT (db_key, col_id, row_id) DO NOTHING"
+        )
+        .run(v.dbKey, v.colId, v.rowId, JSON.stringify(v.value));
+    }
+    if (dashboardsBackfilled > 0) {
+      await db.prepare(
+        "UPDATE dashboard_layouts SET entity = ? WHERE entity IS NULL OR entity = '' OR entity = 'Entity 1'"
+      ).run(demoTag);
+    }
+    if (savedSearchesBackfilled > 0) {
+      await db.prepare(
+        "UPDATE saved_searches SET entity = ? WHERE entity IS NULL OR entity = '' OR entity = 'Entity 1'"
+      ).run(demoTag);
+    }
+    if (bankFeedTagged > 0 && bankFeedEntity) {
+      await db
+        .prepare("UPDATE bank_feed_txns SET entity = ? WHERE entity IS NULL OR entity = ''")
+        .run(bankFeedEntity);
+    }
+    for (const u of payroll.updates) await updateSeedRow(db, PAYROLL_DB, u.id, u.cells, actor);
+    for (const row of payroll.stubInserts) await insertSeedRow(db, PAY_STUBS_DB, String(row[0]), row, actor);
+    for (const u of rolesUpdates) await updateSeedRow(db, ROLES_DB, u.id, u.cells, actor);
+    if (pipelineUpdate) await updateSeedRow(db, PIPELINE_DB, pipelineUpdate.id, pipelineUpdate.cells, actor);
+    if (pipelineInsert) await insertSeedRow(db, PIPELINE_DB, String(pipelineInsert[0]), pipelineInsert, actor);
+    for (const u of bugUpdates) await updateSeedRow(db, BUGS_DB, u.id, u.cells, actor);
+    if (demoLocationsMissing.length) await ensureDemoLocations(db, demoTag);
+    if (brandKitsMissing.length) await ensureBrandKits(db, { entities: brandKitEntities, demoTag, actor });
+    await applyProcessTreeConsolidation(db, processTreePlan, { actor, today });
+  };
 
   // Kept databases are never deleted here (see keptDatabases above).
   // An explicit repair run names them in the summary and leaves
@@ -3415,6 +3509,8 @@ export async function applyDataRepair(
   if (bankFeedTagged) parts.push(`${bankFeedTagged} pooled bank feed rows tagged ${bankFeedEntity}`);
   for (const item of accountingRepairItems) parts.push(item);
   for (const item of brandKitItems) parts.push(item);
+  for (const row of starters) parts.push('Add report "' + row.name + '" for ' +
+    (brandKitEntities.find(e => e.tag === row.entity)?.legalName || row.entity) + ' (' + row.entity + ')');
   if (sweep.websiteMurphyRetagged) parts.push(`${sweep.websiteMurphyRetagged} website rows scoped to Murphy Bed Plans`);
   if (sweep.websitePagesRescoped) parts.push(`${sweep.websitePagesRescoped} website pages scoped to their owning business`);
   if (dashboardsBackfilled) parts.push(`${dashboardsBackfilled} dashboards scoped to Demo Company`);
@@ -3453,6 +3549,35 @@ export async function applyDataRepair(
     ? (dryRun ? "Would repair: " : "Repaired: ") + parts.join("; ") + "."
     : "Nothing to repair: pay runs, role counts, pipeline snapshot, bug notes, entity tags, and relation links already agree.") + keptNote;
 
+  const quotes = tablesBefore.get("sales:quotes-and-proposals");
+  const lines = tablesBefore.get("sales:quote-lines");
+  if (quotes && lines) {
+    const ref = colIdx(lines, "Quote");
+    const owner = colIdx(lines, "Entity");
+    const parentOwner = colIdx(quotes, "Entity");
+    for (const [id, cells] of lines.rows) {
+      const parent = quotes.rows.get(String(cells[ref + 1] || "").replace(/^@sb:sales:quotes-and-proposals:/, ""));
+      if (!parent || (owner >= 0 && parentOwner >= 0 && cells[owner + 1] !== parent[parentOwner + 1])) {
+        warnings.push("Quote line " + id + " has no matching quote in this business. Review the link in Sales.");
+      }
+    }
+  }
+  warnings.push(...sweep.websiteWarnings);
+  warnings.sort();
+  const items = changed ? [...new Set([...sweep.websiteRepairItems, ...parts.filter(part =>
+    !part.includes("website pages scoped") && !part.includes("kept database"))])].sort() : [];
+  const counts = { items: items.length, websitePagesRescoped: sweep.websitePagesRescoped, keptDatabases: keptDatabases.length };
+  // Bind confirmation to the actual planned values, even when the labels
+  // and counts happen to match an older preview.
+  const previewToken = createHash("sha256").update(JSON.stringify({
+    items, warnings, counts, sweep, payroll, rolesUpdates, pipelineUpdate, pipelineInsert,
+    bugUpdates, bankFeedEntity, bankFeedTagged, dashboardsBackfilled, savedSearchesBackfilled,
+    brandKitsMissing, demoLocationsMissing, starters, processTreePlan,
+  })).digest("hex");
+  if (!dryRun) {
+    if (opts.previewToken !== undefined && opts.previewToken !== previewToken) throw new RepairPreviewChanged();
+    if (changed) await applyWrites();
+  }
   return {
     changed,
     payroll,
@@ -3484,8 +3609,7 @@ export async function applyDataRepair(
     bankFeed: { tagged: bankFeedTagged, entity: bankFeedEntity },
     brandKit: { addedFor: brandKitsMissing },
     processTree: { items: processTreePlan.items, totals: processTreePlan.totals },
-    items: [...(changed ? [...sweep.websiteRepairItems, ...parts.filter((part) => !part.includes("website pages scoped"))] : []), ...sweep.websiteWarnings],
-    counts: { items: (changed ? [...sweep.websiteRepairItems, ...parts.filter((part) => !part.includes("website pages scoped"))].length : 0) + sweep.websiteWarnings.length, websitePagesRescoped: sweep.websitePagesRescoped, keptDatabases: keptDatabases.length },
+    previewToken, warnings, items, counts,
     summary,
   };
 }

@@ -1231,7 +1231,7 @@ export function initCrmApp(data, session, options) {
         var info = Q2C_LINE_DBS[lineDbKey];
         var idx = info ? q2cColIdx(lineDbKey, info.parentLabel) : 1;
         if (idx < 0) idx = 1;
-        return sd.rows.filter(function (r) { return r[idx + 1] === marker; });
+        return sd.rows.filter(function (r) { return r[idx + 1] === marker && seedRowVisible(lineDbKey, r); });
       }
       function q2cRecomputeLine(lineDbKey, row) {
         var info = Q2C_LINE_DBS[lineDbKey]; if (!info) return;
@@ -3511,12 +3511,15 @@ export function initCrmApp(data, session, options) {
       }
       function entityAccessFor(userName) {
         var sd = SEED["users:entity-access"];
-        var fallback = { allowed: entityList().map(function (e) { return e.tag; }), def: "Entity 1" };
+        var fallback = AUTH_SESSION && AUTH_SESSION.name === userName && Array.isArray(AUTH_SESSION.entities)
+          ? { allowed: AUTH_SESSION.entities, def: AUTH_SESSION.defaultEntity || AUTH_SESSION.entities[0] || "" }
+          : { allowed: entityList().map(function (e) { return e.tag; }), def: "Entity 1" };
         if (!sd) return fallback;
         var row = sd.rows.filter(function (r) { return r[1] === userName; })[0];
         if (!row) return fallback;
         var allowed = String(row[2] || "").split(",").map(function (s) { return s.trim(); }).filter(Boolean);
-        return { allowed: allowed.length ? allowed : [String(row[3] || "Entity 1")], def: String(row[3] || "Entity 1") };
+        var requested = String(row[3] || "").trim();
+        return { allowed: allowed, def: allowed.indexOf(requested) !== -1 ? requested : allowed[0] || "" };
       }
       function allowedEntities() { return entityAccessFor(effectiveUserName()).allowed; }
       function canAccessEntity(tag) { return allowedEntities().indexOf(tag) !== -1; }
@@ -8139,30 +8142,37 @@ export function initCrmApp(data, session, options) {
         });
         return opts;
       }
-      /* Adding a tab adds the tab. No modal form first: the tab is
-         created untitled in this entity, placed in the sidebar, and
-         opened. Its page carries the inline setup panel, where the
-         title, icon, and kind are chosen. Walking away leaves a
-         usable untitled page tab that can be renamed, configured
-         later from the same panel, or deleted. */
+      /* Canceling setup must leave the sidebar and database untouched. */
       function addTabFlow(parentKey, parentLabel) {
         if (!canChangeTabs()) { toast("Your role cannot change tabs. Ask an admin or manager."); return; }
-        var body = {
-          action: "create", entity: state.activeEntity, parentKey: parentKey || "",
-          kind: "page", label: "Untitled tab", icon: "table", target: "",
-          config: { setup: true, blocks: [{ type: "text", text: "" }] }
-        };
-        /* No stale content under a new tab (Batch E): the page being
-           left clears at once instead of sitting under the new tab
-           while the create request runs. */
-        closePanel();
-        $("pageInner").innerHTML = '<div class="placeholder-box"><h2>Adding your tab…</h2><p>One moment. The new tab opens here with its setup.</p></div>';
-        api.workspaceTab(body).then(function (res) {
-          if (!res || !res.ok || !res.tab) { toast("Could not add that tab."); renderPage(); return; }
-          WORKSPACE_TABS.push(res.tab);
-          toast("Tab added to " + entityDisplayName(state.activeEntity) + ". Pick what it shows on its page.");
-          openCustomTab(res.tab.id);
-        });
+        var entity = state.activeEntity;
+        openModal(parentKey ? "Add sub-tab" : "Add tab", "Create in " + entityDisplayName(entity),
+          '<div class="m-field"><label for="mTabName">Tab name</label><input id="mTabName" type="text" maxlength="80"></div>',
+          "Create", function () {
+            var label = $("mTabName").value.trim();
+            if (!label) { toast("Enter a tab name first."); return false; }
+            if (state.activeEntity !== entity || !canChangeTabs()) { closeModal(); return false; }
+            closeModal();
+            var body = {
+              action: "create", entity: state.activeEntity, parentKey: parentKey || "",
+              kind: "page", label: label, icon: "table", target: "",
+              config: { setup: true, blocks: [{ type: "text", text: "" }] }
+            };
+            /* No stale content under a new tab (Batch E): the page being
+               left clears at once instead of sitting under the new tab
+               while the create request runs. */
+            closePanel();
+            $("pageInner").innerHTML = '<div class="placeholder-box"><h2>Adding your tab…</h2><p>One moment. The new tab opens here with its setup.</p></div>';
+            api.workspaceTab(body).then(function (res) {
+              if (state.activeEntity !== entity) return;
+              if (!res || !res.ok || !res.tab) { toast("Could not add that tab."); renderPage(); return; }
+              WORKSPACE_TABS.push(res.tab);
+              toast("Tab added to " + entityDisplayName(state.activeEntity) + ". Pick what it shows on its page.");
+              openCustomTab(res.tab.id);
+            }).catch(function () {
+              if (state.activeEntity === entity) { toast("Could not add that tab."); renderPage(); }
+            });
+          });
       }
       var TAB_TEMPLATE_COLS = {
         "task-tracker": [["Title"], ["Status", "chip"], ["Owner", "person"], ["Due", "date"], ["Priority", "chip"], ["Entity", "chip"]],
@@ -9538,9 +9548,14 @@ export function initCrmApp(data, session, options) {
       }
       function updatePageBackBtn() {
         var b = $("pageBackBtn");
-        if (b) b.disabled = PAGE_HISTORY.length === 0;
+        if (b) b.disabled = !EXTERNAL_PAGE && PAGE_HISTORY.length === 0;
       }
       function goPageBack() {
+        if (EXTERNAL_PAGE) {
+          if (document.referrer.indexOf(window.location.origin + "/erp") === 0 && window.history.length > 1) window.history.back();
+          else window.location.href = "/erp";
+          return;
+        }
         var prev = PAGE_HISTORY.pop();
         if (!prev) return;
         closePanel();
@@ -16561,7 +16576,7 @@ export function initCrmApp(data, session, options) {
       function renderReportsPage() {
         var reports = visibleSavedSearches("report");
         var cards = reports.map(function (rep) {
-          var run = REPORT_RUNS[rep.id];
+          var run = REPORT_RUNS[state.activeEntity + ":" + rep.id];
           var tableHtml = "";
           if (run && rep.def.groupBy && run.groups && run.groups.length) {
             var gLabel = (colById(rep.def.dbKey, rep.def.groupBy) || {}).label || rep.def.groupBy;
@@ -16601,18 +16616,21 @@ export function initCrmApp(data, session, options) {
         }).join("");
         $("pageInner").innerHTML =
           '<p class="result-note">Reports are runnable, exportable, scheduled tabular detail, built on the same saved searches as dashboard charts. Run one to see its live table; the Last run date updates when it runs.</p>' +
-          cards +
+          (cards || '<div class="placeholder-box"><h2>No reports for this business yet</h2><p>Ask an admin to open Health → Doctor and preview the starter reports for this business.</p></div>') +
           '<p class="result-note">Audit and compliance reporting lives separately under Users / Audit reports (module 68) and is not part of this list.</p>';
         Array.prototype.forEach.call(document.querySelectorAll("[data-report-run]"), function (b) {
           b.addEventListener("click", function () {
             var rep = savedSearchById(b.getAttribute("data-report-run"));
             if (!rep) return;
-            var res = runSavedSearchClient(rep.def, rep.name);
-            if (!res) { toast("That report points at a database that no longer exists."); return; }
-            REPORT_RUNS[rep.id] = res;
-            renderPage();
+            var entity = state.activeEntity;
             api.runReport(rep.id).then(function (json) {
-              if (json && json.lastRun) { rep.lastRun = json.lastRun; renderPage(); }
+              if (state.activeEntity !== entity) return;
+              if (!json || !json.result || json.result.accessDenied) { toast("Could not run this report. Check your access."); return; }
+              var res = json.result;
+              res.rows = res.rows.map(function (row) { return { id: row.id, vals: row.values, raws: row.values }; });
+              REPORT_RUNS[entity + ":" + rep.id] = res;
+              rep.lastRun = json.lastRun;
+              renderPage();
             });
           });
         });
@@ -16925,6 +16943,7 @@ export function initCrmApp(data, session, options) {
         fetch("/api/work-queue?entity=" + encodeURIComponent(state.activeEntity || ""))
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (data) {
+            if (data && data.entity !== state.activeEntity) return;
             var el = $("myDayQueue");
             if (!el) return;
             if (!data || !data.queue) { el.innerHTML = '<h2>Work queue</h2><p class="result-note">Work queue unavailable right now.</p>'; return; }
@@ -17109,7 +17128,7 @@ export function initCrmApp(data, session, options) {
         var dl = $("expDownload");
         if (dl) dl.addEventListener("click", function () {
           var key = $("expDb").value;
-          downloadFile("/api/csv?dbKey=" + encodeURIComponent(key), "actus-" + key.replace(/[^a-z0-9]+/gi, "-") + ".csv");
+          downloadFile("/api/csv?dbKey=" + encodeURIComponent(key) + "&entity=" + encodeURIComponent(state.activeEntity), "actus-" + key.replace(/[^a-z0-9]+/gi, "-") + ".csv");
         });
         var fileInput = $("impFile");
         var impState = { text: "", header: [] };
@@ -20043,7 +20062,13 @@ export function initCrmApp(data, session, options) {
         ]);
         if (!rows.length) {
           var ql = typeof seedDb === "function" ? seedDb("sales", "quote-lines") : null;
-          var qlNote = ql && ql.rows.length ? '<p class="result-note">' + ql.rows.length + ' quote lines exist with no quote header in this entity, so they total ' + moneyFmt(ql.rows.reduce(function (sum, r) { var li = -1; ql.cols.forEach(function (c, i) { if (c[0] === "Line total") li = i; }); return sum + (li >= 0 ? Number(r[li + 1]) || 0 : Number(r[5]) || 0); }, 0), "2") + ' on Quote lines while Quotes reads $0. Link each line to a quote, or create the missing quote headers.</p>' : "";
+          var orphans = ql ? ql.rows.filter(function (r) {
+            if (!seedRowVisible("sales:quote-lines", r)) return false;
+            var parent = String(r[q2cColIdx("sales:quote-lines", "Quote") + 1] || "").replace(/^@sb:sales:quotes-and-proposals:/, "");
+            return !sd.rows.some(function (quote) { return quote[0] === parent && seedRowVisible(dbKey, quote); });
+          }) : [];
+          var qlNote = orphans.length ? '<p class="result-note">' + orphans.length +
+            ' quote line(s) need a matching quote in this business. Review them in Sales → Quote lines.</p>' : "";
           return stats + qlNote + salesEmptyHtml("No quotes match.");
         }
         var spec = [
@@ -22439,6 +22464,7 @@ export function initCrmApp(data, session, options) {
         fetch("/api/work-queue?entity=" + encodeURIComponent(state.activeEntity || ""))
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (data) {
+            if (data && data.entity !== state.activeEntity) return;
             var box = $("ptreeQueue");
             if (!box || !data || !data.queue) {
               if (box) box.innerHTML = '<h2>Work on the process tree</h2><p class="result-note">Work queue unavailable right now.</p>';
@@ -24231,7 +24257,7 @@ export function initCrmApp(data, session, options) {
       function mapEntity(mp) { return (mp && mp.entity) || "Entity 1"; }
       function mapEntityFromSeed(seedKey) {
         var row = seedRow("workflows", "process-maps", seedKey);
-        return row ? (cellText(row[5]) || "Entity 1") : "Entity 1";
+        return row ? entityTagOf("workflows:process-maps", row) : "Entity 1";
       }
       /* ONE PROCESS TREE (collect items 10 and 11, Dec 16, 2026).
          Each business has exactly one process tree: the spine showing
@@ -24266,6 +24292,11 @@ export function initCrmApp(data, session, options) {
          then list rows with no canvas, then workflows with no canvas.
          Each source knows its workflow (click opens it), its builder
          canvas, step count, and monthly cost for the rollup. */
+      function treeCell(key, row, label) {
+        var sd = SEED["workflows:" + key];
+        var idx = sd ? sd.cols.findIndex(function (col) { return col[0] === label; }) : -1;
+        return idx < 0 ? "" : cellText(row[idx + 1]);
+      }
       function processTreeBranches() {
         var entity = state.activeEntity;
         var branches = [];
@@ -24288,12 +24319,12 @@ export function initCrmApp(data, session, options) {
           if (isSpineMap(mp) || mapEntity(mp) !== entity) continue;
           var wfId = workflowForCanvas(id) || (mp.seedKey ? workflowForCanvas(mp.seedKey) : "");
           var wfRow = wfId ? wfById[wfId] : null;
-          if (wfRow && (cellText(wfRow[7]) || "Entity 1") !== entity) { wfId = ""; wfRow = null; }
+          if (wfRow && entityTagOf("workflows:workflows", wfRow) !== entity) { wfId = ""; wfRow = null; }
           var steps = mp.current && mp.current.steps ? mp.current.steps : [];
           addBranch({
             branchKey: id, mapId: id, workflowId: wfId,
             title: mp.title, category: branchCategoryOf(id, wfId, mp.title),
-            owner: "", role: wfRow ? cellText(wfRow[6]) : (steps.filter(function (x) { return x.role; })[0] || {}).role || "",
+            owner: "", role: wfRow ? treeCell("workflows", wfRow, "Role") : (steps.filter(function (x) { return x.role; })[0] || {}).role || "",
             steps: steps.length || mapSeedSteps(mp.seedKey || id),
             cost: mp.current ? mapPhaseTotal(mp.current) : 0
           });
@@ -24303,25 +24334,25 @@ export function initCrmApp(data, session, options) {
           if (claimedMaps[r[0]] || MAPS[r[0]]) return;
           var wfId2 = workflowForCanvas(r[0]);
           var wfRow2 = wfId2 ? wfById[wfId2] : null;
-          if (wfRow2 && (cellText(wfRow2[7]) || "Entity 1") !== entity) { wfId2 = ""; wfRow2 = null; }
+          if (wfRow2 && entityTagOf("workflows:workflows", wfRow2) !== entity) { wfId2 = ""; wfRow2 = null; }
           addBranch({
             branchKey: r[0], mapId: r[0], workflowId: wfId2,
-            title: cellText(r[1]), category: branchCategoryOf(r[0], wfId2, cellText(r[1])),
-            owner: cellText(r[3]), role: wfRow2 ? cellText(wfRow2[6]) : "",
-            steps: Number(r[2]) || 0, cost: 0
+            title: treeCell("process-maps", r, "Process tree"), category: branchCategoryOf(r[0], wfId2, treeCell("process-maps", r, "Process tree")),
+            owner: treeCell("workflows", r, "Owner"), role: wfRow2 ? treeCell("workflows", wfRow2, "Role") : "",
+            steps: Number(treeCell("process-maps", r, "Steps")) || 0, cost: 0
           });
         });
         wfRows.forEach(function (r) {
           if (claimedWorkflows[r[0]]) return;
-          if ((cellText(r[7]) || "Entity 1") !== entity) return;
+          if (entityTagOf("workflows:workflows", r) !== entity) return;
           var linkedMap = String(seedCustomValue("workflows:workflows", "map", r[0]) || "");
           if (linkedMap && claimedMaps[linkedMap]) return;
           var linkedCanvas = linkedMap && MAPS[linkedMap] && !isSpineMap(MAPS[linkedMap]) ? MAPS[linkedMap] : null;
           addBranch({
             branchKey: "wf:" + r[0], mapId: linkedMap, workflowId: r[0],
-            title: cellText(r[1]), category: branchCategoryOf(linkedMap, r[0], cellText(r[1])),
+            title: treeCell("workflows", r, "Workflow"), category: branchCategoryOf(linkedMap, r[0], treeCell("workflows", r, "Workflow")),
             owner: String(seedCustomValue("workflows:workflows", "owner", r[0]) || ""),
-            role: cellText(r[6]),
+            role: treeCell("workflows", r, "Role"),
             steps: linkedCanvas && linkedCanvas.current && linkedCanvas.current.steps ? linkedCanvas.current.steps.length : 0,
             cost: linkedCanvas && linkedCanvas.current ? mapPhaseTotal(linkedCanvas.current) : 0
           });
@@ -24441,9 +24472,9 @@ export function initCrmApp(data, session, options) {
         var seen = {};
         var seedMaps = SEED["workflows:process-maps"];
         if (seedMaps) seedMaps.rows.forEach(function (r) {
-          if ((cellText(r[5]) || "Entity 1") !== state.activeEntity) return;
+          if (entityTagOf("workflows:process-maps", r) !== state.activeEntity) return;
           seen[r[0]] = true;
-          opts += '<option value="' + esc(r[0]) + '"' + (current === r[0] ? " selected" : "") + ">" + esc(cellText(r[1])) + "</option>";
+          opts += '<option value="' + esc(r[0]) + '"' + (current === r[0] ? " selected" : "") + ">" + esc(treeCell("process-maps", r, "Process tree")) + "</option>";
         });
         /* Saved trees belong in the picker even when their list row is
            missing from this install. The list and the picker read the
@@ -24557,7 +24588,7 @@ export function initCrmApp(data, session, options) {
         roleRows.forEach(function (r) { add(cellText(r[1])); });
         var flows = SEED["workflows:workflows"] ? SEED["workflows:workflows"].rows : [];
         flows.forEach(function (r) {
-          if ((cellText(r[7]) || "Entity 1") === entity) add(cellText(r[6]));
+          if (entityTagOf("workflows:workflows", r) === entity) add(treeCell("workflows", r, "Role"));
         });
         return roles.sort();
       }
@@ -24711,7 +24742,7 @@ export function initCrmApp(data, session, options) {
         branches.forEach(function (b) { if (b.workflowId) onTree[b.workflowId] = true; });
         var wfRows = SEED["workflows:workflows"] ? SEED["workflows:workflows"].rows : [];
         var offTree = wfRows.filter(function (r) {
-          return (cellText(r[7]) || "Entity 1") === state.activeEntity && !onTree[r[0]];
+          return entityTagOf("workflows:workflows", r) === state.activeEntity && !onTree[r[0]];
         });
         var columns = PROCESS_CATEGORIES.map(function (c) {
           var inCat = branches.filter(function (b) { return b.category === c.name; });
@@ -24746,11 +24777,12 @@ export function initCrmApp(data, session, options) {
           '<p class="result-note">The one process tree for ' + esc(business) + ": how work flows through the business. " +
           branches.length + " workflow" + (branches.length === 1 ? "" : "s") + " · " + totalSteps + " steps · Total cost: <strong>" +
           money(totalCost) + "/mo</strong>. Click a workflow to open its builder, where steps, roles, and triggers are edited.</p></div>" +
+          (!branches.length ? '<p class="result-note">No workflows here yet. Add a branch for this business, or ask an admin to preview process tree repairs in Health → Doctor. Workflows from other businesses stay separate.</p>' : "") +
           '<div class="ptree-branches">' + columns + "</div>" +
           (editMode && offTree.length
             ? '<div class="ptree-add-existing"><label class="map-f-lbl">Add an existing workflow as a branch' +
               '<select class="map-f" id="ptreeExisting"><option value="">Pick a workflow</option>' +
-              offTree.map(function (r) { return '<option value="' + esc(r[0]) + '">' + esc(cellText(r[1])) + "</option>"; }).join("") +
+              offTree.map(function (r) { return '<option value="' + esc(r[0]) + '">' + esc(treeCell("workflows", r, "Workflow")) + "</option>"; }).join("") +
               '</select></label><button type="button" class="btn" id="ptreeAddExisting">Add to tree</button></div>'
             : "") +
           "</section>";
@@ -24765,6 +24797,7 @@ export function initCrmApp(data, session, options) {
         fetch("/api/work-queue?entity=" + encodeURIComponent(state.activeEntity || ""))
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (data) {
+            if (data && data.entity !== state.activeEntity) return;
             var box = $("ptreeQueue");
             if (!box || !data || !data.queue) {
               if (box) box.innerHTML = '<h2>Work on the process tree</h2><p class="result-note">Work queue unavailable right now.</p>';
@@ -27400,6 +27433,7 @@ export function initCrmApp(data, session, options) {
         fetch("/api/work-queue?entity=" + encodeURIComponent(state.activeEntity || ""))
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (data) {
+            if (data && data.entity !== state.activeEntity) return;
             if (!data) return;
             HOME_PREFERENCE = data.home || null;
             if (data.home === "process-tree" && state.module === "reporting" && state.sub === "my-day" && !state.page) {

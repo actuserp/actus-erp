@@ -118,6 +118,20 @@ export async function guardSeedRowWrite(
       }
     }
   }
+  if (dbKey === "sales:quote-lines" && after) {
+    const index = cols.findIndex(([name]) => name === "Quote");
+    const reference = index < 0 ? "" : String(after[index + 1] ?? "");
+    if (reference) {
+      const parentKey = "sales:quotes-and-proposals";
+      const parentId = reference.replace(/^@sb:sales:quotes-and-proposals:/, "");
+      const parent = await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ? FOR KEY SHARE")
+        .get(parentKey, parentId) as {cells: string} | undefined;
+      const parentCols = await seedCols(db, parentKey);
+      if (!parent || !parentCols || rowEntityTag(parentCols, JSON.parse(parent.cells)) !== rowEntityTag(cols, after)) {
+        throw new CompanyAccessError("Choose an existing quote in this business.");
+      }
+    }
+  }
   // Integration secrets never land in a settings cell (audit Batch
   // 1). The cell route diverts an Admin's secret write into the
   // encrypted store and blanks the cell before this guard runs, so a

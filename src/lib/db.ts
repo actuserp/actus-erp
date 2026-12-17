@@ -337,7 +337,8 @@ function createDb(bound?: PoolClient): ActusDb {
       try {
         await client.query("BEGIN");
         const result = await txContext.run(tx, () => fn(tx));
-        await client.query("COMMIT");
+        const committed = await client.query("COMMIT");
+        if (committed.command === "ROLLBACK") throw new Error("Transaction was rolled back before commit.");
         return result;
       } catch (err) {
         try {

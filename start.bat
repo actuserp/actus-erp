@@ -97,6 +97,14 @@ rem Generates ACTUS_WIDGET_SIGNING_SECRET into .env.local once when it
 rem is missing, so health does not fail 1/6. Value is never printed.
 node scripts\local-secret.mjs
 
+rem Apply only pending, tracked schema migrations. Never reseed on startup.
+call npm run db:migrate
+if errorlevel 1 (
+  echo ERROR: Database migration failed. Check the database target and connection above.
+  pause
+  exit /b 1
+)
+
 rem ---- Step 3: start the dev server in its own window ------------------
 rem start gives the window a title so it can be found again. cmd /k keeps
 rem the window open if the server stops, so its error stays visible.
