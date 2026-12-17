@@ -27,8 +27,9 @@ import { jsonResponse, parseDbKey } from "@/lib/crm-server";
 import { authJson, getSessionUser } from "@/lib/auth";
 import { logCsvExported } from "@/lib/audit";
 import { applyImportPreview, buildImportPreview, loadImportContext } from "@/lib/csv-import";
-import { displayValue, getDbRows, parseCsv, toCsv } from "@/lib/saved-search";
-import { DEFAULT_ENTITY, balanceSheet, coaForEntity, entityOfEntry, profitAndLoss } from "@/lib/accounting";
+import { displayValue, runSavedSearch, parseCsv, toCsv } from "@/lib/saved-search";
+import { balanceSheet, coaForEntity, entityOfEntry, profitAndLoss } from "@/lib/accounting";
+import { hiddenColumnIds } from "@/lib/column-access";
 import type { CoaRow, EntryRow, LineRow } from "@/lib/accounting";
 import { computeClientProfit, computeJobProfit, computeUnattributed } from "@/lib/profitability";
 
@@ -231,11 +232,15 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const dbKey = url.searchParams.get("dbKey") ?? "";
   const period = url.searchParams.get("period") || "2026-12";
-  const entity = url.searchParams.get("entity") || DEFAULT_ENTITY;
+  const entity = (url.searchParams.get("entity") || session.defaultEntity).trim();
+  if (!session.entities.includes(entity)) return authJson({error:"Business access required"}, 403);
+  const hidden = await hiddenColumnIds(db, dbKey, session);
   const computed =
     (await computedReportCsv(db, dbKey, period, entity)) ?? (await profitReportCsv(db, dbKey, entity));
   const name = dbKey.replace(/[^a-z0-9]+/gi, "-");
   if (computed !== null) {
+    if (hidden.length) return authJson({error:"Restricted report columns"}, 403);
+    await logCsvExported(db, session.name, dbKey);
     return new Response(computed, {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",
@@ -243,13 +248,14 @@ export async function GET(request: Request) {
       },
     });
   }
-  const data = await getDbRows(db, dbKey);
+  const data = await runSavedSearch(db, { dbKey, filters: [] }, undefined, hidden, entity);
+  if (data?.accessDenied) return authJson({error:"Export access denied"}, 403);
   if (!data) return jsonResponse({ error: "unknown database" }, 404);
   const headers = data.cols.map((c) => c.label);
   const rows: string[][] = [];
   for (const r of data.rows) {
     const row: string[] = [];
-    for (const c of data.cols) row.push(await displayValue(db, r.values[c.id]));
+    for (const c of data.cols) row.push(await displayValue(db, r.values[c.id], entity));
     rows.push(row);
   }
   await logCsvExported(db, session.name, dbKey);

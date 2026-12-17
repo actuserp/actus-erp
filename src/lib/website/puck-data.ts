@@ -79,6 +79,16 @@ export function makeBlock(type: WebsiteBlockType, props: Record<string, unknown>
   };
 }
 
+// For freshly generated templates only. Editor-created and stored block IDs
+// are permanent, including explicit anchors referenced by tour buttons.
+export function stableStarterBlocks(data: PuckData): PuckData {
+  return { ...data, content: data.content.map((block, i) => {
+    const { id } = block.props;
+    if (!id.startsWith(block.type + "-") || !/^[A-Za-z]+-[a-z0-9]+-\d+$/.test(id)) return block;
+    return { ...block, props: { ...block.props, id: "starter-" + block.type + "-" + (i + 1) } };
+  }) };
+}
+
 /** An empty page: title only, no blocks. */
 export function createEmptyPage(title = "Untitled page"): PuckData {
   return { root: { props: { title } }, content: [], zones: {} };

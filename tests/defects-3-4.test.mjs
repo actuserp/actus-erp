@@ -218,6 +218,7 @@ function loadCreateClient(apiOverrides = {}) {
     ...apiOverrides,
   };
   const code =
+    slice("function entityTagOf(dbKey, row)", "function isEntityScopedDb") +
     slice("function mapEntity(mp)", "function workflowForMap") +
     slice("function userMapCount()", "function mapStepCost") +
     "return { userMapCount, userMapRows, createProcessTreeFlow };";

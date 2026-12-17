@@ -287,13 +287,11 @@ test("corrective repair: live-shape fixture restores anchors and counts", () => 
     assert.ok(year >= 2000 && year <= 2026, "member since " + r[sinceIdx + 1]);
   }
 
-  // Entity access complete for Champ Kind and Veronica Corningstone.
+  // Repair must not grant access to additional businesses.
   const access = tables.get("users:entity-access");
   for (const name of ["Champ Kind", "Veronica Corningstone"]) {
     const row = [...access.rows.values()].find((r) => r[1] === name);
-    for (const tag of ["Entity 2", "Entity 5", "Entity 6", "Entity 7", "Entity 8"]) {
-      assert.ok(String(row[2]).includes(tag), name + " missing " + tag);
-    }
+    assert.equal(row[2], name === "Champ Kind" ? "Entity 2" : "Entity 2, Entity 5");
   }
 
   // Accounting rows no longer leak: Demo accounting tables carry the

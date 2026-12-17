@@ -62,6 +62,7 @@ function loadClient(overrides = {}) {
     saveSeedCustomValue: async (dbKey, colId, rowId, value) => { calls.customValues.push({ dbKey, colId, rowId, value }); return { ok: true }; },
   };
   const code =
+    slice("function entityTagOf(dbKey, row)", "function isEntityScopedDb") +
     slice("function mapEntity(mp)", "function workflowForMap") +
     slice("function userMapCount()", "function mapStepCost") +
     "return { mapSelectOptions, userMapCount, userMapRows, processTreeRoleOptions, createTreeCategoryPickerHtml, createProcessTreeFlow };";

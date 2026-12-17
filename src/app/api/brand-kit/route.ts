@@ -26,16 +26,21 @@ function permitted(session: { role: string; entities: string[] }, entity: string
 const EDIT_ROLES = new Set(["Admin", "Owner", "Finance", "Manager", "Field lead"]);
 
 export async function GET(request: Request) {
-  const session = await getSessionUser(request);
-  if (!session) return authJson({ error: "Not signed in" }, 401);
-  const entity = normalizeEntityTag(
-    new URL(request.url).searchParams.get("entity") || session.defaultEntity
-  );
-  if (!permitted(session, entity)) {
-    return authJson({ error: "You do not have access to that business." }, 403);
+  try {
+    const session = await getSessionUser(request);
+    if (!session) return authJson({ error: "Not signed in" }, 401);
+    const entity = normalizeEntityTag(
+      new URL(request.url).searchParams.get("entity") || session.defaultEntity
+    );
+    if (!permitted(session, entity)) {
+      return authJson({ error: "You do not have access to that business." }, 403);
+    }
+    const stored = await getBrandKit(getDb(), entity);
+    return authJson({ ok: true, ...stored });
+  } catch (err) {
+    console.error("Brand Kit read failed", err);
+    return authJson({ error: "Could not load Brand Kit. Check the database connection and migrations." }, 500);
   }
-  const stored = await getBrandKit(getDb(), entity);
-  return authJson({ ok: true, ...stored });
 }
 
 export async function POST(request: Request) {

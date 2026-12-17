@@ -106,9 +106,11 @@ test("friction: dashboard selection and account sub-page persist", () => {
   assert.match(crm, /actus-account-tab/);
 });
 
-test("add tab creates immediately, setup lives on the page", () => {
-  assert.match(crm, /Adding a tab adds the tab\. No modal form first/);
-  assert.match(crm, /label: "Untitled tab"/);
+test("add tab waits for a name and confirmation, setup lives on the page", () => {
+  const flow = crm.slice(crm.indexOf("function addTabFlow("), crm.indexOf("var TAB_TEMPLATE_COLS"));
+  assert.match(flow, /openModal\([\s\S]*mTabName[\s\S]*"Create", function \(\)[\s\S]*if \(!label\)[\s\S]*return false;[\s\S]*api\.workspaceTab\(body\)/);
+  assert.match(flow, /label: label/);
+  assert.doesNotMatch(flow, /Untitled tab/);
   assert.match(crm, /config: \{ setup: true/);
   assert.doesNotMatch(crm, /mTabKind/);
   assert.match(crm, /function tabSetupPanelHtml\(tab\)/);

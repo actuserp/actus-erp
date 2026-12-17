@@ -7,7 +7,7 @@
 // CustomCss block, whose CSS is sanitized and scoped here before any
 // surface renders it.
 
-import { makeBlock, validatePuckData, type PuckData } from "./puck-data";
+import { makeBlock, stableStarterBlocks, validatePuckData, type PuckData } from "./puck-data";
 import { ACTUS_FOOTER, ACTUS_HEADER_LINKS } from "./actus-footer";
 import { ACTUS_TOUR_ITEMS } from "./product-tour";
 
@@ -661,5 +661,5 @@ export function actusStarterPage(): PuckData {
     ],
     zones: {},
   };
-  return validatePuckData(data) ?? data;
+  return stableStarterBlocks(validatePuckData(data) ?? data);
 }

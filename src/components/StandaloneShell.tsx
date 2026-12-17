@@ -50,7 +50,7 @@ export default function StandaloneShell({ active, children }: { active: Standalo
   const appRef = useRef<HTMLDivElement>(null);
   const [session, setSession] = useState<AuthSession | null | undefined>(undefined);
   const [pageHost, setPageHost] = useState<HTMLElement | null>(null);
-
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     let cancelled = false;
     fetchSession()
@@ -64,17 +64,28 @@ export default function StandaloneShell({ active, children }: { active: Standalo
     const root = appRef.current;
     if (!root || root.dataset.crmInit === "1") return;
     root.dataset.crmInit = "1";
+    let cancelled = false;
+    setFailed(false);
     Promise.all([
       fetch("/api/state").then((r) => (r.ok ? r.json() : Promise.reject(new Error("state")))),
       fetch("/api/maps").then((r) => (r.ok ? r.json() : { maps: {} })),
     ])
       .then(([state, maps]) => {
+        if (cancelled) return;
         initCrmApp({ ...state, maps: maps.maps || {}, version: versionInfo }, session, { externalPage: active });
         setPageHost(document.getElementById("pageInner"));
       })
-      .catch(() => { root.dataset.crmInit = ""; });
+      .catch(() => { if (!cancelled) setFailed(true); });
+    return () => { cancelled = true; root.dataset.crmInit = ""; };
   }, [session, active]);
 
+  if (failed) return (
+    <main role="alert">
+      <p>Could not load the ERP sidebar. Your page is still available after reconnecting.</p>
+      <button onClick={() => window.location.reload()}>Retry</button>{" "}
+      <a href="/erp">Back to ERP</a>
+    </main>
+  );
   if (session === null) {
     return (
       <div>

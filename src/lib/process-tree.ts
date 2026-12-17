@@ -585,27 +585,30 @@ export async function planProcessTreeConsolidationFromDb(
   try {
     mapRows = (await db
       .prepare(
-        "SELECT id, title, seed_key, current_json, after_a_json, after_b_json, after_c_json, entity FROM process_maps"
+        "SELECT id, title, seed_key, current_json, after_a_json, after_b_json, after_c_json, entity FROM process_maps ORDER BY id"
       )
       .all()) as Record<string, unknown>[];
-  } catch {
+  } catch (error) {
+    if (typeof db.withTransaction === "function") throw error;
     return empty; // No maps table yet: nothing to consolidate.
   }
   let hasRevisionColumn = false;
   try {
     await db.prepare("SELECT revision FROM process_maps LIMIT 1").all();
     hasRevisionColumn = true;
-  } catch {
+  } catch (error) {
+    if (typeof db.withTransaction === "function") throw error;
     hasRevisionColumn = false;
   }
 
   const readRows = async (dbKey: string) => {
     try {
       const rows = (await db
-        .prepare("SELECT id, cells FROM seed_rows WHERE db_key = ? ORDER BY position ASC")
+        .prepare("SELECT id, cells FROM seed_rows WHERE db_key = ? ORDER BY position ASC, id")
         .all(dbKey)) as { id: string; cells: string }[];
       return rows.map((r) => ({ id: r.id, cells: (parseJson(r.cells) as unknown[]) ?? [] }));
-    } catch {
+    } catch (error) {
+      if (typeof db.withTransaction === "function") throw error;
       return [];
     }
   };
@@ -637,7 +640,8 @@ export async function planProcessTreeConsolidationFromDb(
         workflowMapLinks[v.row_id] = text;
       }
     }
-  } catch {
+  } catch (error) {
+    if (typeof db.withTransaction === "function") throw error;
     /* custom values unreadable: categories fall back to defaults */
   }
 
@@ -647,7 +651,8 @@ export async function planProcessTreeConsolidationFromDb(
       .prepare("SELECT entity, map_id, design_key FROM process_design_archive")
       .all()) as { entity: string; map_id: string; design_key: string }[];
     for (const r of rows) archivedKeys.add(r.entity + "|" + r.map_id + "|" + r.design_key);
-  } catch {
+  } catch (error) {
+    if (typeof db.withTransaction === "function") throw error;
     /* archive table not created yet */
   }
 
@@ -655,7 +660,7 @@ export async function planProcessTreeConsolidationFromDb(
   try {
     const rows = (await db
       .prepare(
-        "SELECT id, entity, map_id, phase, graph_json FROM process_versions WHERE phase <> 'current'"
+        "SELECT id, entity, map_id, phase, graph_json FROM process_versions WHERE phase <> 'current' ORDER BY id"
       )
       .all()) as { id: string; entity: string; map_id: string; phase: string; graph_json: string }[];
     legacyVersions = rows.map((r) => ({
@@ -665,7 +670,8 @@ export async function planProcessTreeConsolidationFromDb(
       designKey: r.phase,
       graph: parseJson(r.graph_json),
     }));
-  } catch {
+  } catch (error) {
+    if (typeof db.withTransaction === "function") throw error;
     legacyVersions = [];
   }
 
@@ -673,7 +679,7 @@ export async function planProcessTreeConsolidationFromDb(
   try {
     const rows = (await db
       .prepare(
-        "SELECT entity, map_id, chosen_phase, note FROM process_design_choices WHERE chosen_phase <> 'current'"
+        "SELECT entity, map_id, chosen_phase, note FROM process_design_choices WHERE chosen_phase <> 'current' ORDER BY entity, map_id"
       )
       .all()) as { entity: string; map_id: string; chosen_phase: string; note: string }[];
     legacyChoices = rows.map((r) => ({
@@ -682,16 +688,28 @@ export async function planProcessTreeConsolidationFromDb(
       designKey: r.chosen_phase,
       note: r.note ?? "",
     }));
-  } catch {
+  } catch (error) {
+    if (typeof db.withTransaction === "function") throw error;
     legacyChoices = [];
   }
 
+  // Column positions can change when an install upgrades or adds fields.
+  const reader = async (key: string, fallback: string[]) => {
+    const row = await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(key) as { cols: string } | undefined;
+    const labels = row ? (JSON.parse(row.cols) as string[][]).map(c => c[0].trim()) : fallback;
+    return (cells: unknown[], label: string) => {
+      const index = labels.indexOf(label);
+      return index < 0 ? "" : cellText(cells[index + 1]).trim();
+    };
+  };
+  const workflow = await reader("workflows:workflows", ["Workflow", "Trigger", "Runs", "Status", "Due", "Role", "Entity"]);
+  const tree = await reader("workflows:process-maps", ["Process tree", "Steps", "Owner", "Updated", "Entity"]);
   const scopedWorkflowRows = workflowSeedRows
     .map((r) => ({
       id: r.id,
-      title: cellText(r.cells[1]),
-      role: cellText(r.cells[6]),
-      entity: normalizeEntityTag(cellText(r.cells[7])),
+      title: workflow(r.cells, "Workflow"),
+      role: workflow(r.cells, "Role"),
+      entity: normalizeEntityTag(workflow(r.cells, "Entity")),
     }))
     .filter((r) => inScope(r.entity));
   const scopedWorkflowIds = new Set(scopedWorkflowRows.map((r) => r.id));
@@ -711,10 +729,10 @@ export async function planProcessTreeConsolidationFromDb(
     treeRows: treeSeedRows
       .map((r) => ({
         id: r.id,
-        title: cellText(r.cells[1]),
-        steps: Number(r.cells[2]) || 0,
-        owner: cellText(r.cells[3]),
-        entity: normalizeEntityTag(cellText(r.cells[5])),
+        title: tree(r.cells, "Process tree"),
+        steps: Number(tree(r.cells, "Steps")) || 0,
+        owner: tree(r.cells, "Owner"),
+        entity: normalizeEntityTag(tree(r.cells, "Entity")),
       }))
       .filter((r) => inScope(r.entity)),
     workflowRows: scopedWorkflowRows,
@@ -782,7 +800,8 @@ export async function applyProcessTreeConsolidation(
       await db
         .prepare("DELETE FROM process_design_choices WHERE entity = ? AND map_id = ?")
         .run(choice.entity, choice.mapId);
-    } catch {
+    } catch (error) {
+      if (typeof db.withTransaction === "function") throw error;
       /* choices table absent on this install */
     }
   }
@@ -798,7 +817,8 @@ export async function applyProcessTreeConsolidation(
         .prepare("SELECT cols FROM seed_dbs WHERE key = 'workflows:workflows'")
         .get()) as { cols: string } | undefined;
       if (row) cols = parseJson(row.cols) as [string, string?][];
-    } catch {
+    } catch (error) {
+      if (typeof db.withTransaction === "function") throw error;
       /* canonical columns stand */
     }
     for (const wf of plan.workflowInserts) {
@@ -830,7 +850,8 @@ export async function applyProcessTreeConsolidation(
                 "ON CONFLICT (db_key, row_id) DO NOTHING"
             )
             .run("workflows:workflows", wf.id, today, actor, today, actor);
-        } catch {
+        } catch (error) {
+          if (typeof db.withTransaction === "function") throw error;
           /* meta is best effort */
         }
       }
@@ -841,7 +862,8 @@ export async function applyProcessTreeConsolidation(
               "ON CONFLICT (db_key, col_id, row_id) DO NOTHING"
           )
           .run(wf.id, JSON.stringify(wf.category));
-      } catch {
+      } catch (error) {
+        if (typeof db.withTransaction === "function") throw error;
         /* category column absent */
       }
     }
@@ -854,7 +876,8 @@ export async function applyProcessTreeConsolidation(
             "ON CONFLICT (db_key, col_id, row_id) DO UPDATE SET value = EXCLUDED.value"
         )
         .run(link.workflowId, JSON.stringify(link.mapId));
-    } catch {
+    } catch (error) {
+      if (typeof db.withTransaction === "function") throw error;
       /* link column absent */
     }
   }

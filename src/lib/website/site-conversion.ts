@@ -72,7 +72,7 @@ export function actusSiteOwnership(
   // across both ids. Every Actus-named site row id is an alias of the
   // one Actus site; pages naming an alias belong and normalize to
   // the canonical id instead of quarantining forever.
-  if (cell) return cell === siteId || cell === "wb-site-actus" || cell === "Actus ERP" || aliases.includes(cell) ? "actus" : "other-site";
+  if (cell) return cell === siteId || cell === "wb-site-actus" || /^Actus ERP(?: website| site)?$/i.test(cell) || aliases.includes(cell) ? "actus" : "other-site";
   return row.id.startsWith("wb-actus-") ? "actus" : "ambiguous";
 }
 export function belongsToActusSite(row: { id: string; site: string }, siteId: string, aliases: readonly string[] = []): boolean {
@@ -148,7 +148,27 @@ export function convertPageData(data: PuckData, slug: string): PuckData {
 }
 
 
-const OLD_HOME_HEADING = /runs itself|erp for small businesses\.?$/i;
+const OLD_HOME_HEADING = /runs itself|erp for small businesses\.?$|^Open source ERP for small business, run from one process tree\.?$|^Run the whole business from one process tree\.?$/i;
+const OLD_SUBHEADINGS = new Set([
+  "Actus maps how work flows, finds the constraint holding growth back, and keeps CRM, sales, projects, accounting, and your website in one place.",
+  "Actus is field service software for small business and service business management for agencies. Process mapping shows how work flows, the constraint view finds what holds growth back, and open source CRM, sales, projects, open source accounting, payroll for small business, and your website live in one business dashboard."
+]);
+const legacyDesign: Record<string, RegExp> = {
+  fontHeading: /^system-ui(?:,\s*-apple-system)?(?:,\s*sans-serif)?$/i,
+  fontBody: /^system-ui(?:,\s*-apple-system)?(?:,\s*sans-serif)?$/i,
+  colorPrimary: /^#(?:1d4ed8|2563eb)$/i,
+  colorSecondary: /^#0f766e$/i,
+  colorText: /^#1a1d21$/i,
+};
+
+export function refreshActusDesign(design: Record<string, unknown>, starter: PuckData) {
+  const next = { ...design };
+  const defaults = starter.root?.props?.design as Record<string, unknown> | undefined;
+  for (const [key, pattern] of Object.entries(legacyDesign)) {
+    if (defaults?.[key] && pattern.test(String(design[key] ?? "").trim())) next[key] = defaults[key];
+  }
+  return next;
+}
 
 /** True when a stored Actus home body still carries the pre-v2 design. */
 export function homeNeedsRefresh(data: PuckData): boolean {
@@ -160,7 +180,10 @@ export function homeNeedsRefresh(data: PuckData): boolean {
     && !(Array.isArray(footer.props.socialLinks) && (footer.props.socialLinks as unknown[]).length);
   const simpleHeader = !!header && (!Array.isArray(header.props.links) || (header.props.links as unknown[]).length <= 4);
   const tour = content.find((b) => b.type === "ProductTour");
-  return !content.some((b) => b.type === "ProductTour")
+  const design = data.root?.props?.design as Record<string, unknown> | undefined;
+  return Object.entries(legacyDesign).some(([key, pattern]) => pattern.test(String(design?.[key] ?? "").trim()))
+    || (hero?.props.align === "left" && hero.props.background === "dark")
+    || !tour
     || !hero || OLD_HOME_HEADING.test(String(hero.props.heading ?? ""))
     || !hero.props.secondaryLabel || simpleFooter || simpleHeader
     || hero.props.paddingY === undefined || (!!tour && tour.props.paddingY === undefined);
@@ -198,24 +221,24 @@ export function refreshActusHome(data: PuckData, starter: PuckData): PuckData {
     } else {
       const hero = content[heroIdx];
       const seeded = OLD_HOME_HEADING.test(String(hero.props.heading ?? ""));
+      const legacyLayout = hero.props.align === "left" && hero.props.background === "dark";
+      const waitlist = /^(?:join (?:the )?waitlist|get on the waitlist)$/i.test(String(hero.props.ctaLabel ?? ""))
+        && ["", "/", "/waitlist", "#waitlist"].includes(String(hero.props.ctaHref ?? ""));
       content[heroIdx] = {
         type: "Hero",
         props: {
           ...starterHero.props,
           ...hero.props,
-          ...(seeded ? {
-            heading: starterHero.props.heading,
-            subheading: starterHero.props.subheading,
-            ctaLabel: starterHero.props.ctaLabel,
-            ctaHref: starterHero.props.ctaHref,
-          } : {}),
+          ...(seeded ? { heading: starterHero.props.heading } : {}),
+          ...(OLD_SUBHEADINGS.has(String(hero.props.subheading)) ? { subheading: starterHero.props.subheading } : {}),
+          ...(waitlist ? { ctaLabel: starterHero.props.ctaLabel, ctaHref: starterHero.props.ctaHref } : {}),
           secondaryLabel: hero.props.secondaryLabel || starterHero.props.secondaryLabel,
           secondaryTargetBlockId: hero.props.secondaryTargetBlockId || starterHero.props.secondaryTargetBlockId,
           secondaryStartItemId: hero.props.secondaryStartItemId || starterHero.props.secondaryStartItemId,
           paddingY: hero.props.paddingY ?? starterHero.props.paddingY,
-          align: hero.props.align ?? starterHero.props.align,
-          background: hero.props.background ?? starterHero.props.background,
-          width: hero.props.width ?? starterHero.props.width,
+          align: (!legacyLayout ? hero.props.align : undefined) ?? starterHero.props.align,
+          background: (!legacyLayout ? hero.props.background : undefined) ?? starterHero.props.background,
+          width: (!legacyLayout ? hero.props.width : undefined) ?? starterHero.props.width,
           headingScale: hero.props.headingScale ?? starterHero.props.headingScale,
         },
       };
@@ -228,7 +251,10 @@ export function refreshActusHome(data: PuckData, starter: PuckData): PuckData {
     content = content.map((b) => b.type === "ProductTour" && b.props.paddingY === undefined
       ? { type: b.type, props: { ...b.props, paddingY: starterTour.props.paddingY } } : b);
   }
-  return { root: data.root, content, zones: data.zones ?? {} };
+  const props = data.root?.props;
+  const design = props?.design as Record<string, unknown> | undefined;
+  const root = design ? { ...data.root, props: { ...props, design: refreshActusDesign(design, starter) } } : data.root;
+  return { root, content, zones: data.zones ?? {} };
 }
 
 export type ConversionRow = {
@@ -268,13 +294,13 @@ export type ConversionPlan = {
  * template on the stable site ID produce no change, so a second run
  * is zero. Unparseable bodies are left untouched.
  */
-export function planConversion(rows: ConversionRow[], siteId: string, opts: { homeStarter?: PuckData; siteAliases?: readonly string[] } = {}): ConversionPlan {
+export function planConversion(rows: ConversionRow[], siteId: string, opts: { homeStarter?: PuckData; recoverSeedIds?: ReadonlySet<string>; siteAliases?: readonly string[] } = {}): ConversionPlan {
   const changes: ConversionChange[] = [];
   const quarantined: ConversionQuarantine[] = [];
   const rollback: ConversionPlan["rollback"] = [];
   const after: ConversionPlan["after"] = [];
   for (const row of rows) {
-    const ownership = actusSiteOwnership(row, siteId, opts.siteAliases ?? []);
+    const ownership = opts.recoverSeedIds?.has(row.id) ? "actus" : actusSiteOwnership(row, siteId, opts.siteAliases ?? []);
     if (ownership !== "actus") {
       quarantined.push({
         id: row.id, slug: row.slug, title: row.title, status: row.status, site: row.site,
@@ -300,6 +326,7 @@ export function planConversion(rows: ConversionRow[], siteId: string, opts: { ho
     const next = bound && !staleHome ? refreshed : convertPageData(refreshed, row.slug);
     const nextBody = JSON.stringify(next);
     const nextSite = siteId || row.site;
+    if (siteOk && templateOk && nextBody === row.body) continue;
     changes.push({
       id: row.id, slug: row.slug, templateId: wantTemplate,
       special: classifySlug(row.slug).special,
