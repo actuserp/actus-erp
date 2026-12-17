@@ -16627,7 +16627,7 @@ export function initCrmApp(data, session, options) {
               if (state.activeEntity !== entity) return;
               if (!json || !json.result || json.result.accessDenied) { toast("Could not run this report. Check your access."); return; }
               var res = json.result;
-              res.rows = res.rows.map(function (row) { return { id: row.id, vals: row.values, raws: row.values }; });
+              res.rows = res.rows.map(function (row) { return { id: row.id, vals: row.displayValues || row.values, raws: row.values }; });
               REPORT_RUNS[entity + ":" + rep.id] = res;
               rep.lastRun = json.lastRun;
               renderPage();

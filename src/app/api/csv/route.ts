@@ -30,6 +30,8 @@ import { applyImportPreview, buildImportPreview, loadImportContext } from "@/lib
 import { displayValue, runSavedSearch, parseCsv, toCsv } from "@/lib/saved-search";
 import { balanceSheet, coaForEntity, entityOfEntry, profitAndLoss } from "@/lib/accounting";
 import { hiddenColumnIds } from "@/lib/column-access";
+import { filterSeedRowsByLocation, locationGrantsByEntity } from "@/lib/company-access";
+import { listLocationGrants } from "@/lib/accounting-reports";
 import type { CoaRow, EntryRow, LineRow } from "@/lib/accounting";
 import { computeClientProfit, computeJobProfit, computeUnattributed } from "@/lib/profitability";
 
@@ -43,7 +45,7 @@ const COMPUTED_REPORTS = new Set(["accounting:general-ledger", "accounting:profi
 // computed live from jobs, time, expenses, and invoices.
 const PROFIT_REPORTS = new Set(["reporting:job-costing-and-profitability", "reporting:client-profitability"]);
 
-async function profitReportCsv(db: ReturnType<typeof getDb>, dbKey: string, entity: string): Promise<string | null> {
+async function profitReportCsv(db: ReturnType<typeof getDb>, dbKey: string, entity: string, locationGrants?: Map<string, Set<string>> | null): Promise<string | null> {
   if (!PROFIT_REPORTS.has(dbKey)) return null;
   const companies = (
     (await db.prepare("SELECT data FROM crm_records WHERE db = ? ORDER BY position ASC").all("companies")) as { data: string }[]
@@ -57,10 +59,10 @@ async function profitReportCsv(db: ReturnType<typeof getDb>, dbKey: string, enti
     return tag === entity;
   };
   const jobs = computeJobProfit({
-    jobs: await seedTableRows(db, "projects:jobs"),
+    jobs: await seedTableRows(db, "projects:jobs", locationGrants),
     time: await seedTableRows(db, "projects:time-tracking"),
-    expenses: await seedTableRows(db, "accounting:expenses-and-receipts"),
-    invoices: await seedTableRows(db, "accounting:invoices-and-payments"),
+    expenses: await seedTableRows(db, "accounting:expenses-and-receipts", locationGrants),
+    invoices: await seedTableRows(db, "accounting:invoices-and-payments", locationGrants),
     users: await seedTableRows(db, "users:users"),
     companyName,
     companyEntity,
@@ -97,8 +99,8 @@ async function profitReportCsv(db: ReturnType<typeof getDb>, dbKey: string, enti
       tot.revenue > 0 ? ((tot.profit / tot.revenue) * 100).toFixed(1) : "",
     ]);
     const unattributed = computeUnattributed({
-      invoices: await seedTableRows(db, "accounting:invoices-and-payments"),
-      expenses: await seedTableRows(db, "accounting:expenses-and-receipts"),
+      invoices: await seedTableRows(db, "accounting:invoices-and-payments", locationGrants),
+      expenses: await seedTableRows(db, "accounting:expenses-and-receipts", locationGrants),
       companyEntity,
       activeEntity: entity,
       visible,
@@ -119,7 +121,7 @@ async function profitReportCsv(db: ReturnType<typeof getDb>, dbKey: string, enti
   }
   const clients = computeClientProfit({
     jobs,
-    invoices: await seedTableRows(db, "accounting:invoices-and-payments"),
+    invoices: await seedTableRows(db, "accounting:invoices-and-payments", locationGrants),
     companyName,
     companyEntity,
     activeEntity: entity,
@@ -148,21 +150,38 @@ async function profitReportCsv(db: ReturnType<typeof getDb>, dbKey: string, enti
   return toCsv(["Client", "Jobs", "Revenue", "Cost", "Profit", "Margin %"], rows);
 }
 
-async function seedTableRows(db: ReturnType<typeof getDb>, key: string): Promise<unknown[][]> {
-  return (
+async function seedTableRows(
+  db: ReturnType<typeof getDb>,
+  key: string,
+  locationGrants?: Map<string, Set<string>> | null
+): Promise<unknown[][]> {
+  const rows = (
     (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ? ORDER BY position ASC").all(key)) as { cells: string }[]
   ).map((r) => JSON.parse(r.cells) as unknown[]);
+  if (!locationGrants || !locationGrants.size) return rows;
+  // Location restriction (Codex PR #56): computed report CSVs read
+  // seed rows directly, so they narrow by the caller's grants the
+  // same way list views and saved-search reports do. Journal lines
+  // follow their entry's location.
+  if (key === "accounting:journal-lines") {
+    const entries = await seedTableRows(db, "accounting:journal-entries", locationGrants);
+    const visible = new Set(entries.map((e) => String(e[0])));
+    return rows.filter((r) => visible.has(String(r[2] ?? "").replace(/^@sb:accounting:journal-entries:/, "")));
+  }
+  const meta = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(key)) as { cols: string } | undefined;
+  if (!meta) return rows;
+  return filterSeedRowsByLocation(key, JSON.parse(meta.cols) as [string, string?][], rows, locationGrants);
 }
 
 function money(n: number): string {
   return (Number(n) || 0).toFixed(2);
 }
 
-async function computedReportCsv(db: ReturnType<typeof getDb>, dbKey: string, period: string, entity: string): Promise<string | null> {
+async function computedReportCsv(db: ReturnType<typeof getDb>, dbKey: string, period: string, entity: string, locationGrants?: Map<string, Set<string>> | null): Promise<string | null> {
   if (!COMPUTED_REPORTS.has(dbKey)) return null;
   const coa = await seedTableRows(db, "accounting:chart-of-accounts") as unknown as CoaRow[];
-  const entries = await seedTableRows(db, "accounting:journal-entries") as unknown as EntryRow[];
-  const lines = await seedTableRows(db, "accounting:journal-lines") as unknown as LineRow[];
+  const entries = await seedTableRows(db, "accounting:journal-entries", locationGrants) as unknown as EntryRow[];
+  const lines = await seedTableRows(db, "accounting:journal-lines", locationGrants) as unknown as LineRow[];
   const entriesById = new Map(entries.map((e) => [e[0], e]));
   if (dbKey === "accounting:balance-sheet") {
     const bs = balanceSheet(coa, lines, entriesById, period, entity);
@@ -235,8 +254,11 @@ export async function GET(request: Request) {
   const entity = (url.searchParams.get("entity") || session.defaultEntity).trim();
   if (!session.entities.includes(entity)) return authJson({error:"Business access required"}, 403);
   const hidden = await hiddenColumnIds(db, dbKey, session);
+  const locationGrants = session.role === "Admin" || session.role === "Owner"
+    ? null
+    : locationGrantsByEntity(session.role, await listLocationGrants(db, [session.name, session.email || "", session.userId || ""]));
   const computed =
-    (await computedReportCsv(db, dbKey, period, entity)) ?? (await profitReportCsv(db, dbKey, entity));
+    (await computedReportCsv(db, dbKey, period, entity, locationGrants)) ?? (await profitReportCsv(db, dbKey, entity, locationGrants));
   const name = dbKey.replace(/[^a-z0-9]+/gi, "-");
   if (computed !== null) {
     if (hidden.length) return authJson({error:"Restricted report columns"}, 403);
@@ -248,7 +270,7 @@ export async function GET(request: Request) {
       },
     });
   }
-  const data = await runSavedSearch(db, { dbKey, filters: [] }, undefined, hidden, entity);
+  const data = await runSavedSearch(db, { dbKey, filters: [] }, undefined, hidden, entity, locationGrants);
   if (data?.accessDenied) return authJson({error:"Export access denied"}, 403);
   if (!data) return jsonResponse({ error: "unknown database" }, 404);
   const headers = data.cols.map((c) => c.label);

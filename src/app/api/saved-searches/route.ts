@@ -16,8 +16,19 @@ import {
 import { legacyFieldsFromChart, normalizeBlocks, normalizeChartConfig } from "@/lib/charting";
 import { getSessionUser, supabaseAuthConfigured } from "@/lib/auth";
 import { hiddenColumnIds, resolveActingUser } from "@/lib/column-access";
+import { locationGrantsByEntity } from "@/lib/company-access";
+import { listLocationGrants } from "@/lib/accounting-reports";
 
 export const dynamic = "force-dynamic";
+
+// Location grants for the caller, or null when unrestricted
+// (Admin, Owner, or no grant rows). Server-run reports and their
+// CSV narrow to the granted locations, like list views do.
+async function callerLocationGrants(db: ReturnType<typeof getDb>, caller: Awaited<ReturnType<typeof resolveActingUser>>) {
+  if (!caller || caller.role === "Admin" || caller.role === "Owner") return null;
+  return locationGrantsByEntity(caller.role, await listLocationGrants(db, [caller.name, caller.email || "", caller.userId || ""]));
+}
+
 
 export async function GET(request: Request) {
   const db = getDb();
@@ -34,7 +45,7 @@ export async function GET(request: Request) {
     const caller = await resolveActingUser(db, session);
     const hidden = await hiddenColumnIds(db, search.def.dbKey, caller);
     const entity = search.entity || session?.defaultEntity || "Entity 1";
-    const result = await runSavedSearch(db, search.def, localToday(), hidden, entity);
+    const result = await runSavedSearch(db, search.def, localToday(), hidden, entity, await callerLocationGrants(db, caller));
     if (result?.accessDenied) return jsonResponse({error:"Report access denied"}, 403);
     if (!result) return jsonResponse({ error: "unknown database" }, 404);
     const cols = search.def.columns
@@ -80,7 +91,7 @@ export async function POST(request: Request) {
     const entity = search.entity || fallback;
     if (!allowed(entity)) return denied();
     const hidden = await hiddenColumnIds(db, search.def.dbKey, caller);
-    const result = await runSavedSearch(db, search.def, today, hidden, entity);
+    const result = await runSavedSearch(db, search.def, today, hidden, entity, await callerLocationGrants(db, caller));
     if (result?.accessDenied) return jsonResponse({error:"Report access denied"}, 403);
     if (!result) return jsonResponse({ error: "unknown database" }, 404);
     await db.prepare("UPDATE saved_searches SET last_run = ? WHERE id = ?").run(today, search.id);
