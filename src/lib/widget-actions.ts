@@ -20,7 +20,7 @@
 // keying as widget_data, so reinstalling a prior widget version
 // preserves data and history.
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { ActusDb } from "./db";
 import { logAuditEvent } from "./audit";
 import { insertMeta, localToday } from "./crm-server";
@@ -906,7 +906,12 @@ export async function createRetainerFollowUpTask(
     entity: input.entity, install: input.install, manifest: input.manifest,
     actor: input.actor, actionId: "follow-up-task", idempotencyKey: input.idempotencyKey,
   }, async (tx) => {
-    const taskId = "wtask-" + Buffer.from(input.exception.taskKey).toString("hex").slice(0, 24);
+    // Hash the whole task key (Codex PR #53): a hex slice of the
+    // shared "retainer-followup:" prefix gave every exception the
+    // same id. The hash is stable per client + agreement + week,
+    // so retries still land on the same task.
+    const taskId = "wtask-" + createHash("sha256")
+      .update(input.exception.taskKey).digest("hex").slice(0, 24);
     const prior = (await tx.prepare(
       "SELECT id FROM seed_rows WHERE db_key = 'projects:tasks' AND id = ?"
     ).get(taskId)) as { id: string } | undefined;

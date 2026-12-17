@@ -115,7 +115,18 @@ export function buildBaselineInventory(root, target = {}) {
   }
   const secretFiles = files.filter((f) => SECRET_FILE.test(f) && !f.endsWith(".env.example"));
   const privateSeed = files.filter((f) => f.startsWith("seed-data-private/"));
-  const buildArtifacts = files.filter((f) => f.startsWith(".next/") || f.includes("/node_modules/"));
+  // Build artifacts are recorded, never silently skipped: a .next
+  // or node_modules directory anywhere in the tree (the walk does
+  // not descend into it, so the inventory stays usable) is listed
+  // here and makes the report not clean. Files under such a
+  // directory, if any slipped past the walk, count too.
+  const artifactDirs = found.skippedDirs
+    .map((d) => d.split(path.sep).join("/"))
+    .filter((d) => [".next", "node_modules"].includes(d.split("/").pop()));
+  const buildArtifacts = [...new Set([
+    ...artifactDirs.map((d) => d + "/"),
+    ...files.filter((f) => f.startsWith(".next/") || f.includes("/node_modules/") || f.startsWith("node_modules/")),
+  ])].sort();
 
   const pkg = readJson(path.join(absRoot, "package.json")) || {};
   const version = readJson(path.join(absRoot, "src/lib/version.json"));

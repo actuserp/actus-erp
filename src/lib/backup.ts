@@ -904,6 +904,9 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
   hosted_usage_events: { cols: [{name:"event_key"},{name:"installation_id"},{name:"metric"},{name:"quantity",num:true},{name:"unit"},{name:"period"},{name:"source"},{name:"correction_of"},{name:"created_at"}], orderBy: "installation_id, period, metric" },
   hosted_referral_accruals: { cols: [{name:"accrual_key"},{name:"subscription_id"},{name:"invoice_id"},{name:"invoice_line"},{name:"terms_version"},{name:"basis_cents",num:true},{name:"accrued_cents",num:true},{name:"status"},{name:"created_at"}], orderBy: "subscription_id, invoice_id" },
   hosted_pilot_decisions: { cols: [{name:"id"},{name:"decided_at"},{name:"decision"},{name:"evidence_json"},{name:"cost_per_installation_cents",num:true},{name:"decided_by"}], orderBy: "decided_at, id" },
+  // AI request ledger (migration 0042): chat budget counts.
+  // References only, never a key value, prompt, or reply.
+  ai_request_log: { cols: [{name:"id"},{name:"entity"},{name:"kind"},{name:"provider"},{name:"provider_key_id"},{name:"model"},{name:"actor"},{name:"created_at"}], orderBy: "entity, created_at" },
 };
 
 function parseJsonColumn(value: unknown): unknown {
@@ -1093,6 +1096,8 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
         "process_run_transfers", "notification_outbox",
         "hosted_installations", "hosted_support_grants", "hosted_billing_events",
         "hosted_usage_events", "hosted_referral_accruals", "hosted_pilot_decisions",
+        // Migration 0042 (AI request ledger) likewise.
+        "ai_request_log",
       ].includes(name)) {
         tables[name] = [];
         continue;

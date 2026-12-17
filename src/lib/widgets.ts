@@ -1790,7 +1790,11 @@ export async function authorizeWidgetBridge(
   input: {
     entity: string; ownerEmail: string; installId?: string;
     slug?: string; scope?: string; releaseId?: string;
-    permission?: WidgetPermission;
+    // One permission, or any-of several: the list load shared by
+    // approval queues and read-only reports accepts records:read
+    // or approvals:request, whichever the manifest declared, so
+    // neither kind of widget needs the other's permission.
+    permission?: WidgetPermission | readonly WidgetPermission[];
     // Every key the caller may own by (C01 legacy parity). The
     // canonical ownerEmail is always included; a legacy
     // display-name owner is present only when that name is
@@ -1841,8 +1845,11 @@ export async function authorizeWidgetBridge(
   if (!verifyManifestSignature(pkg.manifest, pkg.signature)) {
     throw new Error("That widget package failed signature verification.");
   }
-  if (input.permission && !widgetMay(pkg.manifest, input.permission)) {
-    throw new Error(`This widget did not declare ${input.permission}.`);
+  const wanted = input.permission
+    ? (Array.isArray(input.permission) ? input.permission : [input.permission])
+    : [];
+  if (wanted.length && !wanted.some((perm) => widgetMay(pkg.manifest, perm))) {
+    throw new Error(`This widget did not declare ${wanted.join(" or ")}.`);
   }
   return { install: { ...install, tier: pkg.tier, releaseId: pkg.releaseId, checksum: pkg.checksum }, pkg };
 }

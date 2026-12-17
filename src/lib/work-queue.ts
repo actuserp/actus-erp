@@ -249,15 +249,31 @@ export function projectWorkQueue(input: WorkQueueInput): WorkQueueProjection {
     const escalated = visitEvents.some((e) => e.event_type === "escalated");
     const queuedAt = str(queuedEvent?.created_at) || str(run.started_at);
     const startedAt = str(startedEvent?.created_at);
-    const claimant = startedEvent
-      ? { id: str(startedEvent.actor_id), name: str(startedEvent.actor) }
-      : null;
+    // The accepted holder is the claimant (Codex PR #52): after a
+    // handoff is accepted, holder_user_id names the replacement,
+    // and My Day must show the work to them, not to the person who
+    // originally started the visit. The starter remains claimant
+    // only while no holder is recorded.
+    const holderId = str(run.holder_user_id).trim();
+    const acceptedEvent = [...visitEvents].reverse()
+      .find((e) => e.event_type === "transfer-accepted");
+    const claimant = holderId
+      ? {
+          id: holderId,
+          name: input.users.find((u) => u.id === holderId)?.name
+            || (str(acceptedEvent?.actor_id) === holderId ? str(acceptedEvent?.actor) : "")
+            || (str(startedEvent?.actor_id) === holderId ? str(startedEvent?.actor) : "")
+            || holderId,
+        }
+      : startedEvent
+        ? { id: str(startedEvent.actor_id), name: str(startedEvent.actor) }
+        : null;
     const eligibility = eligibleFor(step, input.users, escalated);
     const paused = runStatus === "paused";
     const decision = runStatus === "waiting-decision" || node.kind === "gateway-if";
     const state: WorkQueueState = paused
       ? "paused"
-      : decision || (escalated && !startedEvent) || (eligibility.vacancy && !startedEvent)
+      : decision || (escalated && !startedEvent && !claimant) || (eligibility.vacancy && !startedEvent && !claimant)
         ? "blocked"
         : startedEvent
           ? "active"
@@ -353,8 +369,8 @@ export function projectWorkQueue(input: WorkQueueInput): WorkQueueProjection {
       queue: eligibility.queue,
       eligibleUserIds: eligibility.ids,
       eligibleCount: eligibility.ids.length,
-      vacancy: eligibility.vacancy && !startedEvent,
-      vacancySince: eligibility.vacancy && !startedEvent ? queuedAt : "",
+      vacancy: eligibility.vacancy && !startedEvent && !claimant,
+      vacancySince: eligibility.vacancy && !startedEvent && !claimant ? queuedAt : "",
       queuedAt,
       startedAt,
       waitMinutes,
