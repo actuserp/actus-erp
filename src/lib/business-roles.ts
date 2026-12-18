@@ -1354,7 +1354,8 @@ export async function applyDeparture(
       const backupAssignment = assignments.find((a) => a.businessRoleId === assignment.businessRoleId && a.userId === backup.userId && a.kind === "backup" && assignmentActiveAt(a, at));
       if (backupAssignment) {
         const nextPrimary = assignments
-          .filter((a) => a.businessRoleId === assignment.businessRoleId && a.kind === "primary" && a.effectiveFrom > at && a.userId !== input.userId)
+          .filter((a) => a.businessRoleId === assignment.businessRoleId && a.effectiveFrom > at && a.userId !== input.userId &&
+            (a.kind === "primary" || a.userId === backup.userId))
           .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))[0];
         {
           await endAssignment(db, entity, backupAssignment.id, { effectiveTo: at, reason: "Promoted on departure" }, actor, at);
