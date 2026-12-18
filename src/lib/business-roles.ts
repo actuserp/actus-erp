@@ -1287,3 +1287,91 @@ export async function reassignTask(
     { dbKey: "projects:tasks", personLabel: "Assigned to", personFallback: 5, kind: "task-handoff", title: "Task handed to you" });
 }
 
+
+/** Apply a departure: transfer open runs to backup/selected person,
+ * reassign tasks/approvals, end role assignments (promoting backups),
+ * mark matching employee Departed, report leftovers. Manager only. */
+export async function applyDeparture(
+  db: ActusDb, entity: string,
+  input: { userId: string; destinationUserId?: string; reason?: string; requestId?: string },
+  actor: Actor, at = nowIso()
+) {
+  requireManager(actor, "apply a departure");
+  const preview = await departurePreview(db, entity, input.userId, at);
+  const reason = (input.reason || "Departure handoff").trim();
+  const baseRequest = (input.requestId || `departure-${input.userId}-${at}`).trim();
+  const fallback = input.destinationUserId || preview.capacity.candidates[0]?.userId || "";
+  const result = {
+    person: preview.person, transferredRuns: 0, reassignedTasks: 0,
+    reassignedApprovals: 0, endedAssignments: 0, promotedBackups: 0,
+    employeeMarkedDeparted: false, unassigned: [] as string[],
+  };
+  const runs = [...preview.queued, ...preview.started, ...preview.paused, ...preview.waitingDecision];
+  for (const run of runs) {
+    const dest = run.eligible.find((e) => e.isBackup)?.userId || fallback;
+    if (!dest) { result.unassigned.push(`Run "${run.stepTitle}" has no eligible replacement.`); continue; }
+    try {
+      await transferRunVisit(db, entity, {
+        runId: run.runId, visitKey: run.visitKey, expectedRevision: run.revision,
+        destinationUserId: dest, fromUserId: input.userId, reason,
+        requestId: `${baseRequest}-run-${run.runId}-${run.visitKey}`,
+      }, actor, at);
+      result.transferredRuns += 1;
+    } catch (err) {
+      result.unassigned.push(`Run "${run.stepTitle}": ${err instanceof Error ? err.message : "transfer failed"}`);
+    }
+  }
+  for (const task of preview.tasks as { id: string; title?: string }[]) {
+    if (!fallback) { result.unassigned.push(`Task "${task.title || task.id}" has no replacement.`); continue; }
+    try {
+      const out = await reassignTask(db, entity, { taskId: task.id, toUserId: fallback, reason, requestId: `${baseRequest}-task-${task.id}` }, actor, at);
+      // Keep the visible Assignee custom column in step with Assigned to.
+      try {
+        await db.prepare("INSERT INTO custom_values (db_key,col_id,row_id,value) VALUES ('projects:tasks','assignee',?,?) ON CONFLICT(db_key,col_id,row_id) DO UPDATE SET value=excluded.value")
+          .run(task.id, JSON.stringify(out.toName));
+      } catch { /* custom column may not exist on older installs */ }
+      result.reassignedTasks += 1;
+    } catch (err) { result.unassigned.push(`Task "${task.title || task.id}": ${err instanceof Error ? err.message : "reassign failed"}`); }
+  }
+  for (const approval of preview.approvals as { id: string; title?: string }[]) {
+    if (!fallback) { result.unassigned.push(`Approval "${approval.title || approval.id}" has no replacement.`); continue; }
+    try {
+      await reassignApproval(db, entity, { approvalId: approval.id, toUserId: fallback, reason, requestId: `${baseRequest}-approval-${approval.id}` }, actor, at);
+      result.reassignedApprovals += 1;
+    } catch (err) { result.unassigned.push(`Approval "${approval.title || approval.id}": ${err instanceof Error ? err.message : "reassign failed"}`); }
+  }
+  for (const role of preview.roles) {
+    const assignment = role.assignment;
+    await endAssignment(db, entity, assignment.id, { effectiveTo: at, reason }, actor, at);
+    result.endedAssignments += 1;
+    if (assignment.kind === "primary" && role.backups.length) {
+      const backup = role.backups[0];
+      const assignments = await listRoleAssignments(db, entity);
+      const backupAssignment = assignments.find((a) => a.businessRoleId === assignment.businessRoleId && a.userId === backup.userId && a.kind === "backup" && assignmentActiveAt(a, at));
+      if (backupAssignment) {
+        await endAssignment(db, entity, backupAssignment.id, { effectiveTo: at, reason: "Promoted on departure" }, actor, at);
+        await assignRole(db, entity, {
+          businessRoleId: assignment.businessRoleId, userId: backup.userId, kind: "primary",
+          effectiveFrom: at, allocationPercent: backupAssignment.allocationPercent, reason: "Promoted on departure",
+        }, actor, at);
+        result.promotedBackups += 1;
+      }
+    } else if (assignment.kind === "primary") {
+      result.unassigned.push(`"${role.roleName}" is vacant after departure; no backup was named.`);
+    }
+  }
+  // Mark matching employee record Departed (same business, same name).
+  try {
+    const employees = await readSeedRows(db, "hr:employees");
+    const statusIdx = await seedColumnIndex(db, "hr:employees", "Status", 4);
+    const entityIdx = await seedColumnIndex(db, "hr:employees", "Entity", 15);
+    for (const emp of employees) {
+      if (String(emp.cells[1] ?? "") !== preview.person.name) continue;
+      if (String(emp.cells[entityIdx] ?? "Entity 1") !== entity) continue;
+      const cells = [...emp.cells]; cells[statusIdx] = "Departed";
+      await db.prepare("UPDATE seed_rows SET cells=? WHERE db_key='hr:employees' AND id=?").run(JSON.stringify(cells), emp.id);
+      result.employeeMarkedDeparted = true;
+    }
+  } catch { /* employee table optional */ }
+  return result;
+}

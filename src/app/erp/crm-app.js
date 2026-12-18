@@ -578,6 +578,15 @@ export function initCrmApp(data, session, options) {
         OWNERS.forEach(function (o) { add(o.name); });
         try { add(effectiveUserName()); } catch (e) { /* session not ready */ }
         try { usersList().forEach(function (u) { add(u[1]); }); } catch (e2) { /* users not loaded */ }
+        try {
+          var empDb = SEED["hr:employees"];
+          if (empDb) empDb.rows.forEach(function (r) {
+            if (!seedRowVisible("hr:employees", r)) return;
+            var status = String(r[4] || "");
+            if (/departed|inactive/i.test(status)) return;
+            add(r[1]);
+          });
+        } catch (e3) { /* employees not loaded */ }
         return names;
       }
       function recordsForTarget(dbKey) {
@@ -686,7 +695,8 @@ export function initCrmApp(data, session, options) {
           return entitySelectHtml('data-seed-f="' + col.seedIdx + '"' + (/^allowed entities$/i.test(col.label) ? ' data-seed-entity-list="1"' : ""), col.label, cell, /^allowed entities$/i.test(col.label));
         }
         if (col.type === "status" || col.type === "select") {
-          var opts = distinctSeedValues(sd, col.seedIdx);
+          var opts = optLabels(col.options);
+          distinctSeedValues(sd, col.seedIdx).forEach(function (o) { if (opts.indexOf(o) === -1) opts.push(o); });
           if (opts.indexOf(String(cell)) === -1 && cell !== "" && cell != null) opts.push(String(cell));
           /* A blank stored value must show blank, not the first option:
              without an empty option the browser selects the first one
@@ -3555,7 +3565,9 @@ export function initCrmApp(data, session, options) {
         /* The audit trail spans every entity, like the standalone
            audit page. Scoping it to the active entity made the table,
            its sidebar count, and the standalone total disagree. */
-        if (dbKey === "users:entities" || dbKey === "users:entity-access" || dbKey === "users:audit-trail") return true;
+        if (dbKey === "users:entities") return String(row[1] || "") === state.activeEntity && canAccessEntity(state.activeEntity);
+        if (dbKey === "users:entity-access") return String(row[2] || "").split(/[,;]/).map(function (x) { return x.trim(); }).indexOf(state.activeEntity) !== -1 && canAccessEntity(state.activeEntity);
+        if (dbKey === "users:audit-trail") return true;
         var home = typeof dbEntityHome === "function" ? dbEntityHome(dbKey) : null;
         var tag = entityTagOf(dbKey, row);
         /* Research notes carry an Entity column once repair has run.
@@ -3624,6 +3636,8 @@ export function initCrmApp(data, session, options) {
       }
       function entityScopeNote(dbKey, sd, shownRows) {
         if (!sd || !sd.rows.length || shownRows.length) return "";
+        var visibleUnfiltered = sd.rows.filter(function (r) { return seedRowVisible(dbKey, r); }).length;
+        if (visibleUnfiltered) return "No records match your search, filter, or view. " + visibleUnfiltered + " record" + (visibleUnfiltered === 1 ? "" : "s") + " exist in " + esc(entityDisplayName(state.activeEntity)) + ". Clear the search or filter to see them.";
         if (dbKey.indexOf("bpic:") === 0 && !activeBusinessHasBpic()) {
           return "This database belongs to Business Process Improvement Consultant. Switch businesses above to see its records.";
         }
@@ -4832,7 +4846,10 @@ export function initCrmApp(data, session, options) {
             " · Pending approvals " + pv.approvals.length + " · Open tasks " + pv.tasks.length + "</p>" +
             (pv.gaps.length ? "<ul>" + pv.gaps.map(function (g) { return "<li>" + esc(g.detail) + "</li>"; }).join("") + "</ul>"
               : '<p class="result-note">No coverage gaps.</p>') +
-            "</section>";
+            '<label class="map-f-lbl">Transfer open work to<select class="map-f" id="brDepartureDest">' +
+            (pv.capacity.candidates || []).map(function (c) { return '<option value="' + esc(c.userId) + '">' + esc(c.name) + "</option>"; }).join("") +
+            '</select></label><button type="button" class="btn btn-primary" id="brApplyDeparture">Apply departure and transfer work</button>' +
+            '<p class="result-note">Ends role assignments, promotes named backups, transfers open runs, reassigns open tasks and pending approvals, and marks the matching employee Departed. Anything with no replacement is reported.</p></section>';
         }
         var draft = "";
         if (ui.draft) {
@@ -4891,6 +4908,21 @@ export function initCrmApp(data, session, options) {
         if (previewBtn) previewBtn.addEventListener("click", function () {
           businessRolesPost({ action: "departure-preview", userId: $("brPreviewUser").value },
             function (res) { ui.preview = res.preview; renderBusinessRoles(); });
+        });
+        var applyBtn = $("brApplyDeparture");
+        if (applyBtn) applyBtn.addEventListener("click", function () {
+          if (!ui.preview) return;
+          applyBtn.disabled = true;
+          businessRolesPost({
+            action: "apply-departure", userId: ui.preview.person.userId,
+            destinationUserId: $("brDepartureDest") ? $("brDepartureDest").value : "",
+            reason: "Departure handoff", requestId: "departure-" + ui.preview.person.userId + "-" + Date.now()
+          }, function (res) {
+            var r = res.result || {};
+            toast("Departure applied: " + (r.transferredRuns || 0) + " runs, " + (r.reassignedTasks || 0) + " tasks, " + (r.reassignedApprovals || 0) + " approvals transferred." + ((r.unassigned || []).length ? " Unassigned: " + r.unassigned.join(" ") : ""));
+            ui.preview = null;
+            businessRolesReload();
+          });
         });
         Array.prototype.forEach.call(document.querySelectorAll("[data-role-draft]"), function (el) {
           el.addEventListener("click", function () {
@@ -6324,6 +6356,8 @@ export function initCrmApp(data, session, options) {
           var type = i === 0 ? "title" : (ov ? ov.type : t);
           var n = { id: "c" + i, label: slabels["c" + i] || (ov ? ov.label : c[0]), type: type, seedIdx: i, dbKey: dbKey, seedType: i === 0 ? "" : (ov ? seedTypeFor(ov.type) : (c[1] || "")) };
           if (ov && ov.options) n.options = ov.options;
+          if (dbKey === "hr:job-postings" && c[0] === "Status") n.options = ["Draft", "Open", "Closed"];
+          if (dbKey === "hr:employees" && c[0] === "Status") n.options = ["Active", "Inactive", "Departed"];
           if (type === "relation") {
             var rt = (ov && ov.target) || (n.options && n.options[0]);
             if (rt) n.target = rt;
@@ -6394,7 +6428,9 @@ export function initCrmApp(data, session, options) {
         var hidden = HIDDEN_COLS[dbKey] || [];
         var schema = schemaFor(dbKey);
         var hasPublishDate = schema.some(function (c) { return /^(publish date|published|published at)$/i.test(c.label); });
+        var hasAssignee = schema.some(function (c) { return /^assignee$/i.test(c.label); });
         return schema.filter(function (c) {
+          if (dbKey === "projects:tasks" && hasAssignee && /^assigned to$/i.test(c.label)) return false;
           /* Entity is implied by the active business (Batch E): the
              column stays in the data and stamps on create, but tables
              hide it by default. The business-admin tables keep it,
@@ -9697,6 +9733,7 @@ export function initCrmApp(data, session, options) {
             if (PAGE_HISTORY.length > 50) PAGE_HISTORY.shift();
           }
           lastPageKey = pageKey;
+          if (typeof closePanel === "function") closePanel();
           hideToast(); /* a toast from the page being left must not follow the user (sweep: stale redirect error, stale Record deleted) */
           lastPageSnapshot = pageSnapshot();
           updatePageBackBtn();
@@ -10642,7 +10679,7 @@ export function initCrmApp(data, session, options) {
             api.deleteSeedRow(dbKey, id).then(function (res) {
               if (delBtn) delBtn.disabled = false;
               if (!res || res.ok === false || res.error) {
-                toast("Could not delete that record. It is still in the database.");
+                toast(((res && res.error) || "Could not delete that record.") + " It is still in the database.");
                 return;
               }
               if (sd) sd.rows = sd.rows.filter(function (x) { return x[0] !== id; });
@@ -13161,6 +13198,16 @@ export function initCrmApp(data, session, options) {
           if (!isOrphanCustom && !seedDbVisible(parts[0], parts[1])) { hidden++; return; }
           var homeEnt = dbEntityHome(key);
           if (!isOrphanCustom && homeEnt && homeEnt !== state.activeEntity) { hidden++; return; }
+          if (isOrphanCustom) {
+            var ownerTabs = WORKSPACE_TABS.filter(function (t) { return t.kind === "database" && t.target === key; });
+            if (ownerTabs.length && !ownerTabs.some(function (t) { return t.entity === state.activeEntity; })) { hidden++; return; }
+            if (!ownerTabs.length) {
+              var sd0 = SEED[key];
+              var eIdx = sd0 ? sd0.cols.findIndex(function (c) { return c[0] === "Entity"; }) : -1;
+              var rowEntities = eIdx >= 0 && sd0 ? sd0.rows.map(function (r) { return String(r[eIdx + 1] || ""); }).filter(Boolean) : [];
+              if (rowEntities.length && rowEntities.indexOf(state.activeEntity) === -1) { hidden++; return; }
+            }
+          }
           var m = moduleById(parts[0]);
           var sub = findSub(parts[0], parts[1]);
           var sd = SEED[key];
@@ -13235,7 +13282,7 @@ export function initCrmApp(data, session, options) {
           '<p class="result-note" style="margin-top:10px">' + note + "</p>";
       }
       /* ================= Native accounting (module 8) =================
-         Double-entry books for service businesses, computed live from the
+         Double-entry books for any business, customizable to how it works, computed live from the
          chart of accounts plus journal lines (src/lib/accounting.ts is the
          server-side mirror; keep the two in sync). No inventory or stock
          flows: invoices, payments, and expenses post to the ledger as
@@ -17383,9 +17430,11 @@ export function initCrmApp(data, session, options) {
               });
             }
           }
-          WORKSPACE_MODES[state.activeEntity] = mode;
-          api.workspaceTab({ action: "set-mode", entity: state.activeEntity, mode: mode }).then(function (res) {
-            toast(res && res.ok ? state.activeEntity + " now uses the " + mode + " workspace." : "Could not switch the workspace.");
+          var modeEntity = state.activeEntity;
+          var modeEntityName = entityDisplayName(modeEntity);
+          WORKSPACE_MODES[modeEntity] = mode;
+          api.workspaceTab({ action: "set-mode", entity: modeEntity, mode: mode }).then(function (res) {
+            toast(res && res.ok ? modeEntityName + " now uses the " + mode + " workspace." : "Could not switch the workspace.");
           });
           renderPage();
         }
@@ -18346,7 +18395,7 @@ export function initCrmApp(data, session, options) {
           '<li><strong>Multi-entity, v1.</strong> Every entity in this workspace shares one database, with per-entity charts of accounts, per-entity charts of accounts, and a combined P&amp;L and balance sheet.</li>' +
           '<li><strong>Dashboards round.</strong> A saved-search chart builder, a Leadership dashboard, My Day, CSV export and import, and rebuilt Reports.</li>' +
           '<li><strong>Native accounting (module 8).</strong> Chart of accounts, journal entries, general ledger, P&amp;L, balance sheet, cash flow, bank reconciliation, and automatic posting of invoices, payments, and expenses.</li>' +
-          '<li><strong>Quote to cash.</strong> Quote to order to invoice to paid, for service businesses, with manual mark-paid for now.</li>' +
+          '<li><strong>Quote to cash.</strong> Quote to order to invoice to paid, for any business, with manual mark-paid for now.</li>' +
           '<li><strong>Admin Modules tab.</strong> An admin can switch any of the 100 modules on and off from Settings, Modules. A module that is off leaves the sidebar and All databases; its data stays in the database and comes back when the module is switched on.</li>' +
           '<li><strong>Sidebar consolidation.</strong> Settings, Help and What\u2019s new live in the account menu under the initials circle at the bottom left. The entity switcher lives in the left rail. Workspace pages appear while their home entity is active, and Meetings nests under Library.</li>' +
           '<li><strong>Sidebar customization.</strong> The Account page has a Customization tab: every sidebar tab and sub-tab can be switched off for the signed-in user in the active entity, so the sidebar shows only what that user needs there. It hides on top of the Modules tab and never reveals a module that is off globally.</li>' +
@@ -21199,7 +21248,7 @@ export function initCrmApp(data, session, options) {
               CH.activeId = null; /* fall back to the first channel below */
             }
           }
-          if (!CH.activeId || !chActive()) {
+          if (!CH.pendingId && (!CH.activeId || !chActive())) {
             var first = CH.channels.filter(function (c) { return !c.archived; })[0] || CH.channels[0];
             CH.activeId = first ? first.id : null;
           }
@@ -21587,6 +21636,9 @@ export function initCrmApp(data, session, options) {
               if (!res || !res.ok) return;
               closeModal();
               closePanel();
+              if (!CH.channels.some(function (c) { return c.id === res.channel.id; })) CH.channels.push(res.channel);
+              CH.activeId = res.channel.id;
+              CH.messages = []; CH.messagesChannelId = null;
               chSetPending(res.channel.id);
               toast("Channel #" + res.channel.name + " created.");
               openChannelsPage(res.channel.id);
@@ -25262,6 +25314,11 @@ export function initCrmApp(data, session, options) {
           return { id: String(r[0]), title: String(r[1] || ""), department: String(r[2] || ""), location: String(r[3] || ""), status: String(r[4] || ""), posted: String(r[5] || ""), description: String(r[6] || "") };
         });
       }
+      function activeWebsiteSiteName() {
+        var sites = seedDb("website", "sites");
+        var rows = websiteVisibleRows("website:sites", sites);
+        return rows.length ? String(wbCell(sites, rows[0], "Site") || "") : "";
+      }
       function renderWebsiteEditorList() {
         var sd = seedDb("website", "pages");
         /* Entity scoped, same store and scope as the dashboard and
@@ -25315,7 +25372,7 @@ export function initCrmApp(data, session, options) {
                 dbKey: "website:pages",
                 title: name,
                 entity: state.activeEntity,
-                fields: { Page: name, Slug: slug, Status: "Draft", Body: body }
+                fields: { Page: name, Slug: slug, Status: "Draft", Body: body, Site: activeWebsiteSiteName() }
               }).then(function (res) {
                 nb.disabled = false;
                 if (res && res.id && res.cells) {
@@ -25350,7 +25407,8 @@ export function initCrmApp(data, session, options) {
         Promise.all([
           fetch("/api/seed-rows?dbKey=" + encodeURIComponent("website:pages")).then(function (r) { return r.json(); }),
           fetch("/api/seed-rows?dbKey=" + encodeURIComponent("website:page-versions")).then(function (r) { return r.json(); }),
-          fetch("/api/seed-rows?dbKey=" + encodeURIComponent("hr:job-postings")).then(function (r) { return r.json(); })
+          fetch("/api/seed-rows?dbKey=" + encodeURIComponent("hr:job-postings")).then(function (r) { return r.json(); }),
+          fetch("/api/seed-rows?dbKey=" + encodeURIComponent("website:sites")).then(function (r) { return r.json(); })
         ]).then(function (results) {
           websiteEditorLoadingId = null;
           if (state.websitePageId !== id) return; /* navigated away while loading */
@@ -25401,7 +25459,7 @@ export function initCrmApp(data, session, options) {
               return !/^Entity \d+$/.test(jobEntity) || jobEntity === state.activeEntity;
             })),
             versions: versions,
-            siteSlug: slugify(cellByLabel("Site") || "main-site") || "main-site"
+            siteSlug: slugify(cellByLabel("Site") || activeWebsiteSiteName() || entityDisplayName(state.activeEntity)) || "main-site"
           });
         }).catch(function () {
           websiteEditorLoadingId = null;
@@ -25974,10 +26032,9 @@ export function initCrmApp(data, session, options) {
         var firstTask = g.nodes.filter(function (n) { return n.kind === "task"; })[0];
         var focus = firstTask && anchor.kind === "start" && firstTask.x - anchor.x < canvas.clientWidth - 260
           ? anchor : (firstTask || anchor);
-        MB.pan.x = 24 - focus.x;
-        var focusH = MB.heights[focus.id] || PLACEMENT_NODE_HEIGHT[focus.kind] || 96;
-        MB.pan.y = Math.max(16, Math.min(canvas.clientHeight - focusH - 16,
-          (canvas.clientHeight - focusH) / 2 - focus.y));
+        MB.pan.x = 24 - focus.x * MB.zoom;
+        var topY = Math.min(anchor.y, focus.y);
+        MB.pan.y = 24 - topY * MB.zoom;
         mapApplyTransform();
         drawMapEdges();
       }

@@ -60,6 +60,17 @@ export async function POST(request: Request) {
     // A process tree is a list row plus a saved canvas. Deleting
     // only the row left the canvas behind and the list rebuilt the
     // tree from it on reload, so the delete never stuck.
+    if (parsed.key === "website:pages") {
+      const versions = (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = 'website:page-versions'").all()) as { id: string; cells: string }[];
+      for (const version of versions) {
+        let cells: unknown[] = [];
+        try { cells = JSON.parse(version.cells) as unknown[]; } catch { continue; }
+        if (String(cells[2] ?? "") !== deleteRowId) continue;
+        await db.prepare("DELETE FROM seed_rows WHERE db_key = 'website:page-versions' AND id = ?").run(version.id);
+        await db.prepare("DELETE FROM custom_values WHERE db_key = 'website:page-versions' AND row_id = ?").run(version.id);
+        await deleteMeta(db, "website:page-versions", version.id);
+      }
+    }
     if (parsed.key === "workflows:process-maps") {
       await deleteProcessTreeCanvas(db, deleteRowId);
     }

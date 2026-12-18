@@ -935,7 +935,7 @@
          dismisses it at once, so it never sits over content waiting
          out its timer. */
       .toast {
-        position: fixed; right: 18px; bottom: 18px; transform: translateY(16px);
+        position: fixed; left: 50%; bottom: 18px; margin-left: -240px; transform: translateY(16px);
         background: var(--text); color: var(--bg); padding: 9px 8px 9px 16px; border-radius: 8px;
         font-size: 13.5px; opacity: 0; pointer-events: none; transition: all 0.2s ease; z-index: 1000;
         max-width: min(480px, 90vw); text-align: left; overflow-wrap: anywhere;
@@ -944,6 +944,7 @@
       .toast #toastText { min-width: 0; }
       .toast.show { opacity: 1; transform: translateY(0); pointer-events: auto; }
       .toast-close {
+        pointer-events: auto;
         flex: 0 0 auto; border: none; background: transparent; color: inherit;
         font-size: 18px; line-height: 1; padding: 6px 10px; border-radius: 5px; cursor: pointer;
       }

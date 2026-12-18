@@ -249,14 +249,14 @@ test("source: the account menu hides governed pages from the visibility map", ()
 
 // --- The toast -----------------------------------------------------------------
 
-test("source: the toast is bottom-right and dismisses on click", () => {
+test("source: the toast is bottom-center clear of the record panel and dismisses on click", () => {
   assert.ok(crmAppSrc.includes("function hideToast()"), "no hideToast");
   assert.ok(crmAppSrc.includes('var m = $("toastText")'), "toast does not write into the toastText span");
   assert.ok(crmAppSrc.includes('toastEl.addEventListener("click", hideToast)'), "toast has no click-to-dismiss binding");
   assert.ok(erpShellSrc.includes('id="toastText"'), "toast has no toastText span");
   assert.ok(erpShellSrc.includes('id="toastClose"'), "toast has no close button");
-  assert.ok(crmCss.includes("right: 18px; bottom: 18px"), "toast is not bottom-right");
-  assert.ok(!crmCss.includes("left: 50%; bottom: 22px"), "toast is still bottom-center");
+  assert.ok(crmCss.includes("left: 50%; bottom: 18px"), "toast is not bottom-center");
+  assert.ok(!crmCss.includes("right: 18px; bottom: 18px"), "toast still covers the record panel");
   assert.ok(crmCss.includes(".toast.show { opacity: 1; transform: translateY(0); pointer-events: auto; }"), "shown toast does not take clicks");
 });
 

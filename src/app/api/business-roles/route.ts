@@ -12,7 +12,7 @@ import { getDb } from "@/lib/db";
 import { authJson, getSessionUser, type SessionUser } from "@/lib/auth";
 import { normalizeEntityTag } from "@/lib/company-access";
 import {
-  acceptTransfer, assignRole, createBusinessRole, departurePreview,
+  acceptTransfer, applyDeparture, assignRole, createBusinessRole, departurePreview,
   endAssignment, escalateUnclaimedTransfers, ensureVacancyCoverageTask,
   jobDescriptionDraft, listNotificationOutbox, markOutboxSent,
   overCapacityReport, reassignApproval, reassignTask, rolesView,
@@ -89,7 +89,7 @@ export async function POST(request: Request) {
   // backup after escalation) may accept.
   const managerActions = new Set([
     "create-role", "update-role", "assign", "end-assignment",
-    "vacancy-task", "escalate-unclaimed", "mark-outbox-sent",
+    "vacancy-task", "escalate-unclaimed", "mark-outbox-sent", "apply-departure",
   ]);
   if (managerActions.has(action) && !isManager(session)) {
     return authJson({ error: "Admin or Manager only" }, 403);
@@ -131,6 +131,12 @@ export async function POST(request: Request) {
     }
     if (action === "departure-preview") {
       return authJson({ ok: true, preview: await departurePreview(db, entity, text(body, "userId")) });
+    }
+    if (action === "apply-departure") {
+      return authJson({ ok: true, result: await applyDeparture(db, entity, {
+        userId: text(body, "userId"), destinationUserId: text(body, "destinationUserId"),
+        reason: text(body, "reason"), requestId: text(body, "requestId"),
+      }, actor) });
     }
     if (action === "transfer") {
       return authJson({ ok: true, ...(await transferRunVisit(db, entity, {
