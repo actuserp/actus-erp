@@ -1376,8 +1376,7 @@ export async function applyDeparture(
   const futureAssignments = (await listRoleAssignments(db, entity))
     .filter((a) => a.userId === input.userId && a.effectiveFrom > at);
   for (const future of futureAssignments) {
-    await db.prepare("UPDATE role_assignments SET effective_from=?,effective_to=?,ended_by_id=?,ended_at=?,revision=? WHERE id=? AND entity=?")
-      .run(at, at, actor.id, at, future.revision + 1, future.id, entity);
+    await db.prepare("DELETE FROM role_assignments WHERE id=? AND entity=?").run(future.id, entity);
     await auditEvent(db, entity, future.businessRoleId, future.id, "assignment-ended", actor,
       { effectiveTo: at, reason: "Future assignment cancelled on departure", wasEffectiveFrom: future.effectiveFrom }, at);
     result.endedAssignments += 1;
