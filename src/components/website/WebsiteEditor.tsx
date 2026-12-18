@@ -27,7 +27,7 @@ import { useConfirm } from "@/components/ConfirmModal";
 import { WebsiteDataProvider, type WebsiteBlockData } from "./block-components";
 import { diffPuckData } from "@/lib/website/builder";
 import PostSeoPanel from "./PostSeoPanel";
-import { createEmptyPage, extractPuckSeoText, parsePuckBody, stringifyPuckBody, syncTemplateBindingFields, validatePuckData, type PuckData, type PuckSeoText } from "@/lib/website/puck-data";
+import { createEmptyPage, extractPuckSeoText, makeBlock, parsePuckBody, stringifyPuckBody, syncTemplateBindingFields, validatePuckData, type PuckData, type PuckSeoText } from "@/lib/website/puck-data";
 
 export type WebsiteVersion = {
   id: string;
@@ -364,6 +364,9 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
             Block
           </button>
         </span>
+        <button type="button" className="btn" onClick={() => { const data = dataRef.current; applyData({ ...data, content: [...data.content, makeBlock("JobsList", { heading: "Open roles", subheading: "Join the team.", showClosed: false })] }); setSaveNote("Jobs list added. Save to keep it."); }}>
+          Add Jobs list
+        </button>
         <a className="btn" href={`/website-preview/${props.siteSlug || "main-site"}/${props.pageSlug}`} target="_blank" rel="noreferrer">
           Staging preview
         </a>

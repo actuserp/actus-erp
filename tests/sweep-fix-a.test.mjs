@@ -168,7 +168,7 @@ test("source: columns route is idempotent by column id and validates relation ta
 
 test("source: new page prompts for a name and writes slug, Draft, body, and entity at once", () => {
   assert.ok(crmApp.includes('openModal("New page"'));
-  assert.ok(crmApp.includes('fields: { Page: name, Slug: slug, Status: "Draft", Body: body }'));
+  assert.ok(crmApp.includes('fields: { Page: name, Slug: slug, Status: "Draft", Body: body, Site: activeWebsiteSiteName() }'));
   assert.ok(crmApp.includes("pages.rows.push(res.cells)"));
   assert.ok(!crmApp.includes('apiCall("/api/seed-rows", { dbKey: "website:pages" })'));
 });

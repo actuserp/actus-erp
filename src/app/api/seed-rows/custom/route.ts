@@ -54,7 +54,13 @@ export async function POST(request: Request) {
   const denial = adminOnlySeedDbDenial(body.dbKey, caller?.role);
   if (denial) return jsonResponse({ error: denial }, 403);
   if (caller && caller.role !== "Admin") {
-    const denied = await firstNonEditableColumn(db, parsed.key, [body.colId], caller);
+    const checkedCols = [body.colId];
+    if (parsed.key === "projects:tasks" && body.colId === "assignee") {
+      const taskCols = (await seedCols(db, parsed.key)) || [];
+      const assignedIdx = taskCols.findIndex((c) => c[0] === "Assigned to");
+      if (assignedIdx >= 0) checkedCols.push("c" + assignedIdx);
+    }
+    const denied = await firstNonEditableColumn(db, parsed.key, checkedCols, caller);
     if (denied) return jsonResponse({ error: "Column \"" + denied + "\" is read-only for your role." }, 403);
   }
   const col = (await db
@@ -103,6 +109,15 @@ export async function POST(request: Request) {
     "INSERT INTO custom_values (db_key, col_id, row_id, value) VALUES (?, ?, ?, ?) " +
       "ON CONFLICT(db_key, col_id, row_id) DO UPDATE SET value = excluded.value"
   ).run(parsed.key, customColId, customRowId, JSON.stringify(storedValue));
+  if (parsed.key === "projects:tasks" && customColId === "assignee") {
+    const assignedIdx = cols.findIndex((c) => c[0] === "Assigned to");
+    if (assignedIdx >= 0 && rowCells) {
+      const cells = [...rowCells];
+      cells[assignedIdx + 1] = storedValue;
+      await db.prepare("UPDATE seed_rows SET cells = ? WHERE db_key = ? AND id = ?")
+        .run(JSON.stringify(cells), parsed.key, customRowId);
+    }
+  }
   if (isProcessCategorySave && isProcessCategory(storedValue)) {
     const dbRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(parsed.key)) as
       | { cols: string }
