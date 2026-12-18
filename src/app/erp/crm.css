@@ -1683,7 +1683,7 @@ th.col-wrap, td.col-wrap { white-space: normal; }
 /* Floating chatbot widget (Dec 18, 2026 collect item 3). Bottom
    right of the ERP shell, above the record panel, below popovers,
    modals, and toasts in the shell z-index scale. */
-.chat-widget { position: fixed; right: 18px; bottom: 18px; z-index: 60; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+.chat-widget { position: fixed; right: 20px; bottom: 20px; z-index: 60; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
 .chat-widget-launcher { display: inline-flex; align-items: center; gap: 8px; padding: 11px 16px; border: 1px solid var(--accent); border-radius: 999px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; box-shadow: var(--shadow); }
 .chat-widget-launcher:hover { filter: brightness(1.08); }
 .chat-widget-panel { width: min(380px, calc(100vw - 32px)); max-height: min(620px, 82dvh); display: flex; flex-direction: column; background: var(--panel-bg); color: var(--text); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow); overflow: hidden; }

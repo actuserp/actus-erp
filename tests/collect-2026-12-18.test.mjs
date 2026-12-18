@@ -133,7 +133,7 @@ test("chat widget defaults on and mounts in the ERP shell only", () => {
   const chatRoute = read("src/app/api/ai/chat/route.ts");
   assert.ok(chatRoute.includes('body.source === "widget"'), "server enforces the widget switch");
   const css = read("src/app/erp/crm.css");
-  assert.ok(css.includes(".chat-widget { position: fixed; right: 18px; bottom: 18px;"), "bottom right launcher");
+  assert.ok(css.includes(".chat-widget { position: fixed; right: 20px; bottom: 20px;"), "bottom right launcher");
 });
 
 // --- Live Postgres: Drive CRUD, settings toggle, Doctor, 6/50 ----------------
