@@ -46,6 +46,12 @@ export async function POST(request: Request) {
   }
   try {
     const settings = await getSettings(db, entity);
+    // Collect item 3: the floating widget honors the company
+    // switch server-side too. The AI page Chat tab keeps working
+    // when the widget is off; only widget-sourced chats refuse.
+    if (body.source === "widget" && !settings.chatWidgetEnabled) {
+      return authJson({ error: "The chat widget is turned off for this business. An admin can turn it on in AI settings." }, 403);
+    }
     // A01: resolve from this business's settings (or an explicit
     // pick of this business's key). A gone configured key pauses
     // visibly; no other key or business is substituted.

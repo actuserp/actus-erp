@@ -54,7 +54,7 @@ test("Doctor swaps seeded phrases, preserves owner edit, second plan clean", () 
   ]) });
   const bundle = readRepairSeedBundle(path.join(root, "seed-data"));
   const plan = planSweepRepair(tables, new Map(), bundle);
-  assert.ok(plan.websiteRepairItems.some((i) => i.includes("drop built-in-public copy")),
+  assert.ok(plan.websiteRepairItems.some((i) => i.includes("drop built-in-public and local or service only positioning copy")),
     plan.websiteRepairItems.join(" | "));
   for (const u of plan.updates) tables.get(u.dbKey)?.rows.set(u.id, u.cells);
   for (const i of plan.inserts) tables.get(i.dbKey)?.rows.set(i.id, i.cells);

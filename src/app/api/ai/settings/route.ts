@@ -68,6 +68,7 @@ export async function PUT(request: Request) {
       mcpWritesEnabled: typeof body.mcpWritesEnabled === "boolean" ? body.mcpWritesEnabled : undefined,
       allowedModels: typeof body.allowedModels === "string" ? body.allowedModels.slice(0, 500) : undefined,
       dailyRequestBudget: typeof body.dailyRequestBudget === "number" ? body.dailyRequestBudget : undefined,
+      chatWidgetEnabled: typeof body.chatWidgetEnabled === "boolean" ? body.chatWidgetEnabled : undefined,
     });
     await logAiEvent(
       db,

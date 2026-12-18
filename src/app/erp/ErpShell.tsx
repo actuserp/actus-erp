@@ -4,6 +4,7 @@
 // renders the sidebar, second column, switcher, and account into
 // the same containers with the same CSS. No lookalike sidebar.
 import type { RefObject } from "react";
+import ChatWidget from "@/components/ChatWidget";
 
 export default function ErpShell({ appRef, versionLabel }: { appRef?: RefObject<HTMLDivElement | null>; versionLabel: string }) {
   return (
@@ -119,6 +120,12 @@ export default function ErpShell({ appRef, versionLabel }: { appRef?: RefObject<
           </div>
         </div>
       </div>
+
+      {/* Floating chatbot widget (Dec 18, 2026 collect item 3):
+          bottom right of the whole ERP, admin toggled in AI
+          settings, model picker inside. It renders nothing until
+          a chatbot AI is connected and the switch is on. */}
+      <ChatWidget />
 
       <div className="toast" id="toast" role="status">
         <span id="toastText"></span>

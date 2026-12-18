@@ -547,6 +547,10 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
       { name: "mcp_writes_enabled", num: true },
       { name: "allowed_models" },
       { name: "daily_request_budget", num: true },
+      // Migration 0043. Nullable so a backup taken before the
+      // floating chat widget switch existed still restores; it
+      // reads back as on, the migration default.
+      { name: "chat_widget_enabled", num: true, nullable: true },
       { name: "updated_at" },
     ],
     orderBy: "entity_id",
@@ -561,6 +565,50 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
       { name: "updated_at" },
     ],
     orderBy: "entity_id, task_id",
+  },
+  // Actus Drive (Dec 18, 2026, migration 0043). Metadata backs up
+  // with the install; file bytes live in Supabase Storage and a
+  // restore points back at the same storage objects. Share rows
+  // carry token hashes only, never a usable token.
+  drive_folders: {
+    cols: [
+      { name: "id" }, { name: "entity_id" }, { name: "parent_id" }, { name: "name" },
+      { name: "created_by" }, { name: "created_at" }, { name: "updated_at" }, { name: "trashed_at" },
+    ],
+    orderBy: "entity_id, name, id",
+  },
+  drive_files: {
+    cols: [
+      { name: "id" }, { name: "entity_id" }, { name: "folder_id" }, { name: "name" },
+      { name: "storage_name" }, { name: "content_type" }, { name: "size_bytes", num: true },
+      { name: "owner_id" }, { name: "owner_name" }, { name: "link_kind" }, { name: "link_id" },
+      { name: "link_label" }, { name: "current_version", num: true }, { name: "created_at" },
+      { name: "updated_at" }, { name: "trashed_at" },
+    ],
+    orderBy: "entity_id, name, id",
+  },
+  drive_file_versions: {
+    cols: [
+      { name: "id" }, { name: "file_id" }, { name: "entity_id" }, { name: "version", num: true },
+      { name: "storage_name" }, { name: "content_type" }, { name: "size_bytes", num: true },
+      { name: "uploaded_by" }, { name: "created_at" },
+    ],
+    orderBy: "file_id, version",
+  },
+  drive_shares: {
+    cols: [
+      { name: "id" }, { name: "file_id" }, { name: "entity_id" }, { name: "token_hash" },
+      { name: "expires_at" }, { name: "created_by" }, { name: "created_at" },
+      { name: "revoked_at" }, { name: "download_count", num: true },
+    ],
+    orderBy: "file_id, created_at, id",
+  },
+  drive_events: {
+    cols: [
+      { name: "id" }, { name: "entity_id" }, { name: "file_id" }, { name: "action" },
+      { name: "actor" }, { name: "detail" }, { name: "created_at" },
+    ],
+    orderBy: "entity_id, created_at, id",
   },
   // Page visibility settings (Dec 10, 2026, constraint feature). A
   // restore carries the owner's settings with the rest of the install.
@@ -947,7 +995,8 @@ function isMissingColumnError(err: unknown): string | null {
  * then restores. The same tolerance covers page_visibility (migration
  * 0007) and the AI section's ai_* tables (migration 0006): a database
  * that predates those migrations reads them as empty. The same
- * covers waitlist_signups (migration 0016). Any other
+ * covers waitlist_signups (migration 0016) and the Drive tables
+ * (migration 0043). Any other
  * missing table means the database is genuinely broken and still
  * fails loudly. Restore itself does NOT tolerate it (it deletes from
  * the table), so a restore onto a pre-migration database fails safely
@@ -971,7 +1020,7 @@ async function selectTableRows(
   try {
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
-    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "user_active_views" || table === "user_layouts" || table === "user_home_preferences" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs" || table.startsWith("widget_") || table === "website_proposals" || table.startsWith("referral")) && isMissingTableError(err)) return [];
+    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "user_active_views" || table === "user_layouts" || table === "user_home_preferences" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs" || table.startsWith("widget_") || table === "website_proposals" || table.startsWith("referral") || table.startsWith("drive_")) && isMissingTableError(err)) return [];
     // Accounting Reports tables (migration 0035) read as empty on
     // a database that predates them, the same tolerance as above.
     if ((table === "accounting_locations" || table === "location_access_grants" || table === "accounting_report_layouts" || table === "brand_kits" || table === "business_roles" || table === "role_assignments" || table === "business_role_events" || table === "process_run_transfers" || table === "notification_outbox" || table.startsWith("hosted_")) && isMissingTableError(err)) return [];
@@ -1098,6 +1147,8 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
         "hosted_usage_events", "hosted_referral_accruals", "hosted_pilot_decisions",
         // Migration 0042 (AI request ledger) likewise.
         "ai_request_log",
+        // Migration 0043 (Actus Drive) likewise.
+        "drive_folders", "drive_files", "drive_file_versions", "drive_shares", "drive_events",
       ].includes(name)) {
         tables[name] = [];
         continue;
@@ -1132,6 +1183,8 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
                 ? "Entity 1"
                 : name === "esign_envelopes" && col.name === "reminder_count"
                   ? 0
+                  : name === "ai_settings" && col.name === "chat_widget_enabled"
+                    ? 1
                   : name.startsWith("widget_")
                     ? ""
                     : null;

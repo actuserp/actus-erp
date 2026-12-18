@@ -2212,6 +2212,24 @@ export function planSweepRepair(
         ["join the waitlist for the January 1, 2027 build.", "join the waitlist for the January 1, 2027 opening."],
         ["Join the build in public.", "Get guided setup and first access."],
         ["Build updates from the 100-day build in public, once a week.", "Product updates and operations guides, once a week."],
+        // Positioning (Dec 18, 2026 collect item 1): Actus is
+        // customizable for any business. Industry pages stay
+        // examples; seeded drafts drop local and service only
+        // positioning for the wider copy.
+        ["A working setup for local service businesses.", "A working setup you can customize for any business."],
+        ["Service starter", "Starter templates"],
+        ["permission-scoped AI for service businesses and agencies.", "permission-scoped AI, customizable for any business."],
+        ["one record trail for small service businesses.", "one record trail for small and mid-size businesses of any kind."],
+        ["Actus ERP for service businesses is a focused open-source system", "Actus ERP for field service is one example of a focused open-source system"],
+        ["Actus for local service businesses connects", "Actus for service businesses connects"],
+        ["10 to 50 people is the first audience.", "10 to 50 people is the first audience, and Actus is customizable for any business."],
+        ["Actus is an open-source ERP built for small and mid-size service businesses and agencies:", "Actus is an open-source ERP built for small and mid-size businesses and customizable for any business or vertical:"],
+        ["Actus ERP is an open-source, AI-first ERP for small and mid-size service businesses and agencies.", "Actus ERP is an open-source, AI-first ERP for small and mid-size businesses, customizable for any business or vertical."],
+        ["Open-source ERP for small service businesses, constraint and process-tree centered", "Open-source ERP customizable for any business, constraint and process-tree centered"],
+        ["Templates for local service businesses", "Templates for any business"],
+        ["Actus is field service software for small business and service business management for agencies.", "Actus is customizable for any business or vertical, from field service and agencies to operations teams of every kind."],
+        ["Field service and agency templates", "Templates for any business"],
+        ["Start from a working setup for your trade or agency, then shape it.", "Start from a working setup for your business, then shape it. Industry setups are examples, never limits."],
       ];
       const swapCopy = (text: string): string => {
         let next = text;
@@ -2253,7 +2271,7 @@ export function planSweepRepair(
       }
       if (swappedPages || swappedSeo) {
         plan.websitePagesRescoped += swappedPages + swappedSeo;
-        plan.websiteRepairItems.push(`${swappedPages} Actus draft(s) and ${swappedSeo} SEO row(s) drop built-in-public copy for benefit copy; owner edits preserved`);
+        plan.websiteRepairItems.push(`${swappedPages} Actus draft(s) and ${swappedSeo} SEO row(s) drop built-in-public and local or service only positioning copy for benefit copy; owner edits preserved`);
       }
     }
   }

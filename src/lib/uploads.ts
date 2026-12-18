@@ -134,6 +134,57 @@ export async function uploadToStorageUnique(
   throw new Error("Could not find a free file name for " + name);
 }
 
+// Actus Drive (Dec 18, 2026): a signed upload URL so the browser
+// sends large files straight to Storage instead of through a
+// serverless function. The server mints the URL for one exact
+// object name after its own permission, size, and quota checks;
+// the browser PUTs the bytes to the returned URL with the token.
+// Returns null when Storage is not configured, so the caller can
+// fall back to the server upload path or say so plainly.
+export async function createSignedUpload(
+  name: string
+): Promise<{ signedUrl: string; token: string; path: string } | null> {
+  const safe = safeUploadName(name);
+  if (!safe) throw new Error("Invalid file name: " + name);
+  const client = getStorageClient();
+  if (!client) return null;
+  const { data, error } = await client.storage.from(UPLOADS_BUCKET).createSignedUploadUrl(safe);
+  if (error || !data) throw new Error("Could not start the upload: " + (error?.message ?? "storage refused"));
+  return { signedUrl: data.signedUrl, token: data.token, path: data.path };
+}
+
+// Size and content type of one stored object, or null when it is
+// not there. Drive uses this to confirm a signed upload landed and
+// to meter the real bytes against the quota, never the size the
+// browser claimed.
+export async function storageObjectInfo(
+  name: string
+): Promise<{ sizeBytes: number; contentType: string } | null> {
+  const safe = safeUploadName(name);
+  if (!safe) return null;
+  const client = getStorageClient();
+  if (!client) return null;
+  const { data, error } = await client.storage.from(UPLOADS_BUCKET).list("", { search: safe, limit: 100 });
+  if (error || !data) return null;
+  const found = data.find((item) => item.name === safe);
+  if (!found) return null;
+  const meta = (found.metadata ?? {}) as { size?: number; mimetype?: string };
+  return {
+    sizeBytes: Number(meta.size) || 0,
+    contentType: typeof meta.mimetype === "string" && meta.mimetype ? meta.mimetype : contentTypeFor(safe),
+  };
+}
+
+// Remove one object from the bucket. Best effort for Drive purge:
+// a missing object is already the desired end state.
+export async function deleteFromStorage(name: string): Promise<void> {
+  const safe = safeUploadName(name);
+  if (!safe) return;
+  const client = getStorageClient();
+  if (!client) return;
+  await client.storage.from(UPLOADS_BUCKET).remove([safe]);
+}
+
 // Download one object from the bucket, or null when it is not there.
 export async function downloadFromStorage(name: string): Promise<{ bytes: Buffer; contentType: string } | null> {
   const safe = safeUploadName(name);

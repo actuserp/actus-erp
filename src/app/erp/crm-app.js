@@ -46,6 +46,7 @@ export function initCrmApp(data, session, options) {
          navigation leaves for /erp; the content area only changes. */
       var EXTERNAL_PAGE = (options && options.externalPage) || null;
       var EXTERNAL_CONTEXT = {
+        drive: { label: "Drive", module: "databases", sub: "file-storage-and-media" },
         ai: { label: "AI", module: "reporting", sub: "ai-assistant" },
         constraints: { label: "Constraints", module: "reporting", sub: "constraint-finder" },
         usage: { label: "Usage", module: "reporting", sub: "my-day" },
@@ -71,10 +72,10 @@ export function initCrmApp(data, session, options) {
          Constraints tab also leaves the sidebar, which needs a
          re-render when the answer says hidden. A failed fetch keeps
          the default: everything stays, and the pages decide. */
-      var STANDALONE_VISIBLE = { ai: true, usage: true, backup: true, audit: true, health: true, constraints: true };
+      var STANDALONE_VISIBLE = { drive: true, ai: true, usage: true, backup: true, audit: true, health: true, constraints: true };
       var CONSTRAINTS_VISIBLE = true;
       try {
-        fetch("/api/visibility?items=ai,usage,backup,audit,health,constraints")
+        fetch("/api/visibility?items=drive,ai,usage,backup,audit,health,constraints")
           .then(function (res) { return res.json().catch(function () { return {}; }); })
           .then(function (json) {
             if (!json || typeof json.items !== "object" || !json.items) return;
@@ -9272,7 +9273,8 @@ export function initCrmApp(data, session, options) {
             '<span class="ic">' + smallIcon(icon) + '</span><span class="lbl">' + esc(label) + "</span></button>";
         }
         host.innerHTML =
-          (sidebarTabVisible("side:library") ? item("library", "folder", "Library", "Widget Library", false) : "") +
+          (STANDALONE_VISIBLE.drive ? item("drive", "folder", "Drive", "Actus Drive files for this business", EXTERNAL_PAGE === "drive") : "") +
+          (sidebarTabVisible("side:library") ? item("library", "layers", "Library", "Widget Library", false) : "") +
           /* MEETINGS (Batch 3, Dec 11, 2026): Meetings had no sidebar
              button of its own, only the Library group that contains
              it. The button opens the meetings group directly; it shows
@@ -18412,11 +18414,12 @@ export function initCrmApp(data, session, options) {
           '<div class="settings-list">' +
           '<section><h2 class="section-title">' + esc(versionString()) + '</h2>' +
           '<ul>' +
+          '<li><strong>Actus Drive and chat button.</strong> Drive holds business files in folders or linked to the client, project, job, task, channel, or invoice they belong to, with versions, expiring share links, and a 10 GB included quota meter. The Ask Actus chat button sits in the bottom right of the ERP, with a model picker inside and an admin switch in AI settings.</li>' +
           '<li><strong>Reporting dashboards.</strong> Add a Chart view to any database, or build a dashboard of chart blocks from different databases. Five chart types (vertical bar, horizontal bar, line, donut, number), count, sum, and average measures, grouping, date buckets by day, week, or month, filters, and colors. Dashboards belong to the entity they were created in.</li>' +
           '<li><strong>Multi-entity, v1.</strong> Every entity in this workspace shares one database, with per-entity charts of accounts, per-entity charts of accounts, and a combined P&amp;L and balance sheet.</li>' +
           '<li><strong>Dashboards round.</strong> A saved-search chart builder, a Leadership dashboard, My Day, CSV export and import, and rebuilt Reports.</li>' +
           '<li><strong>Native accounting (module 8).</strong> Chart of accounts, journal entries, general ledger, P&amp;L, balance sheet, cash flow, bank reconciliation, and automatic posting of invoices, payments, and expenses.</li>' +
-          '<li><strong>Quote to cash.</strong> Quote to order to invoice to paid, for any business, with manual mark-paid for now.</li>' +
+          '<li><strong>Quote to cash.</strong> Quote to order to invoice to paid, customizable for any business, with manual mark-paid for now.</li>' +
           '<li><strong>Admin Modules tab.</strong> An admin can switch any of the 100 modules on and off from Settings, Modules. A module that is off leaves the sidebar and All databases; its data stays in the database and comes back when the module is switched on.</li>' +
           '<li><strong>Sidebar consolidation.</strong> Settings, Help and What\u2019s new live in the account menu under the initials circle at the bottom left. The entity switcher lives in the left rail. Workspace pages appear while their home entity is active, and Meetings nests under Library.</li>' +
           '<li><strong>Sidebar customization.</strong> The Account page has a Customization tab: every sidebar tab and sub-tab can be switched off for the signed-in user in the active entity, so the sidebar shows only what that user needs there. It hides on top of the Modules tab and never reveals a module that is off globally.</li>' +
@@ -24119,6 +24122,10 @@ export function initCrmApp(data, session, options) {
         var b = e.target.closest("[data-side]"); if (!b) return;
         var key = b.getAttribute("data-side");
         if (key === "account") { e.stopPropagation(); openAccountMenu(b); return; }
+        if (key === "drive") {
+          window.location.href = "/drive?entity=" + encodeURIComponent(state.activeEntity);
+          return;
+        }
         if (key === "library") {
           /* Library opens the Widget Library for the active
              business. It used to open the SOP library under

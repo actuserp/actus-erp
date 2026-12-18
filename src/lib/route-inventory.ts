@@ -27,6 +27,7 @@ export const ROUTE_INVENTORY: RouteInventoryEntry[] = [
   { route: "/audit", surface: "staff", purpose: "Audit log inside the ERP shell." },
   { route: "/backup", surface: "staff", purpose: "Backups inside the ERP shell." },
   { route: "/constraints", surface: "staff", purpose: "Constraint Finder inside the ERP shell." },
+  { route: "/drive", surface: "staff", purpose: "Actus Drive file manager inside the ERP shell." },
   { route: "/health", surface: "staff", purpose: "System health inside the ERP shell." },
   { route: "/onboarding", surface: "staff", purpose: "Company setup inside the ERP shell." },
   { route: "/settings/visibility", surface: "staff", purpose: "Visibility settings inside the ERP shell." },

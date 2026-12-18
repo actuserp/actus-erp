@@ -51,6 +51,12 @@ export const GOVERNED_ITEMS: GovernedItem[] = [
       "The AI section: the skills the business writes, the MCP connection details, the connected AI providers and keys, and the chatbot.",
   },
   {
+    key: "drive",
+    label: "Drive",
+    description:
+      "Actus Drive: the business file manager, with folders, record-linked files, versions, and expiring share links.",
+  },
+  {
     key: "usage",
     label: "Usage",
     description: "The Usage tab: the hosted plan reference and the meters that will appear there.",
