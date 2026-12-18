@@ -4,7 +4,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "Actus · Open-source, AI-first ERP for small businesses",
   description:
-    "Actus is an open-source, AI-first ERP for small businesses. Join the waitlist for the 100-day build in public starting January 2027.",
+    "Actus is an open-source, AI-first ERP for small and mid-size businesses. Map your processes, find the constraint, and run CRM, projects, accounting, and your website in one system.",
 };
 
 export default function RootLayout({

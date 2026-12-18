@@ -18315,7 +18315,7 @@ export function initCrmApp(data, session, options) {
           utilityHead("book", "Help", "How Actus works, and where things live.") +
           '<div class="settings-list">' +
           '<section><h2 class="section-title">What Actus is</h2>' +
-          '<p>Actus is an open-source ERP for small businesses, built in the open over 100 days starting January 2027. This build is the local app with sample data: everything runs on this computer, and nothing leaves it.</p></section>' +
+          '<p>Actus is an open-source ERP for small and mid-size businesses. This build is the local app with sample data: everything runs on this computer, and nothing leaves it.</p></section>' +
           '<section><h2 class="section-title">Finding your way around</h2>' +
           '<p>Hover the left rail to see the modules. Pick one to see its pages in the second sidebar. <strong>Library</strong> opens the SOP library under Processes, <strong>Meetings</strong> opens Meetings, and <strong>My Tasks</strong> opens My Day: the tasks, follow-ups, and meetings for the person signed in locally.</p>' +
           '<p>BPIC lives in ' + esc(entityDisplayName("Entity 2", "Business Process Improvement Consultant")) + ': switch businesses in the left rail to see its databases, with Research nested under them.</p>' +
@@ -18333,7 +18333,7 @@ export function initCrmApp(data, session, options) {
           '<section><h2 class="section-title">Your data</h2>' +
           '<p>Records live in the Postgres database. Deleting a record deletes it for good: there is no trash to recover it from.</p></section>' +
           '<section><h2 class="section-title">Getting support</h2>' +
-          '<p>There is no support channel yet. Actus is still in its local-first build phase; support arrives with the hosted service after the 100-day build.</p></section>' +
+          '<p>There is no support channel yet. Support arrives with the Actus hosted service after the pilot readiness review.</p></section>' +
           '</div>';
       }
       function renderWhatsNewPage() {
@@ -18353,7 +18353,7 @@ export function initCrmApp(data, session, options) {
           '<li><strong>View as (admin preview).</strong> From the Roles and permissions page or the Account Customization tab, an admin can preview the whole app as any other user, to check role and customization changes. The admin stays signed in; a banner reads "Viewing as …" with an Exit view button, and the preview is read-only.</li>' +
           '</ul></section>' +
           '<section><h2 class="section-title">Earlier</h2>' +
-          '<p class="result-note">The 100-day build in public starts January 1, 2027. Until then, December is local groundwork: the app runs on this computer from the local repo.</p></section>' +
+          '<p class="result-note">Guided setup opens January 1, 2027. Until then, the app runs on this computer from the local repo.</p></section>' +
           '</div>';
       }
 

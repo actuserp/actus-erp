@@ -2177,6 +2177,87 @@ export function planSweepRepair(
     }
   }
 
+  // Built-in-public copy removal (Dec 18, 2026): seeded Actus drafts
+  // still carry the old public-build phrasing in page bodies and SEO
+  // meta. Swap only the exact seeded phrases for benefit copy; every
+  // other word, including owner edits around them, stays untouched.
+  // Idempotent: the new copy contains none of the old phrases.
+  {
+    const pagesTable = tables.get("website:pages");
+    if (actusTagAll && pagesTable) {
+      const entityIdx = colIdx(pagesTable, "Entity");
+      const bodyIdx = colIdx(pagesTable, "Body");
+      const swaps: [string, string][] = [
+        ["After the 100-day build in public, around May 20, 2027. Join the waitlist.", "After the hosted pilot readiness review, around May 20, 2027. Join the waitlist for first access."],
+        ["With Actus hosted, after the 100-day build in public. Full partner terms are published before launch. Join the waitlist and we will invite partners first.", "With Actus hosted, after the pilot readiness review. Full partner terms are published before launch. Join the waitlist and we will invite partners first."],
+        ["The Actus blog covers constraint finding, process mapping, AI at the step, open-source ERP operations, and the 100-day build in public.", "The Actus blog covers constraint finding, process mapping, AI at the step, and open-source ERP operations for small and mid-size businesses."],
+        ["Build in public, weekdays", "Operations guides"],
+        ["Build in public", "Constraint guides"],
+        ["One module per weekday, January to May 2027.", "Find the step that limits growth, with evidence."],
+        ["Weekdays during the 100-day build, then weekly.", "Weekly, with a new operations guide each week."],
+        ["Actus ERP FAQ: pricing, self-deploy, hosted timing, AI providers, data ownership, templates, website builder, accounting scope, and the 100-day build.", "Actus ERP FAQ: pricing, self-deploy, hosted timing, AI providers, data ownership, templates, website builder, and accounting scope."],
+        ["Join the Actus waitlist for the January 1, 2027 opening and the 100-day build in public, one module per weekday through May 20, 2027.", "Join the Actus waitlist for the January 1, 2027 opening, guided setup help, and first access to Actus hosted."],
+        ["Waitlist and build in public start.", "Waitlist opens with guided setup help."],
+        ["Weekday modules", "Guided setup"],
+        ["Follow each module as it ships.", "Map your first process tree with help."],
+        ["Hosted after Day 100", "Hosted pilot"],
+        ["Hosted edition follows the build.", "First access after the readiness review."],
+        ["100 days, one module per weekday.", "Shape Actus around your business, any vertical."],
+        ["January 1, 2027 opening, 100-day build.", "January 1, 2027 opening with guided setup."],
+        ["Build updates and launch notice.", "Product updates and launch notice."],
+        ["Requests land in CRM and shape the 100-day build in public.", "Requests land in CRM and shape what Actus builds next for small and mid-size businesses."],
+        ["One module a day for 100 days, with feature ideas from operators like you.", "Process mapping, constraint finding, and practical systems for small and mid-size businesses."],
+        ["One email when the 100-day build starts on January 1, 2027.", "One email when guided setup opens on January 1, 2027."],
+        ["Within two business days during the build in public.", "Within two business days."],
+        ["join the waitlist for the January 1, 2027 build.", "join the waitlist for the January 1, 2027 opening."],
+        ["Join the build in public.", "Get guided setup and first access."],
+        ["Build updates from the 100-day build in public, once a week.", "Product updates and operations guides, once a week."],
+      ];
+      const swapCopy = (text: string): string => {
+        let next = text;
+        for (const [from, to] of swaps) next = next.split(from).join(to);
+        return next;
+      };
+      let swappedPages = 0;
+      for (const [id, cells] of [...pagesTable.rows.entries()]) {
+        if (entityIdx >= 0 && String(cells[entityIdx + 1] || "") !== actusTagAll) continue;
+        if (!isActusOwnedPage(id, cells, pagesTable)) continue;
+        if (bodyIdx < 0) continue;
+        const body = String(cells[bodyIdx + 1] || "");
+        const nextBody = swapCopy(body);
+        if (nextBody === body) continue;
+        const next = touch("website:pages", id);
+        if (!next) continue;
+        next[bodyIdx + 1] = nextBody;
+        pagesTable.rows.set(id, next);
+        swappedPages += 1;
+      }
+      let swappedSeo = 0;
+      const seoTable = tables.get("website:post-seo");
+      if (seoTable) {
+        const metaIdx = colIdx(seoTable, "Meta description");
+        const seoEntityIdx = colIdx(seoTable, "Entity");
+        if (metaIdx >= 0) {
+          for (const [seoId, seoCells] of [...seoTable.rows.entries()]) {
+            if (seoEntityIdx >= 0 && String(seoCells[seoEntityIdx + 1] || "") !== actusTagAll) continue;
+            const meta = String(seoCells[metaIdx + 1] || "");
+            const nextMeta = swapCopy(meta);
+            if (nextMeta === meta) continue;
+            const next = touch("website:post-seo", seoId);
+            if (!next) continue;
+            next[metaIdx + 1] = nextMeta;
+            seoTable.rows.set(seoId, next);
+            swappedSeo += 1;
+          }
+        }
+      }
+      if (swappedPages || swappedSeo) {
+        plan.websitePagesRescoped += swappedPages + swappedSeo;
+        plan.websiteRepairItems.push(`${swappedPages} Actus draft(s) and ${swappedSeo} SEO row(s) drop built-in-public copy for benefit copy; owner edits preserved`);
+      }
+    }
+  }
+
   // Actus mega footer (Dec 15, 2026): drafts still carrying the old
   // seeded footer get the full grouped footer in their design. Page
   // content edits are preserved; only footer design fields change, and

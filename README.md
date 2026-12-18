@@ -1,6 +1,6 @@
 # Actus
 
-Open-source, AI-first ERP for small businesses. Built in public, one module a day for 100 weekdays, starting January 2027.
+Open-source, AI-first ERP for small and mid-size businesses. Map your processes on one tree, find the constraint holding growth back, and run the whole operation in one system.
 
 ## What it is
 

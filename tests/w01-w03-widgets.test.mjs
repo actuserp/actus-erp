@@ -395,6 +395,24 @@ test("W02 fourth package: scoped idle claims, confirmation, permission and retry
   }
   const list = await actions.listFollowUps(db,input);
   assert.deepEqual(list.followUps.map(r=>r.id),["wr-old"]);
+  // Pagination (Codex PR58): claims past the first 50 stay reachable
+  // and confirmable, with stable page boundaries.
+  for (let n = 1; n <= 54; n += 1) {
+    const id = "wr-p" + String(n).padStart(2, "0");
+    await db.prepare("INSERT INTO seed_rows (db_key,id,cells,position) VALUES (?,?,?,900)").run(key,id,JSON.stringify([id,"Claim "+n,"","","Open","Entity 1"]));
+    await db.prepare("INSERT INTO custom_values (db_key,col_id,row_id,value) VALUES (?,'activity',?,?)").run(key,id,JSON.stringify(new Date(Date.now()-3*86400000).toISOString().slice(0,10)));
+  }
+  const page1 = await actions.listFollowUps(db,input,1);
+  assert.equal(page1.total,55); assert.equal(page1.followUps.length,50);
+  assert.equal(page1.hasNext,true); assert.equal(page1.hasPrev,false); assert.equal(page1.totalPages,2);
+  const page2 = await actions.listFollowUps(db,input,2);
+  assert.equal(page2.followUps.length,5); assert.equal(page2.hasNext,false); assert.equal(page2.hasPrev,true);
+  const pageIds = [...page1.followUps,...page2.followUps].map(r=>r.id);
+  assert.equal(new Set(pageIds).size,55,"no repeats or skips across pages");
+  const beyond = await actions.listFollowUps(db,input,99);
+  assert.equal(beyond.page,2,"out of range page clamps to last page");
+  const page2Confirm = await actions.confirmFollowUp(db,{...input,recordId:page2.followUps[0].id});
+  assert.ok(page2Confirm.result.taskId,"claim past first 50 confirms");
   for(const change of [{role:"Viewer"},{role:"Contractor"},{confirmed:false},{recordId:"wr-closed"},{recordId:"wr-other"}]) {
     await assert.rejects(actions.confirmFollowUp(db,{...input,...change}),/permitted manager|no longer matches/);
   }

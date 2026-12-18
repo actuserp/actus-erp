@@ -965,7 +965,7 @@ type QueueInput = { entity: string; install: WidgetInstall; manifest: WidgetMani
 
 // The package chooses the condition and task label. Only the server
 // resolves source columns, tenant, record identity and elapsed days.
-export async function listFollowUps(db: ActusDb, input: QueueInput) {
+export async function listFollowUps(db: ActusDb, input: QueueInput, page = 1) {
   const source = input.manifest.dataSources?.find(s => s.kind === "warranty-claims");
   if (!source || !source.operations.includes("list") || !input.manifest.permissions.includes("records:read") ||
       !input.install.enabled || widgetAppKind(input.manifest) !== "follow-up-queue" ||
@@ -973,7 +973,7 @@ export async function listFollowUps(db: ActusDb, input: QueueInput) {
   const dbKey = "crm:warranty-and-returns";
   const dateColumns = await db.prepare("SELECT col_id FROM custom_cols WHERE db_key=? AND label=?")
     .all(dbKey, "Last activity") as {col_id:string}[];
-  if (dateColumns.length !== 1) return {followUps: [], bindingRequired:"Add one Last activity date column to CRM Warranty and returns. Enter the last contact date for each open claim."};
+  if (dateColumns.length !== 1) return {followUps: [], total: 0, page: 1, pageSize: source.pageSize ?? 50, totalPages: 1, hasPrev: false, hasNext: false, bindingRequired:"Add one Last activity date column to CRM Warranty and returns. Enter the last contact date for each open claim."};
   const dates = await db.prepare("SELECT row_id, value FROM custom_values WHERE db_key=? AND col_id=?")
     .all(dbKey, dateColumns[0].col_id) as {row_id:string;value:string}[];
   const byId = new Map(dates.map(r => [r.row_id, r.value]));
@@ -986,8 +986,12 @@ export async function listFollowUps(db: ActusDb, input: QueueInput) {
     return [{id: record.id, title:record.values.Claim, status:record.values.Status,
       idleDays:Math.floor((Date.now() - time) / 86400000)}];
   });
-  const result = previewWidgetSource(source, data);
-  return {followUps: result.rows, total: result.total, bindingRequired:""};
+  const wanted = Number.isInteger(page) && page > 0 ? page : 1;
+  const probe = previewWidgetSource(source, data, wanted);
+  const totalPages = Math.max(1, Math.ceil(probe.total / probe.pageSize));
+  const result = wanted > totalPages ? previewWidgetSource(source, data, totalPages) : probe;
+  return {followUps: result.rows, total: result.total, page: result.page, pageSize: result.pageSize,
+    totalPages, hasPrev: result.page > 1, hasNext: result.page < totalPages, bindingRequired:""};
 }
 
 export async function confirmFollowUp(db: ActusDb, input: QueueInput & { actor:string; confirmed:boolean; recordId:string }) {
@@ -1000,7 +1004,13 @@ export async function confirmFollowUp(db: ActusDb, input: QueueInput & { actor:s
       retainerTaskDenial(input.role)) throw new Error("A permitted manager must confirm this task.");
   const key = createHash("sha256").update(JSON.stringify([input.manifest.slug, source.kind, action.id, input.recordId])).digest("hex");
   return executeWidgetActionWithReceipt(db, {...input, actionId:action.id, idempotencyKey:key}, async tx => {
-    const current = (await listFollowUps(tx, input)).followUps.find(row => row.id === input.recordId);
+    // Search every page: a claim past the first page stays confirmable.
+    let current: Record<string, unknown> | undefined;
+    for (let p = 1; !current; p += 1) {
+      const listed = await listFollowUps(tx, input, p);
+      current = listed.followUps.find(row => row.id === input.recordId);
+      if (!listed.hasNext) break;
+    }
     if (!current) throw new Error("This record no longer matches the queue. Refresh and try again.");
     return insertFollowUp(tx, {entity:input.entity, taskKey:key, assignee:"Returns",
       title:label + " - " + String(current.title || input.recordId)});

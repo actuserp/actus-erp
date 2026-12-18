@@ -72,7 +72,7 @@ function singleSectionBlock(def: ActusPostTypeDef, section: string, i: number) {
     return { type: "RelatedPages", props: { ...base, sourcePrefix: prefix, ...(def.id === "wc-pt-blog" ? { sort: "date-desc" } : {}) } };
   }
   if (section === "Author box")
-    return { type: "AuthorBox", props: { id: base.id, sectionKey: key, name: "Actus ERP team", role: "Build in public, weekdays", bio: "One module a day for 100 days, with feature ideas from operators like you." } };
+    return { type: "AuthorBox", props: { id: base.id, sectionKey: key, name: "Actus ERP team", role: "Operations guides", bio: "Process mapping, constraint finding, and practical systems for small and mid-size businesses." } };
   if (section === "Steps" || section === "Widgets or examples")
     return { type: "Features", props: base };
   if (section === "Task")

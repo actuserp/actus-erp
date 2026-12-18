@@ -41,7 +41,7 @@ export default function Home() {
         <div className="wordmark">
           Actus<span>.</span>
         </div>
-        <h1>Open-source, AI-first ERP for small businesses.</h1>
+        <h1>Open-source, AI-first ERP for small and mid-size businesses.</h1>
         <p className="lede">
           Business Process Improvement Consultant maps the process. Actus runs
           it.
@@ -59,8 +59,8 @@ export default function Home() {
         </p>
         <p>
           Already running Actus? <a href="/erp">Sign in to your workspace</a>.
-          New here? Join the waitlist below, and the January series walks
-          through setup from the first process tree.
+          New here? Join the waitlist below for guided setup help and a
+          first look at your process tree.
         </p>
       </header>
 
@@ -82,16 +82,16 @@ export default function Home() {
       </section>
 
       <section aria-labelledby="build-heading">
-        <h2 id="build-heading">Built in public, one module a day</h2>
+        <h2 id="build-heading">See where work gets stuck, then fix the constraint</h2>
         <div className="days">
           <p>
-            Starting January 2027, Actus is built in public over 100
-            weekdays, one module a day. Follow along, use the code, and shape
-            what gets built next.
+            Small and mid-size businesses run on handoffs. Actus maps every
+            handoff on one process tree, names the step that limits growth,
+            and turns the fix into assigned work with a due date.
           </p>
           <p>
-            The waitlist is open now. Leave your email below and we will let
-            you know when the series starts.
+            The waitlist is open now. Leave your email below for setup help,
+            product updates, and first access to Actus hosted.
           </p>
         </div>
       </section>
@@ -99,7 +99,7 @@ export default function Home() {
       <section className="waitlist" aria-labelledby="waitlist-heading">
         <h2 id="waitlist-heading">Join the waitlist</h2>
         <p>
-          One email when the series starts in January 2027. Nothing else.
+          One email when guided setup opens in January 2027. Nothing else.
         </p>
         <WaitlistForm />
       </section>
