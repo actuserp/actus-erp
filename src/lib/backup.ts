@@ -995,7 +995,8 @@ function isMissingColumnError(err: unknown): string | null {
  * then restores. The same tolerance covers page_visibility (migration
  * 0007) and the AI section's ai_* tables (migration 0006): a database
  * that predates those migrations reads them as empty. The same
- * covers waitlist_signups (migration 0016). Any other
+ * covers waitlist_signups (migration 0016) and the Drive tables
+ * (migration 0043). Any other
  * missing table means the database is genuinely broken and still
  * fails loudly. Restore itself does NOT tolerate it (it deletes from
  * the table), so a restore onto a pre-migration database fails safely
@@ -1019,7 +1020,7 @@ async function selectTableRows(
   try {
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
-    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "user_active_views" || table === "user_layouts" || table === "user_home_preferences" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs" || table.startsWith("widget_") || table === "website_proposals" || table.startsWith("referral")) && isMissingTableError(err)) return [];
+    if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "user_active_views" || table === "user_layouts" || table === "user_home_preferences" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs" || table.startsWith("widget_") || table === "website_proposals" || table.startsWith("referral") || table.startsWith("drive_")) && isMissingTableError(err)) return [];
     // Accounting Reports tables (migration 0035) read as empty on
     // a database that predates them, the same tolerance as above.
     if ((table === "accounting_locations" || table === "location_access_grants" || table === "accounting_report_layouts" || table === "brand_kits" || table === "business_roles" || table === "role_assignments" || table === "business_role_events" || table === "process_run_transfers" || table === "notification_outbox" || table.startsWith("hosted_")) && isMissingTableError(err)) return [];
