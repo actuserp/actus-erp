@@ -34,19 +34,10 @@ test("keyword targets carry the researched volumes", () => {
 
 test("Actus draft language uses the primary keywords naturally", () => {
   const text = JSON.stringify(builder.actusStarterPage()).toLowerCase();
+  assert.doesNotMatch(text, /field service and agency templates|service business management/);
   for (const term of [
-    "erp for small business",
-    "open source erp",
-    "field service software for small business",
-    "service business management",
-    "accounting and payroll",
-    "open source crm",
-    "open source accounting",
-    "business dashboard",
-    "payroll for small business",
-    "process mapping",
-    "ai implementation",
-    "agency",
+    "open-source erp for small and mid-size businesses", "sales", "accounting", "inventory",
+    "projects", "process trees", "wholesale distribution", "nonprofits", "agencies"
   ]) {
     assert.ok(text.includes(term), term);
   }
@@ -54,7 +45,7 @@ test("Actus draft language uses the primary keywords naturally", () => {
   const seed = JSON.parse(fs.readFileSync(path.join(root, "seed-data/seed.json"), "utf8"));
   const page = seed["website:pages"].rows.find((r) => r[0] === "wb-actus-home");
   assert.equal(page[3], "Draft", "Actus draft stays unpublished");
-  assert.ok(page[4].toLowerCase().includes("open source erp"));
+  assert.ok(page[4].toLowerCase().includes("open-source erp"));
 });
 
 test("Doctor refresh only fires on the unchanged starter", () => {

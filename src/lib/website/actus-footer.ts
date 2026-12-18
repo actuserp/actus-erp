@@ -96,7 +96,7 @@ const link = (slug: string): FooterLink => {
 // lists every industry or feature, and no href repeats across
 // columns. The full page map stays in ACTUS_SITE_PAGES for the
 // sitemap and internal linking; the footer is a short shortlist.
-export const ACTUS_FOOTER_COLUMNS: FooterColumn[] = [
+export const LEGACY_FOOTER_COLUMNS: FooterColumn[] = [
   { title: "Product", links: [
     link("features"), link("pricing"), link("open-source"), link("hosted"),
     link("best-open-source-erp"), link("waitlist"), link("request-a-feature"),
@@ -127,10 +127,10 @@ export const ACTUS_FOOTER_COLUMNS: FooterColumn[] = [
   ] },
 ];
 
-export const ACTUS_FOOTER = {
+export const LEGACY_FOOTER = {
   text: "Actus ERP. Open-source ERP for small and mid-size businesses, built around your process tree. Custom fields, custom tabs and subtabs, relational fields, and custom reporting.",
-  columns: ACTUS_FOOTER_COLUMNS,
-  links: ACTUS_FOOTER_COLUMNS.flatMap((c) => c.links),
+  columns: LEGACY_FOOTER_COLUMNS,
+  links: LEGACY_FOOTER_COLUMNS.flatMap((c) => c.links),
   copyright: "© 2026 Actus ERP",
   socialLinks: [
     { label: "GitHub", href: "https://github.com/actuserp/actus-erp" },
@@ -143,6 +143,24 @@ export const ACTUS_FOOTER = {
   aiLink: true,
 };
 
+export const ACTUS_FOOTER_COLUMNS: FooterColumn[] = [
+  { title: "Product", links: ["features", "features/process-tree", "features/constraints", "features/ai", "features/accounting", "pricing"].map(link) },
+  { title: "Solutions", links: [link("industries"), link("industries/wholesale"), link("industries/contractors"), link("industries/agencies"), {label:"Use cases",href:"/use-cases"}, link("features/customization")] },
+  { title: "Resources", links: [{label:"Docs",href:"/docs"}, link("open-source"), link("blog"), link("faq"), {label:"Directory",href:"/directory"}, link("glossary")] },
+  { title: "Company", links: ["about", "contact", "request-a-feature", "waitlist", "ai-assistants"].map(link) },
+];
+
+export const ACTUS_FOOTER = {
+  text: "Open-source ERP for small and mid-size businesses.",
+  columns: ACTUS_FOOTER_COLUMNS,
+  links: ACTUS_FOOTER_COLUMNS.flatMap(c => c.links),
+  copyright: "© 2026 Actus ERP",
+  socialLinks: [{label:"GitHub",href:"https://github.com/actuserp/actus-erp"}],
+  newsletter: false,
+  contact: "",
+  aiLink: false,
+};
+
 // Header menu groups carry the important destinations only; the
 // Features and Industries archives list the full set.
 const headerGroup = (slugs: string[]) =>
@@ -151,7 +169,7 @@ const headerGroup = (slugs: string[]) =>
     return { label: page?.title ?? slug, href: `/${slug}` };
   });
 
-export const ACTUS_HEADER_LINKS = [
+export const LEGACY_HEADER_LINKS = [
   { label: "Features", href: "/features", children: headerGroup([
     "features/constraints", "features/process-tree", "features/crm", "features/accounting",
     "features/projects", "features/inventory", "features/scheduling", "features/website-builder",
@@ -165,4 +183,16 @@ export const ACTUS_HEADER_LINKS = [
   { label: "Open source", href: "/open-source" },
   { label: "Blog", href: "/blog" },
   { label: "Request a Feature", href: "/request-a-feature" },
+];
+
+export const ACTUS_HEADER_LINKS = [
+  LEGACY_HEADER_LINKS[0],
+  { label: "Industries", href: "/industries", children: headerGroup([
+    "industries/wholesale", "industries/contractors", "industries/agencies",
+    "industries/nonprofits", "industries/equipment-rental", "industries/hvac",
+  ]) },
+  { label: "Use cases", href: "/use-cases" },
+  { label: "Pricing", href: "/pricing" },
+  { label: "Blog", href: "/blog" },
+  { label: "Docs", href: "/docs" },
 ];

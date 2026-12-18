@@ -141,24 +141,41 @@ export function checkSupportAccess(grant: SupportGrant | null, req: { installati
 
 // H04 backup / recover / leave ----------------------------------------
 export const BACKUP_COVERAGE = ["application tables", "auth identity mapping", "object bytes + manifest checksums", "templates", "settings", "roles", "widget versions", "active runs", "accounting", "audit", "credential references (reconnect, never values)"] as const;
-export function restoreRehearsal(input: { source: string; target: string; objects: { name: string; checksum: string; present: boolean }[]; passphraseOk: boolean; startedAt: string; finishedAt: string; otherInstallationChanged: boolean }) {
+export function restoreRehearsal(input: { source: string; target: string; objects: { name: string; checksum: string; present: boolean; restoredBytes?: Uint8Array; size?: number }[]; passphraseOk: boolean; startedAt: string; finishedAt: string; otherInstallationChanged: boolean; duplicateDeliveries?: number }) {
   const missing = input.objects.filter(o => !o.present).map(o => o.name);
+  const invalid = input.objects.filter(o => o.present && (
+    !o.restoredBytes || !o.checksum || !o.name.trim() ||
+    (o.size !== undefined && o.size !== o.restoredBytes.byteLength) ||
+    createHash("sha256").update(o.restoredBytes).digest("hex") !== o.checksum.toLowerCase()
+  )).map(o => o.name);
   const minutes = Math.round((new Date(input.finishedAt).getTime() - new Date(input.startedAt).getTime()) / 60000);
-  const ok = input.passphraseOk && missing.length === 0 && !input.otherInstallationChanged && input.source !== input.target;
-  return { ok, partial: !ok, missing, recoveryMinutes: minutes, rpoHoursTarget: 24, rtoHoursTarget: 4, sideEffectsDisabled: ["email", "billing", "posting", "bank sync", "scheduled actions"], duplicateOutboxPrevented: true, label: ok ? "successful" : "partial, not successful" };
+  const ok = input.passphraseOk && missing.length === 0 && invalid.length === 0 &&
+    input.objects.length > 0 && new Set(input.objects.map(o => o.name)).size === input.objects.length &&
+    Number.isFinite(minutes) && minutes >= 0 && !input.otherInstallationChanged &&
+    !!input.source.trim() && !!input.target.trim() && input.source.trim() !== input.target.trim() &&
+    input.duplicateDeliveries === 0;
+  return { ok, partial: !ok, missing, invalid, recoveryMinutes: minutes, rpoHoursTarget: 24, rtoHoursTarget: 4, sideEffectsDisabled: ["email", "billing", "posting", "bank sync", "scheduled actions"], duplicateOutboxPrevented: input.duplicateDeliveries === 0, label: ok ? "successful" : "partial, not successful" };
 }
 export function offboardingPreview(inst: Installation) {
   return { installation: fingerprint(inst.id), exportIncludes: ["records", "files", "indexes", "audit history"], revoke: ["integration grants", "support grants", "platform entitlement"], deletion: "separately authorized only", retentionHold: "documented before deletion", subscriptionLedgerSeparate: true };
 }
 
 // H05 subscriptions sandbox -------------------------------------------
-export type BillingEvent = { provider: "sandbox"; eventId: string; type: string; subscriptionId: string; installationId: string; plan: HostedPlan; invoiceId: string; amountCents: number; at: string };
+export type BillingEvent = { provider: "sandbox"; accountId?: string; refundId?: string; cumulativeRefund?: boolean; eventId: string; type: string; subscriptionId: string; installationId: string; plan: HostedPlan; invoiceId: string; amountCents: number; at: string };
 export function applyBillingEvents(events: BillingEvent[]) {
   const seen = new Set<string>(); const invoices = new Set<string>();
+  const refunded = new Map<string, number>();
   let state = "none"; let plan: HostedPlan | null = null; const ledger: { invoiceId: string; amountCents: number; kind: string }[] = []; const entitlements: string[] = [];
   const sorted = [...events].sort((a, b) => a.at.localeCompare(b.at));
   for (const e of sorted) {
-    if (seen.has(e.eventId)) continue; seen.add(e.eventId);
+    const scope = [e.provider, e.accountId ?? "", e.installationId];
+    const delivery = JSON.stringify([...scope, e.eventId]);
+    if (seen.has(delivery)) continue;
+    seen.add(delivery);
+    const invoice = JSON.stringify([...scope, e.invoiceId]);
+    const isRefund = e.type === "charge.refunded";
+    const posting = JSON.stringify([invoice, e.type, isRefund ? e.refundId || e.eventId : ""]);
+    if (invoices.has(posting)) continue;
     const prev = state;
     if (e.type === "checkout.completed" || e.type === "invoice.paid") state = "active";
     else if (e.type === "invoice.payment_failed") state = "past_due_grace";
@@ -166,9 +183,12 @@ export function applyBillingEvents(events: BillingEvent[]) {
     else if (e.type === "charge.refunded") state = "refunded_review";
     else if (e.type === "charge.dispute.created") state = "disputed_review";
     plan = e.plan;
-    if ((e.type === "invoice.paid" || e.type === "charge.refunded") && !invoices.has(e.invoiceId + e.type)) {
-      invoices.add(e.invoiceId + e.type);
-      ledger.push({ invoiceId: e.invoiceId, amountCents: e.type === "charge.refunded" ? -Math.abs(e.amountCents) : e.amountCents, kind: e.type });
+    if (e.type === "invoice.paid" || isRefund) {
+      invoices.add(posting);
+      const previous = refunded.get(invoice) ?? 0;
+      const refund = Math.max(0, Math.abs(e.amountCents) - (e.cumulativeRefund ? previous : 0));
+      if (isRefund) refunded.set(invoice, previous + refund);
+      if (!isRefund || refund) ledger.push({ invoiceId: e.invoiceId, amountCents: isRefund ? -refund : e.amountCents, kind: e.type });
     }
     if (state !== prev) entitlements.push(`${prev}->${state}`);
   }

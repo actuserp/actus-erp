@@ -233,7 +233,22 @@ test("R04: mixed, stale, insufficient, and demand produce no winner; evidence is
   assert.equal(ev.experiment.baseline, 2);
   assert.ok(ev.experiment.metric && ev.experiment.owner && ev.experiment.reviewDate);
   assert.equal(ev.experiment.outcome, null);
-  assert.equal(typeof r.winner.loadRatio, "number");
+  assert.equal(r.winner.loadRatio, null, "no capacity supplied");
+});
+
+test("R04: queued minutes relative to actual weekly availability, with missing and ambiguous data", () => {
+  const q = rankingQueue();
+  const user = users[0];
+  const capacity = [{person:user.name, availableHours:20}];
+  const load = (minutes, rows = capacity) => {
+    q.open = [{ ...q.open[0], eligibleUserIds:[user.id], remainingLaborMinutes: minutes }];
+    return wq.rankConstraintCandidates(q, {users, capacity: rows, verdict:"supply"}).candidates[0].loadRatio;
+  };
+  assert.equal(load(60), 0.05);
+  assert.equal(load(2400), 2);
+  assert.equal(load(0), null);
+  assert.equal(load(60, [...capacity, ...capacity]), null);
+  assert.equal(load(60, [{...capacity[0], week:"1999-01-04"}]), null);
 });
 
 test("R04: uncovered work has zero staffed people, zero eligible labor, null load ratio", () => {

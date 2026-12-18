@@ -1,3 +1,6 @@
+import { previewWidgetSource } from "./widget-contract";
+import { seedRowWriteDenial } from "./write-guards";
+
 // Typed widget actions (review G2 and G3, Dec 16, 2026).
 //
 // G2 records:create: a form block that declares targetDb
@@ -717,7 +720,7 @@ export async function executeWidgetActionWithReceipt(
 type SeedRecord = { id: string; values: Record<string, unknown> };
 
 async function readBoundRecords(
-  db: ActusDb, binding: WidgetBinding
+  db: ActusDb, binding: WidgetBinding, entity: string
 ): Promise<SeedRecord[]> {
   const dbRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get(binding.sourceDb)) as
     | { cols: string } | undefined;
@@ -731,6 +734,7 @@ async function readBoundRecords(
       const cells = JSON.parse(r.cells) as unknown[];
       const values: Record<string, unknown> = {};
       cols.forEach((label, i) => { values[label] = cells[i + 1]; });
+      if (values.Entity !== entity) return [];
       return [{ id: r.id, values }];
     } catch {
       return [];
@@ -784,7 +788,7 @@ export async function listInvoiceReview(
     };
   }
   const currency = String(binding.config.currency || "USD");
-  const records = await readBoundRecords(db, binding);
+  const records = await readBoundRecords(db, binding, input.entity);
   const all: SupplierInvoice[] = records.map((r) => ({
     id: r.id,
     title: String(mapped(r, binding, "title", ["Invoice", "Title", "Name"]) ?? r.id),
@@ -847,7 +851,7 @@ export async function listRetainerExceptions(
     };
   }
   const currency = String(timeBinding.config.currency || agreementBinding.config.currency || "USD");
-  const timeRecords = await readBoundRecords(db, timeBinding);
+  const timeRecords = await readBoundRecords(db, timeBinding, input.entity);
   const time: RetainerTimeEntry[] = timeRecords
     .filter((r) => {
       const entity = String(mapped(r, timeBinding, "entity", ["Entity"]) ?? input.entity);
@@ -872,7 +876,7 @@ export async function listRetainerExceptions(
         currency: String(mapped(r, timeBinding, "currency", ["Currency"]) ?? currency),
       };
     });
-  const agreementRecords = await readBoundRecords(db, agreementBinding);
+  const agreementRecords = await readBoundRecords(db, agreementBinding, input.entity);
   const agreements: RetainerAgreement[] = agreementRecords.map((r) => ({
     id: String(mapped(r, agreementBinding, "id", ["Agreement", "Agreement id"]) ?? r.id),
     client: String(mapped(r, agreementBinding, "client", ["Client", "Customer", "Company"]) ?? ""),
@@ -888,6 +892,11 @@ export async function listRetainerExceptions(
  * action receipt make retries safe. Existing projects/tasks rows
  * are never modified.
  */
+export function retainerTaskDenial(role: string | undefined) {
+  return seedRowWriteDenial("projects:tasks", role?.trim() ?? "") ||
+    ((WIDGET_CREATE_ROLES as readonly string[]).includes(role ?? "") ? null : "Your role cannot create widget tasks.");
+}
+
 export async function createRetainerFollowUpTask(
   db: ActusDb,
   input: {
@@ -896,6 +905,8 @@ export async function createRetainerFollowUpTask(
     exception: RetainerException; idempotencyKey: string;
   }
 ): Promise<WidgetActionReceipt> {
+  const denial = retainerTaskDenial(input.role);
+  if (denial) throw new Error(denial);
   if (!input.confirmed) {
     throw new Error("Nothing is written until a person confirms. Confirm the follow-up task first.");
   }
@@ -904,26 +915,42 @@ export async function createRetainerFollowUpTask(
   }
   return executeWidgetActionWithReceipt(db, {
     entity: input.entity, install: input.install, manifest: input.manifest,
-    actor: input.actor, actionId: "follow-up-task", idempotencyKey: input.idempotencyKey,
+    actor: input.actor, actionId: "follow-up-task",
+    idempotencyKey: input.idempotencyKey.length > 160
+      ? createHash("sha256").update(input.idempotencyKey).digest("hex") : input.idempotencyKey,
   }, async (tx) => {
-    // Hash the whole task key (Codex PR #53): a hex slice of the
-    // shared "retainer-followup:" prefix gave every exception the
-    // same id. The hash is stable per client + agreement + week,
-    // so retries still land on the same task.
+    const title = `Retainer follow-up: ${input.exception.client} ${input.exception.agreementId} week of ${input.exception.weekStart} (margin ${input.exception.marginCents} cents)`;
+    return insertFollowUp(tx, {entity:input.entity, taskKey:input.exception.taskKey, title, assignee:input.actor});
+  });
+}
+
+async function insertFollowUp(tx: ActusDb, input: {entity:string; taskKey:string; title:string; assignee:string}) {
     const taskId = "wtask-" + createHash("sha256")
-      .update(input.exception.taskKey).digest("hex").slice(0, 24);
+      .update(JSON.stringify([input.entity, input.taskKey])).digest("hex").slice(0, 24);
+    await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get(taskId);
     const prior = (await tx.prepare(
       "SELECT id FROM seed_rows WHERE db_key = 'projects:tasks' AND id = ?"
     ).get(taskId)) as { id: string } | undefined;
-    if (prior) return { taskId, created: false, taskKey: input.exception.taskKey };
+    if (prior) return { taskId, created: false, taskKey: input.taskKey };
     const dbRow = (await tx.prepare("SELECT cols FROM seed_dbs WHERE key = 'projects:tasks'").get()) as
       | { cols: string } | undefined;
     if (!dbRow) throw new Error("The tasks database does not exist in this install.");
     const cols = (JSON.parse(dbRow.cols) as [string, string?][]).map((c) => c[0]);
-    const title = `Retainer follow-up: ${input.exception.client} ${input.exception.agreementId} week of ${input.exception.weekStart} (margin ${input.exception.marginCents} cents)`;
+    if (!cols.includes("Entity") || !cols.some(c => c === "Task" || c === "Title")) {
+      throw new Error("Tasks must have an Entity and a Task or Title field.");
+    }
+    // Before entity-scoped IDs, one retainer key could resolve to a
+    // task in another business. Reuse only a legacy row owned here.
+    if (input.taskKey.startsWith("retainer-followup:")) {
+      const oldId = "wtask-" + createHash("sha256").update(input.taskKey).digest("hex").slice(0,24);
+      const old = await tx.prepare("SELECT cells FROM seed_rows WHERE db_key = 'projects:tasks' AND id = ?").get(oldId) as {cells:string}|undefined;
+      if (old && JSON.parse(old.cells)[cols.indexOf("Entity")+1] === input.entity) {
+        return {taskId:oldId, created:false, taskKey:input.taskKey};
+      }
+    }
     const byLabel: Record<string, unknown> = {
-      Task: title, Title: title, Status: "To do", Entity: input.entity,
-      "Assigned to": input.actor, Priority: "Medium",
+      Task: input.title, Title: input.title, Status: "To do", Entity: input.entity,
+      "Assigned to": input.assignee, Priority: "Medium",
     };
     const cells = [taskId, ...cols.map((label) => byLabel[label] ?? "")];
     const pos = (await tx.prepare(
@@ -931,6 +958,51 @@ export async function createRetainerFollowUpTask(
     ).get()) as { next: number };
     await tx.prepare("INSERT INTO seed_rows (db_key, id, cells, position) VALUES ('projects:tasks', ?, ?, ?)")
       .run(taskId, JSON.stringify(cells), Number(pos.next) || 1);
-    return { taskId, created: true, taskKey: input.exception.taskKey };
+    return { taskId, created: true, taskKey: input.taskKey };
+}
+
+type QueueInput = { entity: string; install: WidgetInstall; manifest: WidgetManifest; role: string };
+
+// The package chooses the condition and task label. Only the server
+// resolves source columns, tenant, record identity and elapsed days.
+export async function listFollowUps(db: ActusDb, input: QueueInput) {
+  const source = input.manifest.dataSources?.find(s => s.kind === "warranty-claims");
+  if (!source || !source.operations.includes("list") || !input.manifest.permissions.includes("records:read") ||
+      !input.install.enabled || widgetAppKind(input.manifest) !== "follow-up-queue" ||
+      !["Admin","Manager"].includes(input.role)) throw new Error("This queue requires manager access and an enabled records source.");
+  const dbKey = "crm:warranty-and-returns";
+  const dateColumns = await db.prepare("SELECT col_id FROM custom_cols WHERE db_key=? AND label=?")
+    .all(dbKey, "Last activity") as {col_id:string}[];
+  if (dateColumns.length !== 1) return {followUps: [], bindingRequired:"Add one Last activity date column to CRM Warranty and returns. Enter the last contact date for each open claim."};
+  const dates = await db.prepare("SELECT row_id, value FROM custom_values WHERE db_key=? AND col_id=?")
+    .all(dbKey, dateColumns[0].col_id) as {row_id:string;value:string}[];
+  const byId = new Map(dates.map(r => [r.row_id, r.value]));
+  const records = await readBoundRecords(db, {bindingKey: source.binding,sourceDb:dbKey,config:{},revision:1}, input.entity);
+  const data = records.flatMap(record => {
+    const last = (byId.get(record.id) ?? "").replace(/^"|"$/g,"");
+    const time = Date.parse(last);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(last) || !Number.isFinite(time) ||
+        new Date(time).toISOString().slice(0,10) !== last || time > Date.now()) return [];
+    return [{id: record.id, title:record.values.Claim, status:record.values.Status,
+      idleDays:Math.floor((Date.now() - time) / 86400000)}];
+  });
+  const result = previewWidgetSource(source, data);
+  return {followUps: result.rows, total: result.total, bindingRequired:""};
+}
+
+export async function confirmFollowUp(db: ActusDb, input: QueueInput & { actor:string; confirmed:boolean; recordId:string }) {
+  const source = input.manifest.dataSources?.find(s => s.kind === "warranty-claims");
+  const action = input.manifest.actions?.find(a => a.kind === "task:create" && a.sourceId === source?.id);
+  const label = input.manifest.blocks.find(b => b.appKind === "follow-up-queue")?.title;
+  if (!source || !action || !label || !input.confirmed || !input.recordId || !input.install.enabled ||
+      !input.manifest.permissions.includes("tasks:create") || !input.manifest.permissions.includes("records:read") ||
+      !["Manager","Admin"].includes(input.role) || (action.role && action.role !== input.role) ||
+      retainerTaskDenial(input.role)) throw new Error("A permitted manager must confirm this task.");
+  const key = createHash("sha256").update(JSON.stringify([input.manifest.slug, source.kind, action.id, input.recordId])).digest("hex");
+  return executeWidgetActionWithReceipt(db, {...input, actionId:action.id, idempotencyKey:key}, async tx => {
+    const current = (await listFollowUps(tx, input)).followUps.find(row => row.id === input.recordId);
+    if (!current) throw new Error("This record no longer matches the queue. Refresh and try again.");
+    return insertFollowUp(tx, {entity:input.entity, taskKey:key, assignee:"Returns",
+      title:label + " - " + String(current.title || input.recordId)});
   });
 }

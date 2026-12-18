@@ -18,6 +18,7 @@ import { entityTag, isPublicContent, rowBelongsToSite } from "./access";
 
 export type StagingSite = { id?: string; name: string; entity: string };
 export type StagingPage = {
+  id?: string;
   site?: string;
   slug: string;
   status: string;
@@ -52,7 +53,12 @@ export function resolveStagingPage<S extends StagingSite, P extends StagingPage>
   const belongs = (p: P) =>
     !(siblingSites > 1 && !String(p.site ?? "").trim()) &&
     rowBelongsToSite({ site: p.site, entity: p.entity }, { id: site.id ?? "", name: site.name, entity: entityTag(site.entity), domain: "", status: "" });
-  const page = pages.find((p) => belongs(p) && bareStagingSlug(p.slug) === path)
+  // Prefer the stable Actus draft for the owner only. An unpublished
+  // draft must never shadow an existing public page for a visitor.
+  const canonical = (path === "" || path === "actus-home") && sessionOwnsSite(site, sessionEntities)
+    ? pages.find(p => p.id === "wb-actus-home" && belongs(p) && bareStagingSlug(p.slug) === "actus-home")
+    : undefined;
+  const page = canonical ?? pages.find((p) => belongs(p) && bareStagingSlug(p.slug) === path)
     ?? (path === "" ? pages.find((p) => belongs(p) && ["actus-home", "home", ""].includes(bareStagingSlug(p.slug))) : undefined);
   if (!page) return null;
   if (!isPublicContent(page)) {

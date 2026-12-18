@@ -6,7 +6,8 @@
 import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import { getSessionUser } from "@/lib/auth";
-import { addWaitlistSignup, listWaitlistSignups } from "@/lib/waitlist";
+import { listWaitlistSignups } from "@/lib/waitlist";
+import { joinWebsiteWaitlist } from "@/lib/website/waitlist";
 
 export const dynamic = "force-dynamic";
 
@@ -18,10 +19,10 @@ export async function POST(request: Request) {
     return jsonResponse({ error: "Enter a valid email address." }, 400);
   }
   try {
-    const result = await addWaitlistSignup(getDb(), body.email, {
+    const result = await joinWebsiteWaitlist(getDb(), body.email, {
       source: body.source, page: body.page, referrer: body.referrer ?? request.headers.get("referer") ?? "",
       utmSource: body.utmSource, utmMedium: body.utmMedium, utmCampaign: body.utmCampaign,
-    });
+    }, {siteId: process.env.ACTUS_WAITLIST_SITE_ID, host: new URL(request.url).hostname, name: body.name});
     return jsonResponse({ ok: true, email: result.email, alreadyJoined: !result.created });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Could not save your signup.";

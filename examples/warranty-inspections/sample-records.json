@@ -1,0 +1,7 @@
+{
+  "claims": [
+    {"id":"a","title":"Cracked housing","status":"Open","idleDays":4},
+    {"id":"b","title":"Missing trim","status":"Open","idleDays":2},
+    {"id":"c","title":"Returned handle","status":"Closed","idleDays":5}
+  ]
+}

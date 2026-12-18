@@ -382,6 +382,30 @@ test("W02 live: invoice binding step, threshold queue, reviewer decides once, no
   assert.equal(projectsAfter.c, projectsBefore.c, "projects preserved");
 });
 
+test("W02 fourth package: scoped idle claims, confirmation, permission and retry", { skip: !live }, async () => {
+  const manifest = JSON.parse(read("examples/warranty-inspections/widget.json"));
+  const {pkg,install} = await installApp(manifest, "business", "", "Mia Manager");
+  const input = {entity:"Entity 1", install, manifest:pkg.manifest, role:"Manager", actor:"Mia Manager", confirmed:true, recordId:"wr-old"};
+  assert.match((await actions.listFollowUps(db,input)).bindingRequired,/Last activity/);
+  const key = "crm:warranty-and-returns";
+  await db.prepare("INSERT INTO custom_cols (db_key,col_id,label,type,multi,position) VALUES (?, 'activity', 'Last activity', 'date', 0, 22)").run(key);
+  for(const [id,status,entity,days] of [["wr-old","Open","Entity 1",3],["wr-new","Open","Entity 1",2],["wr-closed","Closed","Entity 1",4],["wr-other","Open","Entity 2",5]]) {
+    await db.prepare("INSERT INTO seed_rows (db_key,id,cells,position) VALUES (?,?,?,900)").run(key,id,JSON.stringify([id,"Cracked housing","","",status,entity]));
+    await db.prepare("INSERT INTO custom_values (db_key,col_id,row_id,value) VALUES (?,'activity',?,?)").run(key,id,JSON.stringify(new Date(Date.now()-days*86400000).toISOString().slice(0,10)));
+  }
+  const list = await actions.listFollowUps(db,input);
+  assert.deepEqual(list.followUps.map(r=>r.id),["wr-old"]);
+  for(const change of [{role:"Viewer"},{role:"Contractor"},{confirmed:false},{recordId:"wr-closed"},{recordId:"wr-other"}]) {
+    await assert.rejects(actions.confirmFollowUp(db,{...input,...change}),/permitted manager|no longer matches/);
+  }
+  const receipts = await Promise.all([actions.confirmFollowUp(db,input),actions.confirmFollowUp(db,input)]);
+  assert.equal(receipts.filter(r=>r.replayed).length,1);
+  assert.equal(receipts[0].result.taskId,receipts[1].result.taskId);
+  const task = await db.prepare("SELECT cells FROM seed_rows WHERE db_key='projects:tasks' AND id=?").get(receipts[0].result.taskId);
+  assert.match(task.cells,/Quality inspection - Cracked housing/);
+  assert.match(task.cells,/Returns/);
+});
+
 test("W02 live: retainer exceptions from bindings; confirmed task exactly once", { skip: !live }, async () => {
   const { pkg, install } = await installApp(
     { ...apps.retainerExceptionsManifest("Tester"), slug: "retainer-live" },

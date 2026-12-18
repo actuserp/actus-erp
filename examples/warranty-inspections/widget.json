@@ -1,0 +1,74 @@
+{
+  "manifestVersion": 2,
+  "slug": "warranty-inspections",
+  "name": "Warranty inspections",
+  "version": "1.0.0",
+  "description": "Review open warranty claims after three idle days and confirm one quality inspection for Returns.",
+  "category": "Operations",
+  "icon": "doc",
+  "author": "Actus",
+  "permissions": [
+    "records:read",
+    "tasks:create",
+    "network:none"
+  ],
+  "parentKey": "crm",
+  "changeSummary": "Review idle claims and confirm a task.",
+  "dataSchemaVersion": 1,
+  "blocks": [
+    {
+      "type": "heading",
+      "title": "Returns team"
+    },
+    {
+      "type": "exception-report",
+      "title": "Quality inspection",
+      "appKind": "follow-up-queue"
+    }
+  ],
+  "dataSources": [
+    {
+      "id": "claims",
+      "kind": "warranty-claims",
+      "binding": "warranty",
+      "fields": [
+        "id",
+        "title",
+        "status",
+        "idleDays"
+      ],
+      "operations": [
+        "list"
+      ],
+      "filter": {
+        "all": [
+          {
+            "field": "status",
+            "op": "eq",
+            "value": "Open"
+          },
+          {
+            "field": "idleDays",
+            "op": "gte",
+            "value": 3
+          }
+        ]
+      },
+      "sort": {
+        "field": "idleDays",
+        "dir": "desc"
+      },
+      "pageSize": 50
+    }
+  ],
+  "actions": [
+    {
+      "id": "inspect",
+      "kind": "task:create",
+      "sourceId": "claims",
+      "fields": [
+        "title"
+      ]
+    }
+  ]
+}

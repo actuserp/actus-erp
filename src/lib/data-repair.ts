@@ -44,8 +44,8 @@ import { actusSeoStarterBody, isUnchangedActusStarterBody } from "./website/actu
 import fs from "node:fs";
 import path from "node:path";
 import { ACTUS_ALL_PAGES, ACTUS_SITE_PAGES, actusSitePageData, isUnchangedGeneratedActusBody } from "./website/actus-site";
-import { refreshActusDesign, belongsToActusSite, buildConversionChangeset, describeConversionPlan, planConversion, planSeoUpserts, templateIdFor, type ConversionSnapshot, type SeoExisting } from "./website/site-conversion";
-import { ACTUS_FOOTER, ACTUS_HEADER_LINKS } from "./website/actus-footer";
+import { refreshActusDesign, belongsToActusSite, buildConversionChangeset, bareSlug, describeConversionPlan, planConversion, planSeoUpserts, templateIdFor, type ConversionSnapshot, type SeoExisting } from "./website/site-conversion";
+import { ACTUS_FOOTER, ACTUS_HEADER_LINKS, LEGACY_HEADER_LINKS, LEGACY_FOOTER } from "./website/actus-footer";
 import { ACTUS_MARKETING_MEDIA } from "./website/product-tour";
 import { LEGACY_ACTUS_DRAFTS } from "./website/actus-site-legacy";
 import { ACTUS_POST_TYPES, SEO_SECTION_FIELDS, sectionFields, templateBody } from "./website/actus-post-types";
@@ -1905,7 +1905,7 @@ export function planSweepRepair(
         // only when the draft body is still the unchanged starter.
         if (dbKey === "website:pages" && id === "wb-actus-home") {
           const bodyIdx = colIdx(table, "Body");
-          if (bodyIdx >= 0 && isUnchangedActusStarterBody(String(cells[bodyIdx + 1] || ""))) {
+          if (String(cells[colIdx(table, "Status") + 1]).toLowerCase() === "draft" && bodyIdx >= 0 && isUnchangedActusStarterBody(String(cells[bodyIdx + 1] || ""))) {
             const target = touch("website:pages", id);
             if (target) {
               while (target.length <= bodyIdx + 1) target.push("");
@@ -2229,7 +2229,7 @@ export function planSweepRepair(
       }
       if (footers > 0) {
         plan.websitePagesRescoped += footers;
-        plan.websiteRepairItems.push(`Actus mega footer with Product, Features, Industries, Resources, Company, and Legal columns is added to ${footers} Actus draft page(s)`);
+        plan.websiteRepairItems.push(`Actus footer with Product, Solutions, Resources and Company columns is added to ${footers} Actus draft page(s)`);
       }
     }
   }
@@ -2501,10 +2501,10 @@ export function planSweepRepair(
       const mappedSlugs = new Set([...ACTUS_ALL_PAGES.map((pg) => pg.slug), "actus-home", "home"]);
       const rows = [...pagesTable.rows.entries()]
         .filter(([, cells]) => entityIdx < 0 || String(cells[entityIdx + 1] || "") === actusTagAll)
-        .filter(([id, cells]) => slugIdx >= 0 && mappedSlugs.has(String(cells[slugIdx + 1] || ""))
-          && (String(cells[slugIdx + 1] || "") !== "home" || isActusOwnedPage(id, cells, pagesTable)))
+        .filter(([id, cells]) => slugIdx >= 0 && mappedSlugs.has(bareSlug(String(cells[slugIdx + 1] || "")))
+          && (bareSlug(String(cells[slugIdx + 1] || "")) !== "home" || isActusOwnedPage(id, cells, pagesTable)))
         .map(([id, cells]) => ({
-          id, slug: String(cells[slugIdx + 1] || ""), title: String(cells[1] || ""),
+          id, slug: bareSlug(String(cells[slugIdx + 1] || "")), title: String(cells[1] || ""),
           status: statusIdx >= 0 ? String(cells[statusIdx + 1] || "") : "",
           site: siteIdx >= 0 ? String(cells[siteIdx + 1] || "") : "",
           entity: actusTagAll, body: bodyIdx >= 0 ? String(cells[bodyIdx + 1] || "") : "",
@@ -2520,9 +2520,15 @@ export function planSweepRepair(
       const recoverSeedIds = new Set(rows.filter((r) =>
         (r.id === "wb-actus-home" || r.id === "wb-actus-" + r.slug) && !knownSites.has(r.site)
       ).map((r) => r.id));
-      const conversion = planConversion(rows, siteId, { homeStarter: actusStarterPage(), siteAliases, recoverSeedIds });
+      // Never refresh a second owner's homepage alongside the stable draft.
+      const canonicalHome = rows.find(r => r.id === "wb-actus-home" && r.slug === "actus-home");
+      const candidates = canonicalHome ? rows.filter(r => r === canonicalHome || !["home","actus-home"].includes(r.slug)) : rows;
+      const conversion = planConversion(candidates, siteId, { homeStarter: actusStarterPage(), siteAliases, recoverSeedIds });
+      const homes = rows.filter(r => ["home","actus-home"].includes(r.slug) && !conversion.quarantined.some(q => q.id === r.id));
+      if (homes.length > 1) plan.websiteWarnings.push("Multiple Actus homepage candidates: " + homes.map(r => r.id).join(", ") + ". Verify the intended homepage in staging.");
       let converted = 0;
       for (const change of conversion.changes) {
+        if (change.special === "home") plan.websiteRepairItems.push("Actus homepage draft " + change.id + " (" + change.slug + "): refresh template, hero and product tour. Review in staging before publishing.");
         const cells = mutate("website:pages", change.id);
         if (!cells) continue;
         if (bodyIdx >= 0) cells[bodyIdx + 1] = change.nextBody;
@@ -2538,8 +2544,8 @@ export function planSweepRepair(
       }
       const quarantinedIds = new Set(conversion.quarantined.map((q) => q.id));
       // Template column for already-bound Actus rows too (no body change).
-      for (const row of rows) {
-        if (quarantinedIds.has(row.id)) continue;
+      for (const row of candidates) {
+        if (quarantinedIds.has(row.id) || (["home","actus-home"].includes(row.slug) && row.status.toLowerCase() !== "draft")) continue;
         if (templateIdx < 0) break;
         const current = peek("website:pages", row.id);
         if (current && String(current[templateIdx + 1] || "") !== templateIdFor(row.slug)) {
@@ -2722,10 +2728,19 @@ export function planSweepRepair(
             footerContact: design0.footerContact || ACTUS_FOOTER.contact,
             aiLink: design0.aiLink ?? ACTUS_FOOTER.aiLink,
           };
-          if (design0.headerLinks === undefined || megaHeader) next.headerLinks = ACTUS_HEADER_LINKS;
+          if (design0.headerLinks === undefined || megaHeader || headerJson === JSON.stringify(LEGACY_HEADER_LINKS)) next.headerLinks = ACTUS_HEADER_LINKS;
           if (design0.footerColumns === undefined || megaColumns) next.footerColumns = ACTUS_FOOTER.columns;
           if (design0.footerLinks === undefined || megaColumns
             || JSON.stringify(design0.footerLinks) === oldFooterLinks) next.footerLinks = ACTUS_FOOTER.links;
+          if (columnsJson === JSON.stringify(LEGACY_FOOTER.columns)) {
+            next.footerColumns = ACTUS_FOOTER.columns;
+            if (JSON.stringify(design0.footerLinks) === JSON.stringify(LEGACY_FOOTER.links)) next.footerLinks = ACTUS_FOOTER.links;
+            if (design0.footerText === LEGACY_FOOTER.text) next.footerText = ACTUS_FOOTER.text;
+            if (design0.footerContact === LEGACY_FOOTER.contact) next.footerContact = ACTUS_FOOTER.contact;
+            if (JSON.stringify(design0.socialLinks) === JSON.stringify(LEGACY_FOOTER.socialLinks)) next.socialLinks = ACTUS_FOOTER.socialLinks;
+            if (design0.footerNewsletter === LEGACY_FOOTER.newsletter) next.footerNewsletter = ACTUS_FOOTER.newsletter;
+            if (design0.aiLink === LEGACY_FOOTER.aiLink) next.aiLink = ACTUS_FOOTER.aiLink;
+          }
           if (design0.socialLinks === undefined) next.socialLinks = ACTUS_FOOTER.socialLinks;
           if (JSON.stringify(next) !== JSON.stringify(design0)) {
             const cells = mutate("website:seo-settings", `site-design:${siteId}`);
@@ -3294,7 +3309,9 @@ async function runRepair(db: ActusDb, opts: RepairOptions): Promise<DataRepairRe
       if (stored) {
         try {
           const def = JSON.parse(stored.definition) as {dbKey?: string; filters?: unknown[]; groupBy?: string; metric?: string};
-          if (def.dbKey === "crm:deals" && def.groupBy === "stage" && Array.isArray(def.filters) && def.filters.length === 0) {
+          if (stored.name === "Pipeline by stage" && Object.keys(def).length === 4 &&
+              def.dbKey === "crm:deals" && def.groupBy === "stage" && def.metric === "sum:value" &&
+              Array.isArray(def.filters) && def.filters.length === 0) {
             starterUpdates.push({id: stored.id, entity: tag, name: stored.name, previous: stored.definition,
               definition: JSON.stringify({...def, filters: pipelineFilters})});
           }

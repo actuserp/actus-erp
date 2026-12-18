@@ -21,6 +21,7 @@ export type WidgetManifestVersion = (typeof WIDGET_MANIFEST_VERSIONS)[number];
 export const WIDGET_SOURCE_KINDS = [
   "sales-orders",
   "supplier-invoices",
+  "warranty-claims",
   "retainer-time",
   "retainer-agreements",
   "deals",
@@ -50,6 +51,7 @@ export const WIDGET_AGGREGATES = ["count", "sum", "avg", "min", "max"] as const;
 export const WIDGET_SOURCE_FIELDS: Record<WidgetSourceKind, readonly string[]> = {
   "sales-orders": ["id", "title", "customer", "status", "due", "totalCents", "currency", "staffing", "entity"],
   "supplier-invoices": ["id", "title", "supplier", "status", "due", "amountCents", "currency", "entity"],
+  "warranty-claims": ["id", "title", "status", "idleDays"],
   "retainer-time": ["id", "client", "agreementId", "weekStart", "hours", "approved", "rateCentsPerHour", "currency", "entity"],
   "retainer-agreements": ["id", "client", "allocationCents", "currency", "entity"],
   deals: ["id", "stage", "entity"],
@@ -70,6 +72,7 @@ export const WIDGET_ACTION_PERMISSIONS: Record<WidgetActionKind, string> = {
 export const WIDGET_SOURCE_PERMISSIONS: Record<WidgetSourceKind, string> = {
   "sales-orders": "records:read",
   "supplier-invoices": "records:read",
+  "warranty-claims": "records:read",
   "retainer-time": "records:read",
   "retainer-agreements": "records:read",
   deals: "records:read-counts",

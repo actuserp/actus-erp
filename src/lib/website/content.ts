@@ -11,7 +11,7 @@ import {
 } from "./store";
 import { entityTag, isPublicContent, rowBelongsToSite, type SiteRecord, type WebsiteEditor } from "./access";
 import { WEBSITE_DBS, newWfId, type ContentKind, type PageContent, type RevisionRow, type SearchHit, type WebsiteBlock } from "./types";
-import type { ActusDb } from "../db";
+import {withDbTransaction, type ActusDb} from "../db";
 import { enqueueOutboxEvent, ensureOutboxTables, type OutboxEventInput } from "../event-outbox";
 
 
@@ -322,8 +322,7 @@ export async function createCrmLead(db: ActusDb, input: LeadInput): Promise<{ co
     project: input.message.slice(0, 200),
   };
   if (input.outboxEvent) await ensureOutboxTables(db);
-  await db.exec("BEGIN");
-  try {
+  return withDbTransaction(db, async db => {
     if (input.submission) {
       const cells = [...input.submission.cells];
       cells[input.submission.dealCellIndex] = dealId;
@@ -333,24 +332,20 @@ export async function createCrmLead(db: ActusDb, input: LeadInput): Promise<{ co
       );
       await db.prepare(
         "INSERT INTO record_meta (db_key, row_id, created_at, created_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)"
-      ).run(WEBSITE_DBS.submissions, input.submission.id, today, "Ron Burgundy", today, "Ron Burgundy");
+      ).run(WEBSITE_DBS.submissions, input.submission.id, today, "Website", today, "Website");
     }
     for (const [table, rec] of [["contacts", contact], ["deals", deal]] as const) {
       await db.prepare("UPDATE crm_records SET position = position + 1 WHERE db = ?").run(table);
       await db.prepare("INSERT INTO crm_records (db, id, data, position) VALUES (?, ?, ?, 0)").run(table, rec.id, JSON.stringify(rec));
       await db.prepare(
         "INSERT INTO record_meta (db_key, row_id, created_at, created_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)"
-      ).run("crm:" + table, rec.id, today, "Ron Burgundy", today, "Ron Burgundy");
+      ).run("crm:" + table, rec.id, today, "Website", today, "Website");
     }
     if (input.outboxEvent) {
       await enqueueOutboxEvent(db, input.outboxEvent, { alreadyInTransaction: true });
     }
-    await db.exec("COMMIT");
-  } catch (err) {
-    await db.exec("ROLLBACK");
-    throw err;
-  }
-  return { contactId, dealId };
+    return { contactId, dealId };
+  });
 }
 
 // ---- Draft preview tokens (feature 3) ----
