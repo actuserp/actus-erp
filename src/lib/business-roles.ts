@@ -1353,16 +1353,23 @@ export async function applyDeparture(
       const assignments = await listRoleAssignments(db, entity);
       const backupAssignment = assignments.find((a) => a.businessRoleId === assignment.businessRoleId && a.userId === backup.userId && a.kind === "backup" && assignmentActiveAt(a, at));
       if (backupAssignment) {
-        for (const futureBackup of assignments.filter((a) =>
-          a.businessRoleId === assignment.businessRoleId && a.userId === backup.userId &&
-          a.kind === "backup" && a.effectiveFrom > at)) {
-          await db.prepare("DELETE FROM role_assignments WHERE id=? AND entity=?").run(futureBackup.id, entity);
-          await auditEvent(db, entity, futureBackup.businessRoleId, futureBackup.id, "assignment-ended", actor,
-            { effectiveTo: at, reason: "Future backup reconciled with promotion", wasEffectiveFrom: futureBackup.effectiveFrom }, at);
-        }
         const nextPrimary = assignments
           .filter((a) => a.businessRoleId === assignment.businessRoleId && a.kind === "primary" && a.effectiveFrom > at && a.userId !== input.userId)
           .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))[0];
+        const promotionEnd = nextPrimary?.effectiveFrom ?? "";
+        for (const futureBackup of assignments.filter((a) =>
+          a.businessRoleId === assignment.businessRoleId && a.userId === backup.userId &&
+          a.kind === "backup" && a.effectiveFrom > at &&
+          (!promotionEnd || a.effectiveFrom < promotionEnd))) {
+          if (promotionEnd && (!futureBackup.effectiveTo || futureBackup.effectiveTo > promotionEnd)) {
+            await db.prepare("UPDATE role_assignments SET effective_from=?,revision=? WHERE id=? AND entity=?")
+              .run(promotionEnd, futureBackup.revision + 1, futureBackup.id, entity);
+          } else {
+            await db.prepare("DELETE FROM role_assignments WHERE id=? AND entity=?").run(futureBackup.id, entity);
+          }
+          await auditEvent(db, entity, futureBackup.businessRoleId, futureBackup.id, "assignment-ended", actor,
+            { effectiveTo: at, reason: "Future backup reconciled with promotion", wasEffectiveFrom: futureBackup.effectiveFrom }, at);
+        }
         {
           await endAssignment(db, entity, backupAssignment.id, { effectiveTo: at, reason: "Promoted on departure" }, actor, at);
           await assignRole(db, entity, {
