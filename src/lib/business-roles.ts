@@ -1349,12 +1349,20 @@ export async function applyDeparture(
       const assignments = await listRoleAssignments(db, entity);
       const backupAssignment = assignments.find((a) => a.businessRoleId === assignment.businessRoleId && a.userId === backup.userId && a.kind === "backup" && assignmentActiveAt(a, at));
       if (backupAssignment) {
-        await endAssignment(db, entity, backupAssignment.id, { effectiveTo: at, reason: "Promoted on departure" }, actor, at);
-        await assignRole(db, entity, {
-          businessRoleId: assignment.businessRoleId, userId: backup.userId, kind: "primary",
-          effectiveFrom: at, allocationPercent: backupAssignment.allocationPercent, reason: "Promoted on departure",
-        }, actor, at);
-        result.promotedBackups += 1;
+        const nextPrimary = assignments
+          .filter((a) => a.businessRoleId === assignment.businessRoleId && a.kind === "primary" && a.effectiveFrom > at)
+          .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))[0];
+        if (nextPrimary && nextPrimary.userId === backup.userId) {
+          result.unassigned.push(`"${role.roleName}" successor is already scheduled; backup coverage stays until then.`);
+        } else {
+          await endAssignment(db, entity, backupAssignment.id, { effectiveTo: at, reason: "Promoted on departure" }, actor, at);
+          await assignRole(db, entity, {
+            businessRoleId: assignment.businessRoleId, userId: backup.userId, kind: "primary",
+            effectiveFrom: at, effectiveTo: nextPrimary?.effectiveFrom,
+            allocationPercent: backupAssignment.allocationPercent, reason: "Promoted on departure",
+          }, actor, at);
+          result.promotedBackups += 1;
+        }
       }
     } else if (assignment.kind === "primary") {
       result.unassigned.push(`"${role.roleName}" is vacant after departure; no backup was named.`);

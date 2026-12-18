@@ -206,7 +206,16 @@ export function initCrmApp(data, session, options) {
         createCrmRecord: function (db, record) { return withAutomationEffects(apiCall("/api/records", withActor({ db: db, record: record }))); },
         deleteCrmRecord: function (db, id) { return apiCall("/api/records/delete", { db: db, id: id }); },
         saveSeedCell: function (dbKey, rowId, seedIdx, value) { if (dbKey === "integrations:stripe-settings") q2cStripeStatus = null; return withAutomationEffects(apiCall("/api/seed-rows/cell", withActor({ dbKey: dbKey, rowId: rowId, seedIdx: seedIdx, value: value }))); },
-        saveSeedCustomValue: function (dbKey, colId, rowId, value) { if (dbKey === "integrations:stripe-settings") q2cStripeStatus = null; return apiCall("/api/seed-rows/custom", withActor({ dbKey: dbKey, colId: colId, rowId: rowId, value: value })); },
+        saveSeedCustomValue: function (dbKey, colId, rowId, value) {
+          if (dbKey === "integrations:stripe-settings") q2cStripeStatus = null;
+          if (dbKey === "projects:tasks" && colId === "assignee") {
+            var taskDb = SEED[dbKey];
+            var ownerIdx = taskDb ? taskDb.cols.findIndex(function (c) { return c[0] === "Assigned to"; }) : -1;
+            var taskRow = taskDb ? taskDb.rows.filter(function (r) { return r[0] === rowId; })[0] : null;
+            if (taskRow && ownerIdx >= 0) taskRow[ownerIdx + 1] = value;
+          }
+          return apiCall("/api/seed-rows/custom", withActor({ dbKey: dbKey, colId: colId, rowId: rowId, value: value }));
+        },
         deleteSeedRow: function (dbKey, rowId) { return apiCall("/api/seed-rows/delete", { dbKey: dbKey, rowId: rowId }); },
         addColumn: function (dbKey, column) { return apiCall("/api/columns", { dbKey: dbKey, column: column }); },
         renameColumn: function (dbKey, colId, label) { return apiCall("/api/columns/rename", { dbKey: dbKey, colId: colId, label: label }); },

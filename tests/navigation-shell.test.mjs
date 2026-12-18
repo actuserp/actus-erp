@@ -257,7 +257,7 @@ test("source: the toast is bottom-center clear of the record panel and dismisses
   assert.ok(erpShellSrc.includes('id="toastClose"'), "toast has no close button");
   assert.ok(crmCss.includes("left: 50%; bottom: 18px"), "toast is not bottom-center");
   assert.ok(!crmCss.includes("right: 18px; bottom: 18px"), "toast still covers the record panel");
-  assert.ok(crmCss.includes(".toast.show { opacity: 1; transform: translateY(0); pointer-events: auto; }"), "shown toast does not take clicks");
+  assert.ok(crmCss.includes(".toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }"), "shown toast does not take clicks");
 });
 
 // --- Tables and module overviews -----------------------------------------------
