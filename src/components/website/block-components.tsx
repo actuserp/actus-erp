@@ -634,7 +634,9 @@ function ProductTourBlock({ p, design }: { p: Props; design: WebsiteDesign }) {
           })}
         </div>
         <figure style={{ margin: 0 }}>
-          <div style={{ background: "#dceee1", borderRadius: 12, padding: "16px 16px 0", overflow: "hidden", boxSizing: "border-box" }}>
+          <div style={{ background: blockId === "home-tour"
+            ? "repeating-linear-gradient(122deg,transparent 0 33px,#ffffff0b 33px 61px),linear-gradient(120deg,#096447 10%,#d9ecdf 10.1%,#eff8ed 51%,#cce5d5 90%,#076247 90.1%)"
+            : "#dceee1", borderRadius: 10, padding: blockId === "home-tour" ? "3.9% 6% 0" : "16px 16px 0", overflow: "hidden", boxSizing: "border-box" }}>
             {enableZoom ? (
               <button
                 ref={zoomButtonRef}
@@ -869,13 +871,13 @@ export function WebsiteBlockView({
           }}
         >
           <div style={{ maxWidth: 1240, margin: "0 auto", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16 }}>
-            <a href={resolveHref("/")} aria-label={`${str(p, "logoText") || design.headerText || "Home"} home`} style={{ display: "flex", alignItems: "center", gap: 10, textDecoration: "none", color: design.colorText, minHeight: 44 }}>
+            <a href={resolveHref("/")} aria-label={`${str(p, "logoText") || design.headerText || "Home"} home`} style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0, whiteSpace: "nowrap", textDecoration: "none", color: design.colorText, minHeight: 44 }}>
               {str(p, "logoImage") || design.logoImage ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={str(p, "logoImage") || design.logoImage} alt="" style={{ height: 38, width: "auto" }} />
               ) : null}
               <strong style={{ fontFamily: design.fontHeading, fontSize: 20, letterSpacing: "0.14em", textTransform: "uppercase" }}>
-                {str(p, "logoText") || str(p, "businessName")}
+                {str(p, "logoText") === "Actus ERP" && design.logoImage === "/actus-logo.svg" ? <>Actus<span style={{color:design.colorPrimary}}>.</span></> : str(p, "logoText") || str(p, "businessName")}
               </strong>
             </a>
             <nav aria-label="Main" className="actus-header-nav" style={{ display: "flex", gap: 20, flexWrap: "wrap", alignItems: "center" }}>
@@ -903,7 +905,7 @@ export function WebsiteBlockView({
               <summary aria-label="Open menu" style={{ minHeight: 44, minWidth: 44, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", fontWeight: 700, listStyle: "none" }}>
                 Menu
               </summary>
-              <nav aria-label="Mobile" style={{ position: "absolute", left: 0, right: 0, top: "100%", background: design.colorBackground, borderBottom: "1px solid #d9dfdb", padding: "12px 24px 20px", boxShadow: "0 18px 34px rgba(0,0,0,.12)", maxHeight: "76vh", overflow: "auto" }}>
+              <nav aria-label="Mobile" style={{ position: "absolute", width:"min(360px, 88vw)", boxSizing:"border-box", right: 0, top: "100%", background: design.colorBackground, borderBottom: "1px solid #d9dfdb", padding: "12px 24px 20px", boxShadow: "0 18px 34px rgba(0,0,0,.12)", maxHeight: "76vh", overflow: "auto" }}>
                 {links.map((l, i) => (
                   <div key={i}>
                     {navLink(l, { display: "flex", width: "100%" })}
@@ -928,7 +930,33 @@ export function WebsiteBlockView({
     }
     case "Features":
     case "Columns": {
-      const items = arr<{ title?: string; text?: string }>(p, "items");
+      const items = arr<{ title?: string; text?: string; href?: string }>(p, "items");
+      const layout = str(p, "presentation");
+      if (["timeline", "directory", "actions"].includes(layout)) {
+        const links = items.map((item, i) => (
+          <a key={i} href={resolveHref(item.href || "#")}>{item.title}<span aria-hidden="true"> →</span></a>
+        ));
+        return wrap(
+          <div style={sectionStyle(p, design)} className="actus-feature-wrap">
+            <div className={"actus-feature actus-feature-" + layout} style={{ color: design.colorText }}>
+              <div>
+                <h2 style={{ fontFamily: design.fontHeading }}>{str(p,"heading")}</h2>
+                <p>{str(p,"subheading")}</p>
+                <div className="actus-actions">
+                  {str(p, "ctaLabel") && (layout === "timeline"
+                    ? <a style={{color:design.colorPrimary}} href={resolveHref(str(p,"ctaHref"))}>{str(p,"ctaLabel")} →</a>
+                    : <CtaButton label={str(p,"ctaLabel") + "  →"} href={str(p,"ctaHref")} design={design} />)}
+                  {layout === "actions" && links}
+                </div>
+              </div>
+              {layout === "timeline" && <ol>{items.map((item, i) => (
+                <li key={i}><strong>{item.title}</strong>{item.text}</li>
+              ))}</ol>}
+              {layout === "directory" && <nav aria-label={str(p,"heading")}>{links}</nav>}
+            </div>
+          </div>
+        );
+      }
       const cols = Math.min(4, Math.max(1, num(p, "columns", 3)));
       return wrap(
         <div style={sectionStyle(p, design)}>
@@ -1155,6 +1183,30 @@ export function WebsiteBlockView({
       return <div style={{ height: Math.min(240, Math.max(0, num(p, "height", 32))) }} data-block-type="Spacer" />;
     case "Footer": {
       const links = arr<{ label?: string; href?: string }>(p, "links");
+      const columns = arr<{title:string;links:{label:string;href:string}[]}>(p,"columns");
+      if (p.id === "global-footer" && design.logoImage === "/actus-logo.svg" &&
+          columns.length === 4 && !p.newsletter && !p.contact && !p.aiLink) {
+        return wrap(
+          <footer style={{background:"#f7f8f6", padding:"64px 24px 32px", fontFamily:design.fontBody}}>
+            <div className="actus-compact-footer">
+              <div>
+                <a href={resolveHref("/")} aria-label="Actus home" style={{display:"flex",alignItems:"center",gap:10,fontWeight:750,letterSpacing:3,fontSize:20}}>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={design.logoImage} width="38" height="38" alt="" /> ACTUS.
+                </a>
+                <p style={{fontSize:15,lineHeight:1.6}}>{str(p,"text")}</p>
+                {arr<{label:string;href:string}>(p,"socialLinks").map((item,i)=>
+                  <a key={i} href={resolveHref(item.href)}>{item.label === "GitHub" ? "Source code" : item.label} ↗</a>)}
+              </div>
+              {columns.map((column,i)=><nav key={i} aria-label={column.title}>
+                <strong>{column.title}</strong>
+                {column.links.map((l,j)=><a key={j} href={resolveHref(l.href)}>{l.label}</a>)}
+              </nav>)}
+            </div>
+            <div style={{maxWidth:1192,margin:"44px auto 0",paddingTop:24,borderTop:"1px solid #d8dedb",fontSize:14}}>{str(p,"copyright")}</div>
+          </footer>
+        );
+      }
       return wrap(
         <footer style={{ background: "#10231b", color: "#e6f2ec", padding: "56px 24px 32px", fontFamily: design.fontBody }}>
           <div style={{ maxWidth: 1240, margin: "0 auto" }}>
@@ -1401,9 +1453,41 @@ const ANIMATION_CSS = `
 }
 .actus-site .actus-header-mobile, .wb-site .actus-header-mobile { display: none; position: relative; }
 .actus-site .actus-header-mobile summary::-webkit-details-marker, .wb-site .actus-header-mobile summary::-webkit-details-marker { display: none; }
-@media (max-width: 900px) {
+@media (max-width: 1100px) {
   .actus-site .actus-header-nav, .wb-site .actus-header-nav { display: none !important; }
   .actus-site .actus-header-mobile, .wb-site .actus-header-mobile { display: block; }
+}
+.actus-site .actus-header-nav, .wb-site .actus-header-nav { white-space:nowrap; flex-wrap:nowrap !important; gap:clamp(12px,1.6vw,28px) !important; font-size:15px; }
+.actus-site .actus-header-mobile, .wb-site .actus-header-mobile { z-index:60; }
+.actus-compact-footer { display:grid; grid-template-columns:1.6fr repeat(4,1fr); gap:42px; margin:auto; max-width:1192px; }
+.actus-compact-footer a,.actus-compact-footer strong { display:flex; align-items:center; color:inherit; min-height:40px; font-size:14px; text-decoration:none; }
+.actus-compact-footer a:hover { text-decoration:underline; }
+@media(max-width:900px){.actus-compact-footer { grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px; }.actus-compact-footer>div { grid-column:1/-1; }}
+.actus-site .actus-feature-wrap { padding-block:0 !important; }
+.actus-feature { display:grid; grid-template-columns:45% 1fr; gap:6%; align-items:center; max-width:1192px; margin:auto; border-top:1px solid #d8dedb; padding:clamp(48px,5.6vw,84px) 0; }
+.actus-feature h2 { font-size:clamp(32px,3vw,44px); line-height:1.1; letter-spacing:-.04em; margin:0; max-width:17ch; text-wrap:balance; }
+.actus-feature p { white-space:pre-line; max-width:46ch; opacity:.8; font-size:18px; line-height:1.6; margin:20px 0; }
+.actus-feature ol { list-style:none; padding:0; margin:0 10px; border-left:1px solid #b5cac2; }
+.actus-feature li { position:relative; padding:16px 0 16px 32px; font-size:18px; }
+.actus-feature li::before { position:absolute; content:""; left:-8px; top:21px; width:10px; height:10px; border:3px solid #096646; border-radius:50%; background:white; }
+.actus-feature li:last-child::before { border-color:#bf4742; }
+.actus-feature strong { display:block; font-size:14px; margin-bottom:6px; }
+.actus-feature a { color:inherit; text-decoration:none; font-weight:600; }
+.actus-feature a:hover { text-decoration:underline; }
+.actus-feature nav a { display:flex; justify-content:space-between; padding:20px 0; font-size:19px; border-bottom:1px solid #d8dedb; }
+.actus-feature nav span { color:#096646; }
+.actus-actions { display:flex; gap:24px; align-items:center; flex-wrap:wrap; }
+.actus-feature-actions { display:block; }
+.actus-feature-actions h2 { max-width:none; }
+.actus-feature-actions p { max-width:64ch; }
+.actus-site [data-block-id="home-tour"] figure { max-width:1192px; margin:auto !important; }
+.actus-site [data-block-id="home-tour"] [role="tablist"] { margin-bottom:0 !important; }
+.actus-site [data-block-id="home-hero"] { padding-top:clamp(8px,2.7vw,42px); }
+@media(max-width:760px) {
+  .actus-feature { grid-template-columns:1fr; gap:28px; }
+  .actus-feature p, .actus-feature li, .actus-feature nav a { font-size:16px; }
+  .actus-site [data-block-id="home-tour"] [role="tablist"] { flex-wrap:nowrap !important; justify-content:flex-start !important; overflow:auto; }
+  .actus-site [data-block-id="home-tour"] [role="tab"] { white-space:nowrap; flex-shrink:0; }
 }
 .actus-site dialog::backdrop { background: rgba(16, 35, 27, 0.72); }
 `;
@@ -1442,7 +1526,7 @@ export function WebsitePageBlocks({
         socialLinks: ACTUS_FOOTER.socialLinks,
         footerNewsletter: ACTUS_FOOTER.newsletter,
         footerContact: ACTUS_FOOTER.contact,
-        aiLink: true,
+        aiLink: ACTUS_FOOTER.aiLink,
         logoImage: "/actus-logo.svg",
         headerCtaLabel: "Join the waitlist",
         headerCtaHref: "/waitlist",

@@ -1590,6 +1590,7 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
       stale: staleForRanking,
       asOf,
       users: input.workQueueUsers ?? [],
+      capacity: capacityRows,
     });
   } else {
     const legacyCandidates: ConstraintCandidate[] = processes

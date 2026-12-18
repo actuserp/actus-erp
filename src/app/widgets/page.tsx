@@ -18,7 +18,7 @@ import { useConfirm } from "@/components/ConfirmModal";
 import { widgetDocument } from "@/lib/widget-runtime";
 
 type Block = {
-  type: string; title?: string; body?: string; src?: string;
+  type: string; appKind?: string; title?: string; body?: string; src?: string;
   series?: { label: string; value: number }[]; source?: string;
   inputs?: { key: string; label: string; value: number }[]; formula?: string;
   minutes?: number;
@@ -206,7 +206,7 @@ export default function WidgetsPage() {
           type: "record-create", ok: !!json, recordId: json?.recordId ?? "",
           error: json ? "" : "Save failed. Your entry is still here; check the fields and try again.",
         });
-      } else if (d.type === "approval-list" || d.type === "approval-request" || d.type === "approval-decide" || d.type === "retainer-task") {
+      } else if (d.type === "approval-list" || d.type === "approval-request" || d.type === "approval-decide" || d.type === "retainer-task" || d.type === "follow-up-task") {
         const json = await post({
           action: d.type, ...base,
           orderId: d.orderId, processMapId: d.processMapId,
@@ -254,6 +254,9 @@ export default function WidgetsPage() {
       else if (d.type === "record-create") reply({ type: "record-create", ok: true, recordId: "sample-deal" });
       else if (d.type === "record-counts") reply({ type: "record-counts", index: d.index, series: [{ label: "New lead", value: 3 }, { label: "Proposal", value: 2 }] });
       else if (d.type === "calculate") reply({ type: "calculate", index: d.index, value: 0 });
+      else if ((d.type === "follow-up-task" || d.type === "approval-list") && previewManifest?.blocks.some(b=>b.appKind === "follow-up-queue")) {
+        reply({type:d.type,index:d.index,ok:true,data:{followUps:[{id:"sample",title:"Sample claim",idleDays:4}],canCreateTask:true,message:"Sample data. Nothing here is saved."}});
+      }
       else if (d.type === "retainer-task") reply({ type: d.type, index: d.index, ok: true, data: { exceptions: [], message: "Sample data. Nothing here is saved." } });
       else if (String(d.type).startsWith("approval-")) {
         reply({ type: d.type, index: d.index, ok: true, data: sampleOrders });

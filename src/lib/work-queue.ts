@@ -659,8 +659,8 @@ export type ConstraintCandidate = {
   eligibleLaborMinutes: number;
   staffedCount: number;
   uncovered: boolean;
-  /** Waiting visits per eligible person. Shown beside the ranking,
-   *  never folded into it. Null when nobody is staffed. */
+  /** Waiting and blocked labor divided by this week's staffed minutes, when known. */
+  availableMinutes?: number | null;
   loadRatio: number | null;
   linkedJobs: { dbKey: string; recordId: string; title: string; href: string }[];
   visitKeys: string[];
@@ -695,6 +695,27 @@ function addDaysIso(date: string, days: number): string {
   return new Date(base + days * 86400000).toISOString().slice(0, 10);
 }
 
+// A named capacity row is safe only when it identifies one person.
+// Treat undated rows as current defaults and prefer a dated week.
+function availableForWeek(ids: Set<string>, users: ProcessUser[], rows: { person: string; availableHours: number; week?: string }[], asOf: string) {
+  if (!ids.size) return null;
+  const date = new Date(asOf.slice(0, 10) + "T00:00:00Z");
+  if (!Number.isFinite(date.getTime())) return null;
+  date.setUTCDate(date.getUTCDate() - (date.getUTCDay() + 6) % 7);
+  const monday = date.toISOString().slice(0, 10);
+  let minutes = 0;
+  for (const id of ids) {
+    const name = users.find(u => u.id === id)?.name.trim().toLowerCase();
+    const unique = name && users.filter(u => u.name.trim().toLowerCase() === name).length === 1;
+    const matching = rows.filter(r => r.person === id || (unique && r.person.trim().toLowerCase() === name));
+    const current = matching.filter(r => r.week?.slice(0, 10) === monday);
+    const selected = current.length ? current : matching.filter(r => !r.week);
+    if (selected.length !== 1 || !Number.isFinite(selected[0].availableHours) || selected[0].availableHours <= 0) return null;
+    minutes += selected[0].availableHours * 60;
+  }
+  return minutes;
+}
+
 export function rankConstraintCandidates(
   queue: WorkQueueProjection,
   opts: {
@@ -702,6 +723,7 @@ export function rankConstraintCandidates(
     stale?: boolean;
     asOf?: string;
     users?: ProcessUser[];
+    capacity?: { person: string; availableHours: number; week?: string }[];
   } = {}
 ): ConstraintRanking {
   const asOf = opts.asOf ?? queue.generatedAt.slice(0, 10);
@@ -744,6 +766,8 @@ export function rankConstraintCandidates(
     );
     const eligibleIds = new Set(visits.flatMap((v) => v.eligibleUserIds));
     const staffedCount = eligibleIds.size;
+    const availableMinutes = availableForWeek(eligibleIds, opts.users ?? [], opts.capacity ?? [], asOf);
+    const timed = visits.every(v => v.remainingLaborMinutes > 0 && Number.isFinite(v.remainingLaborMinutes));
     const uncovered = staffedCount === 0;
     const eligibleLaborMinutes = uncovered
       ? 0
@@ -836,7 +860,8 @@ export function rankConstraintCandidates(
       eligibleLaborMinutes,
       staffedCount,
       uncovered,
-      loadRatio: uncovered ? null : Math.round((visits.length / staffedCount) * 100) / 100,
+      availableMinutes,
+      loadRatio: timed && availableMinutes ? eligibleLaborMinutes / availableMinutes : null,
       linkedJobs,
       visitKeys: visits.map((v) => v.key).sort(),
       historyCompletedRuns,

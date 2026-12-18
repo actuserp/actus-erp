@@ -231,10 +231,10 @@ test("every constraint action drafts structured blocks for approval", () => {
 
 // --- Actus starter draft -------------------------------------------------------------
 
-test("Actus starter draft carries the settled pricing and waitlist CTA", () => {
+test("Actus starter draft links to pricing, setup and the waitlist", () => {
   const data = builder.actusStarterPage();
   const text = JSON.stringify(data);
-  for (const needle of ["Founders", "$0", "Hosted Small Business", "$500", "Hosted Medium", "$1,499", "Enterprise", "From $5,999", "Join the waitlist", "constraint", "process tree", "templates"]) {
+  for (const needle of ["Get Actus", "Take a product tour", "/pricing", "/docs/getting-started", "/waitlist", "process tree", "What kind of work"]) {
     assert.match(text, new RegExp(needle.replace(/[$,]/g, "\\$&")), needle);
   }
   assert.doesNotMatch(text, /—|–/);
@@ -302,6 +302,27 @@ liveTest("TEST fixture: form backend creates CRM contact and deal", async () => 
   assert.equal(deals.length, 1);
   assert.equal(JSON.parse(deals[0].data).stage, "New lead");
   assert.equal(JSON.parse(deals[0].data).contactId, lead.contactId);
+});
+
+liveTest("published website waitlist creates one scoped CRM lead across retries and rolls back atomically",async()=>{
+  const {joinWebsiteWaitlist} = await import("../src/lib/website/waitlist.ts");
+  const context = {siteId:"fixture-public",host:"test.invalid",name:"Fictional Visitor"};
+  const attr = {source:"website-waitlist",utmCampaign:"demo-campaign",page:"/waitlist"};
+  const signup = (db,email) => joinWebsiteWaitlist(db,email,attr,context);
+  const site = ["fixture-public","Fixture","Entity 6","test.invalid","Published",""];
+  await liveDb.prepare("INSERT INTO seed_rows (db_key,id,cells,position) VALUES ('website:sites',?,?,980)").run(site[0],JSON.stringify(site));
+  await assert.rejects(joinWebsiteWaitlist(liveDb,"visitor@test.invalid",attr,{...context,host:"wrong.invalid"}),/unavailable/);
+  const results = await Promise.all([signup(liveDb,"visitor@test.invalid"),signup(liveDb,"Visitor@test.invalid")]);
+  assert.equal(results.filter(r=>r.created).length,1);
+  const leads = await liveDb.prepare("SELECT data FROM crm_records WHERE db='deals' AND data LIKE ?").all("%demo-campaign%");
+  assert.equal(leads.length,1);
+  assert.equal(JSON.parse(leads[0].data).entity,"Entity 6");
+  await assert.rejects(liveDb.withTransaction(async tx=>{
+    await signup(tx,"fail@test.invalid");
+    throw Error("rollback fixture");
+  }),/rollback fixture/);
+  assert.equal((await liveDb.prepare("SELECT id FROM waitlist_signups WHERE email=?").all("fail@test.invalid")).length,0);
+  assert.equal((await liveDb.prepare("SELECT id FROM crm_records WHERE db='contacts' AND data LIKE ?").all("%fail@test.invalid%")).length,0);
 });
 
 liveTest("AI draft proposal approves into an unpublished draft page", async () => {

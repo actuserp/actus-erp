@@ -37,7 +37,7 @@ export default async function StagingPreviewPage({
   const allSites = await listSites();
   const byId = allSites.find((s) => s.id === siteSlug);
   const bySlug = allSites.filter((s) => stagingSlugify(s.name) === bareStagingSlug(siteSlug));
-  const site = byId ?? (bySlug.length === 1 ? bySlug[0] : null);
+  const site = byId ?? (bySlug.length === 1 ? bySlug[0] : bySlug.find(s => s.id === "wb-site-actus"));
   if (!site) notFound();
   const path = bareStagingSlug((slug ?? []).join("/"));
   if (ACTUS_SLUG_REDIRECTS[path]) permanentRedirect(`/website-preview/${siteSlug}/${ACTUS_SLUG_REDIRECTS[path]}`);
@@ -52,8 +52,15 @@ export default async function StagingPreviewPage({
     const needle = q.toLowerCase();
     const visible = (row: { status: string; publishAt?: string; unpublishAt?: string }) =>
       isPublicContent(row) || ownsSite;
-    const pages = (await listPages()).filter(
-      (p) => rowBelongsToSite(p, site) && visible(p) && (!needle || p.title.toLowerCase().includes(needle))
+    const candidates = await listPages();
+    const home = ownsSite && needle ? resolveStagingPage(allSites, candidates, siteSlug, [], session?.entities ?? null)?.page : null;
+    const draft = home ? validatePuckData(await getPuck(home.id)) : null;
+    const homeMatch = draft?.content.some(b =>
+      [b.type, b.props.heading, b.props.subheading, b.props.ctaLabel, b.props.secondaryLabel]
+        .some(value => typeof value === "string" && value.toLowerCase().includes(needle)));
+    const pages = candidates.filter(
+      (p) => rowBelongsToSite(p, site) && visible(p) && (!needle || p.title.toLowerCase().includes(needle) ||
+        (homeMatch && home?.id === p.id))
     );
     const posts = (await listPosts()).filter(
       (p) => rowBelongsToSite(p, site) && visible(p) && (!needle || p.title.toLowerCase().includes(needle))
@@ -82,7 +89,7 @@ export default async function StagingPreviewPage({
     );
   }
 
-  const resolved = resolveStagingPage([site], await listPages(), siteSlug, slug, session?.entities ?? null);
+  const resolved = resolveStagingPage(allSites, await listPages(), siteSlug, slug, session?.entities ?? null);
   if (!resolved) notFound();
   const page = resolved.page;
   const portalOk = sp.token ? !!(await resolvePortalToken(sp.token, site)) : false;

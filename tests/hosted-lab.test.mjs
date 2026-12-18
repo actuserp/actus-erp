@@ -56,7 +56,13 @@ test("H03 North South isolation same entity tags, support grant scope revoke exp
 });
 
 test("H04 restore rehearsal partial never successful, offboarding separate deletion", () => {
-  const ok = H.restoreRehearsal({ source: "north", target: "north-replacement", objects: [{ name: "a.pdf", checksum: "x", present: true }], passphraseOk: true, startedAt: "2026-12-16T12:00:00Z", finishedAt: "2026-12-16T13:00:00Z", otherInstallationChanged: false });
+  const object = {name:"a.pdf", checksum:"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", present:true, size:3, restoredBytes:Buffer.from("abc")};
+  const sample = {source:"north", target:"north-replacement", objects:[object], passphraseOk:true, startedAt:"2026-12-16T12:00:00Z", finishedAt:"2026-12-16T13:00:00Z", otherInstallationChanged:false, duplicateDeliveries:0};
+  const ok = H.restoreRehearsal(sample);
+  for (const change of [{checksum:""}, {restoredBytes:undefined}, {restoredBytes:Buffer.from("bad")}, {size:2}]) {
+    assert.equal(H.restoreRehearsal({...sample,objects:[{...object,...change}]}).ok,false);
+  }
+  assert.equal(H.restoreRehearsal({...sample,duplicateDeliveries:1}).ok,false);
   assert.equal(ok.ok, true); assert.equal(ok.recoveryMinutes, 60);
   const bad = H.restoreRehearsal({ source: "north", target: "north-replacement", objects: [{ name: "a.pdf", checksum: "x", present: false }], passphraseOk: false, startedAt: "2026-12-16T12:00:00Z", finishedAt: "2026-12-16T13:00:00Z", otherInstallationChanged: false });
   assert.equal(bad.label, "partial, not successful");
@@ -66,6 +72,14 @@ test("H04 restore rehearsal partial never successful, offboarding separate delet
 test("H05 sandbox subscription dedupe out of order, no tenant ledger, no delete", () => {
   const ev = (eventId, type, at, amountCents = 50000) => ({ provider: "sandbox", eventId, type, subscriptionId: "sub1", installationId: "north", plan: "small-business", invoiceId: "inv1", amountCents, at });
   const r = H.applyBillingEvents([ev("e2", "invoice.paid", "2026-12-16T12:01:00Z"), ev("e1", "checkout.completed", "2026-12-16T12:00:00Z"), ev("e2", "invoice.paid", "2026-12-16T12:01:00Z"), ev("e3", "invoice.payment_failed", "2026-12-16T12:02:00Z")]);
+  const paid = ev("one","invoice.paid","2026-12-16T12:00:00Z");
+  const first = {...ev("two","charge.refunded","2026-12-16T12:01:00Z",12500), refundId:"r1"};
+  const second = {...ev("three","charge.refunded","2026-12-16T12:02:00Z",5000), refundId:"r2"};
+  for (const last of [second, {...second,cumulativeRefund:true,amountCents:17500}]) {
+    const result = H.applyBillingEvents([last, first, paid, first, {...first,eventId:"retry"}]);
+    assert.deepEqual(result.ledger.map(row=>row.amountCents), [50000,-12500,-5000]);
+    assert.equal(result.ledger.reduce((sum,row)=>sum+row.amountCents,0),32500);
+  }
   assert.equal(r.state, "past_due_grace"); assert.equal(r.ledger.length, 1); assert.equal(r.monthlyCents, 50000);
   assert.equal(r.dataDeleted, false); assert.equal(r.tenantLedgerPosted, false);
 });

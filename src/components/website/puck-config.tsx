@@ -239,7 +239,10 @@ export const BLOCK_DEFS: Record<WebsiteBlockType, BlockDef> = {
     fields: {
       heading: text("Heading"),
       subheading: area("Subheading"),
-      items: array("Features", { title: text("Title"), text: area("Text") }, { title: "New item", text: "Item text." }, "title"),
+      presentation: select("Layout", [["Cards", "cards"], ["Timeline", "timeline"], ["Link directory", "directory"], ["Actions", "actions"]]),
+      ctaLabel: text("Action label"),
+      ctaHref: text("Action link"),
+      items: array("Features", { title: text("Title"), text: area("Text"), href: text("Link") }, { title: "New item", text: "Item text." }, "title"),
     },
     defaultProps: {"heading": "What we do", "subheading": "", "items": [{"title": "First service", "text": "What it does for the customer."}, {"title": "Second service", "text": "What it does for the customer."}, {"title": "Third service", "text": "What it does for the customer."}]},
   },

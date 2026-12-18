@@ -153,7 +153,7 @@ test("location grants, starter pipeline exclusions, and relation display in serv
   const repaired = await applyDataRepair(db, { previewToken: preview.previewToken });
   assert.deepEqual(repaired.remaining, []);
   assert.equal(await snapshot(), before, "6 projects / 50 tasks / custom columns preserved");
-  const reports = await db.prepare("SELECT name,definition FROM saved_searches WHERE kind='report' AND entity=?").all(tag);
+  const reports = await db.prepare("SELECT id,name,definition FROM saved_searches WHERE kind='report' AND entity=?").all(tag);
   const pipeline = reports.find((r) => r.name === "Pipeline by stage");
   assert.ok(pipeline, "starter pipeline report exists");
   const pipelineDef = JSON.parse(pipeline.definition);
@@ -161,6 +161,20 @@ test("location grants, starter pipeline exclusions, and relation display in serv
     { colId: "stage", op: "is_not", value: "Won" },
     { colId: "stage", op: "is_not", value: "Lost" },
   ]);
+
+  const legacy = { ...pipelineDef, filters: [] };
+  for (const [name, def] of [["All deals", legacy], [pipeline.name, {...legacy, metric:"count"}], [pipeline.name, {...legacy, columns:["stage"]}]]) {
+    const definition = JSON.stringify(def);
+    await db.prepare("UPDATE saved_searches SET name=?,definition=? WHERE id=?").run(name, definition, pipeline.id);
+    const check = await applyDataRepair(db, {dryRun:true});
+    assert.equal(check.changed, false, "owner-edited report is outside the plan");
+    assert.equal((await db.prepare("SELECT definition FROM saved_searches WHERE id=?").get(pipeline.id)).definition, definition);
+  }
+  await db.prepare("UPDATE saved_searches SET name=?,definition=? WHERE id=?").run(pipeline.name, JSON.stringify(legacy), pipeline.id);
+  const upgrade = await applyDataRepair(db, {dryRun:true});
+  assert.equal(upgrade.changed, true);
+  assert.deepEqual((await applyDataRepair(db, {previewToken:upgrade.previewToken})).remaining, []);
+  assert.deepEqual(JSON.parse((await db.prepare("SELECT definition FROM saved_searches WHERE id=?").get(pipeline.id)).definition), pipelineDef);
 
   // Deals for Entity 6: one open, one Won, one Lost.
   const deal = (id, stage, value) =>

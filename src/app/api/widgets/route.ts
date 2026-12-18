@@ -60,7 +60,7 @@ import {
   WidgetSigningKeyError,
 } from "@/lib/widgets";
 import {
-  createRetainerFollowUpTask,
+  createRetainerFollowUpTask, retainerTaskDenial, listFollowUps, confirmFollowUp,
   createWidgetRecord,
   decideWidgetApproval,
   listApprovalOrders,
@@ -596,6 +596,7 @@ export async function POST(request: Request) {
       case "approval-list":
       case "approval-request":
       case "approval-decide":
+      case "follow-up-task":
       case "retainer-task": {
         // The bridge: authorized against the exact installed
         // release. Scope, owner, and permissions come from the
@@ -611,7 +612,7 @@ export async function POST(request: Request) {
           : action === "data-set" ? "data:write-own" as const
           : action === "record-counts" ? "records:read-counts" as const
           : action === "record-create" ? "records:create" as const
-          : action === "retainer-task" ? "tasks:create" as const
+          : action === "retainer-task" || action === "follow-up-task" ? "tasks:create" as const
           : action === "approval-list" ? ["records:read", "approvals:request"] as const
           : action === "approval-request" ? "approvals:request" as const
           : action === "approval-decide" ? "approvals:decide" as const
@@ -661,6 +662,16 @@ export async function POST(request: Request) {
           });
           return authJson({ ok: true, ...result });
         }
+        if (action === "follow-up-task" || (action === "approval-list" && widgetAppKind(pkg.manifest) === "follow-up-queue")) {
+          if (!["Admin","Manager"].includes(session.role)) return authJson({error:"Manager access required."},403);
+          const input = {entity, install, manifest:pkg.manifest, role:session.role};
+          const receipt = action === "follow-up-task"
+            ? await confirmFollowUp(db, {...input, actor:session.name, confirmed:body.confirmed === true, recordId:String(body.orderId ?? "")})
+            : null;
+          const data = await listFollowUps(db, input);
+          return authJson({ok:true, receipt, data:{...data, canCreateTask:pkg.manifest.permissions.includes("tasks:create"),
+            message:receipt ? receipt.replayed ? "Task already created." : "Task created for Returns." : ""}});
+        }
         if (action.startsWith("approval-") || action === "retainer-task") {
           const actorRoles = await actorBusinessRoles(db, entity, session);
           const approvalData = async (message = "") => {
@@ -685,6 +696,7 @@ export async function POST(request: Request) {
               const listed = await listRetainerExceptions(db, { entity, install, manifest: pkg.manifest });
               return {
                 orders: [], processes: [], exceptions: listed.exceptions,
+                canCreateTask: !retainerTaskDenial(session.role) && pkg.manifest.permissions.includes("tasks:create"),
                 currency: listed.currency, bindingRequired: listed.bindingRequired,
                 canRequest, canDecide, message,
               };
@@ -696,12 +708,21 @@ export async function POST(request: Request) {
             return authJson({ ok: true, data: await approvalData() });
           }
           if (action === "retainer-task") {
+            if (widgetAppKind(pkg.manifest) !== "retainer-exceptions" || !pkg.manifest.permissions.includes("records:read")) {
+              return authJson({error:"The widget cannot read retainer exceptions."},403);
+            }
+            const denial = retainerTaskDenial(session.role);
+            if (denial) return authJson({ error: denial }, 403);
+            const listed = await listRetainerExceptions(db, { entity, install, manifest: pkg.manifest });
+            const key = (body.exception as { taskKey?: string } | undefined)?.taskKey;
+            const exception = listed.exceptions.find(item => item.taskKey === key);
+            if (!exception) return authJson({ error: "This exception is no longer available. Refresh the widget." }, 409);
             const receipt = await createRetainerFollowUpTask(db, {
               entity, install, manifest: pkg.manifest,
               actor: session.name, role: session.role,
               confirmed: body.confirmed === true,
-              exception: body.exception as never,
-              idempotencyKey: String(body.idempotencyKey ?? ""),
+              exception,
+              idempotencyKey: exception.taskKey,
             });
             return authJson({
               ok: true, receipt,

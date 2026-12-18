@@ -126,7 +126,7 @@ test("9: public header responsive selectors also match under .wb-site", () => {
   for (const sel of [".wb-site .actus-header-mobile", ".wb-site .actus-header-nav", ".wb-site .actus-dropdown"]) {
     assert.ok(blocks.includes(sel), sel);
   }
-  assert.match(blocks, /@media \(max-width: 900px\) \{\s*\.actus-site \.actus-header-nav, \.wb-site \.actus-header-nav/);
+  assert.match(blocks, /@media \(max-width: 1100px\) \{\s*\.actus-site \.actus-header-nav, \.wb-site \.actus-header-nav/);
   assert.match(read("src/app/site/layout.tsx"), /className="wb-site"/);
 });
 

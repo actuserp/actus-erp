@@ -6,6 +6,8 @@
 // zero changes the second time. Copy, block IDs, ownership, slugs,
 // SEO overrides, and publication state are preserved.
 
+import { normalizeTourItems } from "./product-tour";
+import { legacySections } from "./legacy-home";
 import { templateBindingOf, type PuckComponentData, type PuckData } from "./puck-data";
 import { isPublicContent } from "./publication";
 import { siteUrlFor, type SiteUrlSite } from "./urls";
@@ -170,20 +172,54 @@ export function refreshActusDesign(design: Record<string, unknown>, starter: Puc
   return next;
 }
 
+// Compare all content and styling. Ignore only generated identifiers.
+function legacyStart(content: PuckComponentData[]) {
+  return content.findIndex((_, start) => legacySections.every((old, i) => {
+    const block = content[start + i];
+    if (block?.type !== old.type) return false;
+    const { id, sectionKey, ...props } = block.props;
+    return JSON.stringify(props) === JSON.stringify(old.props);
+  }));
+}
+
+function oldTourIntro(tour: PuckComponentData) {
+  return tour.props.id === "home-tour" && tour.props.heading === "See Actus at work" &&
+    tour.props.subheading === "Real screens from the demo company. Pick a module, then enlarge any screen.";
+}
+
+function starterChrome(block: PuckComponentData) {
+  const props = block.props;
+  const links = Array.isArray(props.links) ? props.links : [];
+  const standardLinks = links.length <= 4 && links.every(l => l && typeof l === "object" &&
+    ["/features/constraints","/pricing","/features/process-tree","#constraints","#process-tree","#pricing","/waitlist","/"].includes(l.href));
+  if (!standardLinks) return false;
+  if (block.type === "Header") return props.logoText === "Actus ERP" && !props.logoImage;
+  return block.type === "Footer" && props.text === "Actus ERP" && !props.contact && !props.newsletter &&
+    !(Array.isArray(props.columns) && props.columns.length) && !(Array.isArray(props.socialLinks) && props.socialLinks.length);
+}
+
+function needsTourLink(hero: PuckComponentData, tour: PuckComponentData) {
+  if (hero.props.secondaryHref || !/^(take a product tour|take the tour \(1 min\))$/i.test(String(hero.props.secondaryLabel))) return false;
+  const items = normalizeTourItems(tour.props.items);
+  return hero.props.secondaryTargetBlockId !== tour.props.id ||
+    (!!hero.props.secondaryStartItemId && items.length > 0 && !items.some(item => item.id === hero.props.secondaryStartItemId));
+}
+
 /** True when a stored Actus home body still carries the pre-v2 design. */
 export function homeNeedsRefresh(data: PuckData): boolean {
   const content = data.content ?? [];
   const hero = content.find((b) => b.type === "Hero");
   const footer = content.find((b) => b.type === "Footer");
   const header = content.find((b) => b.type === "Header");
-  const simpleFooter = !!footer && !(Array.isArray(footer.props.columns) && (footer.props.columns as unknown[]).length)
-    && !(Array.isArray(footer.props.socialLinks) && (footer.props.socialLinks as unknown[]).length);
-  const simpleHeader = !!header && (!Array.isArray(header.props.links) || (header.props.links as unknown[]).length <= 4);
+  const simpleFooter = !!footer && starterChrome(footer);
+  const simpleHeader = !!header && starterChrome(header);
   const tour = content.find((b) => b.type === "ProductTour");
   const design = data.root?.props?.design as Record<string, unknown> | undefined;
   return Object.entries(legacyDesign).some(([key, pattern]) => pattern.test(String(design?.[key] ?? "").trim()))
     || (hero?.props.align === "left" && hero.props.background === "dark")
-    || !tour
+    || !tour || legacyStart(content) >= 0 || oldTourIntro(tour)
+    || (tour.props.id === "home-tour" && !normalizeTourItems(tour.props.items).length)
+    || (!!hero && needsTourLink(hero, tour))
     || !hero || OLD_HOME_HEADING.test(String(hero.props.heading ?? ""))
     || !hero.props.secondaryLabel || simpleFooter || simpleHeader
     || hero.props.paddingY === undefined || (!!tour && tour.props.paddingY === undefined);
@@ -202,18 +238,7 @@ export function homeNeedsRefresh(data: PuckData): boolean {
 export function refreshActusHome(data: PuckData, starter: PuckData): PuckData {
   const starterHero = (starter.content ?? []).find((b) => b.type === "Hero");
   const starterTour = (starter.content ?? []).find((b) => b.type === "ProductTour");
-  let content = (data.content ?? []).filter((b) => {
-    if (b.type === "Footer") {
-      const cols = b.props.columns as unknown[] | undefined;
-      const social = b.props.socialLinks as unknown[] | undefined;
-      return !!(cols?.length || social?.length);
-    }
-    if (b.type === "Header") {
-      const links = b.props.links as { children?: unknown[] }[] | undefined;
-      return !!(links && links.length > 4);
-    }
-    return true;
-  }).map((b) => ({ type: b.type, props: { ...b.props } }));
+  let content = (data.content ?? []).filter(b => !starterChrome(b)).map((b) => ({ type: b.type, props: { ...b.props } }));
   const heroIdx = content.findIndex((b) => b.type === "Hero");
   if (starterHero) {
     if (heroIdx < 0) {
@@ -233,7 +258,7 @@ export function refreshActusHome(data: PuckData, starter: PuckData): PuckData {
           ...(OLD_SUBHEADINGS.has(String(hero.props.subheading)) ? { subheading: starterHero.props.subheading } : {}),
           ...(waitlist ? { ctaLabel: starterHero.props.ctaLabel, ctaHref: starterHero.props.ctaHref } : {}),
           secondaryLabel: hero.props.secondaryLabel || starterHero.props.secondaryLabel,
-          secondaryTargetBlockId: hero.props.secondaryTargetBlockId || starterHero.props.secondaryTargetBlockId,
+          secondaryTargetBlockId: hero.props.secondaryHref ? hero.props.secondaryTargetBlockId : hero.props.secondaryTargetBlockId || starterHero.props.secondaryTargetBlockId,
           secondaryStartItemId: hero.props.secondaryStartItemId || starterHero.props.secondaryStartItemId,
           paddingY: hero.props.paddingY ?? starterHero.props.paddingY,
           align: (!legacyLayout ? hero.props.align : undefined) ?? starterHero.props.align,
@@ -251,6 +276,23 @@ export function refreshActusHome(data: PuckData, starter: PuckData): PuckData {
     content = content.map((b) => b.type === "ProductTour" && b.props.paddingY === undefined
       ? { type: b.type, props: { ...b.props, paddingY: starterTour.props.paddingY } } : b);
   }
+  const tour = content.find(b => b.type === "ProductTour");
+  const hero = content.find(b => b.type === "Hero");
+  if (tour && starterTour) {
+    if (oldTourIntro(tour)) Object.assign(tour.props, { heading: "", subheading: "" });
+    if (tour.props.id === "home-tour" && !normalizeTourItems(tour.props.items).length) {
+      tour.props.items = starterTour.props.items;
+    }
+    if (hero && needsTourLink(hero, tour)) {
+      const items = normalizeTourItems(tour.props.items);
+      hero.props.secondaryTargetBlockId = tour.props.id;
+      if (!items.some(item => item.id === hero.props.secondaryStartItemId)) {
+        hero.props.secondaryStartItemId = items[0]?.id ?? "";
+      }
+    }
+  }
+  const start = legacyStart(content);
+  if (start >= 0) content.splice(start, legacySections.length, ...starter.content.slice(2));
   const props = data.root?.props;
   const design = props?.design as Record<string, unknown> | undefined;
   const root = design ? { ...data.root, props: { ...props, design: refreshActusDesign(design, starter) } } : data.root;
@@ -320,6 +362,16 @@ export function planConversion(rows: ConversionRow[], siteId: string, opts: { ho
     const siteOk = !siteId || row.site === siteId;
     const templateOk = row.template === undefined || row.template === wantTemplate;
     const isHome = classifySlug(row.slug).special === "home";
+    if (isHome && opts.homeStarter && row.status.toLowerCase() !== "draft") continue;
+    if (isHome && opts.homeStarter) {
+      const tours = data.content.filter(b => b.type === "ProductTour");
+      const customEmpty = tours.some(t => t.props.id !== "home-tour" && !normalizeTourItems(t.props.items).length);
+      if (customEmpty || tours.length > 1) {
+        quarantined.push({id:row.id, slug:row.slug, title:row.title, status:row.status, site:row.site,
+          reason:"Review the custom product tour in the editor before repair. The homepage has multiple tours or an empty custom tour."});
+        continue;
+      }
+    }
     const staleHome = isHome && !!opts.homeStarter && homeNeedsRefresh(data);
     if (bound && siteOk && templateOk && !staleHome) continue;
     const refreshed = staleHome ? refreshActusHome(data, opts.homeStarter as PuckData) : data;

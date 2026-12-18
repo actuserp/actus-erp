@@ -344,10 +344,18 @@ test("7: each retainer exception creates its own stable follow-up task, Projects
     ],
   });
   assert.equal(exceptions.length, 2);
+  const beforeDenied = JSON.stringify(db.tables);
+  for (const role of ["Viewer", "Contractor", "", undefined]) {
+    await assert.rejects(actions.createRetainerFollowUpTask(db, {
+      entity: "Entity 1", install, manifest, actor: "Reader", role,
+      confirmed: true, exception: exceptions[0], idempotencyKey: exceptions[0].taskKey,
+    }), /read only|no role/);
+  }
+  assert.equal(JSON.stringify(db.tables), beforeDenied, "no tasks or receipts on denial");
   const receipts = [];
   for (const exception of exceptions) {
     receipts.push(await actions.createRetainerFollowUpTask(db, {
-      entity: "Entity 1", install, manifest, actor: "Alex Staff", role: "Staff",
+      entity: "Entity 1", install, manifest, actor: "Alex Staff", role: receipts.length ? "Admin" : "Manager",
       confirmed: true, exception, idempotencyKey: exception.taskKey,
     }));
   }
