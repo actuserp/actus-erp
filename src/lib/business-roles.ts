@@ -1340,6 +1340,16 @@ export async function applyDeparture(
       result.reassignedApprovals += 1;
     } catch (err) { result.unassigned.push(`Approval "${approval.title || approval.id}": ${err instanceof Error ? err.message : "reassign failed"}`); }
   }
+  // Cancel future assignments so a departed person cannot become
+  // owner again when a scheduled assignment starts.
+  const futureAssignments = (await listRoleAssignments(db, entity))
+    .filter((a) => a.userId === input.userId && a.effectiveFrom > at);
+  for (const future of futureAssignments) {
+    await db.prepare("DELETE FROM role_assignments WHERE id=? AND entity=?").run(future.id, entity);
+    await auditEvent(db, entity, future.businessRoleId, future.id, "assignment-ended", actor,
+      { effectiveTo: at, reason: "Future assignment cancelled on departure", wasEffectiveFrom: future.effectiveFrom }, at);
+    result.endedAssignments += 1;
+  }
   for (const role of preview.roles) {
     const assignment = role.assignment;
     await endAssignment(db, entity, assignment.id, { effectiveTo: at, reason }, actor, at);
@@ -1398,16 +1408,6 @@ export async function applyDeparture(
     } else if (assignment.kind === "primary") {
       result.unassigned.push(`"${role.roleName}" is vacant after departure; no backup was named.`);
     }
-  }
-  // Cancel future assignments so a departed person cannot become
-  // owner again when a scheduled assignment starts.
-  const futureAssignments = (await listRoleAssignments(db, entity))
-    .filter((a) => a.userId === input.userId && a.effectiveFrom > at);
-  for (const future of futureAssignments) {
-    await db.prepare("DELETE FROM role_assignments WHERE id=? AND entity=?").run(future.id, entity);
-    await auditEvent(db, entity, future.businessRoleId, future.id, "assignment-ended", actor,
-      { effectiveTo: at, reason: "Future assignment cancelled on departure", wasEffectiveFrom: future.effectiveFrom }, at);
-    result.endedAssignments += 1;
   }
   // Mark matching employee record Departed (same business, same name).
   try {
