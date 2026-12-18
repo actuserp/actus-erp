@@ -319,7 +319,7 @@ function NewsletterForm({ p, design, onDark = false }: { p: Props; design: Websi
       {onDark ? (
         <>
           <h2 style={{ fontFamily: design.fontHeading, fontSize: 24, margin: "0 0 6px", color: "#ffffff" }}>{str(p, "heading") || "Newsletter"}</h2>
-          <p style={{ margin: "0 0 14px", color: "#e6f2ec", fontSize: 15 }}>Build updates from the 100-day build in public, once a week.</p>
+          <p style={{ margin: "0 0 14px", color: "#e6f2ec", fontSize: 15 }}>Product updates and operations guides, once a week.</p>
         </>
       ) : <Heading p={p} design={design} />}
       <form onSubmit={submit} style={{ display: "flex", gap: 10, flexWrap: "wrap", maxWidth: 640 }}>

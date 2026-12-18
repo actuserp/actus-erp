@@ -212,7 +212,7 @@ export default function WidgetsPage() {
           orderId: d.orderId, processMapId: d.processMapId,
           idempotencyKey: d.idempotencyKey, approvalId: d.approvalId,
           approve: d.approve, reason: d.reason,
-          exception: d.exception, confirmed: d.confirmed,
+          exception: d.exception, confirmed: d.confirmed, page: d.page,
         });
         reply({
           type: d.type, index: d.index, ok: !!json,
@@ -255,7 +255,7 @@ export default function WidgetsPage() {
       else if (d.type === "record-counts") reply({ type: "record-counts", index: d.index, series: [{ label: "New lead", value: 3 }, { label: "Proposal", value: 2 }] });
       else if (d.type === "calculate") reply({ type: "calculate", index: d.index, value: 0 });
       else if ((d.type === "follow-up-task" || d.type === "approval-list") && previewManifest?.blocks.some(b=>b.appKind === "follow-up-queue")) {
-        reply({type:d.type,index:d.index,ok:true,data:{followUps:[{id:"sample",title:"Sample claim",idleDays:4}],canCreateTask:true,message:"Sample data. Nothing here is saved."}});
+        reply({type:d.type,index:d.index,ok:true,data:{followUps:[{id:"sample",title:"Sample claim",idleDays:4}],total:1,page:1,pageSize:50,totalPages:1,hasPrev:false,hasNext:false,canCreateTask:true,message:"Sample data. Nothing here is saved."}});
       }
       else if (d.type === "retainer-task") reply({ type: d.type, index: d.index, ok: true, data: { exceptions: [], message: "Sample data. Nothing here is saved." } });
       else if (String(d.type).startsWith("approval-")) {

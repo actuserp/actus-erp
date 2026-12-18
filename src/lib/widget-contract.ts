@@ -478,7 +478,9 @@ export function previewWidgetSource(
       const av = a[field]; const bv = b[field];
       const cmp = typeof av === "number" && typeof bv === "number"
         ? av - bv : String(av ?? "").localeCompare(String(bv ?? ""));
-      return dir === "desc" ? -cmp : cmp;
+      if (cmp !== 0) return dir === "desc" ? -cmp : cmp;
+      // Stable tie-break so page boundaries never repeat or skip rows.
+      return String(a.id ?? "").localeCompare(String(b.id ?? ""));
     });
   }
   const pageSize = Math.min(200, Math.max(1, source.pageSize ?? 25));

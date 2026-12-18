@@ -668,7 +668,7 @@ export async function POST(request: Request) {
           const receipt = action === "follow-up-task"
             ? await confirmFollowUp(db, {...input, actor:session.name, confirmed:body.confirmed === true, recordId:String(body.orderId ?? "")})
             : null;
-          const data = await listFollowUps(db, input);
+          const data = await listFollowUps(db, input, Number(body.page ?? 1));
           return authJson({ok:true, receipt, data:{...data, canCreateTask:pkg.manifest.permissions.includes("tasks:create"),
             message:receipt ? receipt.replayed ? "Task already created." : "Task created for Returns." : ""}});
         }
