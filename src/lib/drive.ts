@@ -1,0 +1,611 @@
+// Actus Drive (Dec 18, 2026 collect item 2): a file manager on the
+// existing Supabase Storage uploads foundation. Bytes live in the
+// actus-uploads bucket under bare object names (src/lib/uploads.ts);
+// this module owns the metadata: folders, files, versions, expiring
+// external share links, and the Drive audit log, all scoped to one
+// business (entity_id). A file may link to one record (client,
+// project, job, task, channel, invoice) so it lives with the work,
+// the same pattern team channels use. Permissions: the business
+// scope plus the caller's role decide access, and a linked file
+// inherits that same business scope, so a file never crosses into a
+// business the caller cannot open. Viewer and Contractor roles
+// read and download; everyone else on the team may write. External
+// share links carry a random token; only its SHA-256 hash is
+// stored, links expire, and an admin or the creator can revoke.
+//
+// Quota: 10 GB included per business, the number the usage page
+// already states. Every stored version counts, and trashed files
+// count until purged, so the meter matches the bytes in Storage.
+// Per-file cap is 100 MB, up from the 10 MB media upload cap, and
+// large files go browser to Storage on a signed URL.
+
+import crypto from "node:crypto";
+import path from "node:path";
+import type { ActusDb } from "./db";
+import { READ_ONLY_ROLES } from "./write-guards";
+
+export const DRIVE_QUOTA_BYTES = 10 * 1024 * 1024 * 1024;
+export const DRIVE_MAX_FILE_BYTES = 100 * 1024 * 1024;
+export const DRIVE_LINK_KINDS = ["client", "project", "job", "task", "channel", "invoice"] as const;
+export type DriveLinkKind = (typeof DRIVE_LINK_KINDS)[number];
+
+/** Database key each link kind searches, for the record picker. */
+export const DRIVE_LINK_DB_KEYS: Record<Exclude<DriveLinkKind, "channel">, string> = {
+  client: "crm:companies",
+  project: "projects:projects",
+  job: "projects:jobs",
+  task: "projects:tasks",
+  invoice: "accounting:invoices-and-payments",
+};
+
+export type DriveFolder = {
+  id: string;
+  entityId: string;
+  parentId: string;
+  name: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  trashedAt: string;
+};
+
+export type DriveFile = {
+  id: string;
+  entityId: string;
+  folderId: string;
+  name: string;
+  storageName: string;
+  contentType: string;
+  sizeBytes: number;
+  ownerId: string;
+  ownerName: string;
+  linkKind: string;
+  linkId: string;
+  linkLabel: string;
+  currentVersion: number;
+  createdAt: string;
+  updatedAt: string;
+  trashedAt: string;
+};
+
+export type DriveVersion = {
+  id: string;
+  fileId: string;
+  version: number;
+  storageName: string;
+  contentType: string;
+  sizeBytes: number;
+  uploadedBy: string;
+  createdAt: string;
+};
+
+export type DriveShare = {
+  id: string;
+  fileId: string;
+  expiresAt: string;
+  createdBy: string;
+  createdAt: string;
+  revokedAt: string;
+  downloadCount: number;
+};
+
+export type DriveEvent = {
+  id: string;
+  fileId: string;
+  action: string;
+  actor: string;
+  detail: string;
+  createdAt: string;
+};
+
+function newId(prefix: string): string {
+  return prefix + "-" + crypto.randomBytes(8).toString("hex");
+}
+
+function text(value: unknown): string {
+  return value == null ? "" : String(value);
+}
+
+function num(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+export function driveCanWrite(role: string): boolean {
+  return !READ_ONLY_ROLES.has(role);
+}
+
+/** Clean a display file or folder name; empty means invalid. */
+export function cleanDriveName(raw: unknown): string {
+  const name = text(raw).replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 200);
+  if (!name || name === "." || name === "..") return "";
+  return name;
+}
+
+/** Storage object name for one Drive version. Bare name, no folders. */
+export function driveStorageName(fileId: string, version: number, displayName: string): string {
+  const ext = path.extname(displayName).toLowerCase().replace(/[^a-z0-9.]/g, "").slice(0, 12);
+  const nonce = crypto.randomBytes(3).toString("hex");
+  return `drive-${fileId.replace(/[^a-z0-9-]/gi, "")}-v${version}-${nonce}${ext}`;
+}
+
+export function isDriveStorageName(name: string): boolean {
+  return /^drive-[a-z0-9-]+-v\d+-[a-f0-9]{6}(\.[a-z0-9]+)?$/i.test(name);
+}
+
+function folderFromRow(row: Record<string, unknown>): DriveFolder {
+  return {
+    id: text(row.id),
+    entityId: text(row.entity_id),
+    parentId: text(row.parent_id),
+    name: text(row.name),
+    createdBy: text(row.created_by),
+    createdAt: text(row.created_at),
+    updatedAt: text(row.updated_at),
+    trashedAt: text(row.trashed_at),
+  };
+}
+
+function fileFromRow(row: Record<string, unknown>): DriveFile {
+  return {
+    id: text(row.id),
+    entityId: text(row.entity_id),
+    folderId: text(row.folder_id),
+    name: text(row.name),
+    storageName: text(row.storage_name),
+    contentType: text(row.content_type),
+    sizeBytes: num(row.size_bytes),
+    ownerId: text(row.owner_id),
+    ownerName: text(row.owner_name),
+    linkKind: text(row.link_kind),
+    linkId: text(row.link_id),
+    linkLabel: text(row.link_label),
+    currentVersion: Math.max(1, num(row.current_version) || 1),
+    createdAt: text(row.created_at),
+    updatedAt: text(row.updated_at),
+    trashedAt: text(row.trashed_at),
+  };
+}
+
+export async function logDriveEvent(
+  db: ActusDb,
+  entityId: string,
+  fileId: string,
+  action: string,
+  actor: string,
+  detail: string
+): Promise<void> {
+  try {
+    await db
+      .prepare(
+        "INSERT INTO drive_events (id, entity_id, file_id, action, actor, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+      )
+      .run(newId("dev"), entityId, fileId, action, actor, detail.slice(0, 300), new Date().toISOString());
+  } catch {
+    // The audit log never blocks the action it records. A missing
+    // table means migration 0043 has not run yet; Drive routes
+    // surface that plainly on their own reads.
+  }
+}
+
+export async function listDriveEvents(db: ActusDb, entityId: string, limit = 50): Promise<DriveEvent[]> {
+  const rows = (await db
+    .prepare("SELECT * FROM drive_events WHERE entity_id = ? ORDER BY created_at DESC LIMIT ?")
+    .all(entityId, Math.min(200, Math.max(1, limit)))) as Record<string, unknown>[];
+  return rows.map((row) => ({
+    id: text(row.id),
+    fileId: text(row.file_id),
+    action: text(row.action),
+    actor: text(row.actor),
+    detail: text(row.detail),
+    createdAt: text(row.created_at),
+  }));
+}
+
+/** Bytes stored for one business: every version, trashed included. */
+export async function driveUsageBytes(db: ActusDb, entityId: string): Promise<number> {
+  const row = (await db
+    .prepare("SELECT COALESCE(SUM(size_bytes), 0) AS total FROM drive_file_versions WHERE entity_id = ?")
+    .get(entityId)) as { total?: unknown } | undefined;
+  return num(row?.total);
+}
+
+export async function listDriveFolders(
+  db: ActusDb,
+  entityId: string,
+  options: { trashed?: boolean } = {}
+): Promise<DriveFolder[]> {
+  const rows = (await db
+    .prepare(
+      options.trashed
+        ? "SELECT * FROM drive_folders WHERE entity_id = ? AND trashed_at <> '' ORDER BY name ASC"
+        : "SELECT * FROM drive_folders WHERE entity_id = ? AND trashed_at = '' ORDER BY name ASC"
+    )
+    .all(entityId)) as Record<string, unknown>[];
+  return rows.map(folderFromRow);
+}
+
+export async function getDriveFolder(db: ActusDb, entityId: string, id: string): Promise<DriveFolder | null> {
+  if (!id) return null;
+  const row = (await db
+    .prepare("SELECT * FROM drive_folders WHERE entity_id = ? AND id = ?")
+    .get(entityId, id)) as Record<string, unknown> | undefined;
+  return row ? folderFromRow(row) : null;
+}
+
+export async function createDriveFolder(
+  db: ActusDb,
+  entityId: string,
+  input: { parentId?: string; name: string; createdBy: string }
+): Promise<DriveFolder> {
+  const now = new Date().toISOString();
+  const folder: DriveFolder = {
+    id: newId("dfolder"),
+    entityId,
+    parentId: input.parentId ?? "",
+    name: input.name,
+    createdBy: input.createdBy,
+    createdAt: now,
+    updatedAt: now,
+    trashedAt: "",
+  };
+  await db
+    .prepare(
+      "INSERT INTO drive_folders (id, entity_id, parent_id, name, created_by, created_at, updated_at, trashed_at) VALUES (?, ?, ?, ?, ?, ?, ?, '')"
+    )
+    .run(folder.id, entityId, folder.parentId, folder.name, folder.createdBy, now, now);
+  await logDriveEvent(db, entityId, "", "folder-created", input.createdBy, folder.name);
+  return folder;
+}
+
+/** Folder ids from the root down to this folder, for breadcrumbs. */
+export async function driveFolderPath(db: ActusDb, entityId: string, folderId: string): Promise<DriveFolder[]> {
+  const pathParts: DriveFolder[] = [];
+  let current = folderId;
+  for (let depth = 0; depth < 50 && current; depth++) {
+    const folder = await getDriveFolder(db, entityId, current);
+    if (!folder) break;
+    pathParts.unshift(folder);
+    current = folder.parentId;
+  }
+  return pathParts;
+}
+
+/** True when moving folderId under newParentId would make a cycle. */
+export async function driveFolderMoveCreatesCycle(
+  db: ActusDb,
+  entityId: string,
+  folderId: string,
+  newParentId: string
+): Promise<boolean> {
+  let current = newParentId;
+  for (let depth = 0; depth < 50 && current; depth++) {
+    if (current === folderId) return true;
+    const folder = await getDriveFolder(db, entityId, current);
+    if (!folder) return false;
+    current = folder.parentId;
+  }
+  return false;
+}
+
+export async function updateDriveFolder(
+  db: ActusDb,
+  entityId: string,
+  id: string,
+  patch: { name?: string; parentId?: string; trashed?: boolean },
+  actor: string
+): Promise<DriveFolder | null> {
+  const folder = await getDriveFolder(db, entityId, id);
+  if (!folder) return null;
+  const now = new Date().toISOString();
+  const next: DriveFolder = {
+    ...folder,
+    name: patch.name ?? folder.name,
+    parentId: patch.parentId ?? folder.parentId,
+    trashedAt: patch.trashed === undefined ? folder.trashedAt : patch.trashed ? now : "",
+    updatedAt: now,
+  };
+  await db
+    .prepare("UPDATE drive_folders SET name = ?, parent_id = ?, trashed_at = ?, updated_at = ? WHERE entity_id = ? AND id = ?")
+    .run(next.name, next.parentId, next.trashedAt, now, entityId, id);
+  const action =
+    patch.trashed === true ? "folder-trashed" : patch.trashed === false ? "folder-restored" : "folder-updated";
+  await logDriveEvent(db, entityId, "", action, actor, next.name);
+  return next;
+}
+
+export async function listDriveFiles(
+  db: ActusDb,
+  entityId: string,
+  options: { folderId?: string; trashed?: boolean; search?: string; linkKind?: string; linkId?: string } = {}
+): Promise<DriveFile[]> {
+  const clauses = ["entity_id = ?"];
+  const params: (string | number)[] = [entityId];
+  if (options.trashed) {
+    clauses.push("trashed_at <> ''");
+  } else {
+    clauses.push("trashed_at = ''");
+    if (options.folderId !== undefined && !options.search) {
+      clauses.push("folder_id = ?");
+      params.push(options.folderId);
+    }
+  }
+  if (options.search) {
+    clauses.push("name ILIKE ?");
+    params.push("%" + options.search.replace(/[\\%_]/g, (c) => "\\" + c) + "%");
+  }
+  if (options.linkKind && options.linkId) {
+    clauses.push("link_kind = ? AND link_id = ?");
+    params.push(options.linkKind, options.linkId);
+  }
+  const rows = (await db
+    .prepare(`SELECT * FROM drive_files WHERE ${clauses.join(" AND ")} ORDER BY name ASC LIMIT 500`)
+    .all(...params)) as Record<string, unknown>[];
+  return rows.map(fileFromRow);
+}
+
+export async function getDriveFile(db: ActusDb, entityId: string, id: string): Promise<DriveFile | null> {
+  if (!id) return null;
+  const row = (await db
+    .prepare("SELECT * FROM drive_files WHERE entity_id = ? AND id = ?")
+    .get(entityId, id)) as Record<string, unknown> | undefined;
+  return row ? fileFromRow(row) : null;
+}
+
+export type DriveUploadRecord = {
+  folderId: string;
+  name: string;
+  storageName: string;
+  contentType: string;
+  sizeBytes: number;
+  ownerId: string;
+  ownerName: string;
+  linkKind?: string;
+  linkId?: string;
+  linkLabel?: string;
+};
+
+/** Register a stored upload as a new Drive file at version 1. */
+export async function createDriveFile(
+  db: ActusDb,
+  entityId: string,
+  input: DriveUploadRecord,
+  fileId?: string
+): Promise<DriveFile> {
+  const now = new Date().toISOString();
+  const file: DriveFile = {
+    id: fileId || newId("dfile"),
+    entityId,
+    folderId: input.folderId,
+    name: input.name,
+    storageName: input.storageName,
+    contentType: input.contentType,
+    sizeBytes: input.sizeBytes,
+    ownerId: input.ownerId,
+    ownerName: input.ownerName,
+    linkKind: input.linkKind ?? "",
+    linkId: input.linkId ?? "",
+    linkLabel: input.linkLabel ?? "",
+    currentVersion: 1,
+    createdAt: now,
+    updatedAt: now,
+    trashedAt: "",
+  };
+  await db.withTransaction(async (tx) => {
+    await tx
+      .prepare(
+        "INSERT INTO drive_files (id, entity_id, folder_id, name, storage_name, content_type, size_bytes, owner_id, owner_name, link_kind, link_id, link_label, current_version, created_at, updated_at, trashed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, '')"
+      )
+      .run(
+        file.id, entityId, file.folderId, file.name, file.storageName, file.contentType, file.sizeBytes,
+        file.ownerId, file.ownerName, file.linkKind, file.linkId, file.linkLabel, now, now
+      );
+    await tx
+      .prepare(
+        "INSERT INTO drive_file_versions (id, file_id, entity_id, version, storage_name, content_type, size_bytes, uploaded_by, created_at) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)"
+      )
+      .run(newId("dver"), file.id, entityId, file.storageName, file.contentType, file.sizeBytes, file.ownerName, now);
+  });
+  await logDriveEvent(db, entityId, file.id, "uploaded", file.ownerName, file.name);
+  return file;
+}
+
+/** Add a new version to an existing file; older versions stay. */
+export async function addDriveFileVersion(
+  db: ActusDb,
+  entityId: string,
+  file: DriveFile,
+  input: { storageName: string; contentType: string; sizeBytes: number; uploadedBy: string }
+): Promise<DriveFile> {
+  const now = new Date().toISOString();
+  const version = file.currentVersion + 1;
+  await db.withTransaction(async (tx) => {
+    await tx
+      .prepare(
+        "INSERT INTO drive_file_versions (id, file_id, entity_id, version, storage_name, content_type, size_bytes, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      )
+      .run(newId("dver"), file.id, entityId, version, input.storageName, input.contentType, input.sizeBytes, input.uploadedBy, now);
+    await tx
+      .prepare(
+        "UPDATE drive_files SET storage_name = ?, content_type = ?, size_bytes = ?, current_version = ?, updated_at = ? WHERE entity_id = ? AND id = ?"
+      )
+      .run(input.storageName, input.contentType, input.sizeBytes, version, now, entityId, file.id);
+  });
+  await logDriveEvent(db, entityId, file.id, "version-uploaded", input.uploadedBy, `${file.name} v${version}`);
+  return { ...file, storageName: input.storageName, contentType: input.contentType, sizeBytes: input.sizeBytes, currentVersion: version, updatedAt: now };
+}
+
+export async function listDriveVersions(db: ActusDb, entityId: string, fileId: string): Promise<DriveVersion[]> {
+  const rows = (await db
+    .prepare("SELECT * FROM drive_file_versions WHERE entity_id = ? AND file_id = ? ORDER BY version DESC")
+    .all(entityId, fileId)) as Record<string, unknown>[];
+  return rows.map((row) => ({
+    id: text(row.id),
+    fileId: text(row.file_id),
+    version: num(row.version),
+    storageName: text(row.storage_name),
+    contentType: text(row.content_type),
+    sizeBytes: num(row.size_bytes),
+    uploadedBy: text(row.uploaded_by),
+    createdAt: text(row.created_at),
+  }));
+}
+
+export async function updateDriveFile(
+  db: ActusDb,
+  entityId: string,
+  id: string,
+  patch: {
+    name?: string;
+    folderId?: string;
+    trashed?: boolean;
+    linkKind?: string;
+    linkId?: string;
+    linkLabel?: string;
+  },
+  actor: string
+): Promise<DriveFile | null> {
+  const file = await getDriveFile(db, entityId, id);
+  if (!file) return null;
+  const now = new Date().toISOString();
+  const next: DriveFile = {
+    ...file,
+    name: patch.name ?? file.name,
+    folderId: patch.folderId ?? file.folderId,
+    trashedAt: patch.trashed === undefined ? file.trashedAt : patch.trashed ? now : "",
+    linkKind: patch.linkKind ?? file.linkKind,
+    linkId: patch.linkId ?? file.linkId,
+    linkLabel: patch.linkLabel ?? file.linkLabel,
+    updatedAt: now,
+  };
+  await db
+    .prepare(
+      "UPDATE drive_files SET name = ?, folder_id = ?, trashed_at = ?, link_kind = ?, link_id = ?, link_label = ?, updated_at = ? WHERE entity_id = ? AND id = ?"
+    )
+    .run(next.name, next.folderId, next.trashedAt, next.linkKind, next.linkId, next.linkLabel, now, entityId, id);
+  const action =
+    patch.trashed === true
+      ? "trashed"
+      : patch.trashed === false
+        ? "restored"
+        : patch.linkKind !== undefined
+          ? "linked"
+          : patch.folderId !== undefined
+            ? "moved"
+            : "renamed";
+  await logDriveEvent(db, entityId, id, action, actor, next.name);
+  return next;
+}
+
+/** Permanently remove a trashed file's metadata; returns storage names to delete. */
+export async function purgeDriveFile(db: ActusDb, entityId: string, id: string, actor: string): Promise<string[] | null> {
+  const file = await getDriveFile(db, entityId, id);
+  if (!file || !file.trashedAt) return null;
+  const versions = await listDriveVersions(db, entityId, id);
+  await db.withTransaction(async (tx) => {
+    await tx.prepare("DELETE FROM drive_shares WHERE entity_id = ? AND file_id = ?").run(entityId, id);
+    await tx.prepare("DELETE FROM drive_file_versions WHERE entity_id = ? AND file_id = ?").run(entityId, id);
+    await tx.prepare("DELETE FROM drive_files WHERE entity_id = ? AND id = ?").run(entityId, id);
+  });
+  await logDriveEvent(db, entityId, id, "purged", actor, file.name);
+  return versions.map((v) => v.storageName);
+}
+
+function shareFromRow(row: Record<string, unknown>): DriveShare {
+  return {
+    id: text(row.id),
+    fileId: text(row.file_id),
+    expiresAt: text(row.expires_at),
+    createdBy: text(row.created_by),
+    createdAt: text(row.created_at),
+    revokedAt: text(row.revoked_at),
+    downloadCount: num(row.download_count),
+  };
+}
+
+export function hashShareToken(token: string): string {
+  return crypto.createHash("sha256").update(token).digest("hex");
+}
+
+/** Create an expiring external share link. The token returns once. */
+export async function createDriveShare(
+  db: ActusDb,
+  entityId: string,
+  file: DriveFile,
+  input: { days: number; createdBy: string }
+): Promise<{ share: DriveShare; token: string }> {
+  const days = Math.min(90, Math.max(1, Math.floor(input.days) || 7));
+  const token = crypto.randomBytes(32).toString("base64url");
+  const now = new Date();
+  const share: DriveShare = {
+    id: newId("dshare"),
+    fileId: file.id,
+    expiresAt: new Date(now.getTime() + days * 24 * 60 * 60 * 1000).toISOString(),
+    createdBy: input.createdBy,
+    createdAt: now.toISOString(),
+    revokedAt: "",
+    downloadCount: 0,
+  };
+  await db
+    .prepare(
+      "INSERT INTO drive_shares (id, file_id, entity_id, token_hash, expires_at, created_by, created_at, revoked_at, download_count) VALUES (?, ?, ?, ?, ?, ?, ?, '', 0)"
+    )
+    .run(share.id, file.id, entityId, hashShareToken(token), share.expiresAt, share.createdBy, share.createdAt);
+  await logDriveEvent(db, entityId, file.id, "shared", input.createdBy, `${file.name} for ${days} days`);
+  return { share, token };
+}
+
+export async function listDriveShares(db: ActusDb, entityId: string, fileId: string): Promise<DriveShare[]> {
+  const rows = (await db
+    .prepare("SELECT * FROM drive_shares WHERE entity_id = ? AND file_id = ? ORDER BY created_at DESC")
+    .all(entityId, fileId)) as Record<string, unknown>[];
+  return rows.map(shareFromRow);
+}
+
+export async function revokeDriveShare(
+  db: ActusDb,
+  entityId: string,
+  fileId: string,
+  shareId: string,
+  actor: string
+): Promise<boolean> {
+  const result = await db
+    .prepare("UPDATE drive_shares SET revoked_at = ? WHERE entity_id = ? AND file_id = ? AND id = ? AND revoked_at = ''")
+    .run(new Date().toISOString(), entityId, fileId, shareId);
+  if (result.changes > 0) await logDriveEvent(db, entityId, fileId, "share-revoked", actor, shareId);
+  return result.changes > 0;
+}
+
+/** Resolve an external share token to its file, or null when invalid. */
+export async function resolveDriveShare(
+  db: ActusDb,
+  token: string
+): Promise<{ share: DriveShare; file: DriveFile } | null> {
+  if (!token || token.length < 20 || token.length > 200) return null;
+  const row = (await db
+    .prepare("SELECT * FROM drive_shares WHERE token_hash = ?")
+    .get(hashShareToken(token))) as Record<string, unknown> | undefined;
+  if (!row) return null;
+  const share = shareFromRow(row);
+  if (share.revokedAt) return null;
+  if (share.expiresAt && new Date(share.expiresAt).getTime() < Date.now()) return null;
+  const file = await getDriveFile(db, text(row.entity_id), share.fileId);
+  if (!file || file.trashedAt) return null;
+  return { share, file };
+}
+
+export async function recordShareDownload(db: ActusDb, share: DriveShare, file: DriveFile): Promise<void> {
+  await db
+    .prepare("UPDATE drive_shares SET download_count = download_count + 1 WHERE id = ?")
+    .run(share.id)
+    .catch(() => undefined);
+  await logDriveEvent(db, file.entityId, file.id, "share-downloaded", "Share link", file.name);
+}
+
+export function driveTableError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  if (/relation .* does not exist|no such table/i.test(message) || (err as { code?: string })?.code === "42P01") {
+    return "Drive tables are not set up yet. Run the database migrations with the Doctor, then try again.";
+  }
+  return message;
+}

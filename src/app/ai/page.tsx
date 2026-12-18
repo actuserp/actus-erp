@@ -50,6 +50,7 @@ type Settings = {
   defaultApiKeyId: string;
   chatbotApiKeyId: string;
   mcpEnabled: boolean;
+  chatWidgetEnabled: boolean;
 };
 
 type TaskLink = {
@@ -842,6 +843,22 @@ export default function AiPage() {
                         ))}
                       </select>
                     </label>
+                  </p>
+                  <p>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={settings.chatWidgetEnabled !== false}
+                        onChange={(e) => saveSettingsPatch({ chatWidgetEnabled: e.target.checked })}
+                      />{" "}
+                      Show the chat button in the bottom right of the ERP
+                    </label>
+                    <br />
+                    <span>
+                      The floating chat button appears on every ERP screen once a chatbot AI is connected. People
+                      can pick which connected AI and model answers, right inside the chat. Turn this off to hide
+                      the button for the whole business. The Chat tab here keeps working either way.
+                    </span>
                   </p>
                   <p>
                     Approvals: what the AI may do on its own

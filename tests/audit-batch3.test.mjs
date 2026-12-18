@@ -31,7 +31,7 @@ test("payroll exportable states and exact relation markers", () => {
 
 test("Library sidebar opens Widget Library and trash deletes by tab entity", () => {
   const app = read("src/app/erp/crm-app.js");
-  assert.match(app, /item\("library", "folder", "Library", "Widget Library", false\)/);
+  assert.match(app, /item\("library", "layers", "Library", "Widget Library", false\)/);
   assert.match(app, /key === "library"[\s\S]{0,400}window\.location\.href = "\/widgets\?entity="/);
   assert.doesNotMatch(app, /key === "library"[\s\S]{0,400}sop-library-and-knowledge-base/);
   assert.match(app, /action: "delete", entity: tab\.entity \|\| state\.activeEntity, id: tab\.id/);

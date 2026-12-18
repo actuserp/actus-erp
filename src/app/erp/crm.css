@@ -1678,3 +1678,59 @@ th.col-wrap, td.col-wrap { white-space: normal; }
 .wq-state-waiting { border-color: #0072b2; color: #0072b2; }
 .wq-summary { display: grid; gap: 4px; margin-bottom: 10px; }
 .ptree-badge { display: block; font-size: 12px; color: var(--muted, #666); margin-top: 4px; }
+
+/* Floating chatbot widget (Dec 18, 2026 collect item 3). Bottom
+   right of the ERP shell, above the record panel, below popovers,
+   modals, and toasts in the shell z-index scale. */
+.chat-widget { position: fixed; right: 18px; bottom: 18px; z-index: 60; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+.chat-widget-launcher { display: inline-flex; align-items: center; gap: 8px; padding: 11px 16px; border: 1px solid var(--accent); border-radius: 999px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; box-shadow: var(--shadow); }
+.chat-widget-launcher:hover { filter: brightness(1.08); }
+.chat-widget-panel { width: min(380px, calc(100vw - 32px)); max-height: min(620px, 82dvh); display: flex; flex-direction: column; background: var(--panel-bg); color: var(--text); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow); overflow: hidden; }
+.chat-widget-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 14px 16px 10px; border-bottom: 1px solid var(--line-strong); }
+.chat-widget-head strong { display: block; font-size: 16px; }
+.chat-widget-head span { display: block; color: var(--text-soft); font-size: 12.5px; margin-top: 2px; }
+.chat-widget-close { border: none; background: transparent; color: var(--text-soft); font-size: 20px; line-height: 1; cursor: pointer; padding: 2px 6px; }
+.chat-widget-model { display: grid; gap: 4px; padding: 10px 16px 0; font-size: 12.5px; font-weight: 600; color: var(--text-soft); }
+.chat-widget-model select { width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel-bg); color: var(--text); font: inherit; font-weight: 400; }
+.chat-widget-note { margin: 8px 16px 0; color: var(--text-soft); font-size: 12.5px; }
+.chat-widget-lines { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; min-height: 180px; }
+.chat-widget-empty { color: var(--text-soft); font-size: 13.5px; margin: 0; }
+.chat-widget-line { max-width: 88%; padding: 9px 12px; border-radius: 12px; font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-widget-line.user { align-self: flex-end; background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
+.chat-widget-line.assistant { align-self: flex-start; background: var(--bg); border: 1px solid var(--line-strong); border-bottom-left-radius: 4px; }
+.chat-widget-error { margin: 0 16px 10px; color: #b3261e; font-size: 13px; }
+.chat-widget-compose { display: flex; gap: 8px; align-items: flex-end; padding: 10px 12px 12px; border-top: 1px solid var(--line-strong); }
+.chat-widget-compose textarea { flex: 1; box-sizing: border-box; resize: none; padding: 9px 11px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--panel-bg); color: var(--text); font: inherit; }
+.chat-widget-compose button { padding: 10px 16px; border: 1px solid var(--accent); border-radius: 10px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+.chat-widget-compose button:disabled { opacity: 0.55; cursor: default; }
+
+/* Actus Drive (Dec 18, 2026 collect item 2). */
+.drive-page { max-width: 1080px; margin: 0 auto; padding: 8px 4px 48px; }
+.drive-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 14px; }
+.drive-head h1 { margin: 0 0 4px; }
+.drive-head p { margin: 0; color: var(--text-soft); max-width: 640px; }
+.drive-quota { min-width: 220px; font-size: 13px; color: var(--text-soft); }
+.drive-quota-bar { height: 8px; border-radius: 999px; background: var(--line-strong); overflow: hidden; margin: 6px 0; }
+.drive-quota-fill { height: 100%; background: var(--accent); border-radius: 999px; }
+.drive-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 18px 0 12px; }
+.drive-toolbar input[type="search"] { flex: 1; min-width: 180px; padding: 9px 11px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--panel-bg); color: var(--text); font: inherit; }
+.drive-crumbs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 4px 0 12px; font-size: 14px; }
+.drive-crumbs button { border: none; background: transparent; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; padding: 2px 4px; }
+.drive-drop { border: 2px dashed var(--line-strong); border-radius: 14px; padding: 18px; text-align: center; color: var(--text-soft); margin-bottom: 16px; }
+.drive-drop.dragging { border-color: var(--accent); color: var(--text); }
+.drive-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; }
+.drive-card { border: 1px solid var(--line-strong); border-radius: 12px; background: var(--panel-bg); padding: 14px; display: grid; gap: 6px; align-content: start; }
+.drive-card h3 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+.drive-card .drive-meta { color: var(--text-soft); font-size: 12.5px; }
+.drive-card .drive-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.drive-link-chip { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line-strong); font-size: 12px; color: var(--text-soft); }
+.drive-detail { border: 1px solid var(--line-strong); border-radius: 14px; background: var(--panel-bg); padding: 18px; margin-top: 18px; display: grid; gap: 14px; }
+.drive-detail h2 { margin: 0; overflow-wrap: anywhere; }
+.drive-preview img { max-width: 100%; max-height: 420px; border-radius: 10px; border: 1px solid var(--line-strong); }
+.drive-preview iframe { width: 100%; height: 480px; border: 1px solid var(--line-strong); border-radius: 10px; background: #fff; }
+.drive-detail section h3 { margin: 0 0 8px; font-size: 15px; }
+.drive-detail ul { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
+.drive-error { background: rgba(179, 38, 30, 0.08); border: 1px solid rgba(179, 38, 30, 0.4); padding: 12px; border-radius: 10px; }
+.drive-notice { background: rgba(46, 107, 79, 0.1); border: 1px solid rgba(46, 107, 79, 0.45); padding: 12px; border-radius: 10px; }
+.drive-events { margin-top: 26px; }
+.drive-events ul { margin: 0; padding-left: 18px; display: grid; gap: 5px; color: var(--text-soft); font-size: 13.5px; }

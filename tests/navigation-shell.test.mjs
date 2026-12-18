@@ -102,10 +102,10 @@ function visibilityDb(initial = []) {
   };
 }
 
-test("visibility: six pages are governed, in order", () => {
+test("visibility: seven pages are governed, in order", () => {
   assert.deepEqual(
     GOVERNED_ITEMS.map((g) => g.key),
-    ["constraints", "ai", "usage", "backup", "audit", "health"]
+    ["constraints", "ai", "drive", "usage", "backup", "audit", "health"]
   );
   for (const g of GOVERNED_ITEMS) {
     assert.ok(g.label.length > 0, `${g.key} has no label`);
@@ -235,10 +235,10 @@ test("source: the account menu lists Backups, Audit log, System health, and Visi
 
 test("source: the account menu hides governed pages from the visibility map", () => {
   assert.ok(
-    crmAppSrc.includes('fetch("/api/visibility?items=ai,usage,backup,audit,health,constraints")'),
+    crmAppSrc.includes('fetch("/api/visibility?items=drive,ai,usage,backup,audit,health,constraints")'),
     "the app does not fetch the batch visibility answer"
   );
-  assert.ok(crmAppSrc.includes("var STANDALONE_VISIBLE = { ai: true"), "no STANDALONE_VISIBLE map");
+  assert.ok(crmAppSrc.includes("var STANDALONE_VISIBLE = { drive: true"), "no STANDALONE_VISIBLE map");
   for (const key of ["usage", "ai", "constraints", "backup", "audit", "health"]) {
     assert.ok(
       crmAppSrc.includes(`STANDALONE_VISIBLE.${key} ? '<button type="button" class="pop-item"`),
@@ -331,7 +331,7 @@ test("source: the smoke run checks the sidebar on every standalone page", () => 
   assert.ok(smokeSrc.includes('"/onboarding"'), "smoke does not render /onboarding");
   assert.ok(smokeSrc.includes("shows the sidebar"), "smoke does not assert the sidebar");
   assert.ok(smokeSrc.includes('id="sidebar"'), "smoke does not look for the exact shell");
-  assert.ok(smokeSrc.includes("/api/visibility?items=ai,usage,backup,audit,health,constraints"), "smoke does not gate the batch endpoint");
+  assert.ok(smokeSrc.includes("/api/visibility?items=drive,ai,usage,backup,audit,health,constraints"), "smoke does not gate the batch endpoint");
 });
 
 // --- Company setup entry points (Dec 13, 2026) ---------------------------------

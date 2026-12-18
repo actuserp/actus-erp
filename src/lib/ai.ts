@@ -179,6 +179,10 @@ export type AiSettings = {
   mcpWritesEnabled: boolean;
   allowedModels: string;
   dailyRequestBudget: number;
+  // Dec 18, 2026 collect item 3: the floating chatbot widget
+  // switch. Default on; it only appears when a chatbot AI is
+  // connected, and an admin can turn it off company-wide.
+  chatWidgetEnabled: boolean;
   updatedAt: string;
 };
 
@@ -536,6 +540,7 @@ export function defaultSettings(entityId: string): AiSettings {
     mcpWritesEnabled: true,
     allowedModels: "",
     dailyRequestBudget: 0,
+    chatWidgetEnabled: true,
     updatedAt: "",
   };
 }
@@ -563,6 +568,9 @@ export async function getSettings(db: ActusDb, entityId: string): Promise<AiSett
     mcpWritesEnabled: row.mcp_writes_enabled === undefined ? true : row.mcp_writes_enabled !== false && row.mcp_writes_enabled !== 0 && text(row.mcp_writes_enabled) !== "false",
     allowedModels: text(row.allowed_models),
     dailyRequestBudget: Math.max(0, Number(row.daily_request_budget) || 0),
+    // Pre-0043 rows have no column: widget on, matching the
+    // migration default once it applies.
+    chatWidgetEnabled: row.chat_widget_enabled === undefined ? true : row.chat_widget_enabled !== false && row.chat_widget_enabled !== 0 && text(row.chat_widget_enabled) !== "false",
     updatedAt: text(row.updated_at),
   };
 }
@@ -579,6 +587,7 @@ export async function saveSettings(
     mcpWritesEnabled?: boolean;
     allowedModels?: string;
     dailyRequestBudget?: number;
+    chatWidgetEnabled?: boolean;
   }
 ): Promise<AiSettings> {
   const current = await getSettings(db, entityId);
@@ -592,25 +601,38 @@ export async function saveSettings(
     mcpWritesEnabled: input.mcpWritesEnabled ?? current.mcpWritesEnabled,
     allowedModels: input.allowedModels ?? current.allowedModels,
     dailyRequestBudget: input.dailyRequestBudget === undefined ? current.dailyRequestBudget : Math.max(0, Math.floor(input.dailyRequestBudget) || 0),
+    chatWidgetEnabled: input.chatWidgetEnabled ?? current.chatWidgetEnabled,
     updatedAt: new Date().toISOString(),
   };
   try {
     await db
       .prepare(
-        "INSERT INTO ai_settings (entity_id, approval_mode, default_api_key_id, chatbot_api_key_id, mcp_enabled, ai_enabled, mcp_writes_enabled, allowed_models, daily_request_budget, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
-          "ON CONFLICT(entity_id) DO UPDATE SET approval_mode = excluded.approval_mode, default_api_key_id = excluded.default_api_key_id, chatbot_api_key_id = excluded.chatbot_api_key_id, mcp_enabled = excluded.mcp_enabled, ai_enabled = excluded.ai_enabled, mcp_writes_enabled = excluded.mcp_writes_enabled, allowed_models = excluded.allowed_models, daily_request_budget = excluded.daily_request_budget, updated_at = excluded.updated_at"
+        "INSERT INTO ai_settings (entity_id, approval_mode, default_api_key_id, chatbot_api_key_id, mcp_enabled, ai_enabled, mcp_writes_enabled, allowed_models, daily_request_budget, chat_widget_enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+          "ON CONFLICT(entity_id) DO UPDATE SET approval_mode = excluded.approval_mode, default_api_key_id = excluded.default_api_key_id, chatbot_api_key_id = excluded.chatbot_api_key_id, mcp_enabled = excluded.mcp_enabled, ai_enabled = excluded.ai_enabled, mcp_writes_enabled = excluded.mcp_writes_enabled, allowed_models = excluded.allowed_models, daily_request_budget = excluded.daily_request_budget, chat_widget_enabled = excluded.chat_widget_enabled, updated_at = excluded.updated_at"
       )
-      .run(next.entityId, next.approvalMode, next.defaultApiKeyId, next.chatbotApiKeyId, next.mcpEnabled ? 1 : 0, next.aiEnabled ? 1 : 0, next.mcpWritesEnabled ? 1 : 0, next.allowedModels, next.dailyRequestBudget, next.updatedAt);
+      .run(next.entityId, next.approvalMode, next.defaultApiKeyId, next.chatbotApiKeyId, next.mcpEnabled ? 1 : 0, next.aiEnabled ? 1 : 0, next.mcpWritesEnabled ? 1 : 0, next.allowedModels, next.dailyRequestBudget, next.chatWidgetEnabled ? 1 : 0, next.updatedAt);
   } catch (err) {
     // Pre-0039 install: save the columns that exist; the A01 fields
     // take effect once the migration is applied.
-    if (!/ai_enabled|mcp_writes_enabled|allowed_models|daily_request_budget|column .* does not exist/i.test(err instanceof Error ? err.message : String(err))) throw err;
-    await db
-      .prepare(
-        "INSERT INTO ai_settings (entity_id, approval_mode, default_api_key_id, chatbot_api_key_id, mcp_enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?) " +
-          "ON CONFLICT(entity_id) DO UPDATE SET approval_mode = excluded.approval_mode, default_api_key_id = excluded.default_api_key_id, chatbot_api_key_id = excluded.chatbot_api_key_id, mcp_enabled = excluded.mcp_enabled, updated_at = excluded.updated_at"
-      )
-      .run(next.entityId, next.approvalMode, next.defaultApiKeyId, next.chatbotApiKeyId, next.mcpEnabled ? 1 : 0, next.updatedAt);
+    if (!/ai_enabled|mcp_writes_enabled|allowed_models|daily_request_budget|chat_widget_enabled|column .* does not exist/i.test(err instanceof Error ? err.message : String(err))) throw err;
+    try {
+      // Pre-0043 install: keep the A01 fields, drop only the
+      // widget switch until the migration applies.
+      await db
+        .prepare(
+          "INSERT INTO ai_settings (entity_id, approval_mode, default_api_key_id, chatbot_api_key_id, mcp_enabled, ai_enabled, mcp_writes_enabled, allowed_models, daily_request_budget, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+            "ON CONFLICT(entity_id) DO UPDATE SET approval_mode = excluded.approval_mode, default_api_key_id = excluded.default_api_key_id, chatbot_api_key_id = excluded.chatbot_api_key_id, mcp_enabled = excluded.mcp_enabled, ai_enabled = excluded.ai_enabled, mcp_writes_enabled = excluded.mcp_writes_enabled, allowed_models = excluded.allowed_models, daily_request_budget = excluded.daily_request_budget, updated_at = excluded.updated_at"
+        )
+        .run(next.entityId, next.approvalMode, next.defaultApiKeyId, next.chatbotApiKeyId, next.mcpEnabled ? 1 : 0, next.aiEnabled ? 1 : 0, next.mcpWritesEnabled ? 1 : 0, next.allowedModels, next.dailyRequestBudget, next.updatedAt);
+    } catch (fallbackErr) {
+      if (!/ai_enabled|mcp_writes_enabled|allowed_models|daily_request_budget|column .* does not exist/i.test(fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr))) throw fallbackErr;
+      await db
+        .prepare(
+          "INSERT INTO ai_settings (entity_id, approval_mode, default_api_key_id, chatbot_api_key_id, mcp_enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?) " +
+            "ON CONFLICT(entity_id) DO UPDATE SET approval_mode = excluded.approval_mode, default_api_key_id = excluded.default_api_key_id, chatbot_api_key_id = excluded.chatbot_api_key_id, mcp_enabled = excluded.mcp_enabled, updated_at = excluded.updated_at"
+        )
+        .run(next.entityId, next.approvalMode, next.defaultApiKeyId, next.chatbotApiKeyId, next.mcpEnabled ? 1 : 0, next.updatedAt);
+    }
   }
   return next;
 }

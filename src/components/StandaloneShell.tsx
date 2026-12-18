@@ -17,6 +17,7 @@ import versionInfo from "@/lib/version.json";
 import "@/app/erp/crm.css";
 
 export type StandalonePageKey =
+  | "drive"
   | "ai"
   | "constraints"
   | "usage"
