@@ -1378,6 +1378,20 @@ export async function applyDeparture(
             allocationPercent: backupAssignment.allocationPercent, reason: "Promoted on departure",
           }, actor, at);
           result.promotedBackups += 1;
+          if (promotionEnd && (!backupAssignment.effectiveTo || backupAssignment.effectiveTo > promotionEnd)) {
+            const refreshed = await listRoleAssignments(db, entity);
+            const alreadyRestored = refreshed.some((a) =>
+              a.businessRoleId === assignment.businessRoleId && a.userId === backup.userId &&
+              a.kind === "backup" && a.effectiveFrom <= promotionEnd &&
+              (!a.effectiveTo || a.effectiveTo > promotionEnd));
+            if (!alreadyRestored) {
+              await assignRole(db, entity, {
+                businessRoleId: assignment.businessRoleId, userId: backup.userId, kind: "backup",
+                effectiveFrom: promotionEnd, effectiveTo: backupAssignment.effectiveTo || undefined,
+                allocationPercent: backupAssignment.allocationPercent, reason: "Backup restored after interim promotion",
+              }, actor, at);
+            }
+          }
         }
       }
       }
