@@ -54,7 +54,13 @@ export async function POST(request: Request) {
   const denial = adminOnlySeedDbDenial(body.dbKey, caller?.role);
   if (denial) return jsonResponse({ error: denial }, 403);
   if (caller && caller.role !== "Admin") {
-    const denied = await firstNonEditableColumn(db, parsed.key, [body.colId], caller);
+    const checkedCols = [body.colId];
+    if (parsed.key === "projects:tasks" && body.colId === "assignee") {
+      const taskCols = (await seedCols(db, parsed.key)) || [];
+      const assignedIdx = taskCols.findIndex((c) => c[0] === "Assigned to");
+      if (assignedIdx >= 0) checkedCols.push("c" + assignedIdx);
+    }
+    const denied = await firstNonEditableColumn(db, parsed.key, checkedCols, caller);
     if (denied) return jsonResponse({ error: "Column \"" + denied + "\" is read-only for your role." }, 403);
   }
   const col = (await db
