@@ -1352,9 +1352,7 @@ export async function applyDeparture(
         const nextPrimary = assignments
           .filter((a) => a.businessRoleId === assignment.businessRoleId && a.kind === "primary" && a.effectiveFrom > at)
           .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))[0];
-        if (nextPrimary && nextPrimary.userId === backup.userId) {
-          result.unassigned.push(`"${role.roleName}" successor is already scheduled; backup coverage stays until then.`);
-        } else {
+        {
           await endAssignment(db, entity, backupAssignment.id, { effectiveTo: at, reason: "Promoted on departure" }, actor, at);
           await assignRole(db, entity, {
             businessRoleId: assignment.businessRoleId, userId: backup.userId, kind: "primary",
@@ -1367,6 +1365,17 @@ export async function applyDeparture(
     } else if (assignment.kind === "primary") {
       result.unassigned.push(`"${role.roleName}" is vacant after departure; no backup was named.`);
     }
+  }
+  // Cancel future assignments so a departed person cannot become
+  // owner again when a scheduled assignment starts.
+  const futureAssignments = (await listRoleAssignments(db, entity))
+    .filter((a) => a.userId === input.userId && a.effectiveFrom > at);
+  for (const future of futureAssignments) {
+    await db.prepare("UPDATE role_assignments SET effective_from=?,effective_to=?,ended_by_id=?,ended_at=?,revision=? WHERE id=? AND entity=?")
+      .run(at, at, actor.id, at, future.revision + 1, future.id, entity);
+    await auditEvent(db, entity, future.businessRoleId, future.id, "assignment-ended", actor,
+      { effectiveTo: at, reason: "Future assignment cancelled on departure", wasEffectiveFrom: future.effectiveFrom }, at);
+    result.endedAssignments += 1;
   }
   // Mark matching employee record Departed (same business, same name).
   try {
