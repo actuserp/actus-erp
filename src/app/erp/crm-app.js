@@ -6437,7 +6437,7 @@ export function initCrmApp(data, session, options) {
         var hidden = HIDDEN_COLS[dbKey] || [];
         var schema = schemaFor(dbKey);
         var hasPublishDate = schema.some(function (c) { return /^(publish date|published|published at)$/i.test(c.label); });
-        var hasAssignee = schema.some(function (c) { return /^assignee$/i.test(c.label); });
+        var hasAssignee = schema.some(function (c) { return /^assignee$/i.test(c.label) && hidden.indexOf(c.id) === -1 && colCanView(dbKey, c.id); });
         return schema.filter(function (c) {
           if (dbKey === "projects:tasks" && hasAssignee && /^assigned to$/i.test(c.label)) return false;
           /* Entity is implied by the active business (Batch E): the
