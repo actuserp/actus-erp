@@ -1345,12 +1345,16 @@ export async function applyDeparture(
     await endAssignment(db, entity, assignment.id, { effectiveTo: at, reason }, actor, at);
     result.endedAssignments += 1;
     if (assignment.kind === "primary" && role.backups.length) {
-      const backup = role.backups[0];
+      const eligibleIds = new Set((await listProcessUsers(db, entity)).map((u) => u.id));
+      const backup = role.backups.find((b) => eligibleIds.has(b.userId));
+      if (!backup) {
+        result.unassigned.push(`"${role.roleName}" is vacant after departure; named backups are not active in this business.`);
+      } else {
       const assignments = await listRoleAssignments(db, entity);
       const backupAssignment = assignments.find((a) => a.businessRoleId === assignment.businessRoleId && a.userId === backup.userId && a.kind === "backup" && assignmentActiveAt(a, at));
       if (backupAssignment) {
         const nextPrimary = assignments
-          .filter((a) => a.businessRoleId === assignment.businessRoleId && a.kind === "primary" && a.effectiveFrom > at)
+          .filter((a) => a.businessRoleId === assignment.businessRoleId && a.kind === "primary" && a.effectiveFrom > at && a.userId !== input.userId)
           .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))[0];
         {
           await endAssignment(db, entity, backupAssignment.id, { effectiveTo: at, reason: "Promoted on departure" }, actor, at);
@@ -1361,6 +1365,7 @@ export async function applyDeparture(
           }, actor, at);
           result.promotedBackups += 1;
         }
+      }
       }
     } else if (assignment.kind === "primary") {
       result.unassigned.push(`"${role.roleName}" is vacant after departure; no backup was named.`);
