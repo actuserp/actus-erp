@@ -4857,7 +4857,7 @@ export function initCrmApp(data, session, options) {
               : '<p class="result-note">No coverage gaps.</p>') +
             '<label class="map-f-lbl">Transfer open work to<select class="map-f" id="brDepartureDest">' +
             (pv.capacity.candidates || []).map(function (c) { return '<option value="' + esc(c.userId) + '">' + esc(c.name) + "</option>"; }).join("") +
-            '</select></label><button type="button" class="btn btn-primary" id="brApplyDeparture">Apply departure and transfer work</button>' +
+            '</select></label><button type="button" class="btn btn-primary" id="brApplyDeparture"' + (isPreviewing() ? " disabled" : "") + '>Apply departure and transfer work</button>' +
             '<p class="result-note">Ends role assignments, promotes named backups, transfers open runs, reassigns open tasks and pending approvals, and marks the matching employee Departed. Anything with no replacement is reported.</p></section>';
         }
         var draft = "";
@@ -4920,6 +4920,7 @@ export function initCrmApp(data, session, options) {
         });
         var applyBtn = $("brApplyDeparture");
         if (applyBtn) applyBtn.addEventListener("click", function () {
+          if (isPreviewing()) { editBlockedToast(); return; }
           if (!ui.preview) return;
           applyBtn.disabled = true;
           businessRolesPost({
@@ -4930,7 +4931,18 @@ export function initCrmApp(data, session, options) {
             var r = res.result || {};
             toast("Departure applied: " + (r.transferredRuns || 0) + " runs, " + (r.reassignedTasks || 0) + " tasks, " + (r.reassignedApprovals || 0) + " approvals transferred." + ((r.unassigned || []).length ? " Unassigned: " + r.unassigned.join(" ") : ""));
             ui.preview = null;
-            businessRolesReload();
+            Promise.all(["projects:tasks", "hr:employees", "workflows:approval-workflows"].map(function (k) {
+              return refreshSeedDb(k).catch(function () { return null; });
+            })).then(function () {
+              var taskDb = SEED["projects:tasks"];
+              var ownerIdx = taskDb ? taskDb.cols.findIndex(function (c) { return c[0] === "Assigned to"; }) : -1;
+              if (taskDb && ownerIdx >= 0) {
+                SEED_CUSTOM_VALUES["projects:tasks"] = SEED_CUSTOM_VALUES["projects:tasks"] || {};
+                SEED_CUSTOM_VALUES["projects:tasks"].assignee = SEED_CUSTOM_VALUES["projects:tasks"].assignee || {};
+                taskDb.rows.forEach(function (row) { SEED_CUSTOM_VALUES["projects:tasks"].assignee[row[0]] = row[ownerIdx + 1]; });
+              }
+              businessRolesReload();
+            });
           });
         });
         Array.prototype.forEach.call(document.querySelectorAll("[data-role-draft]"), function (el) {

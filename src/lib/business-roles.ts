@@ -1353,9 +1353,15 @@ export async function applyDeparture(
       const assignments = await listRoleAssignments(db, entity);
       const backupAssignment = assignments.find((a) => a.businessRoleId === assignment.businessRoleId && a.userId === backup.userId && a.kind === "backup" && assignmentActiveAt(a, at));
       if (backupAssignment) {
+        for (const futureBackup of assignments.filter((a) =>
+          a.businessRoleId === assignment.businessRoleId && a.userId === backup.userId &&
+          a.kind === "backup" && a.effectiveFrom > at)) {
+          await db.prepare("DELETE FROM role_assignments WHERE id=? AND entity=?").run(futureBackup.id, entity);
+          await auditEvent(db, entity, futureBackup.businessRoleId, futureBackup.id, "assignment-ended", actor,
+            { effectiveTo: at, reason: "Future backup reconciled with promotion", wasEffectiveFrom: futureBackup.effectiveFrom }, at);
+        }
         const nextPrimary = assignments
-          .filter((a) => a.businessRoleId === assignment.businessRoleId && a.effectiveFrom > at && a.userId !== input.userId &&
-            (a.kind === "primary" || a.userId === backup.userId))
+          .filter((a) => a.businessRoleId === assignment.businessRoleId && a.kind === "primary" && a.effectiveFrom > at && a.userId !== input.userId)
           .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))[0];
         {
           await endAssignment(db, entity, backupAssignment.id, { effectiveTo: at, reason: "Promoted on departure" }, actor, at);
