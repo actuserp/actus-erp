@@ -602,7 +602,10 @@ liveTest("live: corrective repair on the live shape, dry run first, then idempot
   assert.equal(december.cells[4], "67%");
   assert.equal(december.cells[5], "Entity 8");
   const seedCheck = await checkSeed(liveDb, undefined, path.join(root, "tests", "no-such-private-seed-dir"));
-  assert.equal(seedCheck.status, "pass", seedCheck.detail);
+  // Live shape carries extra seeded rows beyond the public seed, so the
+  // Dec 19 health rule warns (not a pass) with no action needed.
+  assert.equal(seedCheck.status, "warn", seedCheck.detail);
+  assert.match(seedCheck.detail, /extra seeded row/);
 
   // Idempotent.
   const again = await applyDataRepair(liveDb, { actor: "Test", today: "2026-12-12" });

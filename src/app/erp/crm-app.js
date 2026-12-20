@@ -511,7 +511,7 @@ export function initCrmApp(data, session, options) {
         /* Audit chip and every Entity chip read the business name,
            never the stored tag (Batch E). */
         if (isEntityColumnLabel(col[0])) return chipFor(null, entityValueLabel(cell));
-        if (type === "chip" || type === "select") return chipFor(null, String(cell == null ? "" : cell));
+        if (type === "chip" || type === "select") return chipFor(null, entityDisplayText(String(cell == null ? "" : cell)));
         if (type === "tags") return tagChips(cell);
         if (type === "file") return fileThumb(cell);
         if (type === "place") return clampText(cell);
@@ -3572,12 +3572,18 @@ export function initCrmApp(data, session, options) {
         return null;
       }
       function seedRowVisible(dbKey, row) {
-        /* The audit trail spans every entity, like the standalone
-           audit page. Scoping it to the active entity made the table,
-           its sidebar count, and the standalone total disagree. */
         if (dbKey === "users:entities") return String(row[1] || "") === state.activeEntity && canAccessEntity(state.activeEntity);
         if (dbKey === "users:entity-access") return String(row[2] || "").split(/[,;]/).map(function (x) { return x.trim(); }).indexOf(state.activeEntity) !== -1 && canAccessEntity(state.activeEntity);
-        if (dbKey === "users:audit-trail") return true;
+        /* Audit trail rows carry their business in the Change text.
+           Scope to the active business (Dec 19, 2026 audit): a row
+           naming another Entity tag is that business's history, not
+           this one's. Untagged install-wide rows stay visible. This
+           mirrors auditRowInEntity in src/lib/audit.ts and the
+           standalone audit page default. */
+        if (dbKey === "users:audit-trail") {
+          var auditEnt = / · (Entity \d+)$/.exec(String(row[1] || ""));
+          return !auditEnt || auditEnt[1] === state.activeEntity;
+        }
         var home = typeof dbEntityHome === "function" ? dbEntityHome(dbKey) : null;
         var tag = entityTagOf(dbKey, row);
         /* Research notes carry an Entity column once repair has run.
@@ -3647,7 +3653,7 @@ export function initCrmApp(data, session, options) {
       function entityScopeNote(dbKey, sd, shownRows) {
         if (!sd || !sd.rows.length || shownRows.length) return "";
         var visibleUnfiltered = sd.rows.filter(function (r) { return seedRowVisible(dbKey, r); }).length;
-        if (visibleUnfiltered) return "No records match your search, filter, or view. " + visibleUnfiltered + " record" + (visibleUnfiltered === 1 ? "" : "s") + " exist in " + esc(entityDisplayName(state.activeEntity)) + ". Clear the search or filter to see them.";
+        if (visibleUnfiltered) return "No records match your search, filter, or view. " + recordExistsText(visibleUnfiltered) + " in " + esc(entityDisplayName(state.activeEntity)) + ". Clear the search or filter to see them.";
         if (dbKey.indexOf("bpic:") === 0 && !activeBusinessHasBpic()) {
           return "This database belongs to Business Process Improvement Consultant. Switch businesses above to see its records.";
         }
@@ -3703,6 +3709,7 @@ export function initCrmApp(data, session, options) {
       function entityValueLabel(value) {
         var text = String(value == null ? "" : value).trim();
         if (!text) return text;
+        if (/^(shared|all|all businesses|every business)$/i.test(text)) return "Shared with every business";
         var parts = text.split(",").map(function (x) { return x.trim(); }).filter(Boolean);
         if (parts.length && parts.every(function (x) { return /^Entity \d+$/.test(x); })) {
           return parts.map(function (x) { return entityDisplayName(x); }).join(", ");
@@ -3937,6 +3944,10 @@ export function initCrmApp(data, session, options) {
             if (!label || label.toLowerCase().indexOf(needle) === -1) return;
             if (isHiddenWebsiteTab(moduleId, key)) return;
             if (!roleCanView(role, moduleId + ":" + key)) return;
+            /* Starter workspaces: search only offers tabs the starter
+               includes (Dec 19, 2026 audit). Demo search for
+               "Companies" offered Databases tabs Demo does not have. */
+            if (!starterSubIncluded(moduleId, key)) return;
             var shown = sidebarTabVisible("module:" + moduleId) && sidebarTabVisible(moduleId + ":" + key) && starterSubVisible(moduleId, key);
             var m = moduleById(moduleId);
             out.push({
@@ -3977,6 +3988,7 @@ export function initCrmApp(data, session, options) {
           var tparts = tabKey.split(":");
           var moduleId = tparts[0], key = tparts.slice(1).join(":");
           if (!seedDbVisible(moduleId, key) || !roleCanView(role, tabKey)) return;
+          if (!starterSubIncluded(moduleId, key)) return;
           var sd = SEED[dbKey];
           var sub = findSub(moduleId, key);
           var m = moduleById(moduleId);
@@ -4199,9 +4211,12 @@ export function initCrmApp(data, session, options) {
         var businesses = data ? data.permittedEntities : entityList().map(function (e) {
           return { tag: e.tag, legalName: e.legalName };
         });
-        var pickedEntities = ui.entities || businesses.map(function (b) { return b.tag; });
+        /* Default scope is the active business only (Dec 19, 2026
+           audit); other businesses are opt-in checkboxes. The
+           server scope is the truth once data loads. */
+        var pickedEntities = ui.entities || (data && data.scope ? data.scope.entities : [state.activeEntity]);
         var locations = data ? data.availableLocations : [];
-        var pickedLocations = ui.locations || locations.map(function (l) { return l.key; });
+        var pickedLocations = ui.locations || locations.filter(function (l) { return pickedEntities.indexOf(l.entity) !== -1; }).map(function (l) { return l.key; });
         var html = '<div class="acct-reports-filters">' +
           '<label class="acct-reports-field">From <input type="date" id="acctReportsFrom" value="' + esc(ui.from) + '"></label>' +
           '<label class="acct-reports-field">To <input type="date" id="acctReportsTo" value="' + esc(ui.to) + '"></label>' +
@@ -4850,7 +4865,7 @@ export function initCrmApp(data, session, options) {
         var preview = "";
         if (ui.preview) {
           var pv = ui.preview;
-          preview = '<section class="brandkit-board"><h3>Departure preview: ' + esc(pv.person.name) + "</h3>" +
+          preview = '<section class="brandkit-board" id="brDeparturePreview" tabindex="-1"><h3>Departure preview: ' + esc(pv.person.name) + "</h3>" +
             "<p>Queued " + pv.queued.length + " · Started " + pv.started.length +
             " · Paused " + pv.paused.length + " · Waiting on a decision " + pv.waitingDecision.length +
             " · Pending approvals " + pv.approvals.length + " · Open tasks " + pv.tasks.length + "</p>" +
@@ -4894,6 +4909,14 @@ export function initCrmApp(data, session, options) {
           '<section class="brandkit-board"><h3>Departure preview</h3>' +
           '<label class="map-f-lbl">Person leaving or away<select class="map-f" id="brPreviewUser">' + userOpts + "</select></label>" +
           '<button type="button" class="btn" id="brPreview">Preview departure</button></section>';
+        if (ui.scrollToPreview && ui.preview) {
+          ui.scrollToPreview = false;
+          var previewEl = $("brDeparturePreview");
+          if (previewEl) {
+            previewEl.scrollIntoView({ behavior: "smooth", block: "start" });
+            previewEl.focus({ preventScroll: true });
+          }
+        }
         var createBtn = $("brCreate");
         if (createBtn) createBtn.addEventListener("click", function () {
           businessRolesPost({ action: "create-role", name: $("brName").value, description: $("brDesc").value },
@@ -4917,7 +4940,7 @@ export function initCrmApp(data, session, options) {
         var previewBtn = $("brPreview");
         if (previewBtn) previewBtn.addEventListener("click", function () {
           businessRolesPost({ action: "departure-preview", userId: $("brPreviewUser").value },
-            function (res) { ui.preview = res.preview; renderBusinessRoles(); });
+            function (res) { ui.preview = res.preview; ui.scrollToPreview = true; renderBusinessRoles(); });
         });
         var applyBtn = $("brApplyDeparture");
         if (applyBtn) applyBtn.addEventListener("click", function () {
@@ -6119,7 +6142,7 @@ export function initCrmApp(data, session, options) {
       }
       function currentDbKey() {
         if (state.sub) return resolveDbKey(state.module, state.sub);
-        if (state.module === "crm") return "crm:" + state.db;
+        if (state.module === "crm" && state.db) return "crm:" + state.db;
         return state.module;
       }
       /* ---- Hash routing: #/module/page so pages are bookmarkable and
@@ -6137,7 +6160,7 @@ export function initCrmApp(data, session, options) {
         if (state.websitePageId) return "#/website/editor/" + encodeURIComponent(state.websitePageId);
         if (state.mapId) return "#/workflows/workflows/canvas/" + state.mapId; /* builder canvas lives under Workflows */
         if (state.workflowId) return "#/workflows/workflows/" + state.workflowId;
-        if (state.module === "crm") return "#/crm/" + (state.sub || state.db);
+        if (state.module === "crm") return (state.sub || state.db) ? "#/crm/" + (state.sub || state.db) : "#/crm";
         if (state.module === "channels" && state.sub === "team-channels" && CH.activeId) {
           var ch = CH.channels.filter(function (c) { return c.id === CH.activeId; })[0];
           return "#/channels/team-channels/" + (ch ? ch.name : CH.activeId);
@@ -6214,7 +6237,7 @@ export function initCrmApp(data, session, options) {
             var raw = rawSub("crm", page);
             if (raw && !subpageVisible(raw, "crm")) { state.sub = page; state.notFound = null; return true; }
           }
-          if (!page) { state.db = "deals"; state.notFound = null; return true; }
+          if (!page) { state.db = null; state.notFound = null; return true; } /* #/crm is the CRM overview, like #/workflows */
           state.notFound = { hash: raw }; return true;
         }
         state.module = mod; state.selected = mod; state.sub = null;
@@ -6868,11 +6891,20 @@ export function initCrmApp(data, session, options) {
       }
       function toast(msg, ms) {
         var t = $("toast");
+        if (!t) return;
         var m = $("toastText");
         if (m) m.textContent = msg;
         else t.textContent = msg;
+        /* Restart the show transition even when a toast is already
+           up, and keep it on screen long enough to read: Saved and
+           deleted toasts were in the DOM but gone or unnoticed by
+           the time the eye reached them (Dec 19 audit item 9). The
+           CSS shifts the toast clear of the open record panel, so
+           it never covers the panel Delete button. */
+        t.classList.remove("show");
+        void t.offsetWidth;
         t.classList.add("show");
-        clearTimeout(t._h); t._h = setTimeout(function () { t.classList.remove("show"); }, ms || 2400);
+        clearTimeout(t._h); t._h = setTimeout(function () { t.classList.remove("show"); }, ms || 4000);
       }
       function db() { var d = DBS[state.db]; d.id = state.db; return d; }
       /* ---------- Relation helpers: Notion-style links between databases ---------- */
@@ -6996,6 +7028,58 @@ export function initCrmApp(data, session, options) {
         if (!s) return 0;
         var dbKey = resolveDbKey(moduleId, key);
         return s.rows.filter(function (row) { return seedRowVisible(dbKey, row); }).length;
+      }
+      /* ONE COUNTING RULE (Dec 19 audit item 7): every nav badge and
+         overview card shows the same total, and that total splits into
+         rows that belong to the active business and shared/global rows
+         that show in every business (the audit trail, users, roles,
+         reference lists with no Entity column). Module totals count
+         only the active-business rows as "records in <business>" and
+         report shared rows separately, so 828 shared audit entries can
+         never inflate one business's Users total. */
+      var SHARED_COUNT_DBKEYS = {
+        "databases:verticals": true, "website:templates": true,
+        "website:post-types": true, "website:site-roles": true,
+        "reporting:constraint-finder": true, "users:audit-trail": true,
+        "users:entity-access": true
+      };
+      function isSharedCountRow(dbKey, row) {
+        if (SHARED_COUNT_DBKEYS[dbKey]) return true;
+        if (dbKey === "users:entities" || dbKey === "accounting:journal-lines") return false;
+        if (dbEntityHome(dbKey)) return false;
+        if (entityTagOf(dbKey, row) != null) return false;
+        /* A databases/website/reporting/integrations table with no
+           Entity column reads as Demo data until repair upgrades it
+           (see seedRowVisible), so its rows belong to that business,
+           not to every business. */
+        var prefix = dbKey.split(":")[0];
+        if (prefix === "databases" || prefix === "integrations" || prefix === "website" || prefix === "reporting") return false;
+        return true;
+      }
+      function seedCountBreakdown(moduleId, key) {
+        var out = { entity: 0, shared: 0, total: 0 };
+        var sd = seedDb(moduleId, key);
+        if (!sd) return out;
+        var dbKey = resolveDbKey(moduleId, key);
+        sd.rows.forEach(function (row) {
+          if (!seedRowVisible(dbKey, row)) return;
+          out.total++;
+          if (isSharedCountRow(dbKey, row)) out.shared++; else out.entity++;
+        });
+        return out;
+      }
+      function recordExistsText(n) {
+        return n + " record" + (n === 1 ? " exists" : "s exist");
+      }
+      function isDemoEntityActive() {
+        var ent = entityList().filter(function (e) { return e.tag === state.activeEntity; })[0];
+        return !!(ent && ent.status === "Demo");
+      }
+      /* Table tip footer: "Sample records" only in a Demo business.
+         A live business gets the same guidance as a plain tip. */
+      function tableTipNoteHtml(body) {
+        var prefix = isDemoEntityActive() ? "Sample records. " : "Tip: ";
+        return '<p class="result-note" style="margin-top:10px">' + prefix + body + "</p>";
       }
       /* ================= Admin Modules tab (feature f18) =================
          Which modules are on is data, not code. research:modules carries a
@@ -7165,6 +7249,15 @@ export function initCrmApp(data, session, options) {
         if (!inStarterWorkspace()) return true;
         var explicit = sidebarTabExplicit(moduleId + ":" + key);
         if (explicit !== null) return explicit;
+        if (sidebarTabExplicit("module:" + moduleId) === true) return true;
+        return !!(STARTER_SUBS[moduleId] && STARTER_SUBS[moduleId][key]);
+      }
+      /* Search inclusion: starter tabs stay discoverable even when
+         explicitly hidden (hidden-tab recovery); only tabs outside
+         the starter set are excluded from search. */
+      function starterSubIncluded(moduleId, key) {
+        if (!inStarterWorkspace()) return true;
+        if (sidebarTabExplicit(moduleId + ":" + key) === true) return true;
         if (sidebarTabExplicit("module:" + moduleId) === true) return true;
         return !!(STARTER_SUBS[moduleId] && STARTER_SUBS[moduleId][key]);
       }
@@ -7698,7 +7791,7 @@ export function initCrmApp(data, session, options) {
         if (state.page) return "utility:" + state.page;
         if (state.mapId) return "workflows:process-maps";
         if (state.sub) return state.module + ":" + state.sub;
-        if (state.module === "crm") return "crm:" + state.db;
+        if (state.module === "crm" && state.db) return "crm:" + state.db;
         return state.module;
       }
       /* Edit permission for a database key ("module:sub" or "crm:deals").
@@ -7874,19 +7967,32 @@ export function initCrmApp(data, session, options) {
         return (SUBPAGES[moduleId] || []).map(function (s) {
           if (s.db) {
             var d = DBS[s.db];
-            return { key: s.db, label: d.label, icon: d.icon, desc: s.desc, db: s.db, count: crmVisibleCount(s.db), module: s.module || null };
+            var crmCount = crmVisibleCount(s.db);
+            return { key: s.db, label: d.label, icon: d.icon, desc: s.desc, db: s.db, count: crmCount, overviewCount: crmCount, entityCount: crmCount, sharedCount: 0, dbKey: "crm:" + s.db, module: s.module || null };
           }
           var key = s.key || slugify(s.label);
           /* No count where no row count exists: a page with no database
              (a custom page, the editor) has no rows to count, and a
              computed view's stored table is empty by design. */
           var dbKey = resolveDbKey(moduleId, key);
-          var count = (seedDb(moduleId, key) && !COMPUTED_COUNT_DBKEYS[dbKey]) ? seedVisibleCount(moduleId, key) : null;
-          if (moduleId === "databases" && key === "all-databases") count = visibleDatabaseCount();
+          var breakdown = (seedDb(moduleId, key) && !COMPUTED_COUNT_DBKEYS[dbKey]) ? seedCountBreakdown(moduleId, key) : null;
+          var count = breakdown ? breakdown.total : null;
+          var entityCount = breakdown ? breakdown.entity : null;
+          var sharedCount = breakdown ? breakdown.shared : 0;
+          var countKind = null;
+          if (moduleId === "databases" && key === "all-databases") {
+            /* A count of databases, not records: labeled as such and
+               kept out of the module record totals. */
+            count = visibleDatabaseCount(); entityCount = null; sharedCount = 0; countKind = "databases";
+          }
           /* Dashboards and reports are saved layouts and searches,
              so their counts read those lists. The seed tables stayed
-             at 5 after a dashboard was created. */
-          if (dbKey === "reporting:dashboards") count = visibleDashboards().length;
+             at 5 after a dashboard was created. These overrides run
+             BEFORE overviewCount is derived: Reports used to override
+             after, so the nav read 2 while the overview card read 0. */
+          if (dbKey === "workflows:process-maps") { var extraMaps = userMapCount(); count += extraMaps; entityCount += extraMaps; }
+          if (dbKey === "reporting:dashboards") { count = visibleDashboards().length; entityCount = count; sharedCount = 0; }
+          if (dbKey === "reporting:reports") { count = visibleSavedSearches("report").length; entityCount = count; sharedCount = 0; }
           if (dbKey === "channels:team-channels") count = CH.entity === state.activeEntity && CH.unreadTotal ? CH.unreadTotal : null;
           /* The overview needs the channel count, not the unread
              badge: with 3 channels and 0 unread the overview read
@@ -7894,8 +8000,17 @@ export function initCrmApp(data, session, options) {
           var overviewCount = dbKey === "channels:team-channels"
             ? (CH.entity === state.activeEntity ? CH.channels.filter(function (c) { return !c.archived; }).length : null)
             : count;
-          if (dbKey === "reporting:reports") count = visibleSavedSearches("report").length;
-          return { key: key, label: s.label, icon: s.icon, desc: s.desc, db: null, count: count, overviewCount: overviewCount, module: s.module || null, shared: typeof isSharedCatalog === "function" && isSharedCatalog(dbKey) };
+          if (dbKey === "channels:team-channels") { entityCount = overviewCount; sharedCount = 0; }
+          var desc = s.desc;
+          if (dbKey === "users:entities") {
+            /* One rule for business counts: this table shows the
+               active business only; the picker lists the businesses
+               this user can open; the workspace may hold more. */
+            desc = "Showing " + entityDisplayName(state.activeEntity) + " only. You can open " +
+              allowedEntities().length + " business" + (allowedEntities().length === 1 ? "" : "es") +
+              "; this workspace holds " + entityList().length + ".";
+          }
+          return { key: key, label: s.label, icon: s.icon, desc: desc, db: null, count: count, overviewCount: overviewCount, entityCount: entityCount, sharedCount: sharedCount, countKind: countKind, dbKey: dbKey, module: s.module || null, shared: sharedCount > 0 || (typeof isSharedCatalog === "function" && isSharedCatalog(dbKey)) };
         }).filter(function (s) {
           /* Website audit (collect item 3): duplicate and functionless
              Website tabs stay out of the sidebar even when a private
@@ -7926,7 +8041,8 @@ export function initCrmApp(data, session, options) {
           var parts = dbKey.split(":");
           if (parts[0] !== moduleId || known[parts[1]]) return;
           var label = parts[1].replace(/-/g, " ").replace(/\b\w/g, function (c) { return c.toUpperCase(); });
-          out.push({ key: parts[1], label: label, icon: "table", desc: "", db: null, count: seedVisibleCount(moduleId, parts[1]), module: null });
+          var bd = seedCountBreakdown(moduleId, parts[1]);
+          out.push({ key: parts[1], label: label, icon: "table", desc: "", db: null, count: bd.total, overviewCount: bd.total, entityCount: bd.entity, sharedCount: bd.shared, dbKey: dbKey, module: null, shared: bd.shared > 0 });
         });
         out.sort(function (a, b) { return a.label.localeCompare(b.label); });
         return out;
@@ -7964,7 +8080,10 @@ export function initCrmApp(data, session, options) {
       function cptRecords(postType) {
         var sd = SEED[postType.dbKey];
         if (!sd) return { cols: [], rows: [] };
-        var rows = seedVisibleRows(postType.dbKey, sd);
+        /* Counts and the records list ignore the table text filter:
+           this page has no filter box, and a filter typed on another
+           table must not shrink the nav count. */
+        var rows = sd.rows.filter(function (row) { return seedRowVisible(postType.dbKey, row); });
         if (postType.dbKey === "website:pages") {
           var slugIdx = sd.cols.findIndex(function (c) { return c[0] === "Slug"; });
           rows = rows.filter(function (row) {
@@ -7977,8 +8096,9 @@ export function initCrmApp(data, session, options) {
         return cptRows().filter(cptShowInSidebar).map(function (p) {
           return {
             module: "website", key: cptSubKey(p.id), label: p.label, icon: "list",
-            desc: "Records for the " + p.label + " content type.", db: null,
-            count: cptRecords(p).rows.length,
+            desc: "Records for the " + p.label + " content type.", db: null, dbKey: p.dbKey,
+            count: cptRecords(p).rows.length, overviewCount: cptRecords(p).rows.length,
+            entityCount: cptRecords(p).rows.length, sharedCount: 0, contentType: true,
           };
         });
       }
@@ -8022,7 +8142,13 @@ export function initCrmApp(data, session, options) {
         var cols = data.cols;
         function colIdx(label) { return cols.findIndex(function (c) { return c[0] === label; }); }
         var slugIdx = colIdx("Slug");
-        var statusIdx = cols.findIndex(function (c) { return c[1] === "chip"; });
+        /* Status is the column LABELED Status (Dec 19 audit item 12).
+           The first chip column is often Entity, which put the raw entity tag
+           in the Status column on Product pages. The fallback chip
+           search also skips Entity columns. */
+        var statusIdx = colIdx("Status");
+        if (statusIdx < 0) statusIdx = cols.findIndex(function (c) { return c[1] === "chip" && !isEntityColumnLabel(c[0]); });
+        var entityIdx = colIdx("Entity");
         var updatedIdx = colIdx("Updated");
         var head = '<div class="page-head"><span class="page-icon">' + (ICONS.list || ICONS.table) + "</span><div><h1>" + esc(postType.label) + "</h1>" +
           '<p class="page-sub">Records for this content type, from ' + esc(postType.dbKey) + ". Public address pattern: " + esc(postType.slugPattern) + ".</p></div></div>";
@@ -8030,15 +8156,18 @@ export function initCrmApp(data, session, options) {
           var title = cellText(row[1]);
           return "<tr><td class=\"cell-main\"><span class=\"cell-title\">" + esc(title) + "</span></td>" +
             (slugIdx >= 0 ? "<td>" + esc(String(row[slugIdx + 1] || "")) + "</td>" : "") +
-            (statusIdx >= 0 ? "<td>" + esc(String(row[statusIdx + 1] || "")) + "</td>" : "") +
+            (statusIdx >= 0 ? "<td>" + esc(entityDisplayText(String(row[statusIdx + 1] || ""))) + "</td>" : "") +
+            (entityIdx >= 0 ? "<td>" + esc(entityValueLabel(row[entityIdx + 1]) || "Shared with every business") + "</td>" : "") +
             (updatedIdx >= 0 ? "<td>" + esc(String(row[updatedIdx + 1] || "")) + "</td>" : "") +
             '<td class="row-actions"><button type="button" class="btn" data-cpt-open="' + esc(row[0]) + '">Open</button></td></tr>';
         }).join("");
         var table = data.rows.length
           ? '<div class="table-wrap"><table class="db"><thead><tr><th>' + esc(postType.label) + "</th>" +
             (slugIdx >= 0 ? "<th>Slug</th>" : "") + (statusIdx >= 0 ? "<th>Status</th>" : "") +
-            (updatedIdx >= 0 ? "<th>Updated</th>" : "") + '<th class="th-add"></th></tr></thead><tbody>' + rowsHtml + "</tbody></table></div>"
-          : '<div class="empty-state"><p><strong>No ' + esc(postType.label.toLowerCase()) + " records yet.</strong></p><p>Add one from the source list, and it will show here.</p></div>";
+            (entityIdx >= 0 ? "<th>Business</th>" : "") +
+            (updatedIdx >= 0 ? "<th>Updated</th>" : "") + '<th class="th-add"></th></tr></thead><tbody>' + rowsHtml + "</tbody></table></div>" +
+            '<div class="table-footer"><span class="tf-count">' + data.rows.length + " record" + (data.rows.length === 1 ? "" : "s") + " in " + esc(entityDisplayName(state.activeEntity)) + "</span></div>"
+          : '<div class="empty-state"><p><strong>No ' + esc(postType.label.toLowerCase()) + " records in " + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>Add one from the source list, and it will show here.</p></div><div class="table-footer"><span class="tf-count">0 records</span></div>';
         $("pageInner").innerHTML = head +
           '<p><button type="button" class="btn" data-goto-sub="website:post-types">Content type settings</button></p>' + table;
         Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-cpt-open]"), function (btn) {
@@ -9383,7 +9512,7 @@ export function initCrmApp(data, session, options) {
         var newDbModule = customParent ? null : group;
         function toItems(moduleId) {
           return subList(moduleId).concat(seedOnlySubs(moduleId)).map(function (s) {
-            return { module: moduleId, key: s.key, label: s.label, icon: s.icon, desc: s.desc, db: s.db, count: s.count };
+            return { module: moduleId, key: s.key, label: s.label, icon: s.icon, desc: s.desc, db: s.db, count: s.count, entityCount: s.entityCount, sharedCount: s.sharedCount, countKind: s.countKind };
           });
         }
         if (group === "bpic") {
@@ -9426,7 +9555,7 @@ export function initCrmApp(data, session, options) {
              duplicated. Only pages already visible show, so the
              starter workspace is unchanged. */
           sections = [
-            { title: null, items: toItems("crm") },
+            { title: null, items: [{ module: "crm", key: "__overview", label: "Overview", icon: "grid", desc: "", db: null, count: null, overview: true }].concat(toItems("crm")) },
             { title: "Sales / orders", items: toItems("sales") }
           ].filter(function (sec) { return !sec.title || sec.items.length; });
         } else if (group === "widgets") {
@@ -9449,6 +9578,11 @@ export function initCrmApp(data, session, options) {
             { title: "Meetings", items: toItems("meetings") }
           ];
           newDbModule = null; /* Library pages live in other modules; a new database has no single home here. */
+        } else if (group === "workflows") {
+          /* Processes lands on the process tree from the rail; the
+             Overview item makes its module overview reachable the
+             same way CRM's is, without changing the landing. */
+          sections = [{ title: null, items: [{ module: "workflows", key: "__overview", label: "Overview", icon: "grid", desc: "", db: null, count: null, overview: true }].concat(toItems("workflows")) }];
         } else {
           sections = [{ title: null, items: toItems(group) }];
         }
@@ -9457,13 +9591,20 @@ export function initCrmApp(data, session, options) {
             return '<button type="button" class="side-item" data-widget-anchor="' + esc(s.key) + '" title="' + esc(s.label) + '" aria-label="' + esc(s.label) + '">' +
               '<span class="ic">' + smallIcon(s.icon) + '</span><span class="lbl">' + esc(s.label) + "</span></button>";
           }
+          if (s.overview) {
+            var ovActive = state.module === s.module && !state.sub && !state.db;
+            return '<button type="button" class="side-item' + (ovActive ? " active" : "") + '" data-overview="' + s.module + '" title="' + esc(s.label) + '" aria-label="' + esc(s.label) + '">' +
+              '<span class="ic">' + smallIcon(s.icon) + '</span><span class="lbl">' + esc(s.label) + "</span></button>";
+          }
           var active = state.module === s.module && (s.db ? (!state.sub && state.db === s.db) : state.sub === s.key);
           /* CRM databases keep data-db: the CRM home renders from
              state.db with state.sub null, not from a sub-page slug. */
           var attrs = s.db ? ' data-db="' + s.db + '"' : ' data-sub="' + s.module + ":" + s.key + '"';
-          return '<button type="button" class="side-item' + (active ? " active" : "") + '"' + attrs + ' title="' + esc(s.label) + '" aria-label="' + esc(s.label) + '">' +
+          var countTitle = s.count == null ? "" : s.label + ": " + s.count + (s.countKind === "databases" ? " databases" : " records") +
+            (s.sharedCount ? " (" + (s.entityCount || 0) + " in " + entityDisplayName(state.activeEntity) + ", " + s.sharedCount + " shared with every business)" : " in " + entityDisplayName(state.activeEntity));
+          return '<button type="button" class="side-item' + (active ? " active" : "") + '"' + attrs + ' title="' + esc(countTitle || s.label) + '" aria-label="' + esc(countTitle || s.label) + '">' +
             '<span class="ic">' + smallIcon(s.icon) + '</span><span class="lbl">' + esc(tabLabelOverride(s.module + ":" + (s.db || s.key), s.label)) + '</span>' +
-            (s.count == null ? "" : '<span class="count">' + s.count + "</span>") + "</button>";
+            (s.count == null ? "" : '<span class="count">' + s.count + (s.sharedCount > 0 && !s.entityCount ? " shared" : "") + "</span>") + "</button>";
         }
         var items = (group === "widgets" ? "" : favoritesHtml(group)) + (group === "channels" ? chSidebarHtml() : "") + sections.map(function (sec) {
           return (sec.title ? '<div class="sub-section">' + esc(sec.title) + "</div>" : "") + sec.items.map(itemHtml).join("");
@@ -9557,7 +9698,7 @@ export function initCrmApp(data, session, options) {
           $("crumb").innerHTML = home + sep +
             '<button type="button" class="crumb-link" data-crumb="module" data-crumb-module="' + esc(m.id) + '" title="Go to the ' + esc(m.label) + ' module overview">' + esc(m.label) + "</button>" + sep +
             '<button type="button" class="crumb-link current" data-crumb="current" aria-current="page" title="Back to the ' + esc(wfRow ? cellText(wfRow[1]) : "workflow") + ' workflow">' + esc(wfRow ? cellText(wfRow[1]) : "Workflow") + "</button>";
-        } else if (state.module === "crm" && !state.sub) {
+        } else if (state.module === "crm" && !state.sub && state.db) {
           $("crumb").innerHTML = home + sep +
             '<button type="button" class="crumb-link" data-crumb="module" title="Go to the CRM module home">CRM</button>' + sep +
             '<button type="button" class="crumb-link current" data-crumb="current" aria-current="page" title="Back to the ' + esc(db().label) + ' list">' + esc(db().label) + "</button>";
@@ -9590,6 +9731,13 @@ export function initCrmApp(data, session, options) {
       }
 
       var lastPageKey = "";
+      /* Column filters are scoped per table AND business (Dec 19
+         audit item 8): switching business stashes the old business's
+         filters and restores the new one's, so a filter set in Demo
+         never empties the same table in another business. */
+      var FILTERS_BY_ENTITY = {};
+      var FILTER_OPEN_BY_ENTITY = {};
+      var lastFilterEntity = null;
       /* PAGE BACK (Stream 3): an in-app history stack of view
          snapshots, so the Back button in the top bar returns to the
          previous view in one click. The app already keeps hash
@@ -9745,8 +9893,27 @@ export function initCrmApp(data, session, options) {
         renderSidebar();
         renderPreviewBanner(); /* VIEW AS (f73): the banner rides above the page, every screen */
         syncPanelKind();
-        var pageKey = (state.page ? "page:" + state.page : (state.customTabId ? "custom:" + state.customTabId + ":" + state.module + ":" + (state.sub || "") : (state.websitePageId ? "website-editor:" + state.websitePageId : (state.mapId ? "map:" + state.mapId : (state.workflowId ? "workflow:" + state.workflowId : state.module + ":" + (state.sub || "") + ":" + state.db)))));
+        var pageKey = state.activeEntity + "|" + (state.page ? "page:" + state.page : (state.customTabId ? "custom:" + state.customTabId + ":" + state.module + ":" + (state.sub || "") : (state.websitePageId ? "website-editor:" + state.websitePageId : (state.mapId ? "map:" + state.mapId : (state.workflowId ? "workflow:" + state.workflowId : state.module + ":" + (state.sub || "") + ":" + state.db)))));
+        if (lastFilterEntity !== state.activeEntity) {
+          if (lastFilterEntity != null) {
+            FILTERS_BY_ENTITY[lastFilterEntity] = FILTERS;
+            FILTER_OPEN_BY_ENTITY[lastFilterEntity] = FILTER_OPEN;
+            FILTERS = FILTERS_BY_ENTITY[state.activeEntity] || {};
+            FILTER_OPEN = FILTER_OPEN_BY_ENTITY[state.activeEntity] || {};
+          }
+          lastFilterEntity = state.activeEntity;
+        }
         if (pageKey !== lastPageKey) {
+          /* Table filter scope (Dec 19 audit item 8): the text filter
+             and group filter belong to one table in one business.
+             Navigating to another table or switching business clears
+             them here, centrally, so no navigation path (sidebar,
+             overview card, All databases, entity switcher, hash) can
+             carry "AUDIT-DELETE" into an unrelated empty table.
+             Re-renders of the same page (typing, editing, creating)
+             keep the filter. */
+          state.query = "";
+          state.groupFilter = "all";
           /* PAGE BACK (Stream 3): remember the view being left, so
              Back returns to it. Not pushed for browser Back/forward
              or for Back itself: those move along history, they do
@@ -9762,6 +9929,19 @@ export function initCrmApp(data, session, options) {
           updatePageBackBtn();
           var pageEl = document.querySelector(".page");
           if (pageEl) pageEl.scrollTop = 0;
+          /* Heading clipping (Dec 19 audit item 11): some sub-pages
+             render or grow after this synchronous pass, and the
+             browser can restore the prior scroll over the new
+             heading. Reset again on the next frame, only if this
+             page is still the one on screen. */
+          var scrollKey = pageKey;
+          var resetScroll = function () {
+            if (lastPageKey !== scrollKey) return;
+            var el2 = document.querySelector(".page");
+            if (el2) el2.scrollTop = 0;
+          };
+          if (typeof requestAnimationFrame === "function") requestAnimationFrame(resetScroll);
+          setTimeout(resetScroll, 0);
         }
         if (state.notFound) {
           $("pageInner").innerHTML =
@@ -9785,7 +9965,10 @@ export function initCrmApp(data, session, options) {
         if (state.workflowId) { renderWorkflowBuilder(); var wfRow = seedRow("workflows", "workflows", state.workflowId); injectRecordChannelStrip("workflow", state.workflowId, wfRow ? cellText(wfRow[1]) : "Workflow"); return; }
         if (state.page) { renderUtilityPage(); return; }
         if (state.sub) { renderSubPage(); return; }
-        if (state.module !== "crm") { renderModuleOverview(); return; }
+        /* CRM lands on Deals from the rail (its home), but its module
+           overview exists like every other module's: no sub and no
+           database means overview (Dec 19 audit item 14). */
+        if (state.module !== "crm" || !state.db) { renderModuleOverview(); return; }
         var d = db();
         var avNow = activeView(currentDbKey());
         var rows = applyViewLimit(visibleRecords(), avNow);
@@ -10698,9 +10881,9 @@ export function initCrmApp(data, session, options) {
                from the canvas on reload. */
             var delBtn = $("modalSave");
             if (delBtn && delBtn.disabled) return false;
-            if (delBtn) delBtn.disabled = true;
+            if (delBtn) { delBtn.disabled = true; delBtn.textContent = "Deleting…"; }
             api.deleteSeedRow(dbKey, id).then(function (res) {
-              if (delBtn) delBtn.disabled = false;
+              if (delBtn) { delBtn.disabled = false; delBtn.textContent = "Delete record"; }
               if (!res || res.ok === false || res.error) {
                 toast(((res && res.error) || "Could not delete that record.") + " It is still in the database.");
                 return;
@@ -10778,7 +10961,7 @@ export function initCrmApp(data, session, options) {
         $("modalSave").classList.add("btn-danger");
         setTimeout(function () { $("modalSave").classList.remove("btn-danger"); }, 0);
       }
-      function addSeedRecord(dbKey, preset) {
+      function addSeedRecord(dbKey, preset, done) {
         if (!preset || !preset.title) {
           var parts0 = dbKey.split(":");
           var sd0 = seedDb(parts0[0], parts0[1]);
@@ -10789,7 +10972,17 @@ export function initCrmApp(data, session, options) {
               var t = $("mNewTitle").value.trim();
               if (!t) { toast("Give the record a " + titleLabel.toLowerCase() + " first."); return false; }
               var next = {}; for (var k in (preset || {})) next[k] = preset[k]; next.title = t;
-              closeModal(); addSeedRecord(dbKey, next);
+              /* Keep the dialog open until the row exists and the
+                 counts have re-rendered (Dec 19 audit item 9): closing
+                 first made the create look failed while the count
+                 caught up a beat later. */
+              var saveBtn = $("modalSave");
+              if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = "Creating…"; }
+              addSeedRecord(dbKey, next, function (ok) {
+                if (ok) closeModal();
+                else if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = "Create record"; }
+              });
+              return false;
             });
           return;
         }
@@ -10798,9 +10991,9 @@ export function initCrmApp(data, session, options) {
            raced each other, and the losing save stranded the record
            with a blank Entity tag, which reads as Entity 1. */
         api.createSeedRow(dbKey, { title: preset.title, entity: state.activeEntity }).then(function (res) {
-          if (!res || !res.ok || !res.id) { toast("Could not add a record."); return; }
+          if (!res || !res.ok || !res.id) { if (done) done(false); toast("Could not add a record."); return; }
           var parts = dbKey.split(":");
-          var sd = seedDb(parts[0], parts[1]); if (!sd) return;
+          var sd = seedDb(parts[0], parts[1]); if (!sd) { if (done) done(false); return; }
           if (res.cols) sd.cols = res.cols;
           sd.rows.push(res.cells);
           /* A new quote starts as Draft (Dec 13, 2026 sweep: the
@@ -10824,7 +11017,9 @@ export function initCrmApp(data, session, options) {
             if (gCol) persistCellValue(dbKey, gCol, res.id, preset.value);
           }
           stampMeta(dbKey, res.id);
+          state.query = ""; state.groupFilter = "all";
           renderPage();
+          if (done) done(true);
           /* A new workflow opens in the full-page builder, not the
              record side panel (Stream 3). */
           if (dbKey === "workflows:workflows") { openWorkflow(res.id); toast("New workflow added. Fill in the details."); return; }
@@ -11042,7 +11237,10 @@ export function initCrmApp(data, session, options) {
                 if (sd) sd.rows = sd.rows.filter(function (x) { return ids.indexOf(x[0]) === -1; });
               }
               ROW_SELECTED[dbKey] = {};
-              Promise.all(jobs).then(function () { closeModal(); renderPage(); toast(ids.length + " record" + (ids.length === 1 ? "" : "s") + " deleted."); });
+              var bulkBtn = $("modalSave");
+              if (bulkBtn) { bulkBtn.disabled = true; bulkBtn.textContent = "Deleting…"; }
+              renderPage();
+              Promise.all(jobs).then(function () { if (bulkBtn) bulkBtn.disabled = false; closeModal(); renderPage(); toast(ids.length + " record" + (ids.length === 1 ? "" : "s") + " deleted."); });
               return false;
             });
         });
@@ -11090,9 +11288,10 @@ export function initCrmApp(data, session, options) {
           var totalVisible = d.records.filter(function (r) { return crmRecordVisible(d.id, r); }).length;
           var filtering = !!state.query.trim() || (FILTERS[dbKey] || []).some(function (f) { return f.value !== "" && f.value != null; });
           var msg = filtering && totalVisible
-            ? '<div class="empty-state"><p><strong>No records match your search or filter.</strong></p><p>' + totalVisible + " record" + (totalVisible === 1 ? "" : "s") + " exist in " + esc(entityDisplayName(state.activeEntity)) + ". Clear the search or filter to see them.</p></div>"
+            ? '<div class="empty-state"><p><strong>No records match your search or filter.</strong></p><p>' + recordExistsText(totalVisible) + " in " + esc(entityDisplayName(state.activeEntity)) + ". Clear the search or filter to see them.</p></div>"
             : '<div class="empty-state"><p><strong>No records in ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>Add the first ' + d.kind.toLowerCase() + " with + New at the bottom of the table. Records you add belong to " + esc(entityDisplayName(state.activeEntity)) + ".</p></div>";
-          return '<div class="table-wrap"><table class="db"><thead><tr>' + eHead2 + '</tr></thead><tbody><tr><td colspan="' + (cols.length + 1) + '">' + msg + "</td></tr>" + notionNewRowHtml(dbKey, cols.length + 1, "newBtn", d.kind.toLowerCase()) + "</tbody></table></div>";
+          return '<div class="table-wrap"><table class="db"><thead><tr>' + eHead2 + '</tr></thead><tbody><tr><td class="empty-cell" colspan="' + (cols.length + 1) + '">' + msg + "</td></tr>" + notionNewRowHtml(dbKey, cols.length + 1, "newBtn", d.kind.toLowerCase()) + "</tbody></table></div>" +
+            tableFooter(dbKey, rows, totalVisible, cols.map(function (c) { return { id: c.id, label: c.lbl, type: c.type }; }), function () { return null; });
         }
         var av = activeView(currentDbKey());
         var cg = tableColgroup(cols.map(function (c) { return c.id; }), av);
@@ -11354,14 +11553,41 @@ export function initCrmApp(data, session, options) {
           return;
         }
         var subs = subList(m.id).concat(seedOnlySubs(m.id));
+        /* Website content types show in the sidebar, so they show in
+           the overview and its totals too (Dec 19 audit item 7: the
+           header read 15 sub-pages / 115 records while Offers, Blog
+           posts, SEO pages, and Product pages sat in the nav). A
+           content type whose records already count under a page above
+           (Pages, Posts) is listed but not counted twice. */
+        if (m.id === "website") {
+          var countedDbKeys = {};
+          subs.forEach(function (x) { if (x.dbKey) countedDbKeys[x.dbKey] = x.label; });
+          cptSidebarItems().forEach(function (item) {
+            var dupLabel = countedDbKeys[item.dbKey];
+            subs.push({
+              key: item.key, label: item.label, icon: item.icon, db: null, dbKey: item.dbKey,
+              desc: "Content type. " + item.desc + (dupLabel ? " Already counted under " + dupLabel + " above." : ""),
+              count: item.count, overviewCount: item.overviewCount,
+              entityCount: dupLabel ? 0 : item.entityCount, sharedCount: 0, contentType: true
+            });
+          });
+        }
+        var customTabs = customTabsFor(m.id);
+        var entityTotal = subs.reduce(function (t, x) { return t + (x.countKind ? 0 : (x.entityCount || 0)); }, 0);
+        var sharedTotal = subs.reduce(function (t, x) { return t + (x.countKind ? 0 : (x.sharedCount || 0)); }, 0);
         var rows = subs.map(function (s) {
           var attrs = s.db ? ' data-goto-db="' + s.db + '"' : ' data-goto-sub="' + m.id + ":" + s.key + '"';
+          var shown = s.overviewCount == null ? s.count : s.overviewCount;
+          var scopeNote = "";
+          if (s.countKind === "databases") scopeNote = " Counted in databases, not records.";
+          else if (s.sharedCount > 0 && s.entityCount > 0) scopeNote = " " + s.entityCount + " in " + entityDisplayName(state.activeEntity) + ", " + s.sharedCount + " shared with every business.";
+          else if (s.sharedCount > 0) scopeNote = " Shared with every business.";
           return '<button type="button" class="sub-row"' + attrs + '>' +
             '<span class="sr-ic">' + smallIcon(s.icon) + '</span>' +
-            '<span class="sr-main"><span class="sr-name">' + esc(s.label) + '</span><div class="sr-desc">' + esc(s.desc) + (s.shared ? " Shared with every business." : "") + '</div></span>' +
-            ((s.overviewCount == null ? s.count : s.overviewCount) == null ? "" : '<span class="count">' + (s.overviewCount == null ? s.count : s.overviewCount) + '</span>') +
+            '<span class="sr-main"><span class="sr-name">' + esc(s.label) + '</span><div class="sr-desc">' + esc(s.desc) + esc(scopeNote) + '</div></span>' +
+            (shown == null ? "" : '<span class="count" title="' + esc(shown + (s.countKind === "databases" ? " databases" : " records") + (s.sharedCount ? ", " + s.sharedCount + " of them shared with every business" : " in " + entityDisplayName(state.activeEntity))) + '">' + shown + (s.countKind === "databases" ? " databases" : (s.sharedCount > 0 && !s.entityCount ? " shared" : "")) + '</span>') +
             '<span class="sr-chev" aria-hidden="true">›</span></button>';
-        }).join("") + customTabsFor(m.id).map(function (t) {
+        }).join("") + customTabs.map(function (t) {
           return '<button type="button" class="sub-row" data-open-custom="' + esc(t.id) + '">' +
             '<span class="sr-ic">' + smallIcon(t.icon) + '</span>' +
             '<span class="sr-main"><span class="sr-name">' + esc(t.label) + '</span><div class="sr-desc">Your ' + esc(t.kind) + ' tab in ' + esc(entityDisplayName(state.activeEntity)) + '</div></span>' +
@@ -11374,12 +11600,13 @@ export function initCrmApp(data, session, options) {
         $("pageInner").innerHTML =
           '<div class="page-head"><span class="page-icon">' + smallIcon(m.icon) + '</span><div><h1>' + esc(m.label) + '</h1>' +
           (m.desc ? '<p class="page-sub">' + esc(m.desc) + '</p>' : '') + '</div></div>' +
-          '<div class="summary-strip"><div class="stat"><div class="stat-num">' + subs.length + '</div><div class="stat-lbl">sub-pages and databases</div></div>' +
-          '<div class="stat"><div class="stat-num">' + subs.reduce(function (t, x) { return t + ((x.overviewCount == null ? x.count : x.overviewCount) || 0); }, 0) + '</div><div class="stat-lbl">records in ' + esc(entityDisplayName(state.activeEntity)) + ' across these pages</div></div></div>' +
+          '<div class="summary-strip"><div class="stat"><div class="stat-num">' + (subs.length + customTabs.length) + '</div><div class="stat-lbl">sub-pages and databases</div></div>' +
+          '<div class="stat"><div class="stat-num">' + entityTotal + '</div><div class="stat-lbl">records in ' + esc(entityDisplayName(state.activeEntity)) + ' across these pages</div></div>' +
+          (sharedTotal ? '<div class="stat"><div class="stat-num">' + sharedTotal + '</div><div class="stat-lbl">shared records, shown in every business and not counted above</div></div>' : "") + '</div>' +
           '<div class="sub-list">' + rows + "</div>" +
           (canEditDb(m.id) ? '<button type="button" class="btn" id="newDbBtn" style="margin-top:12px">+ New database</button>' : (isPreviewing() ? '<p class="result-note role-readonly-note">Previewing: editing is disabled</p>' : '<p class="result-note role-readonly-note">Read-only for your role</p>')) +
           (canChangeTabs() && !isPreviewing() ? ' <button type="button" class="btn" id="overviewAddSubBtn" style="margin-top:12px">+ Add sub-tab</button>' : "") +
-          '<p class="result-note" style="margin-top:12px">Counts show records in ' + esc(entityDisplayName(state.activeEntity)) + '. Open a page below to work with its records.' +
+          '<p class="result-note" style="margin-top:12px">Counts match the sidebar. The records total counts only ' + esc(entityDisplayName(state.activeEntity)) + ' rows; shared rows are labeled shared and totaled separately. Open a page below to work with its records.' +
           (m.id === "users" ? " Users, roles, and the audit trail are shared across every business by design: one login, with entity access deciding who sees which business." : "") +
           (m.id === "hr" ? " Leave types, review criteria, and expense settings are shared reference lists across every business by design." : "") +
           "</p>";
@@ -11492,9 +11719,9 @@ export function initCrmApp(data, session, options) {
           var totalVisible = sd.rows.filter(function (row) { return seedRowVisible(dbKey, row); }).length +
             (dbKey === "workflows:process-maps" ? userMapCount() : 0);
           var msg = filtering && totalVisible
-            ? "<strong>No records match your search or filter.</strong> " + totalVisible + " record" + (totalVisible === 1 ? "" : "s") + " exist in " + esc(entityDisplayName(state.activeEntity)) + ". Clear the search or filter to see them."
-            : "<strong>No records in " + esc(entityDisplayName(state.activeEntity)) + " yet.</strong> Add the first record with + New at the bottom of the table. The columns above are ready to rename, hide, or delete.";
-          return '<div class="table-wrap"><table class="db"><thead><tr>' + eHead + '</tr></thead><tbody><tr><td colspan="' + (schema.length + 1) + '">' + msg + "</td></tr>" + notionNewRowHtml(dbKey, schema.length + 1, "newSeedBtn", "record") + "</tbody></table></div>" +
+            ? '<div class="empty-state"><p><strong>No records match your search or filter.</strong></p><p>' + recordExistsText(totalVisible) + " in " + esc(entityDisplayName(state.activeEntity)) + ". Clear the search or filter to see them.</p></div>"
+            : '<div class="empty-state"><p><strong>No records in ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>Add the first record with + New at the bottom of the table. The columns above are ready to rename, hide, or delete.</p></div>';
+          return '<div class="table-wrap"><table class="db"><thead><tr>' + eHead + '</tr></thead><tbody><tr><td class="empty-cell" colspan="' + (schema.length + 1) + '">' + msg + "</td></tr>" + notionNewRowHtml(dbKey, schema.length + 1, "newSeedBtn", "record") + "</tbody></table></div>" +
             tableFooter(dbKey, rows, totalVisible, schema, function () { return null; });
         }
         var av = activeView(dbKey);
@@ -11550,7 +11777,7 @@ export function initCrmApp(data, session, options) {
              saved tree joined the table. */
           tableFooter(dbKey, rows, sd.rows.filter(function (row) { return seedRowVisible(dbKey, row); }).length + (dbKey === "workflows:process-maps" ? userMapCount() : 0), schema, function (row, col) { if (col.computed) return profitJobValue(row[0], col.profitKey); return col.custom ? seedCustomValue(dbKey, col.id, row[0]) : seedCellRaw(row, col); }) +
           acctTableNote(dbKey, sd, rows) +
-          '<p class="result-note" style="margin-top:10px">Sample records. Click a row to open the record; relation chips jump to the linked record. Click a column title to rename it, filter by it, or turn a Date column into a calendar view and a Status, Select, Multi-select, or Person column into a board view. Drag a column title to move it; drag a column\u2019s right edge to resize it; double-click the edge to reset it.</p>';
+          tableTipNoteHtml("Click a row to open the record; relation chips jump to the linked record. Click a column title to rename it, filter by it, or turn a Date column into a calendar view and a Status, Select, Multi-select, or Person column into a board view. Drag a column title to move it; drag a column\u2019s right edge to resize it; double-click the edge to reset it.");
       }
       function seedBoardView(dbKey, sd, rows, view) {
         var gCol = colById(dbKey, view.groupBy);
@@ -13262,7 +13489,7 @@ export function initCrmApp(data, session, options) {
               if (u && u <= todayStr && u > updated) updated = u;
             });
           }
-          rows.push({ label: LABEL_OVERRIDES[parts[1]] || (sub ? sub.label : parts[1]), module: m ? m.label : parts[0], count: visibleRows.length, updated: updated, mod: parts[0], key: parts[1], shared: isSharedCatalog(key) });
+          rows.push({ label: LABEL_OVERRIDES[parts[1]] || (sub ? sub.label : parts[1]), module: m ? m.label : parts[0], count: visibleRows.length + (key === "workflows:process-maps" ? userMapCount() : 0), updated: updated, mod: parts[0], key: parts[1], shared: isSharedCatalog(key) });
         });
         rows.sort(function (a, b) { return (a.module + " " + a.label).localeCompare(b.module + " " + b.label); });
         return { rows: rows, hidden: hidden };
@@ -16982,8 +17209,16 @@ export function initCrmApp(data, session, options) {
           (sum.blocked || 0) + " blocked · " + (sum.active || 0) + " active · " +
           (sum.paused || 0) + " paused (separate) · " + (sum.unlinked || 0) + " unlinked</div></div>";
       }
+      /* Only two values exist. Anything else from the server (null,
+         an older spelling) reads as My Day, so the picker can never
+         render blank while My Day is the selected home. */
+      function normalizeHomePreference(v) { return v === "process-tree" ? "process-tree" : "my-day"; }
+      function syncHomePreferenceSelect() {
+        var sel = $("homePreference");
+        if (sel) sel.value = normalizeHomePreference(HOME_PREFERENCE);
+      }
       function homePreferenceHtml() {
-        var cur = HOME_PREFERENCE || "my-day";
+        var cur = normalizeHomePreference(HOME_PREFERENCE);
         return '<label class="myday-person">Home page <select id="homePreference">' +
           '<option value="my-day"' + (cur === "my-day" ? " selected" : "") + ">My Day</option>" +
           '<option value="process-tree"' + (cur === "process-tree" ? " selected" : "") + ">Process tree</option>" +
@@ -17029,8 +17264,7 @@ export function initCrmApp(data, session, options) {
               (paused.length ? "<h3>Paused, kept separate (" + paused.length + ")</h3>" + paused.map(wqVisitHtml).join("") : "") +
               (unlinked.length ? "<h3>Unlinked bucket (" + unlinked.length + ")</h3><p class=\"result-note\">These visits have no linked job yet, so they cannot count toward affected jobs.</p>" + unlinked.map(wqVisitHtml).join("") : "");
             bindWqOpen(el);
-            var homeSel = $("homePreference");
-            if (homeSel && HOME_PREFERENCE) homeSel.value = HOME_PREFERENCE;
+            syncHomePreferenceSelect();
           })
           .catch(function () {
             var el = $("myDayQueue");
@@ -20376,7 +20610,7 @@ export function initCrmApp(data, session, options) {
         var scopeHtml = scopeNote ? '<div class="result-note"><p>' + scopeNote + "</p></div>" : "";
         var forecastNote = kind === "forecast" ? '<p class="result-note">Live open deals in ' + esc(entityDisplayName(state.activeEntity)) + ": " + pipelineLiveStats().open + " deals worth " + moneyFmt(pipelineLiveStats().value, "2") + ". The forecast rows above are stored monthly figures.</p>" : "";
         $("pageInner").innerHTML = '<p class="result-note">Showing ' + esc(entityDisplayName(state.activeEntity)) + ' records.</p><div class="viewbar-sticky">' + seedToolbarHtml(dbKey, rows.length, sd.rows.length, null, true) + "</div>" + scopeHtml + body + forecastNote +
-          '<p class="result-note" style="margin-top:10px">Sample records. Click a row to open the record; relation chips jump to the linked record. Sort by clicking a column header. Filter from the toolbar to narrow the list; totals follow the rows shown.</p>';
+          tableTipNoteHtml("Click a row to open the record; relation chips jump to the linked record. Sort by clicking a column header. Filter from the toolbar to narrow the list; totals follow the rows shown.");
         bindSeedPageEvents(dbKey, sd, view);
         bindSalesSort(dbKey);
         if (kind === "esign") esignLoadReminders();
@@ -20576,12 +20810,14 @@ export function initCrmApp(data, session, options) {
         var visible = sd ? sd.rows.filter(function (r) { return seedRowVisible(dbKey, r); }).length : 0;
         var filtering = !!state.query.trim() || (FILTERS[dbKey] || []).some(function (f) { return f.value !== "" && f.value != null; });
         if (filtering && visible) {
-          return '<div class="empty-state"><p><strong>No records match your search or filter.</strong></p><p>' + visible + " record" + (visible === 1 ? "" : "s") + " exist in " + esc(entityDisplayName(state.activeEntity)) + ". Clear the search or filter to see them.</p></div>";
+          return '<div class="empty-state"><p><strong>No records match your search or filter.</strong></p><p>' + recordExistsText(visible) + " in " + esc(entityDisplayName(state.activeEntity)) + ". Clear the search or filter to see them.</p></div>" +
+            '<div class="table-footer"><span class="tf-count">0 of ' + visible + " records</span></div>";
         }
         var parts = dbKey.split(":");
         var sub = findSub(parts[0], parts[1]);
         return '<div class="placeholder-box"><span class="ph-ic">' + (ICONS[(sub && sub.icon) || "table"] || ICONS.table) + '</span><h2>No records in ' + esc(entityDisplayName(state.activeEntity)) + ' yet</h2>' +
-          "<p>" + esc(sub ? sub.label : dbKey) + " has no records in this entity. Add the first record with + New record, or switch entity in the left rail.</p></div>";
+          "<p>" + esc(sub ? sub.label : dbKey) + " has no records in this entity. Add the first record with + New record, or switch entity in the left rail.</p></div>" +
+          '<div class="table-footer"><span class="tf-count">0 records</span></div>';
       }
       /* A stat card in the MBP dashboard's shape (bordered box, big
          number, small label and sub-line). */
@@ -22547,8 +22783,7 @@ export function initCrmApp(data, session, options) {
               return;
             }
             HOME_PREFERENCE = data.home || HOME_PREFERENCE;
-            var homeSel = $("homePreference");
-            if (homeSel && HOME_PREFERENCE) homeSel.value = HOME_PREFERENCE;
+            syncHomePreferenceSelect();
             box.innerHTML = "<h2>Work on the process tree</h2>" + wqSummaryHtml(data.queue);
             var byWorkflow = data.queue.badgesByWorkflow || {};
             var byMap = data.queue.badgesByMap || {};
@@ -22909,6 +23144,7 @@ export function initCrmApp(data, session, options) {
               if (d.id === "contacts") DBS.deals.records.forEach(function (x) { if (x.contactId === r.id) { x.contact = r.name; touched.push({ db: "deals", rec: x }); } });
             }
             api.saveCrmRecords(touched);
+            if (f === "name") { var h2 = $("panelBody").querySelector("h2"); if (h2) h2.textContent = r.name; }
             renderPage();
             toast("Saved. Every view now shows the update.");
           });
@@ -22991,13 +23227,13 @@ export function initCrmApp(data, session, options) {
         $("modalTitle").textContent = title;
         $("modalSub").textContent = sub || "";
         $("modalBody").innerHTML = bodyHtml;
-        $("modalSave").textContent = saveLabel || "Save";
+        $("modalSave").disabled = false; $("modalSave").textContent = saveLabel || "Save";
         modalSaveFn = onSave;
         $("modalScrim").classList.add("open");
         var first = $("modalBody").querySelector("input, select");
         if (first) { first.focus(); if (first.select) first.select(); }
       }
-      function closeModal() { $("modalScrim").classList.remove("open"); modalSaveFn = null; var card = document.querySelector(".modal-card"); if (card) card.classList.remove("doc-modal"); }
+      function closeModal() { $("modalScrim").classList.remove("open"); modalSaveFn = null; var sb = $("modalSave"); if (sb) sb.disabled = false; var card = document.querySelector(".modal-card"); if (card) card.classList.remove("doc-modal"); }
       function applyColumnRename(dbKey, colId, v) {
         (COL_LABELS[dbKey] = COL_LABELS[dbKey] || {})[colId] = v;
         api.renameColumn(dbKey, colId, v);
@@ -24150,6 +24386,13 @@ export function initCrmApp(data, session, options) {
       $("subSidebar").addEventListener("click", function (e) {
         var ctb2 = e.target.closest("[data-custom-tab]");
         if (ctb2) { openCustomTab(ctb2.getAttribute("data-custom-tab")); return; }
+        var ovBtn = e.target.closest("[data-overview]");
+        if (ovBtn) {
+          state.notFound = null; state.page = null; PROPS_OPEN = {};
+          state.module = ovBtn.getAttribute("data-overview"); state.selected = state.module;
+          state.sub = null; state.db = null; state.mapId = null; state.workflowId = null; state.websitePageId = null; state.customTabId = null;
+          state.query = ""; state.groupFilter = "all"; closeSidebarMobile(); renderPage(); return;
+        }
         var dbBtn = e.target.closest("[data-db]");
         if (dbBtn) {
           state.notFound = null;
@@ -24164,7 +24407,12 @@ export function initCrmApp(data, session, options) {
           state.page = null;
           PROPS_OPEN = {};
           var parts = subBtn.getAttribute("data-sub").split(":");
-          state.module = parts[0]; state.selected = parts[0]; state.sub = parts[1]; state.mapId = null; state.workflowId = null; state.websitePageId = null; state.customTabId = null;
+          /* Sales pages listed under CRM keep the CRM sidebar context
+             (Dec 19 audit item 14): opening one must not switch the
+             module context to Sales and strand the user there. The
+             Sales rail still opens the same pages in Sales context. */
+          var keepCrmContext = state.selected === "crm" && parts[0] === "sales";
+          state.module = parts[0]; state.selected = keepCrmContext ? "crm" : parts[0]; state.sub = parts[1]; state.mapId = null; state.workflowId = null; state.websitePageId = null; state.customTabId = null;
           state.query = ""; state.groupFilter = "all";
           closeSidebarMobile(); renderPage(); return;
         }
@@ -24198,7 +24446,7 @@ export function initCrmApp(data, session, options) {
           state.notFound = null;
           state.page = null;
           state.module = "crm"; state.selected = "crm"; state.sub = null; state.mapId = null; state.workflowId = null; state.websitePageId = null; state.db = gdb.getAttribute("data-goto-db");
-          state.groupFilter = "all"; renderPage(); return;
+          state.groupFilter = "all"; state.query = ""; renderPage(); return;
         }
         var g = e.target.closest("[data-goto-sub]");
         if (g) {
@@ -24230,7 +24478,6 @@ export function initCrmApp(data, session, options) {
           state.selected = state.module;
           state.sub = null; state.db = null;
           state.mapId = null; state.workflowId = null; state.websitePageId = null;
-          if (state.module === "crm") state.db = "deals";
           state.groupFilter = "all"; state.query = "";
         }
         closeSidebarMobile();
@@ -24884,8 +25131,7 @@ export function initCrmApp(data, session, options) {
               return;
             }
             HOME_PREFERENCE = data.home || HOME_PREFERENCE;
-            var homeSel = $("homePreference");
-            if (homeSel && HOME_PREFERENCE) homeSel.value = HOME_PREFERENCE;
+            syncHomePreferenceSelect();
             box.innerHTML = "<h2>Work on the process tree</h2>" + wqSummaryHtml(data.queue);
             var byWorkflow = data.queue.badgesByWorkflow || {};
             var byMap = data.queue.badgesByMap || {};

@@ -59,6 +59,7 @@ import {
   applyProcessTreeConsolidation,
   planProcessTreeConsolidationFromDb,
 } from "./process-tree";
+import { deletedAuditRecords } from "./audit";
 
 export const PAYROLL_DB = "hr:payroll";
 export const PAY_STUBS_DB = "hr:pay-stubs";
@@ -569,6 +570,12 @@ export type SweepRepairPlan = {
     position: number;
   }[];
   orphanRetagged: number;
+  /** Every existing row whose Entity tag the repair would change,
+   *  named exactly (database, id, title, from, to) so the preview
+   *  never asks the admin to confirm an unnamed retag count
+   *  (Dec 19, 2026 audit, High 1). Derived at the end of planning
+   *  by comparing planned rows with the rows as read. */
+  retaggedRows: { dbKey: string; id: string; title: string; from: string; to: string }[];
   relationsBackfilled: number;
   entityAccessAdded: string[];
   entityAccessFixed: string[];
@@ -742,6 +749,7 @@ export function planSweepRepair(
     customValueInserts: [],
     customColInserts: [],
     orphanRetagged: 0,
+    retaggedRows: [],
     relationsBackfilled: 0,
     entityAccessAdded: [],
     entityAccessFixed: [],
@@ -773,6 +781,16 @@ export function planSweepRepair(
   };
   const peek = (dbKey: string, id: string): unknown[] | undefined =>
     dirty.get(dbKey + "|" + id)?.cells ?? tables.get(dbKey)?.rows.get(id);
+
+  // Deleted records stay deleted (Dec 19, 2026 audit, High 1). The
+  // audit trail is the tombstone: a seeded row the user deleted
+  // (and did not recreate) is never restored by this repair, no
+  // matter which pass would reinsert it. Rows an entity cleanup
+  // removed without a trail entry still restore as before.
+  const deletedKeys = deletedAuditRecords(
+    [...(tables.get("users:audit-trail")?.rows.values() ?? [])]
+  ).keys;
+  const wasDeleted = (dbKey: string, id: string): boolean => deletedKeys.has(dbKey + "|" + id);
 
   // Entities present, and the Demo entity if Entity 1 is missing.
   const entitiesTable = tables.get("users:entities");
@@ -1166,11 +1184,11 @@ export function planSweepRepair(
             }
             continue;
           }
-          if (!existing) {
+          if (!existing && !wasDeleted("accounting:bank-accounts", id)) {
             plan.inserts.push({ dbKey: "accounting:bank-accounts", id, cells: seedCells });
             banks.rows.set(id, seedCells);
             plan.restoredRows += 1;
-          } else if ([demoTag, "Entity 1", ""].includes(String(existing[entityIdx + 1] || ""))) {
+          } else if (existing && [demoTag, "Entity 1", ""].includes(String(existing[entityIdx + 1] || ""))) {
             if (JSON.stringify(existing) !== JSON.stringify(seedCells)) {
               recordUpdate("accounting:bank-accounts", id, seedCells);
               plan.seedValuesFixed += 1;
@@ -1191,6 +1209,7 @@ export function planSweepRepair(
       if (!table) return;
       const id = String(cells[0]);
       if (table.rows.has(id)) return;
+      if (wasDeleted(dbKey, id)) return;
       // A live Actus ERP site row under a generated id is the Actus
       // site; restoring the seeded wb-site-actus next to it split
       // drafts across two site ids and quarantined half of them.
@@ -1233,6 +1252,7 @@ export function planSweepRepair(
       if (!crm.has(db)) crm.set(db, new Map());
       const id = String(rec.id || "");
       if (!id || crm.get(db)?.has(id)) return;
+      if (wasDeleted("crm:" + db, id)) return;
       const data = { ...rec, entity: demoTag };
       plan.crmInserts.push({ db, id, data });
       crm.get(db)?.set(id, data);
@@ -1975,7 +1995,7 @@ export function planSweepRepair(
             String(cells[0] || "") === "wb-page-contact" ||
             (String(cells[1] || "").trim().toLowerCase() === "contact" && normSlug(cells[2]) === "contact")
         );
-        if (!hasContact && entityIdx >= 0) {
+        if (!hasContact && entityIdx >= 0 && !wasDeleted("website:pages", "wb-page-contact")) {
           const seedContact = (bundle?.seed["website:pages"]?.rows ?? []).find(
             (r) => String(r[0]) === "wb-page-contact"
           );
@@ -2005,7 +2025,7 @@ export function planSweepRepair(
       }
       if (sitesTable && ![...sitesTable.rows.values()].some((c) => String(c[1] || "") === "Consulting site")) {
         const entityIdx = colIdx(sitesTable, "Entity");
-        if (entityIdx >= 0 && !sitesTable.rows.has("wb-site-consulting")) {
+        if (entityIdx >= 0 && !sitesTable.rows.has("wb-site-consulting") && !wasDeleted("website:sites", "wb-site-consulting")) {
           const cells: unknown[] = ["wb-site-consulting"];
           for (const c of sitesTable.cols) {
             cells.push(c[0] === "Site" ? "Consulting site" : c[0] === "Entity" ? bpicTag : c[0] === "Status" ? "Draft" : "");
@@ -2028,7 +2048,7 @@ export function planSweepRepair(
       const owner = actusTag || demoOwner;
       const pagesTable = tables.get("website:pages");
       const seedPage = (bundle.seed["website:pages"]?.rows ?? []).find((r) => String(r[0]) === "wb-actus-home");
-      if (owner && pagesTable && seedPage && !pagesTable.rows.has("wb-actus-home")) {
+      if (owner && pagesTable && seedPage && !pagesTable.rows.has("wb-actus-home") && !wasDeleted("website:pages", "wb-actus-home")) {
         const entityIdx = colIdx(pagesTable, "Entity");
         const slugIdx = colIdx(pagesTable, "Slug");
         const already = [...pagesTable.rows.values()].some((cells) => {
@@ -2046,7 +2066,7 @@ export function planSweepRepair(
         }
       }
       const seedSite = (bundle.seed["website:sites"]?.rows ?? []).find((r) => String(r[0]) === "wb-site-actus");
-      if (owner && sitesTable && seedSite && !sitesTable.rows.has("wb-site-actus")) {
+      if (owner && sitesTable && seedSite && !sitesTable.rows.has("wb-site-actus") && !wasDeleted("website:sites", "wb-site-actus")) {
         const entityIdx = colIdx(sitesTable, "Entity");
         const already = actusSiteAliases().length > 0;
         if (!already && entityIdx >= 0) {
@@ -2346,7 +2366,7 @@ export function planSweepRepair(
       const entityIdx = colIdx(mediaTable, "Entity");
       let mediaInserted = 0;
       for (const media of ACTUS_MARKETING_MEDIA) {
-        if (mediaTable.rows.has(media.id)) continue;
+        if (mediaTable.rows.has(media.id) || wasDeleted("website:media", media.id)) continue;
         const cells: unknown[] = [media.id];
         for (const c of mediaTable.cols) cells.push(
           c[0] === "Name" ? media.name : c[0] === "File" ? media.file
@@ -2473,7 +2493,7 @@ export function planSweepRepair(
       let inserted = 0;
       for (const page of ACTUS_ALL_PAGES) {
         const id = `wb-actus-${page.slug}`;
-        if (mine.has(page.slug)) continue;
+        if (mine.has(page.slug) || wasDeleted("website:pages", id)) continue;
         if (pagesTable.rows.has(id)) {
           // The draft exists but under another business or site id
           // (archives and referral-program on the Dec 16 live
@@ -2511,7 +2531,7 @@ export function planSweepRepair(
         plan.websiteRepairItems.push(`${inserted} Actus website draft page(s) are inserted for ${legalByTagAll.get(actusTagAll) || actusTagAll}`);
       }
       const formsTable = tables.get("website:forms");
-      if (formsTable && !formsTable.rows.has("wf-feature-request")) {
+      if (formsTable && !formsTable.rows.has("wf-feature-request") && !wasDeleted("website:forms", "wf-feature-request")) {
         const fields = JSON.stringify({ fields: [
           { id: "name", label: "Your name", type: "text", required: true },
           { id: "email", label: "Email", type: "email", required: true },
@@ -2534,7 +2554,7 @@ export function planSweepRepair(
       let cptInserted = 0;
       const insertRow = (dbKey: string, id: string, values: Record<string, string>) => {
         const table = tables.get(dbKey);
-        if (!table || table.rows.has(id)) return;
+        if (!table || table.rows.has(id) || wasDeleted(dbKey, id)) return;
         const cells: unknown[] = [id];
         for (const c of table.cols) cells.push(values[c[0]] ?? "");
         plan.inserts.push({ dbKey, id, cells });
@@ -2745,7 +2765,7 @@ export function planSweepRepair(
         const seoPlan = planSeoUpserts(desired, existing, actusTagAll, { id: siteId, name: "Actus ERP" });
         let seoChanged = 0;
         for (const ins of seoPlan.inserts) {
-          if (seoTable.rows.has(ins.id)) continue;
+          if (seoTable.rows.has(ins.id) || wasDeleted("website:post-seo", ins.id)) continue;
           const cells: unknown[] = [ins.id];
           for (const c of seoTable.cols) cells.push(
             c[0] === "Target" ? ins.target : c[0] === "Focus keyphrase" ? ins.keyphrase
@@ -2852,7 +2872,7 @@ export function planSweepRepair(
           }
         }
       }
-      if (settingsTable && siteId && !settingsTable.rows.has(`site-design:${siteId}`)) {
+      if (settingsTable && siteId && !settingsTable.rows.has(`site-design:${siteId}`) && !wasDeleted("website:seo-settings", `site-design:${siteId}`)) {
         const design = {
           fontHeading: '"Public Sans", Arial, sans-serif', fontBody: '"Public Sans", Arial, sans-serif',
           colorPrimary: "#096646", colorSecondary: "#279763", colorText: "#1c2420",
@@ -3007,6 +3027,56 @@ export function planSweepRepair(
   const mergedUpdates = new Map(correctiveUpdates);
   for (const [key, u] of dirty) mergedUpdates.set(key, u);
   plan.updates = [...mergedUpdates.values()];
+
+  // Name every retag exactly (High 1): compare each planned update
+  // with the row as read, and record the rows whose Entity tag
+  // moves. Inserts are new rows, not retags, and stay out. Column
+  // upgrades can shift the Entity cell, so the before tag is read
+  // through the original columns and the after tag through the
+  // planned columns. Entity-access allowed-list moves name the user.
+  {
+    const seenRetag = new Set<string>();
+    const addRetag = (dbKey: string, id: string, title: string, from: string, to: string) => {
+      const key = dbKey + "|" + id;
+      if (seenRetag.has(key) || from === to) return;
+      seenRetag.add(key);
+      plan.retaggedRows.push({ dbKey, id, title, from: from || "(blank)", to });
+    };
+    for (const u of plan.updates) {
+      const beforeTable = tablesIn.get(u.dbKey);
+      const before = beforeTable?.rows.get(u.id);
+      if (!beforeTable || !before) continue;
+      const title = String(before[1] ?? u.cells[1] ?? "");
+      if (u.dbKey === "users:entity-access") {
+        const allowedIdx = colIdx(beforeTable, "Allowed entities");
+        const plannedCols = tables.get(u.dbKey)?.cols ?? beforeTable.cols;
+        const plannedIdx = plannedCols.findIndex((c) => c[0] === "Allowed entities");
+        const from = allowedIdx >= 0 ? String(before[allowedIdx + 1] ?? "") : "";
+        const to = plannedIdx >= 0 ? String(u.cells[plannedIdx + 1] ?? "") : "";
+        addRetag(u.dbKey, u.id, title, from, to);
+        continue;
+      }
+      const beforeIdx = colIdx(beforeTable, "Entity");
+      const plannedCols = tables.get(u.dbKey)?.cols ?? beforeTable.cols;
+      const afterIdx = plannedCols.findIndex((c) => c[0] === "Entity");
+      if (afterIdx < 0) continue;
+      const from = beforeIdx >= 0 ? String(before[beforeIdx + 1] ?? "") : "";
+      const to = String(u.cells[afterIdx + 1] ?? "");
+      addRetag(u.dbKey, u.id, title, from, to);
+    }
+    for (const c of plan.crmUpdates) {
+      const before = crmIn.get(c.db)?.get(c.id);
+      if (!before) continue;
+      addRetag(
+        "crm:" + c.db,
+        c.id,
+        String(before.name ?? c.data.name ?? ""),
+        String(before.entity ?? ""),
+        String(c.data.entity ?? "")
+      );
+    }
+    plan.retaggedRows.sort((a, b) => a.dbKey.localeCompare(b.dbKey) || a.id.localeCompare(b.id));
+  }
   return plan;
 }
 
@@ -3095,6 +3165,7 @@ export type DataRepairReport = {
   bugs: { fixed: string[] };
   sweep: {
     orphanRetagged: number;
+    retaggedRows: { dbKey: string; id: string; title: string; from: string; to: string }[];
     relationsBackfilled: number;
     entityAccessAdded: string[];
     entityAccessFixed: string[];
@@ -3202,6 +3273,16 @@ async function runRepair(db: ActusDb, opts: RepairOptions): Promise<DataRepairRe
   const runCells = sweptCells(PAYROLL_DB, runs);
   const stubCells = sweptCells(PAY_STUBS_DB, stubs);
   const payroll = planPayrollFix(runCells, stubCells, today, demoTag);
+  // Deleted records stay deleted (High 1): canonical pay stubs the
+  // user deleted are not reinserted.
+  {
+    const deleted = deletedAuditRecords(
+      [...(tablesBefore.get("users:audit-trail")?.rows.values() ?? [])]
+    ).keys;
+    payroll.stubInserts = payroll.stubInserts.filter(
+      (row) => !deleted.has(PAY_STUBS_DB + "|" + String(row[0]))
+    );
+  }
 
   // Roles: count users per role.
   const users = await readSeedRows(db, USERS_DB);
@@ -3535,7 +3616,59 @@ async function runRepair(db: ActusDb, opts: RepairOptions): Promise<DataRepairRe
     pipelineInserted ||
     bugUpdates.length > 0;
 
+  const sameJson = (a: unknown, b: unknown): boolean => {
+    const canon = (v: unknown): unknown =>
+      Array.isArray(v) ? v.map(canon)
+      : v && typeof v === "object"
+        ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([x], [y]) => x.localeCompare(y)).map(([k, val]) => [k, canon(val)]))
+        : v;
+    return JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+  };
   const applyWrites = async () => {
+    // Planned-before verification (High 1): every row this repair
+    // would update or delete must still read exactly as it did when
+    // the plan was computed, and every row it would insert must
+    // still be absent. A row changed after the preview aborts the
+    // whole repair with RepairPreviewChanged instead of being
+    // silently overwritten; the preview token check above already
+    // binds the confirmed plan, and this re-read closes the gap
+    // between planning and writing inside the transaction.
+    for (const u of sweep.updates) {
+      const before = tablesBefore.get(u.dbKey)?.rows.get(u.id);
+      if (!before) continue;
+      const now = (await db
+        .prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?")
+        .get(u.dbKey, u.id)) as { cells: string } | undefined;
+      if (!now || !sameJson(JSON.parse(now.cells), before)) {
+        throw new RepairPreviewChanged();
+      }
+    }
+    for (const d of sweep.deletes) {
+      const before = tablesBefore.get(d.dbKey)?.rows.get(d.id);
+      if (!before) continue;
+      const now = (await db
+        .prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?")
+        .get(d.dbKey, d.id)) as { cells: string } | undefined;
+      if (!now || !sameJson(JSON.parse(now.cells), before)) {
+        throw new RepairPreviewChanged();
+      }
+    }
+    for (const c of sweep.crmUpdates) {
+      const before = crmBefore.get(c.db)?.get(c.id);
+      if (!before) continue;
+      const now = (await db
+        .prepare("SELECT data FROM crm_records WHERE db = ? AND id = ?")
+        .get(c.db, c.id)) as { data: string } | undefined;
+      if (!now || !sameJson(JSON.parse(now.data), before)) {
+        throw new RepairPreviewChanged();
+      }
+    }
+    for (const c of sweep.crmInserts) {
+      const now = await db
+        .prepare("SELECT id FROM crm_records WHERE db = ? AND id = ?")
+        .get(c.db, c.id);
+      if (now) throw new RepairPreviewChanged();
+    }
     for (const row of starters) {
       const inserted = await db.prepare(
         "INSERT INTO saved_searches (id, kind, name, definition, schedule, position, entity) " +
@@ -3637,7 +3770,13 @@ async function runRepair(db: ActusDb, opts: RepairOptions): Promise<DataRepairRe
   if (pipelineUpdated) parts.push(`pipeline snapshot set to ${stats.open} open deals worth $${stats.value.toLocaleString("en-US")}`);
   if (pipelineInserted) parts.push(`pipeline snapshot added for ${label}`);
   if (bugsFixed.length) parts.push(`${bugsFixed.length} bug note${bugsFixed.length === 1 ? "" : "s"} corrected`);
-  if (sweep.orphanRetagged) parts.push(`${sweep.orphanRetagged} demo rows retagged to the Demo entity`);
+  // Retags name every row exactly (High 1), never a bare count.
+  for (const r of sweep.retaggedRows) {
+    parts.push(`retag ${r.dbKey}/${r.id} "${r.title}" from ${r.from} to ${r.to}`);
+  }
+  if (sweep.orphanRetagged > sweep.retaggedRows.length) {
+    parts.push(`${sweep.orphanRetagged - sweep.retaggedRows.length} more demo rows retagged to the Demo entity`);
+  }
   if (sweep.relationsBackfilled) parts.push(`${sweep.relationsBackfilled} relation links backfilled`);
   if (sweep.entityAccessAdded.length) parts.push(`entity access added for ${sweep.entityAccessAdded.join(", ")}`);
   if (sweep.entityAccessFixed.length) parts.push(`entity access fixed for ${sweep.entityAccessFixed.join(", ")}`);
@@ -3659,7 +3798,12 @@ async function runRepair(db: ActusDb, opts: RepairOptions): Promise<DataRepairRe
   for (const row of starterUpdates) parts.push('Report "' + row.name + '" for ' +
     (brandKitEntities.find(e => e.tag === row.entity)?.legalName || row.entity) + ' (' + row.entity +
     ') counts open deals only: Won and Lost are excluded');
-  if (sweep.websiteMurphyRetagged) parts.push(`${sweep.websiteMurphyRetagged} website rows scoped to Murphy Bed Plans`);
+  {
+    const namedMurphy = sweep.retaggedRows.filter((r) => r.dbKey.startsWith("website:")).length;
+    if (sweep.websiteMurphyRetagged > namedMurphy) {
+      parts.push(`${sweep.websiteMurphyRetagged - namedMurphy} website rows scoped to Murphy Bed Plans`);
+    }
+  }
   if (sweep.websitePagesRescoped) parts.push(`${sweep.websitePagesRescoped} website pages scoped to their owning business`);
   if (dashboardsBackfilled) parts.push(`${dashboardsBackfilled} dashboards scoped to Demo Company`);
   if (savedSearchesBackfilled) parts.push(`${savedSearchesBackfilled} charts and reports scoped to Demo Company`);
@@ -3734,6 +3878,7 @@ async function runRepair(db: ActusDb, opts: RepairOptions): Promise<DataRepairRe
     bugs: { fixed: bugsFixed },
     sweep: {
       orphanRetagged: sweep.orphanRetagged,
+      retaggedRows: sweep.retaggedRows,
       relationsBackfilled: sweep.relationsBackfilled,
       entityAccessAdded: sweep.entityAccessAdded,
       entityAccessFixed: sweep.entityAccessFixed,

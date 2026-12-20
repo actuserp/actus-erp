@@ -88,7 +88,7 @@ test("integration status derives by app name in both directions", () => {
 });
 
 test("dashboard count and records read the layouts", () => {
-  assert.match(client, /dbKey === "reporting:dashboards"\) count = visibleDashboards\(\)\.length/);
+  assert.match(client, /dbKey === "reporting:dashboards"\) \{ count = visibleDashboards\(\)\.length; entityCount = count; sharedCount = 0; \}/);
   assert.match(client, /var dashRows = layouts\.map/);
 });
 
@@ -114,9 +114,9 @@ test("chart settings keep empty filter rows and the header follows the database"
   assert.doesNotMatch(bind, /SEED_SORT|state\.sort/);
 });
 
-test("audit rows are view only and the trail spans entities newest first", () => {
+test("audit rows are view only and the trail is scoped to the active business newest first", () => {
   assert.match(client, /var audit = key === "users:audit-trail"/);
-  assert.match(client, /dbKey === "users:audit-trail"\) return true/);
+  assert.match(client, /dbKey === "users:audit-trail"\) \{[\s\S]*?auditEnt\[1\] === state\.activeEntity/);
   const view = fs.readFileSync(path.join(root, "src/lib/audit-view.ts"), "utf8");
   assert.doesNotMatch(view, /LIMIT 5000/);
   assert.match(view, /resolveRecordLabel/);

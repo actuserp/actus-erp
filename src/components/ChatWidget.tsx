@@ -1,11 +1,15 @@
 "use client";
-// Floating chatbot widget (Dec 18, 2026 collect item 3). A chat
-// button in the bottom right of the whole ERP, mounted by ErpShell
-// so it rides every ERP screen and every standalone page inside
-// the shell, and never appears on public, portal, sign, or invite
-// pages. An admin toggles it in AI settings (Company settings);
-// it only shows when a chatbot AI is connected. The model picker
-// inside chooses among the connected AI keys and their models.
+// Floating chatbot widget (Dec 18, 2026 collect item 3; Dec 19,
+// 2026 audit item 5). A chat button in the bottom right of the
+// whole ERP, mounted by ErpShell so it rides every ERP screen and
+// every standalone page inside the shell, and never appears on
+// public, portal, sign, or invite pages. An admin toggles it in
+// AI settings (AI tab, Chat tab and Company settings). When the
+// toggle is on the button renders even if no AI key is connected
+// or AI is turned off: the panel then says so plainly and names
+// where to connect one, instead of the button silently vanishing.
+// The model picker inside chooses among the connected AI keys and
+// their models, or shows a disabled no-AI state.
 // Answers come from the existing /api/ai/chat route: ERP data
 // only, read-only, and it says it does not know when the ERP data
 // does not cover the question.
@@ -17,6 +21,7 @@ type WidgetKey = {
   providerLabel: string;
   label: string;
   model: string;
+  hasEndpoint?: boolean;
 };
 
 type WidgetConfig = {
@@ -75,7 +80,12 @@ export default function ChatWidget() {
     if (host) host.scrollTop = host.scrollHeight;
   }, [lines, busy, open]);
 
-  if (!config || !config.enabled || !config.aiEnabled || config.keys.length === 0) return null;
+  // Only the admin toggle (and AI visibility, which the config
+  // route folds into enabled) hides the button. No key connected
+  // or AI turned off still renders it, with an honest panel.
+  if (!config || !config.enabled) return null;
+
+  const ready = config.aiEnabled && config.keys.length > 0;
 
   const selectedKey = config.keys.find((k) => k.id === keyId);
 
@@ -86,7 +96,7 @@ export default function ChatWidget() {
 
   async function send() {
     const message = draft.trim();
-    if (!message || busy) return;
+    if (!message || busy || !ready) return;
     setDraft("");
     setError("");
     setBusy(true);
@@ -132,16 +142,35 @@ export default function ChatWidget() {
           </header>
           <label className="chat-widget-model">
             Model
-            <select value={keyId} onChange={(e) => setKeyId(e.target.value)} aria-label="AI model for this chat">
+            <select
+              value={keyId}
+              onChange={(e) => setKeyId(e.target.value)}
+              aria-label="AI model for this chat"
+              disabled={!ready}
+            >
+              {config.keys.length === 0 ? <option value="">No AI connected</option> : null}
               {config.keys.map((key) => (
                 <option key={key.id} value={key.id}>
                   {key.providerLabel} ({key.label}){key.model ? " · " + key.model : ""}
+                  {key.provider === "flo" && !key.hasEndpoint ? " · no endpoint yet" : ""}
                 </option>
               ))}
             </select>
           </label>
-          {selectedKey?.provider === "flo" ? (
-            <p className="chat-widget-note">Flo needs its API endpoint and key on the Flo key in the AI page APIs tab before it can answer.</p>
+          {!config.aiEnabled ? (
+            <p className="chat-widget-note">
+              AI is turned off for this business, so the chatbot cannot answer yet. An admin can turn AI on in{" "}
+              <a href="/ai">AI settings</a> (AI tab, APIs tab, Company settings).
+            </p>
+          ) : config.keys.length === 0 ? (
+            <p className="chat-widget-note">
+              No AI connected yet, so the chatbot cannot answer yet. Connect an AI key in{" "}
+              <a href="/ai">AI settings</a> (AI tab, APIs tab), then pick the AI that powers the chatbot there
+              or on the Chat tab.
+            </p>
+          ) : null}
+          {selectedKey?.provider === "flo" && !selectedKey.hasEndpoint ? (
+            <p className="chat-widget-note">Flo needs its API endpoint and key on the Flo key in the AI page APIs tab before it can answer. Flo has no endpoint yet, so pick another connected AI to chat now.</p>
           ) : null}
           <div className="chat-widget-lines" ref={scrollRef}>
             {lines.length === 0 ? (
@@ -170,10 +199,11 @@ export default function ChatWidget() {
                 }
               }}
               rows={2}
-              placeholder="Ask about this business…"
+              placeholder={ready ? "Ask about this business…" : "Connect an AI in AI settings first"}
               aria-label="Chat message"
+              disabled={!ready}
             />
-            <button type="button" onClick={() => void send()} disabled={busy || !draft.trim()}>
+            <button type="button" onClick={() => void send()} disabled={busy || !ready || !draft.trim()}>
               Send
             </button>
           </div>

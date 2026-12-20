@@ -11,7 +11,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import StandaloneShell from "@/components/StandaloneShell";
 import { useConfirm } from "@/components/ConfirmModal";
 
-type HealthCheck = { id: string; label: string; status: "pass" | "fail"; detail: string };
+type HealthCheck = { id: string; label: string; status: "pass" | "warn" | "fail"; detail: string };
 type HealthReport = { ok: boolean; checkedAt: string; checks: HealthCheck[]; versionLabel?: string };
 type Changeset = { id: string; siteId: string; createdAt: string; converted: number; created: number; designCaptured: boolean };
 type RestorePreview = { changeset: Changeset; plan: { lines: string[]; conflicts: { id: string; slug: string; reason: string }[] } };
@@ -126,12 +126,18 @@ function HealthInner() {
   }, [recheck, previewRepair, loadChangesets]);
 
   const failed = report ? report.checks.filter((c) => c.status === "fail").length : 0;
+  const warned = report ? report.checks.filter((c) => c.status === "warn").length : 0;
 
   return (
     <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
       {confirmModal}
       <h1>System health</h1>
       <p>Health checks report only. The Doctor section below previews exact repair items first. Nothing repairs until an admin confirms the named items.</p>
+      <p>
+        Counting rule: health counts the whole install, across every business. The business picker shows only
+        businesses you can access, and the Entities table shows the active business only, so those numbers
+        differ by design. Each label names its scope.
+      </p>
       <p>
         <button onClick={recheck} disabled={checking}>
           {checking ? "Checking…" : "Recheck"}
@@ -140,7 +146,7 @@ function HealthInner() {
           <span>
             {report.ok
               ? "All 6 checks passed."
-              : `${failed} of ${report.checks.length} checks failed.`}{" "}
+              : `${failed} of ${report.checks.length} checks failed, ${warned} with a warning.`}{" "}
             Checked {new Date(report.checkedAt).toLocaleString()}.
             {report.versionLabel ? ` Build ${report.versionLabel}.` : ""}
           </span>
@@ -173,10 +179,10 @@ function HealthInner() {
                       fontSize: "0.85rem",
                       fontWeight: 600,
                       color: "#fff",
-                      background: c.status === "pass" ? "#16a34a" : "#dc2626",
+                      background: c.status === "pass" ? "#16a34a" : c.status === "warn" ? "#b45309" : "#dc2626",
                     }}
                   >
-                    {c.status === "pass" ? "Pass" : "Fail"}
+                    {c.status === "pass" ? "Pass" : c.status === "warn" ? "Warn" : "Fail"}
                   </span>
                 </td>
                 <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem", fontWeight: 600 }}>{c.label}</td>

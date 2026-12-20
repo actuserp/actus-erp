@@ -142,6 +142,11 @@ async function readReports(request: Request) {
       knownLocations: locations,
       requestedEntities,
       requestedLocationKeys,
+      // Default to the active business only (High 3): other
+      // businesses join the report only when explicitly picked.
+      // baseScope above stays unscoped so the filter lists can
+      // still name every permitted business and location.
+      activeEntity: layoutEntity,
     });
   } catch (err) {
     if (err instanceof CompanyAccessError) return authJson({ error: err.message }, 403);

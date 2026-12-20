@@ -158,8 +158,15 @@ export function isReportAdmin(role: string): boolean {
  * the install, `callerEntities` the caller's assignment, `grants`
  * the caller's location grants, and `knownLocations` every location
  * row in the install. Explicit requests outside the grants throw
- * CompanyAccessError (403). With no explicit request the scope is
- * everything the caller is permitted to see.
+ * CompanyAccessError (403).
+ *
+ * Default scope (Dec 19, 2026 audit, High 3): when `activeEntity`
+ * is named and the caller made no explicit pick, the report covers
+ * the active business only. Other businesses are opt-in through
+ * `requestedEntities`, so opening Accounting Reports in one
+ * business never totals every business by default. The combined
+ * report follows the same default. Callers that need the full
+ * permitted list (the filter checkboxes) omit `activeEntity`.
  */
 export function resolveReportScope(input: {
   role: string;
@@ -169,6 +176,7 @@ export function resolveReportScope(input: {
   knownLocations: ReportLocation[];
   requestedEntities?: string[];
   requestedLocationKeys?: string[];
+  activeEntity?: string;
 }): ReportScope {
   const admin = isReportAdmin(input.role);
   const permitted = admin
@@ -178,7 +186,12 @@ export function resolveReportScope(input: {
   for (const tag of requested) {
     if (!permitted.includes(tag)) throw new CompanyAccessError();
   }
-  const entities = requested.length ? [...new Set(requested)] : permitted;
+  const active = input.activeEntity ? normalizeEntityTag(input.activeEntity) : "";
+  const entities = requested.length
+    ? [...new Set(requested)]
+    : active && permitted.includes(active)
+      ? [active]
+      : permitted;
 
   // Location restriction per business: grant rows narrow that
   // business to the named locations. No rows means no narrowing.

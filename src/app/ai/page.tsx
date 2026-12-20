@@ -50,6 +50,7 @@ type Settings = {
   defaultApiKeyId: string;
   chatbotApiKeyId: string;
   mcpEnabled: boolean;
+  aiEnabled?: boolean;
   chatWidgetEnabled: boolean;
 };
 
@@ -855,9 +856,11 @@ export default function AiPage() {
                     </label>
                     <br />
                     <span>
-                      The floating chat button appears on every ERP screen once a chatbot AI is connected. People
-                      can pick which connected AI and model answers, right inside the chat. Turn this off to hide
-                      the button for the whole business. The Chat tab here keeps working either way.
+                      The floating chat button appears on every ERP screen while this is on, even before an AI is
+                      connected: its panel then explains where to connect one. People can pick which connected AI
+                      and model answers, right inside the chat. Turn this off to hide the button for the whole
+                      business. The Chat tab here keeps working either way. The same switch and chatbot AI picker
+                      are also on the Chat tab.
                     </span>
                   </p>
                   <p>
@@ -902,8 +905,63 @@ export default function AiPage() {
             Ask about the business. The chatbot answers only from the information in this ERP, and when the ERP data
             does not cover the question it says it does not know. It never guesses.
           </p>
+          <h3>Floating chat button</h3>
+          {settings ? (
+            <>
+              <p>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={settings.chatWidgetEnabled !== false}
+                    onChange={(e) => saveSettingsPatch({ chatWidgetEnabled: e.target.checked })}
+                  />{" "}
+                  Show the chat button in the bottom right of the ERP
+                </label>
+                <br />
+                <span>
+                  The button shows on every ERP screen while this is on, even with no AI connected or AI turned
+                  off. Its panel then explains where to connect an AI. This is the same switch as Company
+                  settings on the APIs tab.
+                </span>
+              </p>
+              <p>
+                <label>
+                  AI that powers the chatbot
+                  <br />
+                  <select
+                    value={settings.chatbotApiKeyId}
+                    onChange={(e) => saveSettingsPatch({ chatbotApiKeyId: e.target.value })}
+                    style={{ padding: "0.5rem", marginTop: "0.25rem" }}
+                    disabled={keys.length === 0}
+                  >
+                    <option value="">{keys.length === 0 ? "No AI connected" : "None"}</option>
+                    {keys.map((k) => (
+                      <option key={k.id} value={k.id}>
+                        {k.providerLabel} ({k.label}){k.model ? " · " + k.model : ""}
+                        {k.provider === "flo" && !k.endpoint ? " · no endpoint yet" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <br />
+                <span>
+                  This is the chatbot AI picker, the same setting as Company settings on the APIs tab. Flo has
+                  no endpoint yet, so a Flo key alone cannot answer until its endpoint is added on the APIs tab.
+                </span>
+              </p>
+              {settings.aiEnabled === false ? (
+                <p>AI is turned off for this business. The chat button still shows, and its panel says AI is off. An admin can turn AI on in Company settings on the APIs tab.</p>
+              ) : null}
+            </>
+          ) : (
+            <p>
+              {admin
+                ? "Loading the floating chat button switch and chatbot AI picker…"
+                : "The floating chat button switch and the AI that powers the chatbot are admin settings, on the APIs tab under Company settings."}
+            </p>
+          )}
           {keys.length === 0 ? (
-            <p>No AI connected yet. Add an API key in the APIs tab first.</p>
+            <p>No AI connected yet. Add an API key in the APIs tab first. The floating chat button still shows in the ERP and explains this.</p>
           ) : (
             <>
               <p>
@@ -918,7 +976,8 @@ export default function AiPage() {
                     <option value="">Use the chatbot setting</option>
                     {keys.map((k) => (
                       <option key={k.id} value={k.id}>
-                        {k.providerLabel} ({k.label})
+                        {k.providerLabel} ({k.label}){k.model ? " · " + k.model : ""}
+                        {k.provider === "flo" && !k.endpoint ? " · no endpoint yet" : ""}
                       </option>
                     ))}
                   </select>
