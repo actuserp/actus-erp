@@ -238,13 +238,13 @@ test("health: seed check tolerates a lived-in install, fails on missing seed", a
     undefined,
     noPrivate
   );
-  assert.equal(livedIn.status, "pass", livedIn.detail);
+  assert.equal(livedIn.status, "warn", livedIn.detail); // Dec 19, 2026 audit: overrun warns, never passes
   const trimmed = await checkSeed(
     fake({ databases: expected.databases, seedRows: expected.seedRows - 40, crm: expected.crm - 5 }),
     undefined,
     noPrivate
   );
-  assert.equal(trimmed.status, "pass", trimmed.detail);
+  assert.equal(trimmed.status, "warn", trimmed.detail); // small drift warns; verdict and expectation agree
   const missing = await checkSeed(fake({ databases: 199, seedRows: 2692, crm: 103 }), undefined, noPrivate);
   assert.equal(missing.status, "fail", missing.detail);
 });

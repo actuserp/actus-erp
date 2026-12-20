@@ -180,8 +180,10 @@ export type AiSettings = {
   allowedModels: string;
   dailyRequestBudget: number;
   // Dec 18, 2026 collect item 3: the floating chatbot widget
-  // switch. Default on; it only appears when a chatbot AI is
-  // connected, and an admin can turn it off company-wide.
+  // switch. Default on. When on, the button renders even with no
+  // AI key connected or AI turned off, and its panel explains
+  // where to connect one (Dec 19, 2026 audit item 5). An admin
+  // can turn it off company-wide.
   chatWidgetEnabled: boolean;
   updatedAt: string;
 };

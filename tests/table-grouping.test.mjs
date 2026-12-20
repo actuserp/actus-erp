@@ -179,7 +179,7 @@ test("per-group new rows are bound and create the record in that group", () => {
   assert.ok(crmAppSrc.includes("function addGroupedRecord(dbKey, groupValue)"), "addGroupedRecord exists");
   assert.ok(crmAppSrc.includes("addRecord({ colId: gCol.id, value: groupValue })"), "CRM preset passes the group value");
   assert.ok(crmAppSrc.includes("addSeedRecord(dbKey, { colId: gCol.id, value: groupValue })"), "seed preset passes the group value");
-  assert.ok(crmAppSrc.includes("function addSeedRecord(dbKey, preset)"), "addSeedRecord takes a preset");
+  assert.ok(crmAppSrc.includes("function addSeedRecord(dbKey, preset, done)"), "addSeedRecord takes a preset and a done callback");
   assert.ok(crmAppSrc.includes("function addRecord(preset)"), "addRecord takes a preset");
   assert.ok(crmAppSrc.includes("persistCellValue(dbKey, gCol, res.id, preset.value)"), "seed preset is written to memory and the server");
 });

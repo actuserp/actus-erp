@@ -18,7 +18,9 @@
 //                 endpoint, without signing anyone in (the audit found
 //                 sign-in failing on a fresh setup because SUPABASE_URL
 //                 and SUPABASE_ANON_KEY were missing)
-//   seed        - live counts match what seed-data/ should produce:
+//   seed        - live counts match what seed-data/ should produce
+//                 (exact match passes; an overrun or small drift
+//                 warns in plain words; a large shortfall fails):
 //                 151 CRM records, 1,880 seeded rows, 179 databases
 //                 (Demo-only public seed, Dec 9, 2026; a private install
 //                 adds the private seed on top: 153 CRM records, about 2,714
@@ -41,7 +43,7 @@ import { getDb, type ActusDb } from "./db";
 import { supabaseUrl, supabaseAnonKey } from "./auth";
 import { UPLOADS_BUCKET, storageConfigured } from "./uploads";
 
-export type HealthStatus = "pass" | "fail";
+export type HealthStatus = "pass" | "warn" | "fail";
 export type HealthCheck = { id: string; label: string; status: HealthStatus; detail: string };
 export type HealthReport = { ok: boolean; checkedAt: string; checks: HealthCheck[] };
 
@@ -54,6 +56,10 @@ function pass(id: string, label: string, detail: string): HealthCheck {
 
 function fail(id: string, label: string, detail: string): HealthCheck {
   return { id, label, status: "fail", detail };
+}
+
+function warn(id: string, label: string, detail: string): HealthCheck {
+  return { id, label, status: "warn", detail };
 }
 
 function errorMessage(err: unknown): string {
@@ -340,28 +346,45 @@ export async function checkSeed(
     const actual = { databases: dbs?.c ?? 0, seedRows: rows?.c ?? 0, crm: crmCount?.c ?? 0 };
     const fmt = (n: number) => n.toLocaleString("en-US");
     const detail =
-      `Databases ${fmt(actual.databases)} of ${fmt(expected.databases)} · ` +
-      `seeded rows ${fmt(actual.seedRows)} of ${fmt(expected.seedRows)} · ` +
-      `CRM records ${fmt(actual.crm)} of ${fmt(expected.crm)}`;
+      `Databases ${fmt(actual.databases)} of ${fmt(expected.databases)} expected from seed · ` +
+      `seeded rows ${fmt(actual.seedRows)} of ${fmt(expected.seedRows)} expected from seed · ` +
+      `CRM records ${fmt(actual.crm)} of ${fmt(expected.crm)} expected from seed. ` +
+      "Counts cover the whole install, across every business.";
     if (actual.databases === expected.databases && actual.seedRows === expected.seedRows && actual.crm === expected.crm) {
       return pass("seed", "Seed status", detail);
     }
-    // Lived-in installs drift: the user adds records, databases, and
-    // CRM entries, edits seeded values, and deletes sample rows. That
-    // is normal use, not a broken seed, so counts at or above the seed
-    // baseline pass, and a small shortfall (sample rows deleted) passes
-    // too. A large shortfall in any count means seed data is missing
-    // or corrupt (the Dec 9 audit: 103 CRM records against 151), and
-    // that still fails.
+    // Verdict and expectation must agree (Dec 19, 2026 audit item 6):
+    // a count over the seed expectation is not a pass. Lived-in
+    // installs drift because the user adds records, databases, and
+    // CRM entries and deletes sample rows, so an overrun, or a small
+    // shortfall with no large gap, is a warning that names the extra
+    // or missing rows in plain words. A large shortfall in any count
+    // means seed data is missing or corrupt (the Dec 9 audit: 103 CRM
+    // records against 151), and that still fails.
     const present = (have: number, want: number) => have >= Math.floor(want * 0.9);
     if (
       present(actual.databases, expected.databases) &&
       present(actual.seedRows, expected.seedRows) &&
       present(actual.crm, expected.crm)
     ) {
-      return pass("seed", "Seed status", detail + ". Counts differ from a fresh seed, which is normal on a lived-in install.");
+      const parts: string[] = [];
+      const drift = (label: string, have: number, want: number) => {
+        if (have > want) parts.push(`${fmt(have - want)} extra ${label} beyond the seed expectation`);
+        else if (have < want) parts.push(`${fmt(want - have)} ${label} below the seed expectation`);
+      };
+      drift("database(s)", actual.databases, expected.databases);
+      drift("seeded row(s)", actual.seedRows, expected.seedRows);
+      drift("CRM record(s)", actual.crm, expected.crm);
+      return warn(
+        "seed",
+        "Seed status",
+        detail +
+          ` Warning, not a pass: ${parts.join(", ")}. ` +
+          "That is normal on a lived-in install where records were added or sample rows were deleted. " +
+          "No action is needed unless you expected a fresh seed."
+      );
     }
-    return fail("seed", "Seed status", detail + ". Seed data looks missing or incomplete. Run the data repair from Settings, then check again. Do not reseed a lived-in install.");
+    return fail("seed", "Seed status", detail + " Seed data looks missing or incomplete. Run the data repair from Settings, then check again. Do not reseed a lived-in install.");
   } catch (err) {
     return fail("seed", "Seed status", "Seed tables missing or unreadable: " + errorMessage(err) + " Run npm run db:migrate && npm run seed.");
   }

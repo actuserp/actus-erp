@@ -373,3 +373,88 @@ export function isAuditTrailDb(dbKey: string): boolean {
 }
 
 export const AUDIT_IMMUTABLE_ERROR = "Audit records cannot be edited or deleted.";
+
+// ---------------------------------------------------------------------------
+// Deletions the trail remembers (Dec 19, 2026 audit, High 1).
+//
+// The Doctor must never recreate a record the user deleted. The
+// trail is the tombstone: a "Deleted ..." entry whose record has no
+// later "Created ..." entry means the record stays deleted, even
+// when a leftover canvas, list row, or seeded row id would otherwise
+// make a repair pass rebuild it. Entries are read in trail order
+// (position order, oldest first), so the latest word wins: deleting
+// a record and later creating it again clears the tombstone.
+//
+// A deletion is remembered two ways: by record key ("dbKey|id", from
+// the Record marker) and by title within its database and business.
+// The title form matters for workflows: deleting a workflow row
+// leaves its builder canvas behind, and consolidation would create
+// a brand-new workflow id titled from that canvas. The deleted
+// title in that business is what stops the resurrection.
+
+export type DeletedAuditRecord = {
+  dbKey: string;
+  id: string;
+  title: string;
+  entity: string;
+};
+
+const AUDIT_CHANGE_RE = /^(Created|Deleted) "(.*)" (?:in|from) .*?(?: · (Entity \d+))?$/;
+
+function auditMarkerKey(marker: string): { dbKey: string; id: string } | null {
+  const crm = /^@(dl|ct|co):(.+)$/.exec(marker);
+  if (crm) {
+    return { dbKey: crm[1] === "dl" ? "crm:deals" : crm[1] === "ct" ? "crm:contacts" : "crm:companies", id: crm[2] };
+  }
+  const sb = /^@sb:([^:]+):([^:]+):(.+)$/.exec(marker);
+  if (sb) return { dbKey: sb[1] + ":" + sb[2], id: sb[3] };
+  return null;
+}
+
+/**
+ * Records the user deleted and did not recreate, from audit-trail
+ * rows (cells arrays) in trail order. `keys` holds "dbKey|id" for
+ * every tombstoned record; `records` carries the title and business
+ * for callers that match by name (workflow consolidation).
+ */
+export function deletedAuditRecords(rows: unknown[][]): { keys: Set<string>; records: DeletedAuditRecord[] } {
+  const byKey = new Map<string, DeletedAuditRecord>();
+  const byTitle = new Map<string, DeletedAuditRecord>();
+  for (const cells of rows) {
+    const change = String(cells[1] ?? "");
+    const m = AUDIT_CHANGE_RE.exec(change);
+    if (!m) continue;
+    const [, action, title, entity] = m;
+    const marker = auditMarkerKey(String(cells[2] ?? ""));
+    if (!marker) continue;
+    const rec: DeletedAuditRecord = { dbKey: marker.dbKey, id: marker.id, title, entity: entity ?? "" };
+    const key = rec.dbKey + "|" + rec.id;
+    const titleKey = rec.dbKey + "|" + rec.entity + "|" + rec.title;
+    if (action === "Deleted") {
+      byKey.set(key, rec);
+      byTitle.set(titleKey, rec);
+    } else {
+      // Created again after the delete: the title tombstone lifts,
+      // so a workflow recreated under a new id can take its branch
+      // back. The deleted id itself stays tombstoned unless that
+      // exact id was recreated, so a seeded row the user deleted
+      // is not restored next to their replacement.
+      byKey.delete(key);
+      byTitle.delete(titleKey);
+    }
+  }
+  const records = [...new Map([...byTitle.values()].map((r) => [r.dbKey + "|" + r.id, r])).values()];
+  return { keys: new Set(byKey.keys()), records };
+}
+
+/**
+ * Whether one audit-trail row belongs to a business, for search and
+ * other active-entity surfaces (Dec 19, 2026 audit, High 2). The
+ * business is named in the Change text; a row naming another
+ * business is out, a row naming none is an install-wide event and
+ * stays visible, the same rule saved searches and MCP search use.
+ */
+export function auditRowInEntity(cells: unknown[], entity: string): boolean {
+  const tags = String(cells[1] ?? "").match(/Entity \d+/g) || [];
+  return tags.every((t) => t === entity);
+}

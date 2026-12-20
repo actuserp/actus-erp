@@ -89,8 +89,8 @@ test("stale overview copy is rewritten to neutral copy at load", () => {
   assert.ok(!freshDesc("Demo sample data for a fictional company.").includes("—"), "no em dash");
 });
 
-test("toast dismisses on navigation and after 2.4 seconds", () => {
-  assert.ok(src.includes("ms || 2400"), "default toast timeout is 2.4s");
+test("toast dismisses on navigation and after 4 seconds", () => {
+  assert.ok(src.includes("ms || 4000"), "default toast timeout is 4s, long enough to read (Dec 19, 2026 audit)");
   const handler = sliceBetween('window.addEventListener("hashchange"', "stateFromHash();");
   assert.ok(handler.includes("hideToast();"), "hash navigation dismisses the toast");
 });

@@ -86,7 +86,7 @@ test("item 2: repair and settings saves never overwrite the sidebar choice", () 
   // Insert-only for post types, with the default on first insert.
   assert.match(repair, /insertRow\("website:post-types", def\.id/);
   assert.match(repair, /showInSidebar: def\.showInSidebar/);
-  assert.match(repair, /if \(!table \|\| table\.rows\.has\(id\)\) return;/);
+  assert.match(repair, /if \(!table \|\| table\.rows\.has\(id\) \|\| wasDeleted\(dbKey, id\)\) return;/);
   // The one settings rewrite in repair spreads existing settings.
   assert.match(repair, /\{ \.\.\.settings, archiveSlug: "\/directory", archive: true \}/);
   // The post-types API merges settings instead of replacing them.

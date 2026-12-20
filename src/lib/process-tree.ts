@@ -42,6 +42,7 @@ import {
   type ProcessCategory,
 } from "./process-categories";
 import { stepMonthlyCost, type ProcessGraph, type ProcessStep } from "./process-execution";
+import { deletedAuditRecords, type DeletedAuditRecord } from "./audit";
 
 export const PROCESS_TREE_SEED_KEY = "actus:process-tree";
 export const PROCESS_TREE_TITLE = "Process tree";
@@ -101,6 +102,12 @@ export type ConsolidationInput = {
   legacyChoices?: { entity: string; mapId: string; designKey: string; note?: string }[];
   /** Archive keys already stored: "entity|mapId|designKey". */
   archivedKeys?: Set<string>;
+  /** Workflows the user deleted and did not recreate (audit trail
+   *  tombstones). Deleting a workflow row leaves its builder canvas
+   *  and list row behind; without this, consolidation would create
+   *  a fresh workflow from that orphan canvas and resurrect the
+   *  deleted record (Dec 19, 2026 audit, High 1). */
+  deletedWorkflows?: DeletedAuditRecord[];
 };
 
 export type ArchiveInsert = {
@@ -255,6 +262,29 @@ function branchSources(input: ConsolidationInput): BranchSource[] {
       steps: 0,
       costPerMonth: 0,
       needsWorkflow: false,
+    });
+  }
+
+  // Deleted workflows stay deleted (Dec 19, 2026 audit, High 1).
+  // A branch source with no workflow record would get one created
+  // from its leftover canvas or list row. When the audit trail
+  // shows that workflow was deleted in this business (same title,
+  // or the generated id consolidation itself would reuse) and not
+  // recreated, the source leaves the tree entirely: no workflow is
+  // created, no branch is added, and an existing branch node is
+  // removed by the caller's stale-branch pass. The orphan canvas
+  // itself is left untouched. Creating a workflow with that title
+  // again lifts the tombstone, so the branch can come back.
+  const deleted = (input.deletedWorkflows ?? []).filter((d) => d.dbKey === "workflows:workflows");
+  if (deleted.length) {
+    return sources.filter((s) => {
+      if (!s.needsWorkflow) return true;
+      const generatedId = "wf-tree-" + s.mapId.replace(/[^A-Za-z0-9_-]/g, "-");
+      return !deleted.some(
+        (d) =>
+          d.id === generatedId ||
+          (d.title === s.title && (!d.entity || normalizeEntityTag(d.entity) === s.entity))
+      );
     });
   }
   return sources;
@@ -713,6 +743,21 @@ export async function planProcessTreeConsolidationFromDb(
     }))
     .filter((r) => inScope(r.entity));
   const scopedWorkflowIds = new Set(scopedWorkflowRows.map((r) => r.id));
+  // Audit tombstones: workflows the user deleted stay deleted, even
+  // when their canvas or list row survived (High 1). Read in trail
+  // order so a later recreation lifts the tombstone.
+  let deletedWorkflows: DeletedAuditRecord[] = [];
+  try {
+    const auditRows = (await db
+      .prepare("SELECT cells FROM seed_rows WHERE db_key = 'users:audit-trail' ORDER BY position ASC, id")
+      .all()) as { cells: string }[];
+    deletedWorkflows = deletedAuditRecords(
+      auditRows.map((r) => (parseJson(r.cells) as unknown[]) ?? [])
+    ).records.filter((d) => d.dbKey === "workflows:workflows" && (!d.entity || inScope(d.entity)));
+  } catch (error) {
+    if (typeof db.withTransaction === "function") throw error;
+    deletedWorkflows = [];
+  }
   const plan = planProcessTreeConsolidation({
     maps: mapRows.filter((r) => inScope(r.entity)).map((r) => ({
       id: String(r.id),
@@ -747,6 +792,7 @@ export async function planProcessTreeConsolidationFromDb(
     legacyVersions: legacyVersions.filter((v) => inScope(v.entity)),
     legacyChoices: legacyChoices.filter((c) => inScope(c.entity)),
     archivedKeys,
+    deletedWorkflows,
   });
   return { ...plan, hasRevisionColumn };
 }

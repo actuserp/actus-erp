@@ -85,7 +85,10 @@ function AuditInner() {
       const p = new URLSearchParams();
       if (q) p.set("q", q);
       if (actor) p.set("actor", actor);
-      if (entity) p.set("entity", entity);
+      /* No business picked means every business on this page, so
+         say so explicitly: the API default is the active business
+         (Dec 19, 2026 audit search scoping). */
+      p.set("entity", entity || "all");
       if (action) p.set("action", action);
       if (from) p.set("from", from);
       if (to) p.set("to", to);

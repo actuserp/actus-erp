@@ -118,6 +118,12 @@ export default function ConstraintsPage() {
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  // Dec 19, 2026 audit item 4: the shell boots asynchronously
+  // (session, then state, then crm-app init) and this page's
+  // content is portaled into it only after that. Until both the
+  // shell nav and the analysis are ready, a status card outside
+  // the portal keeps the route from reading as a blank page.
+  const [shellReady, setShellReady] = useState(false);
   const [saving, setSaving] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -164,6 +170,24 @@ export default function ConstraintsPage() {
     // First load only; Recheck applies window and target changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (shellReady) return;
+    const check = () => {
+      const nav = document.getElementById("moduleNav");
+      const host = document.getElementById("pageInner");
+      // Signed out or shell failed, StandaloneShell renders the
+      // content directly with no ERP shell (#app) to wait for.
+      if (!document.getElementById("app")) {
+        setShellReady(true);
+      } else if (nav && nav.childElementCount > 0 && host && host.childElementCount > 0) {
+        setShellReady(true);
+      }
+    };
+    check();
+    const timer = window.setInterval(check, 100);
+    return () => window.clearInterval(timer);
+  }, [shellReady]);
 
   // Direct load with a hash (for example /constraints#experiments
   // from search) lands on that section once the analysis renders;
@@ -241,6 +265,11 @@ export default function ConstraintsPage() {
     }
   }, [draft, sending, analysis, messages]);
 
+  function goBack() {
+    if (window.history.length > 1) window.history.back();
+    else window.location.href = "/erp";
+  }
+
   const sixQuestions = analysis
     ? [
         ["What is limiting growth?", analysis.dashboard.limitingGrowth],
@@ -252,11 +281,50 @@ export default function ConstraintsPage() {
       ]
     : [];
 
+  const showLoadingCard = !shellReady || (loading && !analysis && error === "");
   return (
-    <StandaloneShell active="constraints">
-      {confirmModal}
-      <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
-        <h1>Constraints</h1>
+    <>
+      {showLoadingCard ? (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            position: "fixed",
+            left: "50%",
+            bottom: 24,
+            transform: "translateX(-50%)",
+            zIndex: 55,
+            display: "flex",
+            gap: "0.75rem",
+            alignItems: "center",
+            maxWidth: "min(560px, calc(100vw - 32px))",
+            padding: "0.75rem 1rem",
+            border: "1px solid #d1d5db",
+            borderRadius: 10,
+            background: "#fff",
+            color: "#111827",
+            boxShadow: "0 12px 32px rgba(30, 28, 20, 0.16)",
+            fontFamily: "system-ui",
+            pointerEvents: "none",
+          }}
+        >
+          <button type="button" onClick={goBack} style={{ pointerEvents: "auto", whiteSpace: "nowrap" }}>
+            ← Back
+          </button>
+          <span>
+            <strong>Constraints.</strong> Checking the business data…
+          </span>
+        </div>
+      ) : null}
+      <StandaloneShell active="constraints">
+        {confirmModal}
+        <main style={{ fontFamily: "system-ui", maxWidth: 960, margin: "2rem auto", padding: "0 1rem" }}>
+          <p>
+            <button type="button" onClick={goBack}>
+              ← Back
+            </button>
+          </p>
+          <h1>Constraints</h1>
         <p>
           The one constraint holding the business back, named from live data. Supply and demand
           evidence compete openly: tied evidence reads mixed, thin evidence reads insufficient,
@@ -284,7 +352,11 @@ export default function ConstraintsPage() {
             <input style={{ ...inputStyle, width: 80 }} value={changeCost} onChange={(e) => setChangeCost(e.target.value)} inputMode="numeric" placeholder="0" />
           </label>
         </p>
-        {loading && !analysis && <p>Checking the business data…</p>}
+        {loading && !analysis && (
+          <p role="status" aria-live="polite">
+            Checking the business data… The sidebar and Back stay live while this loads.
+          </p>
+        )}
         {error !== "" && (
           <p>
             <strong>{error}</strong>
@@ -767,7 +839,8 @@ export default function ConstraintsPage() {
             </div>
           </>
         )}
-      </main>
-    </StandaloneShell>
+        </main>
+      </StandaloneShell>
+    </>
   );
 }

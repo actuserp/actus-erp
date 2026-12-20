@@ -2,8 +2,10 @@
 // needs to render, for any signed-in user who may see AI. The
 // admin-only settings and keys routes stay admin-only; this route
 // returns only the widget switch, whether AI is on, the chatbot
-// key id, and picker-safe key facts (id, provider, label, model).
-// No endpoints, no key tails, no budgets, never a secret.
+// key id, and picker-safe key facts (id, provider, label, model,
+// and whether an endpoint is set, so Flo can be labeled as having
+// no endpoint yet). No endpoint values, no key tails, no budgets,
+// never a secret.
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
 import { isItemVisible } from "@/lib/visibility";
@@ -33,6 +35,7 @@ export async function GET(request: Request) {
         providerLabel: key.providerLabel,
         label: key.label,
         model: key.model,
+        hasEndpoint: Boolean(key.endpoint),
       })),
     });
   } catch (err) {
