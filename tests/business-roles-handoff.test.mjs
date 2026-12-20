@@ -326,6 +326,9 @@ test("HANDOFF: departure, illness return, competing managers, retry, paused", as
   };
   const moved = await br.transferRunVisit(db, E, transferInput, mgr, "2026-12-16T10:00:00.000Z");
   assert.equal(moved.transfer.status, "pending-acceptance");
+  const pending = () => br.pendingHandoffs(db, E, backup.id);
+  assert.ok((await pending()).some(t=>t.id === moved.transfer.id));
+  assert.deepEqual(await br.pendingHandoffs(db, "Entity 2", backup.id), []);
   const retry = await br.transferRunVisit(db, E, transferInput, mgr, "2026-12-16T10:01:00.000Z");
   assert.equal(retry.duplicate, true);
   assert.equal(retry.transfer.id, moved.transfer.id);
@@ -351,6 +354,7 @@ test("HANDOFF: departure, illness return, competing managers, retry, paused", as
   const accepted = await br.acceptTransfer(db, E,
     { transferId: moved.transfer.id, sopAcknowledged: true }, backup, "2026-12-16T10:07:00.000Z");
   assert.equal(accepted.transfer.status, "accepted");
+  assert.ok(!(await pending()).some(t=>t.id === moved.transfer.id));
   const acceptRetry = await br.acceptTransfer(db, E,
     { transferId: moved.transfer.id, sopAcknowledged: true }, backup, "2026-12-16T10:08:00.000Z");
   assert.equal(acceptRetry.duplicate, true);

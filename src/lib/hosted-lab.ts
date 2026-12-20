@@ -229,8 +229,9 @@ export function referralStatement(entries: { status: string; cents: number }[]) 
 // H08 pilot decision ---------------------------------------------------
 export function pilotDecision(evidence: Record<string, boolean>, costs: { perInstallationCents: number | null }) {
   const required = ["onboarding", "staffingTransfer", "constraintIntervention", "privateWidget", "teamApproval", "subscriptionCycle", "scopedSupport", "partialOutage", "upgrade", "singleCustomerRestore", "export", "simulatedCancellation", "secondPersonRecovery", "termsReviewed", "privacyReviewed"];
-  const missing = required.filter(k => !evidence[k]);
-  const go = missing.length === 0 && costs.perInstallationCents !== null;
+  const missing = required.filter(k => evidence[k] !== true);
+  const cost = costs.perInstallationCents;
+  const go = missing.length === 0 && cost !== null && Number.isSafeInteger(cost) && cost >= 0;
   return { decision: go ? "ready for Brendan explicit go/no-go" : "no-go, keep private lab", missing, costPerInstallationCents: costs.perInstallationCents, invitingPayingCustomers: false, note: "May 20 is a decision date. Brendan explicit decision required before inviting paying customers." };
 }
 export function syntheticLabSummary() {

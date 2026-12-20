@@ -1061,9 +1061,33 @@ async function backupRecipientIds(
     users.some((u) => u.id === id && u.status === "Active" && u.entities.includes(entity)));
 }
 
+export async function pendingHandoffs(db: ActusDb, entity: string, recipient: string) {
+  if (!recipient) return [];
+  const notices = await db.prepare(
+    "SELECT subject, payload_json FROM notification_outbox WHERE entity=? AND recipient_user_id=? AND kind IN ('handoff-acceptance','handoff-escalated') ORDER BY created_at DESC"
+  ).all(entity,recipient) as {subject:string;payload_json:string}[];
+  const rows = await db.prepare(
+    "SELECT id, status, run_id, visit_key FROM process_run_transfers WHERE entity=? AND status IN ('pending-acceptance','escalated')"
+  ).all(entity) as {id:string;status:string;run_id:string;visit_key:string}[];
+  const active = new Map(rows.filter(r=>["pending-acceptance","escalated"].includes(r.status)).map(r=>[r.id,r]));
+  const result = [];
+  for (const notice of notices) {
+    const payload = JSON.parse(notice.payload_json);
+    const row = active.get(payload.transferId);
+    if (!row || payload.gap === "no-backup") continue;
+    active.delete(row.id);
+    const detail = await getRun(db,entity,row.run_id);
+    if (!detail || detail.visitKey !== row.visit_key) continue;
+    const step = detail.currentStep;
+    result.push({id:row.id,subject:notice.subject,runId:row.run_id,
+      sopId:step?.sopId || "",sopVersion:step?.sopVersion || ""});
+  }
+  return result;
+}
+
 export async function acceptTransfer(
   db: ActusDb, entity: string,
-  input: { transferId?: string; requestId?: string; sopAcknowledged?: boolean },
+  input: { transferId?: string; requestId?: string; sopAcknowledged?: boolean; sopId?:string; sopVersion?:string },
   actor: Actor, at = nowIso()
 ) {
   return inTransaction(db, async (tx) => {
@@ -1108,6 +1132,10 @@ export async function acceptTransfer(
       const ack = await tx.prepare(
         "SELECT sop_version FROM process_sop_acks WHERE entity=? AND sop_id=? AND sop_version=? AND person=?"
       ).get(entity, step.sopId, step.sopVersion, actor.id) as { sop_version: string } | undefined;
+      if (!ack && input.sopAcknowledged && input.sopVersion !== undefined &&
+          (input.sopVersion !== step.sopVersion || input.sopId !== step.sopId)) {
+        throw new Error("The SOP changed. Reload and review the current version.");
+      }
       if (!ack && !input.sopAcknowledged) {
         throw new Error(`Acknowledge SOP ${step.sopId} version ${step.sopVersion} to accept this handoff.`);
       }

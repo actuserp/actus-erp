@@ -4909,6 +4909,29 @@ export function initCrmApp(data, session, options) {
           '<section class="brandkit-board"><h3>Departure preview</h3>' +
           '<label class="map-f-lbl">Person leaving or away<select class="map-f" id="brPreviewUser">' + userOpts + "</select></label>" +
           '<button type="button" class="btn" id="brPreview">Preview departure</button></section>';
+        var handoffs = data.pendingHandoffs || [];
+        if (handoffs.length) {
+          var box = document.createElement("section");
+          box.className = "card";
+          box.innerHTML = "<h2>Waiting for your acceptance</h2>" + handoffs.map(function (item, i) {
+            return "<p>" + esc(item.subject) + " · " + esc(item.runId) +
+              ' <button class="btn" data-accept-handoff="' + i + '">Accept handoff</button></p>';
+          }).join("");
+          $("pageInner").prepend(box);
+          var business = state.activeEntity;
+          box.querySelectorAll("[data-accept-handoff]").forEach(function (btn) {
+            btn.onclick = function () {
+              if (business !== state.activeEntity) return;
+              var item = handoffs[Number(btn.dataset.acceptHandoff)];
+              var acknowledge = !!(item.sopId && item.sopVersion);
+              if (acknowledge && !window.confirm("Confirm you have reviewed SOP " + item.sopId + " version " + item.sopVersion + " before accepting this handoff.")) return;
+              businessRolesPost({action:"accept-transfer",transferId:item.id,sopAcknowledged:acknowledge,sopId:item.sopId,sopVersion:item.sopVersion}, function () {
+                toast("Handoff accepted.");
+                if (business === state.activeEntity && state.sub === "business-roles") businessRolesReload();
+              });
+            };
+          });
+        }
         if (ui.scrollToPreview && ui.preview) {
           ui.scrollToPreview = false;
           var previewEl = $("brDeparturePreview");

@@ -1,3 +1,5 @@
+import { matchesWarrantyInspection } from "./widget-apps";
+import warrantyPackage from "../../examples/warranty-inspections/widget.json" with { type: "json" };
 // Widget Library (Dec 15, 2026). A widget is an installable
 // sub-tab, like a plugin: browse the library, add it to a business
 // (or just yourself), and it appears in the sidebar as its own tab.
@@ -899,6 +901,19 @@ export function draftWidgetFromPrompt(prompt: string, author: string): WidgetMan
   if (unsupported) throw new UnsupportedWidgetPromptError(unsupported);
   const text = prompt.trim().slice(0, 1000);
   const lower = text.toLowerCase();
+  // Only propose the supported, human-confirmed queue. Keep the
+  // package and server-side permissions identical to a manual import.
+  if (matchesWarrantyInspection(lower)) {
+    const days = lower.match(/\b(\d+|one|two|three|four|five|six|seven)\s+days?\b/)?.[1];
+    const threshold = days ? Number(days) || ["","one","two","three","four","five","six","seven"].indexOf(days) : 3;
+    if (!Number.isSafeInteger(threshold) || threshold < 1 || threshold > 365) throw new Error("Choose a wait between 1 and 365 days.");
+    const draft = structuredClone(warrantyPackage);
+    draft.dataSources[0].filter.all[1].value = threshold;
+    draft.description = "Open claims idle for " + threshold + " days. A manager confirms each Returns inspection task.";
+    const checked = validateManifest({...draft, author, aiPrompt:text});
+    if (!checked.ok) throw new Error(checked.errors.join(" "));
+    return checked.manifest;
+  }
   // W02: three requests, three different applications. Each is a
   // distinct v2 manifest with its own source, roles, and actions.
   const appKind = classifyWidgetAppPrompt(text);

@@ -506,10 +506,10 @@ export default function ConstraintsPage() {
                       oldest wait {c.oldestWaitMinutes} minutes, {c.eligibleLaborMinutes} eligible labor minutes.
                       <br />
                       Role: {c.evidence.role || "Unassigned"}. Staffed eligible people: {c.staffedCount}
-                      {c.uncovered ? " (uncovered)" : ""}. Waiting work as a share of weekly capacity:{" "}
+                      {c.uncovered ? " (uncovered)" : ""}. Waiting work as a share of weekly capacity (split equally across waiting steps):{" "}
                       {c.loadRatio === null
                         ? c.uncovered ? "no staff assigned" : c.availableMinutes ? "missing step duration" : "missing or ambiguous weekly capacity"
-                        : Math.round(c.loadRatio * 100) + "% of " + c.availableMinutes + " minutes"}.
+                        : Math.round(c.loadRatio * 100) + "% of " + Math.round(c.availableMinutes ?? 0) + " minutes"}.
                       History context: {c.historyCompletedRuns} completed runs passed this step before. History does not rank.
                       {!c.rootCauseEligible && c.ineligibleReason ? <><br />{c.ineligibleReason}</> : null}
                       <br />

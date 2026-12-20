@@ -739,6 +739,14 @@ export function rankConstraintCandidates(
     groups.set(id, [...(groups.get(id) ?? []), v]);
   }
 
+  // One person's week is a single budget across all delayed steps.
+  // Split evenly across distinct steps, never by number of visits.
+  const stepCounts = new Map<string, number>();
+  for (const visits of groups.values()) {
+    for (const user of new Set(visits.flatMap(v => v.eligibleUserIds))) {
+      stepCounts.set(user, (stepCounts.get(user) ?? 0) + 1);
+    }
+  }
   const candidates: ConstraintCandidate[] = [];
   for (const [id, visits] of groups) {
     const first = [...visits].sort((a, b) => a.key.localeCompare(b.key))[0];
@@ -766,7 +774,12 @@ export function rankConstraintCandidates(
     );
     const eligibleIds = new Set(visits.flatMap((v) => v.eligibleUserIds));
     const staffedCount = eligibleIds.size;
-    const availableMinutes = availableForWeek(eligibleIds, opts.users ?? [], opts.capacity ?? [], asOf);
+    const budgets = [...eligibleIds].map(user => {
+      const minutes = availableForWeek(new Set([user]), opts.users ?? [], opts.capacity ?? [], asOf);
+      return minutes === null ? null : minutes / (stepCounts.get(user) ?? 1);
+    });
+    const availableMinutes = budgets.length && budgets.every(n => n !== null)
+      ? budgets.reduce((sum,n) => sum + n, 0) : null;
     const timed = visits.every(v => v.remainingLaborMinutes > 0 && Number.isFinite(v.remainingLaborMinutes));
     const uncovered = staffedCount === 0;
     const eligibleLaborMinutes = uncovered
