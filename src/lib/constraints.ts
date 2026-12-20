@@ -348,7 +348,14 @@ export type ConstraintAnalysis = {
     plannedCommitmentHours: number;
     netAvailableHours: number;
     spareHours: number;
+    // Null only when net capacity is zero, where a booked share has
+    // no denominator. That case is carried explicitly below instead
+    // of reading as 0 percent: overloaded is true when booked hours
+    // remain against zero net capacity (leave or planned commitments
+    // consumed everything), and outstandingBookedHours is that load.
     utilization: number | null;
+    overloaded: boolean;
+    outstandingBookedHours: number;
     committedOrders: number;
     committedValue: number;
     committedHours: number | null;
@@ -356,6 +363,8 @@ export type ConstraintAnalysis = {
       person: string; team: string; bookedHours: number; availableHours: number;
       leaveHours: number; plannedCommitmentHours: number; netAvailableHours: number;
       utilization: number | null;
+      overloaded: boolean;
+      outstandingBookedHours: number;
     }[];
     confidence: "high" | "medium" | "low";
     confidenceReasons: string[];
@@ -1141,6 +1150,20 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
   const plannedCommitmentHours = capacityRows.reduce((sum, c) => sum + Math.max(0, c.committedHours ?? 0), 0);
   const netAvailableHours = capacityRows.reduce((sum, c) => sum + netOf(c), 0);
   const utilization = netAvailableHours > 0 ? bookedHours / netAvailableHours : null;
+  // Zero net capacity with booked hours still standing is the most
+  // overloaded state there is, not an unknown one: leave or planned
+  // commitments consumed every available hour and the booked load
+  // has nowhere to go. Utilization stays null (no denominator), so
+  // the overload is named explicitly and every downstream reader
+  // (capacity-full signal, tight check, prescriptions, detail,
+  // funnel) keys off it instead of falling through a null check
+  // and reporting 0 percent booked.
+  const capacityOverloaded = capacityRows.length > 0 && netAvailableHours === 0 && bookedHours > 0;
+  const outstandingBookedHours = capacityOverloaded ? bookedHours : 0;
+  const capacityFull = capacityOverloaded || (utilization !== null && utilization >= 0.85);
+  const capacityLoadPhrase = capacityOverloaded
+    ? `${round1(outstandingBookedHours)} booked hours remain against 0 net available hours, so the week is over capacity with no net hours to absorb that load`
+    : `${Math.round((utilization ?? 0) * 100)}% of available hours are booked`;
   const committedHoursKnown = committedOrders.some((o) => (o.hours ?? 0) > 0);
   const committedHours = committedHoursKnown ? committedOrders.reduce((sum, o) => sum + (o.hours ?? 0), 0) : null;
   const committedValue = committedOrders.reduce((sum, o) => sum + o.total, 0);
@@ -1158,27 +1181,46 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     netAvailableHours: round1(netAvailableHours),
     spareHours: round1(Math.max(0, netAvailableHours - bookedHours)),
     utilization: utilization === null ? null : round1(utilization * 100) / 100,
+    overloaded: capacityOverloaded,
+    outstandingBookedHours: round1(outstandingBookedHours),
     committedOrders: committedOrders.length,
     committedValue,
     committedHours: committedHours === null ? null : round1(committedHours),
     people: capacityRows
-      .map((c) => ({
-        person: c.person,
-        team: c.team ?? "",
-        bookedHours: c.bookedHours,
-        availableHours: c.availableHours,
-        leaveHours: Math.max(0, c.leaveHours ?? 0),
-        plannedCommitmentHours: Math.max(0, c.committedHours ?? 0),
-        netAvailableHours: round1(netOf(c)),
-        utilization: netOf(c) > 0 ? round1((c.bookedHours / netOf(c)) * 100) / 100 : null,
-      }))
-      .sort((a, b) => (b.utilization ?? 0) - (a.utilization ?? 0)),
+      .map((c) => {
+        const net = netOf(c);
+        const personOverloaded = net === 0 && c.bookedHours > 0;
+        return {
+          person: c.person,
+          team: c.team ?? "",
+          bookedHours: c.bookedHours,
+          availableHours: c.availableHours,
+          leaveHours: Math.max(0, c.leaveHours ?? 0),
+          plannedCommitmentHours: Math.max(0, c.committedHours ?? 0),
+          netAvailableHours: round1(net),
+          utilization: net > 0 ? round1((c.bookedHours / net) * 100) / 100 : null,
+          overloaded: personOverloaded,
+          outstandingBookedHours: personOverloaded ? round1(c.bookedHours) : 0,
+        };
+      })
+      // An overloaded person (booked hours, zero net capacity) is
+      // the fullest there is and sorts first; a null utilization
+      // with nothing booked sorts last, never as 0 percent full in
+      // the middle of the list.
+      .sort((a, b) => {
+        const rank = (p: typeof a) =>
+          p.overloaded ? Number.POSITIVE_INFINITY : p.utilization ?? -1;
+        const byRank = rank(b) - rank(a);
+        return byRank !== 0 && Number.isFinite(byRank)
+          ? byRank
+          : b.outstandingBookedHours - a.outstandingBookedHours;
+      }),
     confidence: capacityConfidence,
     confidenceReasons: capacityConfidenceReasons,
     status: (capacityRows.length > 0 ? "ok" : "missing") as "ok" | "missing",
     detail:
       capacityRows.length > 0
-        ? `${round1(bookedHours)} booked hours against ${round1(netAvailableHours)} net available hours (${Math.round((utilization ?? 0) * 100)}% booked)${leaveHours > 0 || plannedCommitmentHours > 0 ? `, after subtracting ${round1(leaveHours)} leave hours and ${round1(plannedCommitmentHours)} planned commitment hours from ${round1(availableHours)} available hours` : ""}, plus ${committedOrders.length} committed order${committedOrders.length === 1 ? "" : "s"} worth ${money(committedValue)} in load.`
+        ? `${round1(bookedHours)} booked hours against ${round1(netAvailableHours)} net available hours (${capacityOverloaded ? `over capacity: ${round1(outstandingBookedHours)} booked hours have no net capacity to absorb them` : utilization === null ? "no net capacity and nothing booked, so there is no booked share to report" : `${Math.round(utilization * 100)}% booked`})${leaveHours > 0 || plannedCommitmentHours > 0 ? `, after subtracting ${round1(leaveHours)} leave hours and ${round1(plannedCommitmentHours)} planned commitment hours from ${round1(availableHours)} available hours` : ""}, plus ${committedOrders.length} committed order${committedOrders.length === 1 ? "" : "s"} worth ${money(committedValue)} in load.`
         : `No booked and available hours recorded yet. Committed load so far: ${committedOrders.length} order${committedOrders.length === 1 ? "" : "s"} worth ${money(committedValue)}${committedHours !== null ? ` and ${round1(committedHours)} booked hours on those orders` : ""}. Add booked and available hours in Capacity planning so load is judged in hours, not order counts.`,
   };
 
@@ -1270,13 +1312,16 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
       materialityScale(value) * countScale(awaitingParts.length)
     );
   }
-  if (utilization !== null && utilization >= 0.85) {
+  if (capacityFull) {
+    const fullest = capacity.people[0];
     addSignal(
       "capacity-full",
       "Booked hours fill the week",
       "supply",
-      `${round1(bookedHours)} of ${round1(availableHours)} available hours are booked (${Math.round(utilization * 100)}%). The fullest person is ${capacity.people[0]?.person ?? "the team"} at ${Math.round((capacity.people[0]?.utilization ?? 0) * 100)}%. More leads land on a full week.`,
-      utilization >= 0.95 ? 3 : 2,
+      capacityOverloaded
+        ? `${round1(bookedHours)} booked hours remain against 0 net available hours${leaveHours > 0 || plannedCommitmentHours > 0 ? ` after subtracting ${round1(leaveHours)} leave hours and ${round1(plannedCommitmentHours)} planned commitment hours from ${round1(availableHours)} available hours` : ""}. The fullest person is ${fullest?.person ?? "the team"}${fullest?.overloaded ? ` with ${round1(fullest.outstandingBookedHours)} booked hours and no net capacity` : fullest && fullest.utilization !== null ? ` at ${Math.round(fullest.utilization * 100)}%` : ""}. More leads land on a week with no net capacity left.`
+        : `${round1(bookedHours)} of ${round1(availableHours)} available hours are booked (${Math.round((utilization ?? 0) * 100)}%). The fullest person is ${fullest?.person ?? "the team"}${fullest?.overloaded ? ` with ${round1(fullest.outstandingBookedHours)} booked hours and no net capacity` : ` at ${Math.round((fullest?.utilization ?? 0) * 100)}%`}. More leads land on a full week.`,
+      capacityOverloaded || (utilization !== null && utilization >= 0.95) ? 3 : 2,
       capacityRows.length,
       committedValue,
       countScale(capacityRows.length)
@@ -1370,7 +1415,9 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
   // Idle capacity needs finished work behind it and no committed load
   // in front of it. A lone future Confirmed order is load, and a
   // cancelled order is neither load nor proof of spare capacity.
-  const spareKnown = utilization === null || utilization < 0.7;
+  // A null utilization with outstanding booked load is over
+  // capacity, never spare capacity.
+  const spareKnown = !capacityOverloaded && (utilization === null || utilization < 0.7);
   if (completedOrders.length > 0 && openOrders.length === 0 && spareKnown) {
     const value = completedOrders.reduce((s, o) => s + o.total, 0);
     addSignal(
@@ -1515,7 +1562,7 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
   if (requiredFailed.length > 0) {
     verdict = "insufficient";
     verdictReason = `The verdict is withheld because a required feed failed: ${requiredFailed.map((s) => s.source).join(", ")}. A failed read is not zero activity, so no side earns the call until that source reads cleanly.`;
-  } else if (sampleSize < 3 || topScore < 1.5 || (materialAmount > 0 && materialAmount < 100 && utilization === null)) {
+  } else if (sampleSize < 3 || topScore < 1.5 || (materialAmount > 0 && materialAmount < 100 && utilization === null && !capacityOverloaded)) {
     verdict = "insufficient";
     verdictReason =
       sampleSize === 0
@@ -1599,21 +1646,23 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     {
       stage: "fulfilment",
       label: "Fulfilment",
-      measured: `${completedOrders.length} orders completed, ${committedOrders.length} committed (${money(committedValue)}), ${overdueOrders.length} overdue, ${awaitingParts.length} waiting on parts${utilization !== null ? `, ${Math.round(utilization * 100)}% of hours booked` : ""}`,
+      measured: `${completedOrders.length} orders completed, ${committedOrders.length} committed (${money(committedValue)}), ${overdueOrders.length} overdue, ${awaitingParts.length} waiting on parts${capacityOverloaded ? `, ${round1(outstandingBookedHours)} booked hours against 0 net available hours (over capacity)` : utilization !== null ? `, ${Math.round(utilization * 100)}% of hours booked` : ""}`,
       detail:
         input.orders.length === 0 && capacityRows.length === 0
           ? "No orders or booked hours recorded yet, so fulfilment cannot be judged."
           : overdueOrders.length > 0
             ? "Orders are missing their delivery dates."
-            : utilization !== null && utilization >= 0.85
-              ? "Booked hours fill the week, so new work queues behind current work."
-              : awaitingParts.length > 0
-                ? "Orders are waiting on parts before they can move."
-                : "Orders are moving on time.",
+            : capacityOverloaded
+              ? "Booked hours remain with no net capacity left, so new work queues behind current work."
+              : capacityFull
+                ? "Booked hours fill the week, so new work queues behind current work."
+                : awaitingParts.length > 0
+                  ? "Orders are waiting on parts before they can move."
+                  : "Orders are moving on time.",
       health:
         input.orders.length === 0 && capacityRows.length === 0
           ? "unknown"
-          : overdueOrders.length > 0 || awaitingParts.length > 0 || (utilization !== null && utilization >= 0.85)
+          : overdueOrders.length > 0 || awaitingParts.length > 0 || capacityFull
             ? "weak"
             : "good",
     },
@@ -1979,7 +2028,10 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
 
   // --- Prescriptions -----------------------------------------------------------
   const prescriptions: ConstraintPrescription[] = [];
-  const capacityTight = utilization !== null && utilization >= 0.85;
+  // Zero net capacity with booked load outstanding is tighter than
+  // any percentage: it must block add-more-leads advice the same
+  // way a 95 percent week does.
+  const capacityTight = capacityFull;
   if (verdict === "supply") {
     if (bottleneck?.stage === "collection") {
       prescriptions.push({
@@ -2026,7 +2078,7 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     if (capacityTight) {
       prescriptions.push({
         title: "Check booked hours before adding leads",
-        detail: `${Math.round((utilization ?? 0) * 100)}% of available hours are already booked. New leads would queue behind current work, so free or add capacity first, then market.`,
+        detail: `${capacityOverloaded ? capacityLoadPhrase : `${Math.round((utilization ?? 0) * 100)}% of available hours are already booked`}. New leads would queue behind current work, so free or add capacity first, then market.`,
         side: "demand",
       });
     }
@@ -2067,7 +2119,7 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     if (capacityTight) {
       prescriptions.push({
         title: "Do not buy more leads into a full week",
-        detail: `${Math.round((utilization ?? 0) * 100)}% of available hours are booked. Capacity work comes before marketing while the evidence is mixed.`,
+        detail: `${capacityLoadPhrase.charAt(0).toUpperCase() + capacityLoadPhrase.slice(1)}. Capacity work comes before marketing while the evidence is mixed.`,
         side: "supply",
       });
     }

@@ -214,7 +214,13 @@ export function issueStock(input: {
 /** Reverse a movement with a linked compensating movement. The
  * original stays in the ledger; history is never edited. The
  * reversal carries the original's purchase order, so reversing a
- * receipt frees that PO's remaining quantity and no other PO's. */
+ * receipt frees that PO's remaining quantity and no other PO's.
+ * Reversing a receipt takes stock back out of the item-and-location
+ * pool, so it is refused when that pool no longer holds enough:
+ * units already consumed into production or returned to the vendor
+ * cannot be un-received, and the reversal must not drive stock
+ * negative any more than an issue may. The pool is what counts,
+ * not the receipt's own PO, because shelf stock is fungible. */
 export function reverseMovement(input: {
   movements: StockMovement[];
   movementId: string;
@@ -224,6 +230,15 @@ export function reverseMovement(input: {
   if (!original) throw new PurchasingError("That movement does not exist.", 404);
   if (input.movements.some((m) => m.kind === "reversal" && m.reversesId === original.id)) {
     throw new PurchasingError("That movement was already reversed.");
+  }
+  if (original.kind === "receipt") {
+    const onHand = stockOnHand(input.movements, original.itemId, original.locationId);
+    if (original.quantity > onHand.quantity) {
+      throw new PurchasingError(
+        `Only ${onHand.quantity} on hand at this location; reversing this receipt of ${original.quantity} would drive stock negative. ` +
+          `Some of the received stock has already been consumed or returned, so the receipt cannot be reversed until enough stock is back on hand.`
+      );
+    }
   }
   return {
     id: `mov-reversal-${original.id}`,

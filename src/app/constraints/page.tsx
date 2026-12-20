@@ -54,8 +54,9 @@ type Analysis = {
   unmappedStages: { source: string; stage: string; count: number }[];
   capacity: {
     bookedHours: number; availableHours: number; spareHours: number; utilization: number | null;
+    overloaded?: boolean; outstandingBookedHours?: number;
     committedOrders: number; committedValue: number; committedHours: number | null;
-    people: { person: string; team: string; bookedHours: number; availableHours: number; utilization: number | null }[];
+    people: { person: string; team: string; bookedHours: number; availableHours: number; utilization: number | null; overloaded?: boolean; outstandingBookedHours?: number }[];
     status: string; detail: string;
   };
   conversion: { detail: string; byService: { service: string; decided: number; accepted: number; rate: number | null }[] };
@@ -415,7 +416,11 @@ export default function ConstraintsPage() {
                       <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>{p.bookedHours}</td>
                       <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>{p.availableHours}</td>
                       <td style={{ borderBottom: "1px solid #e5e7eb", padding: "0.5rem" }}>
-                        {p.utilization === null ? "unknown" : `${Math.round(p.utilization * 100)}%`}
+                        {p.overloaded
+                          ? `over capacity (${p.outstandingBookedHours ?? p.bookedHours} booked hours, no net capacity)`
+                          : p.utilization === null
+                            ? "unknown"
+                            : `${Math.round(p.utilization * 100)}%`}
                       </td>
                     </tr>
                   ))}

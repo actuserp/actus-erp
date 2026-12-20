@@ -484,6 +484,82 @@ test("PR65 received quantities scope to the PO; on-hand stays item/location pool
   );
 });
 
+test("PR65 receipt reversal is refused when consumed or returned stock leaves the pool short", () => {
+  const po = { id: "po-1", itemId: "widget", locationId: "main", quantity: 20, unitCostCents: 1000, approved: true };
+  let movements = [];
+  const r1 = purchasing.receiveStock({ po, movements, receiptKey: "rev-rcpt-1", quantity: 10, at: "t" });
+  movements = [...movements, r1.movement];
+  const consumed = purchasing.issueStock({
+    movements, kind: "consumption", itemId: "widget", locationId: "main",
+    quantity: 7, unitCostCents: 1000, reference: "job-rev", at: "t",
+  });
+  movements = [...movements, consumed.movement];
+  const returned = purchasing.issueStock({
+    movements, kind: "vendor-return", itemId: "widget", locationId: "main",
+    quantity: 1, unitCostCents: 1000, reference: "bill-rev", at: "t",
+  });
+  movements = [...movements, returned.movement];
+  assert.equal(purchasing.stockOnHand(movements, "widget", "main").quantity, 2);
+
+  // Only 2 of the 10 received units are still on the shelf, so
+  // un-receiving all 10 would drive the pool to negative 8.
+  assert.throws(
+    () => purchasing.reverseMovement({ movements, movementId: r1.movement.id, at: "t" }),
+    /Only 2 on hand at this location; reversing this receipt of 10 would drive stock negative/
+  );
+  assert.throws(
+    () => purchasing.reverseMovement({ movements, movementId: r1.movement.id, at: "t" }),
+    /already been consumed or returned/
+  );
+  // The refused reversal changed nothing.
+  assert.equal(purchasing.stockOnHand(movements, "widget", "main").quantity, 2);
+  assert.equal(purchasing.reconcilePurchasing({ po, movements }).receivedQuantity, 10);
+
+  // Reversing the vendor return puts a unit back and is always
+  // allowed, but 3 on hand still cannot cover the receipt of 10.
+  const returnReversal = purchasing.reverseMovement({ movements, movementId: returned.movement.id, at: "t" });
+  movements = [...movements, returnReversal];
+  assert.equal(purchasing.stockOnHand(movements, "widget", "main").quantity, 3);
+  assert.throws(
+    () => purchasing.reverseMovement({ movements, movementId: r1.movement.id, at: "t" }),
+    /would drive stock negative/
+  );
+
+  // Once enough stock is back on hand to cover it exactly, the
+  // receipt reversal goes through and frees the PO quantity.
+  const r2 = purchasing.receiveStock({ po, movements, receiptKey: "rev-rcpt-2", quantity: 7, at: "t" });
+  movements = [...movements, r2.movement];
+  assert.equal(purchasing.stockOnHand(movements, "widget", "main").quantity, 10);
+  const reversal = purchasing.reverseMovement({ movements, movementId: r1.movement.id, at: "t" });
+  movements = [...movements, reversal];
+  assert.equal(purchasing.stockOnHand(movements, "widget", "main").quantity, 0);
+  assert.equal(purchasing.reconcilePurchasing({ po, movements }).receivedQuantity, 7);
+
+  // The pool is item and location across POs, not the receipt's
+  // own PO: stock received on a second PO covers reversing the
+  // first PO's receipt even after the first receipt was consumed.
+  const po2 = { id: "po-2", itemId: "widget", locationId: "main", quantity: 10, unitCostCents: 1200, approved: true };
+  let pool = [];
+  const first = purchasing.receiveStock({ po, movements: pool, receiptKey: "pool-rcpt-1", quantity: 10, at: "t" });
+  pool = [...pool, first.movement];
+  const used = purchasing.issueStock({
+    movements: pool, kind: "consumption", itemId: "widget", locationId: "main",
+    quantity: 10, unitCostCents: 1000, reference: "job-pool-rev", at: "t",
+  });
+  pool = [...pool, used.movement];
+  assert.throws(
+    () => purchasing.reverseMovement({ movements: pool, movementId: first.movement.id, at: "t" }),
+    /Only 0 on hand/
+  );
+  const second = purchasing.receiveStock({ po: po2, movements: pool, receiptKey: "pool-rcpt-2", quantity: 10, at: "t" });
+  pool = [...pool, second.movement];
+  const poolReversal = purchasing.reverseMovement({ movements: pool, movementId: first.movement.id, at: "t" });
+  pool = [...pool, poolReversal];
+  assert.equal(purchasing.stockOnHand(pool, "widget", "main").quantity, 0);
+  assert.equal(purchasing.reconcilePurchasing({ po, movements: pool }).receivedQuantity, 0);
+  assert.equal(purchasing.reconcilePurchasing({ po: po2, movements: pool }).receivedQuantity, 10);
+});
+
 // ---- 28 banking / payroll -------------------------------------------------------
 
 test("28 bank dedupe pending to posted once, closed period and consent guards, masking", () => {
