@@ -3947,7 +3947,7 @@ export function initCrmApp(data, session, options) {
             /* Starter workspaces: search only offers tabs the starter
                includes (Dec 19, 2026 audit). Demo search for
                "Companies" offered Databases tabs Demo does not have. */
-            if (!starterSubVisible(moduleId, key)) return;
+            if (!starterSubIncluded(moduleId, key)) return;
             var shown = sidebarTabVisible("module:" + moduleId) && sidebarTabVisible(moduleId + ":" + key) && starterSubVisible(moduleId, key);
             var m = moduleById(moduleId);
             out.push({
@@ -3988,7 +3988,7 @@ export function initCrmApp(data, session, options) {
           var tparts = tabKey.split(":");
           var moduleId = tparts[0], key = tparts.slice(1).join(":");
           if (!seedDbVisible(moduleId, key) || !roleCanView(role, tabKey)) return;
-          if (!starterSubVisible(moduleId, key)) return;
+          if (!starterSubIncluded(moduleId, key)) return;
           var sd = SEED[dbKey];
           var sub = findSub(moduleId, key);
           var m = moduleById(moduleId);
@@ -7249,6 +7249,15 @@ export function initCrmApp(data, session, options) {
         if (!inStarterWorkspace()) return true;
         var explicit = sidebarTabExplicit(moduleId + ":" + key);
         if (explicit !== null) return explicit;
+        if (sidebarTabExplicit("module:" + moduleId) === true) return true;
+        return !!(STARTER_SUBS[moduleId] && STARTER_SUBS[moduleId][key]);
+      }
+      /* Search inclusion: starter tabs stay discoverable even when
+         explicitly hidden (hidden-tab recovery); only tabs outside
+         the starter set are excluded from search. */
+      function starterSubIncluded(moduleId, key) {
+        if (!inStarterWorkspace()) return true;
+        if (sidebarTabExplicit(moduleId + ":" + key) === true) return true;
         if (sidebarTabExplicit("module:" + moduleId) === true) return true;
         return !!(STARTER_SUBS[moduleId] && STARTER_SUBS[moduleId][key]);
       }

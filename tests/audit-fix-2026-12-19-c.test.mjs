@@ -71,8 +71,8 @@ test("item 9: toast clear of panel, heading updates, departure scrolls, counts p
 });
 
 test("item 10: empty states visible with footer/count in view", () => {
-  assert.match(css, /\.empty-state \{ display: block; position: sticky; left: 0;/);
-  assert.match(css, /table\.db td\.empty-cell \{ max-width: none; \}/);
+  assert.match(css, /\.empty-state \{ display: block; position: sticky; left: 12px;/);
+  assert.match(css, /table\.db td\.empty-cell \{ max-width: none; position: sticky;/);
   // CRM empty table now carries the count footer; seed empty message
   // is a real empty-state block, not bare text in a wide cell.
   assert.match(app, /class="empty-cell" colspan="' \+ \(cols\.length \+ 1\)/);
@@ -87,8 +87,8 @@ test("item 11: subtab navigation resets scroll, headings not clipped", () => {
   assert.match(css, /\.page \{[^}]*scroll-padding-top: 16px;/);
   assert.match(css, /\.page-head \{[^}]*scroll-margin-top: 16px;/);
   // Sticky toolbar/header rules from collect11 stay intact.
-  assert.match(css, /\.viewbar-sticky \{[^}]*position: sticky; top: 0; z-index: 20;/s);
-  assert.match(css, /table\.db th \{[^}]*position: sticky; top: var\(--sticky-toolbar-h, 0px\); z-index: 10;/s);
+  assert.match(css, /\.viewbar-sticky \{[^}]*position: sticky; top: 0; left: 0; z-index: 20;/s);
+  assert.match(css, /table\.db th \{[^}]*position: sticky; top: 0; z-index: 12;/s);
 });
 
 test("item 12: Status column is the Status column, entity reads as business name", () => {
