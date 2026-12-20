@@ -458,8 +458,8 @@
       .menu-btn { display: none; width: 36px; height: 36px; border-radius: 6px; align-items: center; justify-content: center; }
       .menu-btn:hover { background: var(--sidebar-hover); }
 
-      .page { flex: 1; overflow: auto; padding: 26px 40px 60px; scroll-padding-top: 16px; }
-      .page-inner { max-width: 1080px; margin: 0 auto; }
+      .page { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 26px 40px 60px; scroll-padding-top: 16px; min-width: 0; }
+      .page-inner { max-width: 1080px; margin: 0 auto; min-width: 0; width: 100%; }
       .page-head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; scroll-margin-top: 16px; }
       /* The heading text must be able to shrink inside the flex row, so
          a long title or description wraps within the page instead of
@@ -494,7 +494,7 @@
          background color covering the page top padding band above
          it, so no row copy ever shows through or above it. */
       .viewbar-sticky {
-        position: sticky; top: 0; z-index: 20; background: var(--bg);
+        position: sticky; top: 0; left: 0; z-index: 20; background: var(--bg); max-width: 100%;
         padding-top: 14px; isolation: isolate;
         box-shadow: 0 -48px 0 0 var(--bg), 0 1px 0 0 var(--bg);
       }
@@ -513,8 +513,9 @@
       .view-tab.active { color: var(--text); font-weight: 600; border-bottom-color: var(--text); }
       .toolbar {
         display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-        padding: 10px 0 14px;
+        padding: 10px 0 14px; max-width: 100%; min-width: 0;
       }
+      .toolbar > * { min-width: 0; max-width: 100%; }
       .search-box {
         display: flex; align-items: center; gap: 6px;
         border: 1px solid var(--line-strong); border-radius: 6px;
@@ -619,17 +620,22 @@
          horizontally with the page (.page overflow:auto) instead,
          so the header sticks directly under the toolbar in order:
          toolbar, header, rows. */
-      .table-wrap { border: 1px solid var(--line); border-radius: 8px; overflow: visible; max-height: none; }
+      /* Dec 20 scrolling fix: the wrap is the table scroller, contained
+         to the pane width. Wide columns scroll inside it, never the
+         page or toolbar. Header sticks to wrap top, first column
+         freezes left, scrollbar gutter is reserved so bars do not
+         overlay rows. */
+      .table-wrap { border: 1px solid var(--line); border-radius: 8px; overflow: auto; max-width: 100%; max-height: min(72dvh, calc(100dvh - var(--sticky-toolbar-h, 0px) - 170px)); min-height: 0; scrollbar-gutter: stable; scrollbar-width: thin; overscroll-behavior: contain; background: var(--card-bg); }
       .table-wrap:has(+ .table-footer) { border-radius: 8px 8px 0 0; }
-      table.db { width: max-content; min-width: 100%; border-collapse: collapse; font-size: 13.5px; table-layout: auto; }
+      table.db { width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13.5px; table-layout: auto; }
       /* Column floors are as low as they go without squeezing words
          mid-word: at 1158px the content column is 768px wide, so a
          6-column table fits without scrolling and the widest tables
          (Media, Sales orders) still scroll by design. Below 1300px
          the page padding also shrinks from 40px to 20px a side, which
          buys another 40px of table room. */
-      table.db th, table.db td { min-width: 140px; }
-      table.db th:first-child, table.db td.cell-main { min-width: 200px; }
+      table.db th, table.db td { min-width: 112px; }
+      table.db th:first-child, table.db td:first-child { min-width: 180px; max-width: 240px; }
       /* Resizable columns: tables with saved widths switch to fixed
          layout with a <colgroup>, so a dragged width is exact, and the
          td max-width cap is lifted so a widened column can use its
@@ -651,11 +657,17 @@
            under this header and the toolbar, never between them
            and never above them. The inset shadow keeps the bottom
            rule visible, since collapsed borders do not stick. */
-        position: sticky; top: var(--sticky-toolbar-h, 0px); z-index: 10;
+        position: sticky; top: 0; z-index: 12;
         background-clip: padding-box;
-        box-shadow: inset 0 -1px 0 var(--line);
+        box-shadow: 0 -1px 0 var(--card-hover), inset 0 -1px 0 var(--line);
       }
-      table.db td { padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: break-word; max-width: 360px; }
+      table.db td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: break-word; max-width: 280px; background: var(--card-bg); }
+      /* Frozen first column + header corner, opaque, no sticky gap leak. */
+      table.db th:first-child { left: 0; z-index: 14; box-shadow: 2px 0 0 var(--line), inset 0 -1px 0 var(--line); }
+      table.db td:first-child { position: sticky; left: 0; z-index: 11; box-shadow: 2px 0 0 var(--line); }
+      table.db tbody tr:hover td { background: var(--card-hover); }
+      /* Huge rows: cap cell content height, full value in panel. */
+      table.db td .cell-text, table.db td .cell-sub { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
       table.db tbody tr { cursor: pointer; }
       table.db tbody tr:hover { background: var(--card-hover); }
       table.db tbody tr:last-child td { border-bottom: none; }
@@ -714,8 +726,8 @@
          off the right edge of the viewport (Dec 19 audit item 10):
          stick to the left of the page scroller at a readable width,
          with a card background so the message reads on white. */
-      .empty-state { display: block; position: sticky; left: 0; width: min(680px, calc(100vw - 48px)); box-sizing: border-box; padding: 28px 20px; margin: 8px auto; text-align: center; color: var(--text-soft); background: var(--card-bg); border: 1px dashed var(--line-strong); border-radius: 10px; }
-      table.db td.empty-cell { max-width: none; }
+      .empty-state { display: block; position: sticky; left: 12px; width: min(640px, calc(100% - 24px)); max-width: calc(100vw - 96px); box-sizing: border-box; padding: 28px 20px; margin: 12px; text-align: center; color: var(--text-soft); background: var(--card-bg); border: 1px dashed var(--line-strong); border-radius: 10px; }
+      table.db td.empty-cell { max-width: none; position: sticky; left: 0; background: var(--card-bg); }
       .empty-state p { margin: 4px 0; }
 
       /* ---------- Board view ---------- */
@@ -1006,7 +1018,8 @@
         .cal-day { min-height: 74px; padding: 4px 5px; }
         .cal-ev { font-size: 11px; padding: 2px 4px; }
         /* Table becomes stacked record cards */
-        .table-wrap { border: none; }
+        .table-wrap { border: none; overflow: visible; max-height: none; }
+        table.db td:first-child { position: static; box-shadow: none; }
         table.db, table.db tbody, table.db tr, table.db td { display: block; width: 100%; }
         table.db thead { display: none; }
         /* Grouped tables: the repeated per-group header hides on mobile
@@ -1593,7 +1606,7 @@ tr.row-selected td { background: var(--accent-soft); }
 tr.row-dragging { opacity: 0.45; }
 tr.row-drop-target td { box-shadow: inset 0 2px 0 var(--accent); }
 .selection-bar { display: flex; align-items: center; gap: 10px; padding: 7px 12px; margin-bottom: 8px; border: 1px solid var(--accent); border-radius: 10px; background: var(--accent-soft); font-size: 13px; font-weight: 600; }
-th.col-frozen { position: sticky; left: 0; top: var(--sticky-toolbar-h, 0px); z-index: 11; background: var(--card-bg); box-shadow: 2px 0 0 var(--line), inset 0 -1px 0 var(--line); }
+th.col-frozen { position: sticky; left: 0; top: 0; z-index: 11; background: var(--card-bg); box-shadow: 2px 0 0 var(--line), inset 0 -1px 0 var(--line); }
 th.col-wrap, td.col-wrap { white-space: normal; }
 .kept-note { font-size: 12px; font-weight: 700; color: #b35f14; border: 1px solid #dd7f2e; border-radius: 999px; padding: 1px 8px; margin-left: 6px; white-space: nowrap; }
 

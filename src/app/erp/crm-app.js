@@ -23218,13 +23218,13 @@ export function initCrmApp(data, session, options) {
         $("modalTitle").textContent = title;
         $("modalSub").textContent = sub || "";
         $("modalBody").innerHTML = bodyHtml;
-        $("modalSave").textContent = saveLabel || "Save";
+        $("modalSave").disabled = false; $("modalSave").textContent = saveLabel || "Save";
         modalSaveFn = onSave;
         $("modalScrim").classList.add("open");
         var first = $("modalBody").querySelector("input, select");
         if (first) { first.focus(); if (first.select) first.select(); }
       }
-      function closeModal() { $("modalScrim").classList.remove("open"); modalSaveFn = null; var card = document.querySelector(".modal-card"); if (card) card.classList.remove("doc-modal"); }
+      function closeModal() { $("modalScrim").classList.remove("open"); modalSaveFn = null; var sb = $("modalSave"); if (sb) sb.disabled = false; var card = document.querySelector(".modal-card"); if (card) card.classList.remove("doc-modal"); }
       function applyColumnRename(dbKey, colId, v) {
         (COL_LABELS[dbKey] = COL_LABELS[dbKey] || {})[colId] = v;
         api.renameColumn(dbKey, colId, v);

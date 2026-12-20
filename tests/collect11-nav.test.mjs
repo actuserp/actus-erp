@@ -20,27 +20,24 @@ const nav = await import("../src/lib/nav-rules.js");
 test("item 1 and 7: sticky toolbar and headers are opaque with no bleed band", () => {
   // Toolbar: solid background, padding inside the sticky box, and
   // an upward cover over the page top padding band.
-  assert.match(css, /\.viewbar-sticky \{[^}]*position: sticky; top: 0; z-index: 20; background: var\(--bg\);/s);
+  assert.match(css, /\.viewbar-sticky \{[^}]*position: sticky; top: 0; left: 0; z-index: 20; background: var\(--bg\);/s);
   assert.match(css, /\.viewbar-sticky \{[^}]*box-shadow: 0 -48px 0 0 var\(--bg\)/s);
   assert.match(css, /\.viewbar-sticky \.viewbar \{ margin-top: 0; \}/);
   // Table headers stick directly under the measured toolbar height.
-  assert.match(css, /table\.db th \{[^}]*position: sticky; top: var\(--sticky-toolbar-h, 0px\); z-index: 10;/s);
+  assert.match(css, /table\.db th \{[^}]*position: sticky; top: 0; z-index: 12;/s);
   assert.match(css, /\.report-table thead th \{[^}]*position: sticky; top: var\(--sticky-toolbar-h, 0px\)/s);
   assert.match(app, /syncStickyToolbarHeight/);
   assert.match(app, /--sticky-toolbar-h/);
   // CRM tables use the same sticky wrapper as seed tables.
   assert.match(app, /'<div class="viewbar-sticky">' \+ viewBar\(d\) \+ toolbar\(d, rows\.length\)/);
-  // Live e2e424b Projects: overflow-x:auto on .table-wrap made it a
-  // scroll container and the sticky header rendered below the first
-  // data row. The wrap must not scroll; wide tables scroll with the
-  // page, keeping order toolbar, header, rows, first row visible.
-  assert.match(css, /\.table-wrap \{[^}]*overflow: visible;/s);
-  assert.ok(!/\.table-wrap \{[^}]*overflow-x: auto/s.test(css));
-  assert.match(css, /\.page \{ flex: 1; overflow: auto;/);
+  // Dec 20 scrolling fix: wrap is contained table scroller, header
+  // sticks to wrap top (not toolbar offset), page never scrolls x.
+  assert.match(css, /\.table-wrap \{[^}]*overflow: auto;[^}]*max-width: 100%;/s);
+  assert.match(css, /\.page \{ flex: 1; overflow-y: auto; overflow-x: hidden;/);
   assert.match(css, /\.role-matrix-wrap \{ overflow: visible; \}/);
   assert.match(css, /\.wb-table thead th \{ position: sticky; top: var\(--sticky-toolbar-h, 0px\); z-index: 10; background:/);
   assert.match(css, /\.modal-card \.report-table thead th,[^}]*position: static;/s);
-  assert.match(css, /th\.col-frozen \{ position: sticky; left: 0; top: var\(--sticky-toolbar-h, 0px\);/);
+  assert.match(css, /th\.col-frozen \{ position: sticky; left: 0; top: 0;/);
 });
 
 test("item 7: global search stays, table search is a scoped filter", () => {
