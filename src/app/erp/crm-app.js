@@ -4924,11 +4924,20 @@ export function initCrmApp(data, session, options) {
               if (business !== state.activeEntity) return;
               var item = handoffs[Number(btn.dataset.acceptHandoff)];
               var acknowledge = !!(item.sopId && item.sopVersion);
-              if (acknowledge && !window.confirm("Confirm you have reviewed SOP " + item.sopId + " version " + item.sopVersion + " before accepting this handoff.")) return;
-              businessRolesPost({action:"accept-transfer",transferId:item.id,sopAcknowledged:acknowledge,sopId:item.sopId,sopVersion:item.sopVersion}, function () {
-                toast("Handoff accepted.");
-                if (business === state.activeEntity && state.sub === "business-roles") businessRolesReload();
-              });
+              function acceptHandoff() {
+                if (business !== state.activeEntity) return;
+                businessRolesPost({action:"accept-transfer",transferId:item.id,sopAcknowledged:acknowledge,sopId:item.sopId,sopVersion:item.sopVersion}, function () {
+                  toast("Handoff accepted.");
+                  if (business === state.activeEntity && state.sub === "business-roles") businessRolesReload();
+                });
+              }
+              if (!acknowledge) return acceptHandoff();
+              openModal("Accept this handoff?", "Confirm you have reviewed the required SOP.",
+                '<p class="m-sub">SOP ' + esc(String(item.sopId)) + ' version ' + esc(String(item.sopVersion)) + '</p>',
+                "Reviewed and accept", function () {
+                  closeModal();
+                  acceptHandoff();
+                });
             };
           });
         }
