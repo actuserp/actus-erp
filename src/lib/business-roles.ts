@@ -1061,9 +1061,82 @@ async function backupRecipientIds(
     users.some((u) => u.id === id && u.status === "Active" && u.entities.includes(entity)));
 }
 
+function handoffNotice(raw: string) {
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { return null; }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { transferId, runId, visitKey, gap } = value as Record<string, unknown>;
+  if (typeof transferId !== "string" || !transferId.trim() || /[\u0000\ud800-\udfff]/u.test(transferId) ||
+      typeof runId !== "string" || !runId.trim() ||
+      (visitKey !== undefined && typeof visitKey !== "string") ||
+      (gap !== undefined && gap !== "")) return null;
+  return { transferId, runId, visitKey };
+}
+
+export async function pendingHandoffs(db: ActusDb, entity: string, recipient: string) {
+  if (!recipient) return [];
+  const notices = await db.prepare(
+    "SELECT subject, payload_json FROM notification_outbox WHERE entity=? AND recipient_user_id=? AND kind IN ('handoff-acceptance','handoff-escalated') ORDER BY created_at DESC, id DESC"
+  ).all<{ subject: string; payload_json: string }>(entity, recipient);
+  const candidates = notices.flatMap(({ subject, payload_json }) => {
+    const payload = handoffNotice(payload_json);
+    return payload ? [{ subject, ...payload }] : [];
+  });
+  if (!candidates.length) return [];
+
+  // Bind one JSON array of IDs per query. Never cast untrusted outbox text in SQL.
+  const transfers = await db.prepare(
+    `SELECT id, run_id, visit_key FROM process_run_transfers WHERE entity=?
+     AND status IN ('pending-acceptance','escalated')
+     AND id IN (SELECT json_array_elements_text(?::json))`
+  ).all<{ id: string; run_id: string; visit_key: string }>(entity, JSON.stringify([...new Set(candidates.map(c => c.transferId))]));
+  if (!transfers.length) return [];
+  const active = new Map(transfers.map(row => [row.id, row]));
+  const runIds = JSON.stringify([...new Set(transfers.map(t => t.run_id))]);
+  const runs = await db.prepare(
+    "SELECT id, current_node_id, version_id FROM process_runs WHERE entity=? AND id IN (SELECT json_array_elements_text(?::json))"
+  ).all<{ id: string; current_node_id: string; version_id: string }>(entity, runIds);
+  const byRun = new Map(runs.map(run => [run.id, run]));
+  const versions = await db.prepare(
+    "SELECT id, graph_json FROM process_versions WHERE entity=? AND id IN (SELECT json_array_elements_text(?::json))"
+  ).all<{ id: string; graph_json: string }>(entity, JSON.stringify([...new Set(runs.map(run => run.version_id))]));
+  const graphs = new Map<string, ProcessGraph>();
+  for (const version of versions) {
+    try { graphs.set(version.id, JSON.parse(version.graph_json)); } catch { /* unreadable frozen version */ }
+  }
+  const events = await db.prepare(
+    `SELECT run_id, node_id, event_type, idempotency_key FROM process_step_events WHERE entity=?
+     AND event_type IN ('queued','reopened') AND run_id IN (SELECT json_array_elements_text(?::json))
+     ORDER BY created_at, id`
+  ).all<{ run_id: string; node_id: string; event_type: string; idempotency_key: string }>(entity, runIds);
+  const visits = new Map<string, typeof events>();
+  for (const event of events) {
+    if (!visits.has(event.run_id)) visits.set(event.run_id, []);
+    visits.get(event.run_id)!.push(event);
+  }
+
+  const result = [];
+  for (const notice of candidates) {
+    const row = active.get(notice.transferId);
+    if (!row || notice.runId !== row.run_id ||
+        (notice.visitKey !== undefined && notice.visitKey !== row.visit_key)) continue;
+    const run = byRun.get(row.run_id);
+    if (!run) continue;
+    const graph = graphs.get(run.version_id);
+    if (!Array.isArray(graph?.nodes) || !Array.isArray(graph.steps)) continue;
+    const node = graph.nodes.find(n => n?.id === run.current_node_id);
+    if (!node || currentVisitKey(visits.get(run.id) ?? [], node.id) !== row.visit_key) continue;
+    const step = node.stepId ? graph.steps.find(s => s?.id === node.stepId) : null;
+    active.delete(row.id);
+    result.push({ id: row.id, subject: notice.subject, runId: row.run_id,
+      sopId: step?.sopId || "", sopVersion: step?.sopVersion || "" });
+  }
+  return result;
+}
+
 export async function acceptTransfer(
   db: ActusDb, entity: string,
-  input: { transferId?: string; requestId?: string; sopAcknowledged?: boolean },
+  input: { transferId?: string; requestId?: string; sopAcknowledged?: boolean; sopId?:string; sopVersion?:string },
   actor: Actor, at = nowIso()
 ) {
   return inTransaction(db, async (tx) => {
@@ -1108,6 +1181,10 @@ export async function acceptTransfer(
       const ack = await tx.prepare(
         "SELECT sop_version FROM process_sop_acks WHERE entity=? AND sop_id=? AND sop_version=? AND person=?"
       ).get(entity, step.sopId, step.sopVersion, actor.id) as { sop_version: string } | undefined;
+      if (!ack && input.sopAcknowledged && input.sopVersion !== undefined &&
+          (input.sopVersion !== step.sopVersion || input.sopId !== step.sopId)) {
+        throw new Error("The SOP changed. Reload and review the current version.");
+      }
       if (!ack && !input.sopAcknowledged) {
         throw new Error(`Acknowledge SOP ${step.sopId} version ${step.sopVersion} to accept this handoff.`);
       }

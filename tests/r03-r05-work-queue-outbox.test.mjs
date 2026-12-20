@@ -246,6 +246,11 @@ test("R04: queued minutes relative to actual weekly availability, with missing a
   };
   assert.equal(load(60), 0.05);
   assert.equal(load(2400), 2);
+  const visit = q.open[0];
+  const multi = {...q,open:[visit,{...visit,key:"another",stepId:"another"}]};
+  const shared = wq.rankConstraintCandidates(multi,{users,capacity,verdict:"supply"}).candidates;
+  assert.deepEqual(shared.map(c=>c.availableMinutes),[600,600]);
+  assert.deepEqual(shared.map(c=>c.loadRatio),[4,4]);
   assert.equal(load(0), null);
   assert.equal(load(60, [...capacity, ...capacity]), null);
   assert.equal(load(60, [{...capacity[0], week:"1999-01-04"}]), null);

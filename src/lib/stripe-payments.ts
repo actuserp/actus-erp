@@ -384,8 +384,7 @@ async function recordStripePaymentLocked(
 
     // The posting entry, seed pattern: "Payment PAY-n received",
     // debit Cash, credit Receivables, balanced, in the invoice's
-    // entity (from the invoice's own posting entry, Entity 1 when
-    // the invoice has none).
+    // entity. Reject inconsistent or unscoped invoices before posting.
     const entity = await invoiceEntity(db, invoice);
     await lockPeriodBusiness(db, entity);
     await assertPeriodOpen(db, entity, date);
@@ -426,6 +425,11 @@ async function recordStripePaymentLocked(
 
     const method = input.method === "Wire" || input.method === "ACH" ? input.method : "Card";
     const payCells: unknown[] = [payId, payNumber, marker, amount, date, method, jeId];
+    const paymentOwner = await colIndex(db, PAYMENTS_DB, "Entity");
+    if (paymentOwner >= 0) {
+      while (payCells.length <= paymentOwner + 1) payCells.push("");
+      payCells[paymentOwner + 1] = entity;
+    }
     await insertSeedRow(db, PAYMENTS_DB, payId, payCells);
     await insertMeta(db, PAYMENTS_DB, payId, localToday(), CREATED_BY);
     await writeCustom(db, PAYMENTS_DB, COL_STRIPE_PAYMENT_ID, payId, stripePaymentId);
@@ -491,12 +495,15 @@ async function recordStripePaymentLocked(
 async function invoiceEntity(db: ActusDb, invoiceCells: unknown[]): Promise<string> {
   const jeIdx = await colIndex(db, INVOICES_DB, "Journal entry");
   const jeId = jeIdx >= 0 ? String(invoiceCells[jeIdx + 1] || "") : "";
-  if (!jeId) return "Entity 1";
-  const entry = await readCells(db, ENTRIES_DB, jeId);
-  if (!entry) return "Entity 1";
+  const idx = await colIndex(db, INVOICES_DB, "Entity");
+  const owner = idx >= 0 ? String(invoiceCells[idx + 1] || "").trim() : "";
+  const entry = jeId ? await readCells(db, ENTRIES_DB, jeId) : null;
+  if (jeId && !entry) throw new Error("Invoice journal entry missing. Review before posting.");
   const entIdx = await colIndex(db, ENTRIES_DB, "Entity");
-  const entity = entIdx >= 0 ? String(entry[entIdx + 1] || "") : "";
-  return entity || "Entity 1";
+  const posted = entry && entIdx >= 0 ? String(entry[entIdx + 1] || "").trim() : "";
+  if (owner && posted && owner !== posted) throw new Error("Invoice and journal entry belong to different businesses.");
+  if (!owner && !posted) throw new Error("Missing invoice business. Review before posting.");
+  return owner || posted;
 }
 
 /** Next journal-line id after a claimed one (ids are jl1, jl2, ...). */

@@ -1,0 +1,132 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import { findLivePostgres, setupMigratedScratchDb } from "./test-db.mjs";
+register("./ts-resolve-hooks.mjs", import.meta.url);
+register("./ts-alias-hooks.mjs", import.meta.url);
+
+const { CYCLE_SCENARIOS, runBusinessCycle } = await import("../src/lib/business-cycle.ts");
+const { joinWebsiteWaitlist } = await import("../src/lib/website/waitlist.ts");
+const { recordStripePayment } = await import("../src/lib/stripe-payments.ts");
+const drive = await import("../src/lib/drive.ts");
+const { draftWidgetFromPrompt } = await import("../src/lib/widgets.ts");
+const { pilotDecision } = await import("../src/lib/hosted-lab.ts");
+
+test("warranty prompt produces a reviewable queue with an explicit threshold",()=>{
+  const draft = draftWidgetFromPrompt("Show warranty claims idle for five days for quality inspection","Demo");
+  assert.equal(draft.dataSources [0].filter.all[1].value,5);
+  assert.equal(draft.actions[0].kind,"task:create");
+  assert.ok(draft.permissions.includes("network:none"));
+});
+
+test("no hosted go decision on invalid costs or non-boolean evidence",()=>{
+  const decide = (e,c) => pilotDecision(e,{perInstallationCents:c});
+  const complete = Object.fromEntries(decide({},null).missing.map(k=>[k,true]));
+  for (const c of [-1,NaN,Infinity,1.25]) assert.match(decide(complete,c).decision,/no-go/);
+  assert.match(decide({...complete,onboarding:"false"},1000).decision,/no-go/);
+});
+
+test("persist two industry cycles and verify Drive version history in isolated PostgreSQL",async t=>{
+  const found = await findLivePostgres();
+  if (!found) return t.skip("PostgreSQL required");
+  const {admin,url} = found;
+  const scratch = await setupMigratedScratchDb(admin,url,"actus_cycle",()=>{});
+  process.env.DATABASE_URL=scratch.url;
+  const {getDb,closeDb} = await import("../src/lib/db.ts");
+  t.after(async()=>{
+    await closeDb();
+    await admin.query('DROP DATABASE IF EXISTS "' + scratch.dbName + '" WITH (FORCE)');
+    await admin.end();
+  });
+  const db = getDb();
+  const {seedDatabase} = await import("../src/lib/seed.ts");
+  await seedDatabase(db);
+  await t.test("pending handoffs skip bad outbox data and batch current visits", async () => {
+    const { pendingHandoffs } = await import("../src/lib/business-roles.ts");
+    const graph = { nodes: [{ id: "n", stepId: "s" }], steps: [{ id: "s", sopId: "quality", sopVersion: "3" }] };
+    await db.prepare(`INSERT INTO process_versions (id,entity,map_id,phase,version_no,graph_json,graph_hash)
+      VALUES ('v64','handoff','map64','current',1,?,'hash')`).run(JSON.stringify(graph));
+    for (const id of ["a", "b", "stale"]) {
+      await db.prepare(`INSERT INTO process_runs (id,entity,version_id,map_id,current_node_id,idempotency_key)
+        VALUES (?,'handoff','v64','map64','n',?)`).run(id, id);
+      await db.prepare(`INSERT INTO process_step_events (id,entity,run_id,node_id,event_type,idempotency_key,created_at)
+        VALUES (?,'handoff',?,'n','reopened','second','2'),(?,'handoff',?,'n','queued','first','1')`).run(id+"2",id,id+"1",id);
+      await db.prepare(`INSERT INTO process_run_transfers (id,entity,request_id,run_id,visit_key)
+        VALUES (?,'handoff',?,?,?)`).run("t"+id,id,id,id === "stale" ? "n#1:first" : "n#2:second");
+    }
+    const notice = (id, payload, user = "employee") => db.prepare(
+      `INSERT INTO notification_outbox (id,entity,recipient_user_id,kind,subject,payload_json,dedupe_key,created_at)
+       VALUES (?,'handoff',?,'handoff-escalated',?,?,?,?)`
+    ).run(id,user,id,payload,id,id);
+    const payload = id => JSON.stringify({ transferId: "t"+id, runId: id, gap: "" });
+    await notice("1", payload("a"));
+    await notice("2", payload("a"));
+    await notice("3", payload("b"));
+    await notice("4", payload("stale"));
+    await notice("5", "null");
+    await notice("6", "{");
+    await notice("7", JSON.stringify({ transferId: "bad\u0000key", runId: "a" }));
+    await notice("8", payload("b"), "someone-else");
+    let reads = 0;
+    const counted = { prepare(sql) { reads++; return db.prepare(sql); } };
+    const pending = await pendingHandoffs(counted, "handoff", "employee");
+    assert.deepEqual(pending, ["b","a"].map((id, i) => ({
+      id: "t"+id, subject: String(3-i), runId: id, sopId: "quality", sopVersion: "3",
+    })));
+    assert.ok(reads <= 5, "bounded reads across both runs");
+    assert.deepEqual(await pendingHandoffs(db, "handoff", "outsider"), []);
+  });
+  const put = (key,row)=>db.prepare("INSERT INTO seed_rows (db_key,id,cells,position) VALUES (?,?,?,900)").run(key,row[0],JSON.stringify(row));
+  const rows = async key => (await db.prepare("SELECT cells FROM seed_rows WHERE db_key=?").all(key)).map(r=>JSON.parse(r.cells));
+  const accounts = "accounting:chart-of-accounts";
+  const chart = (await rows(accounts)).filter(r=>r[5]==="Entity 1");
+  for(const s of CYCLE_SCENARIOS) await t.test(s.industry,async()=>{
+    const {entity,key,visitorEmail,visitorName,amountCents,serviceTitle}=s;
+    const siteId="site-"+key, host=key+".invalid";
+    await put("website:sites",[siteId,s.businessName,entity,host,"Published",""]);
+    for(const row of chart) await put(accounts,[key+row[0],row[1],row[2],row[3],0,entity]);
+    const signup = ()=>joinWebsiteWaitlist(db,visitorEmail,{source:"website-waitlist",utmCampaign:key},{siteId,host,name:visitorName});
+    assert.equal((await signup()).created,true);
+    assert.equal((await signup()).created,false);
+    const deals = (await db.prepare("SELECT data FROM crm_records WHERE db='deals'").all()).map(r=>JSON.parse(r.data)).filter(d=>d.entity===entity);
+    assert.equal(deals.length,1);
+    const deal=deals[0], total=amountCents/100, invoiceId="inv-"+key;
+    // Persist the intermediate sales records as fixtures. Production
+    // CRM and payment services book the two ends of this trace.
+    await put("sales:quotes-and-proposals",["q-"+key,serviceTitle,"","@dl:"+deal.id,"@ct:"+deal.contactId,total,0,total,"Accepted","2026-12-20","","","","",entity]);
+    await put("sales:sales-orders",["so-"+key,serviceTitle,"","@dl:"+deal.id,"@sb:sales:quotes-and-proposals:q-"+key,total,0,total,"2026-12-15","In production","","","",entity]);
+    const cycle=runBusinessCycle(s);
+    assert.equal(cycle.constraint.loadRatio,2);
+    await put("accounting:invoices-and-payments",[invoiceId,serviceTitle,"","@sb:sales:sales-orders:so-"+key,total,0,total,"2026-12-20","Sent","","","","","",entity]);
+    const pay = handle=>recordStripePayment({invoiceId,amountCents,stripePaymentId:"pi_cycle_"+key,date:"2026-12-15",actor:"Test"},handle);
+    await assert.rejects(db.withTransaction(async tx=>{await pay(tx);throw Error("interrupted posting")}),/interrupted posting/);
+    const payments = async()=> (await rows("accounting:payments")).filter(r=>r[2]==="@sb:accounting:invoices-and-payments:"+invoiceId);
+    assert.equal((await payments()).length,0);
+    const posted=await pay(db);
+    assert.equal(posted.amountOwed,0);
+    assert.equal((await pay(db)).alreadyRecorded,true);
+    assert.equal((await payments()).length,1);
+    assert.equal((await payments())[0][8],entity);
+    const journals=(await rows("accounting:journal-entries")).filter(r=>r[4]===entity);
+    assert.deepEqual(journals.map(r=>r[0]),[posted.journalEntryId]);
+    const lines=(await rows("accounting:journal-lines")).filter(r=>r[2]===posted.journalEntryId);
+    for(const index of [4,5]) assert.equal(lines.reduce((n,row)=>n+Number(row[index]),0),total);
+  });
+
+  await t.test("Drive concurrent versions, isolation, revoke and trash",async()=>{
+    const [north,south]=CYCLE_SCENARIOS.map(s=>s.entity);
+    const data={name:"fixture.pdf",storageName:"test/v1",contentType:"application/pdf",sizeBytes:10,ownerId:"test",ownerName:"Tester",folderId:""};
+    const file=await drive.createDriveFile(db,north,data);
+    const upload=(entity,n)=>drive.addDriveFileVersion(db,entity,file,{...data,storageName:"test/v"+n,uploadedBy:"Tester"});
+    await assert.rejects(upload(south,4),/unavailable/);
+    await Promise.all([upload(north,2),upload(north,3)]);
+    assert.deepEqual((await drive.listDriveVersions(db,north,file.id)).map(v=>v.version),[3,2,1]);
+    assert.deepEqual(await drive.listDriveVersions(db,south,file.id),[]);
+    const share=await drive.createDriveShare(db,north,file,{days:1,createdBy:"Tester"});
+    assert.ok(await drive.resolveDriveShare(db,share.token));
+    await drive.revokeDriveShare(db,north,file.id,share.share.id,"Tester");
+    assert.equal(await drive.resolveDriveShare(db,share.token),null);
+    await drive.updateDriveFile(db,north,file.id,{trashed:true},"Tester");
+    await assert.rejects(upload(north,5),/unavailable/);
+  });
+});

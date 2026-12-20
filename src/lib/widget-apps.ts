@@ -178,7 +178,7 @@ export function promptThresholdCents(prompt: string): number | null {
 
 export type WidgetProposalSummary = {
   mode: "deterministic-template" | "provider";
-  appKind: WidgetAppKind | null;
+  appKind: WidgetAppKind | "follow-up-queue" | null;
   manifest: WidgetAppManifest | null;
   data: string[];
   roles: string[];
@@ -195,11 +195,24 @@ export type WidgetProposalSummary = {
  * a structured manifest and only when the assistant is enabled;
  * the proposal itself never installs anything.
  */
+export function matchesWarrantyInspection(prompt:string) {
+  return /\bwarranty\b/i.test(prompt) && /\bclaims?\b/i.test(prompt) && /inspect|follow.up/i.test(prompt);
+}
+
 export function proposeWidgetFromPrompt(
   prompt: string,
   author: string,
   options: { providerEnabled?: boolean; providerManifest?: unknown } = {}
 ): WidgetProposalSummary {
+  if (matchesWarrantyInspection(prompt)) {
+    return {
+      mode:"deterministic-template",appKind:"follow-up-queue",manifest:null,
+      data:["Warranty and returns. Add a Last activity date column."],
+      roles:["Manager","Admin"],actions:["Confirm a quality inspection task for Returns"],
+      costs:"Local template",unsupported:["No automatic task creation. A manager must confirm each task."],
+      requiresHumanInstallApproval:true,
+    };
+  }
   const kind = classifyWidgetAppPrompt(prompt);
   if (!kind) {
     return {

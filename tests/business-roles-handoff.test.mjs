@@ -38,6 +38,14 @@ function fakeDb() {
         async get(...args) { return (await this.all(...args))[0]; },
         async all(...args) {
           if (q.includes("pg_advisory_xact_lock")) return [{}];
+          if (q.includes("json_array_elements_text")) {
+            const table = q.match(/FROM (\w+)/)[1];
+            const ids = new Set(JSON.parse(args[1]));
+            return rows(table).filter(r => r.entity === args[0] &&
+              ids.has(table === "process_step_events" ? r.run_id : r.id) &&
+              (table !== "process_run_transfers" || ["pending-acceptance", "escalated"].includes(r.status)) &&
+              (table !== "process_step_events" || ["queued", "reopened"].includes(r.event_type)));
+          }
           let m;
           if ((m = q.match(/SELECT COALESCE\(MAX\((\w+)\),\s*(-?\d+)\) AS (\w+) FROM (\w+) WHERE (.+)$/))) {
             const conds = m[5].split(" AND ").map((c) => c.split("=")[0].trim());
@@ -326,6 +334,23 @@ test("HANDOFF: departure, illness return, competing managers, retry, paused", as
   };
   const moved = await br.transferRunVisit(db, E, transferInput, mgr, "2026-12-16T10:00:00.000Z");
   assert.equal(moved.transfer.status, "pending-acceptance");
+  const pending = () => br.pendingHandoffs(db, E, backup.id);
+  const expected = await pending();
+  assert.deepEqual(expected.map(t => t.id), [moved.transfer.id]);
+  const outbox = db.tables.notification_outbox;
+  const original = outbox.find(n => n.recipient_user_id === backup.id && n.kind === "handoff-acceptance");
+  const payload = JSON.parse(original.payload_json);
+  const invalid = ["{", "", "null", "42", "[]", "{}", '"legacy"',
+    ...[{ transferId: payload.transferId }, { ...payload, transferId: 42 },
+      { ...payload, transferId: "bad\u0000id" }, { ...payload, gap: "no-backup" },
+      { ...payload, runId: "wrong" }, { ...payload, visitKey: "stale" }].map(p => JSON.stringify(p))];
+  const extra = invalid.map(payload_json => ({ ...original, subject: "invalid", payload_json }));
+  outbox.unshift(...extra);
+  outbox.push({ ...original, subject: "duplicate" });
+  assert.deepEqual(await pending(), expected, "bad and duplicate notices cannot mask the valid handoff");
+  outbox.splice(0, extra.length);
+  outbox.pop();
+  assert.deepEqual(await br.pendingHandoffs(db, "Entity 2", backup.id), []);
   const retry = await br.transferRunVisit(db, E, transferInput, mgr, "2026-12-16T10:01:00.000Z");
   assert.equal(retry.duplicate, true);
   assert.equal(retry.transfer.id, moved.transfer.id);
@@ -351,6 +376,7 @@ test("HANDOFF: departure, illness return, competing managers, retry, paused", as
   const accepted = await br.acceptTransfer(db, E,
     { transferId: moved.transfer.id, sopAcknowledged: true }, backup, "2026-12-16T10:07:00.000Z");
   assert.equal(accepted.transfer.status, "accepted");
+  assert.ok(!(await pending()).some(t=>t.id === moved.transfer.id));
   const acceptRetry = await br.acceptTransfer(db, E,
     { transferId: moved.transfer.id, sopAcknowledged: true }, backup, "2026-12-16T10:08:00.000Z");
   assert.equal(acceptRetry.duplicate, true);

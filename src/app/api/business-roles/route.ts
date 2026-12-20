@@ -12,7 +12,7 @@ import { getDb } from "@/lib/db";
 import { authJson, getSessionUser, type SessionUser } from "@/lib/auth";
 import { normalizeEntityTag } from "@/lib/company-access";
 import {
-  acceptTransfer, applyDeparture, assignRole, createBusinessRole, departurePreview,
+  pendingHandoffs, acceptTransfer, applyDeparture, assignRole, createBusinessRole, departurePreview,
   endAssignment, escalateUnclaimedTransfers, ensureVacancyCoverageTask,
   jobDescriptionDraft, listNotificationOutbox, markOutboxSent,
   overCapacityReport, reassignApproval, reassignTask, rolesView,
@@ -65,6 +65,7 @@ export async function GET(request: Request) {
       ...(await rolesView(db, entity, new Date().toISOString(), {
         ensureCoverageTasks: isManager(session), actor,
       })),
+      pendingHandoffs: await pendingHandoffs(db, entity, actor.id),
       overCapacity: await overCapacityReport(db, entity),
     });
   } catch (err) {
@@ -152,7 +153,7 @@ export async function POST(request: Request) {
     if (action === "accept-transfer") {
       return authJson({ ok: true, ...(await acceptTransfer(db, entity, {
         transferId: text(body, "transferId"), requestId: text(body, "requestId"),
-        sopAcknowledged: body.sopAcknowledged === true,
+        sopAcknowledged: body.sopAcknowledged === true, sopId:text(body,"sopId"), sopVersion:text(body,"sopVersion"),
       }, actor)) });
     }
     if (action === "escalate-unclaimed") {

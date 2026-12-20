@@ -418,8 +418,11 @@ export async function addDriveFileVersion(
   input: { storageName: string; contentType: string; sizeBytes: number; uploadedBy: string }
 ): Promise<DriveFile> {
   const now = new Date().toISOString();
-  const version = file.currentVersion + 1;
-  await db.withTransaction(async (tx) => {
+  const version = await db.withTransaction(async (tx) => {
+    const current = await tx.prepare("SELECT current_version, trashed_at FROM drive_files WHERE entity_id=? AND id=? FOR UPDATE")
+      .get(entityId, file.id) as {current_version:number; trashed_at:string} | undefined;
+    if (!current || current.trashed_at || file.entityId !== entityId) throw new Error("File unavailable for version upload.");
+    const version = Number(current.current_version) + 1;
     await tx
       .prepare(
         "INSERT INTO drive_file_versions (id, file_id, entity_id, version, storage_name, content_type, size_bytes, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -430,6 +433,7 @@ export async function addDriveFileVersion(
         "UPDATE drive_files SET storage_name = ?, content_type = ?, size_bytes = ?, current_version = ?, updated_at = ? WHERE entity_id = ? AND id = ?"
       )
       .run(input.storageName, input.contentType, input.sizeBytes, version, now, entityId, file.id);
+    return version;
   });
   await logDriveEvent(db, entityId, file.id, "version-uploaded", input.uploadedBy, `${file.name} v${version}`);
   return { ...file, storageName: input.storageName, contentType: input.contentType, sizeBytes: input.sizeBytes, currentVersion: version, updatedAt: now };
@@ -588,7 +592,7 @@ export async function resolveDriveShare(
   if (!row) return null;
   const share = shareFromRow(row);
   if (share.revokedAt) return null;
-  if (share.expiresAt && new Date(share.expiresAt).getTime() < Date.now()) return null;
+  if (!(Date.parse(share.expiresAt) > Date.now())) return null;
   const file = await getDriveFile(db, text(row.entity_id), share.fileId);
   if (!file || file.trashedAt) return null;
   return { share, file };
