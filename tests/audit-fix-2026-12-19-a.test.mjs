@@ -183,6 +183,10 @@ test("High 2: audit rows scope to the active entity", () => {
   assert.equal(audit.auditRowInEntity(demoEntry, "Entity 6"), false, "Demo entry out of Actus search");
   assert.equal(audit.auditRowInEntity(demoEntry, "Entity 8"), true);
   assert.equal(audit.auditRowInEntity(actusEntry, "Entity 6"), true);
+  const trickyTitle = ["au3", 'Created "Entity 2 migration" in Tasks · Entity 6',
+    "@sb:projects:tasks:t9", "Brendan Steele", "2026-12-19", ""];
+  assert.equal(audit.auditRowInEntity(trickyTitle, "Entity 6"), true, "entity-like title text is not scope");
+  assert.equal(audit.auditRowInEntity(trickyTitle, "Entity 2"), false);
 
   const route = fs.readFileSync(path.join(root, "src/app/api/audit/route.ts"), "utf8");
   assert.ok(route.includes("activeEntityFor"), "audit API defaults to the active entity");

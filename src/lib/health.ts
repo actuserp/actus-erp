@@ -563,5 +563,7 @@ export async function runHealthChecks(deps: HealthCheckDeps = {}): Promise<Healt
       checks.push(fail(r.id, r.label, "Check failed: " + errorMessage(err)));
     }
   }
-  return { ok: checks.every((c) => c.status === "pass"), checkedAt: new Date().toISOString(), checks };
+  // A warning (lived-in seed drift) is not a failure: ok means no
+  // check failed. The warn badge still shows on the health page.
+  return { ok: checks.every((c) => c.status !== "fail"), checkedAt: new Date().toISOString(), checks };
 }

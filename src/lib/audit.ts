@@ -455,6 +455,8 @@ export function deletedAuditRecords(rows: unknown[][]): { keys: Set<string>; rec
  * stays visible, the same rule saved searches and MCP search use.
  */
 export function auditRowInEntity(cells: unknown[], entity: string): boolean {
-  const tags = String(cells[1] ?? "").match(/Entity \d+/g) || [];
-  return tags.every((t) => t === entity);
+  // Suffix only, like parseAuditEntry: entity-like text inside a
+  // user-controlled record title is not scope (Codex PR #63).
+  const ent = / · (Entity \d+)$/.exec(String(cells[1] ?? ""));
+  return !ent || ent[1] === entity;
 }

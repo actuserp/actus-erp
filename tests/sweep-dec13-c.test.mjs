@@ -116,7 +116,7 @@ test("chart settings keep empty filter rows and the header follows the database"
 
 test("audit rows are view only and the trail is scoped to the active business newest first", () => {
   assert.match(client, /var audit = key === "users:audit-trail"/);
-  assert.match(client, /dbKey === "users:audit-trail"\) \{[\s\S]*?auditTags\.every/);
+  assert.match(client, /dbKey === "users:audit-trail"\) \{[\s\S]*?auditEnt\[1\] === state\.activeEntity/);
   const view = fs.readFileSync(path.join(root, "src/lib/audit-view.ts"), "utf8");
   assert.doesNotMatch(view, /LIMIT 5000/);
   assert.match(view, /resolveRecordLabel/);

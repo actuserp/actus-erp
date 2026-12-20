@@ -3616,6 +3616,14 @@ async function runRepair(db: ActusDb, opts: RepairOptions): Promise<DataRepairRe
     pipelineInserted ||
     bugUpdates.length > 0;
 
+  const sameJson = (a: unknown, b: unknown): boolean => {
+    const canon = (v: unknown): unknown =>
+      Array.isArray(v) ? v.map(canon)
+      : v && typeof v === "object"
+        ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([x], [y]) => x.localeCompare(y)).map(([k, val]) => [k, canon(val)]))
+        : v;
+    return JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+  };
   const applyWrites = async () => {
     // Planned-before verification (High 1): every row this repair
     // would update or delete must still read exactly as it did when
@@ -3631,7 +3639,7 @@ async function runRepair(db: ActusDb, opts: RepairOptions): Promise<DataRepairRe
       const now = (await db
         .prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?")
         .get(u.dbKey, u.id)) as { cells: string } | undefined;
-      if (!now || JSON.stringify(JSON.parse(now.cells)) !== JSON.stringify(before)) {
+      if (!now || !sameJson(JSON.parse(now.cells), before)) {
         throw new RepairPreviewChanged();
       }
     }
@@ -3641,7 +3649,7 @@ async function runRepair(db: ActusDb, opts: RepairOptions): Promise<DataRepairRe
       const now = (await db
         .prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?")
         .get(d.dbKey, d.id)) as { cells: string } | undefined;
-      if (!now || JSON.stringify(JSON.parse(now.cells)) !== JSON.stringify(before)) {
+      if (!now || !sameJson(JSON.parse(now.cells), before)) {
         throw new RepairPreviewChanged();
       }
     }
@@ -3651,7 +3659,7 @@ async function runRepair(db: ActusDb, opts: RepairOptions): Promise<DataRepairRe
       const now = (await db
         .prepare("SELECT data FROM crm_records WHERE db = ? AND id = ?")
         .get(c.db, c.id)) as { data: string } | undefined;
-      if (!now || JSON.stringify(JSON.parse(now.data)) !== JSON.stringify(before)) {
+      if (!now || !sameJson(JSON.parse(now.data), before)) {
         throw new RepairPreviewChanged();
       }
     }

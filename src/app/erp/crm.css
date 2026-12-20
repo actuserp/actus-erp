@@ -952,7 +952,15 @@
       /* With the record panel open, center the toast in the space
          left of the panel and lift it above the panel actions, so
          it never overlaps the panel Delete button. */
-      body:has(.panel.open) .toast { left: calc((100vw - min(430px, 94vw)) / 2); bottom: 76px; max-width: min(480px, calc(100vw - min(430px, 94vw) - 24px), 90vw); }
+      @media (min-width: 761px) {
+        body:has(.panel.open) .toast { left: calc((100vw - min(430px, 94vw)) / 2); bottom: 76px; max-width: min(480px, calc(100vw - min(430px, 94vw) - 24px), 90vw); }
+      }
+      /* Narrow screens: the panel fills the width, so the toast
+         stays viewport-centered above the panel actions instead of
+         squeezing into the space beside the panel (Codex PR #63). */
+      @media (max-width: 760px) {
+        body:has(.panel.open) .toast { bottom: 76px; max-width: 90vw; }
+      }
       .toast-close {
         pointer-events: auto;
         flex: 0 0 auto; border: none; background: transparent; color: inherit;

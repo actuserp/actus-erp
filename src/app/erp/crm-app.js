@@ -3581,8 +3581,8 @@ export function initCrmApp(data, session, options) {
            mirrors auditRowInEntity in src/lib/audit.ts and the
            standalone audit page default. */
         if (dbKey === "users:audit-trail") {
-          var auditTags = String(row[1] || "").match(/Entity \d+/g) || [];
-          return auditTags.every(function (t) { return t === state.activeEntity; });
+          var auditEnt = / · (Entity \d+)$/.exec(String(row[1] || ""));
+          return !auditEnt || auditEnt[1] === state.activeEntity;
         }
         var home = typeof dbEntityHome === "function" ? dbEntityHome(dbKey) : null;
         var tag = entityTagOf(dbKey, row);
