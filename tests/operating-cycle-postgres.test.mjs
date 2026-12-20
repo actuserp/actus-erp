@@ -41,6 +41,41 @@ test("persist two industry cycles and verify Drive version history in isolated P
   const db = getDb();
   const {seedDatabase} = await import("../src/lib/seed.ts");
   await seedDatabase(db);
+  await t.test("pending handoffs skip bad outbox data and batch current visits", async () => {
+    const { pendingHandoffs } = await import("../src/lib/business-roles.ts");
+    const graph = { nodes: [{ id: "n", stepId: "s" }], steps: [{ id: "s", sopId: "quality", sopVersion: "3" }] };
+    await db.prepare(`INSERT INTO process_versions (id,entity,map_id,phase,version_no,graph_json,graph_hash)
+      VALUES ('v64','handoff','map64','current',1,?,'hash')`).run(JSON.stringify(graph));
+    for (const id of ["a", "b", "stale"]) {
+      await db.prepare(`INSERT INTO process_runs (id,entity,version_id,map_id,current_node_id,idempotency_key)
+        VALUES (?,'handoff','v64','map64','n',?)`).run(id, id);
+      await db.prepare(`INSERT INTO process_step_events (id,entity,run_id,node_id,event_type,idempotency_key,created_at)
+        VALUES (?,'handoff',?,'n','reopened','second','2'),(?,'handoff',?,'n','queued','first','1')`).run(id+"2",id,id+"1",id);
+      await db.prepare(`INSERT INTO process_run_transfers (id,entity,request_id,run_id,visit_key)
+        VALUES (?,'handoff',?,?,?)`).run("t"+id,id,id,id === "stale" ? "n#1:first" : "n#2:second");
+    }
+    const notice = (id, payload, user = "employee") => db.prepare(
+      `INSERT INTO notification_outbox (id,entity,recipient_user_id,kind,subject,payload_json,dedupe_key,created_at)
+       VALUES (?,'handoff',?,'handoff-escalated',?,?,?,?)`
+    ).run(id,user,id,payload,id,id);
+    const payload = id => JSON.stringify({ transferId: "t"+id, runId: id, gap: "" });
+    await notice("1", payload("a"));
+    await notice("2", payload("a"));
+    await notice("3", payload("b"));
+    await notice("4", payload("stale"));
+    await notice("5", "null");
+    await notice("6", "{");
+    await notice("7", JSON.stringify({ transferId: "bad\u0000key", runId: "a" }));
+    await notice("8", payload("b"), "someone-else");
+    let reads = 0;
+    const counted = { prepare(sql) { reads++; return db.prepare(sql); } };
+    const pending = await pendingHandoffs(counted, "handoff", "employee");
+    assert.deepEqual(pending, ["b","a"].map((id, i) => ({
+      id: "t"+id, subject: String(3-i), runId: id, sopId: "quality", sopVersion: "3",
+    })));
+    assert.ok(reads <= 5, "bounded reads across both runs");
+    assert.deepEqual(await pendingHandoffs(db, "handoff", "outsider"), []);
+  });
   const put = (key,row)=>db.prepare("INSERT INTO seed_rows (db_key,id,cells,position) VALUES (?,?,?,900)").run(key,row[0],JSON.stringify(row));
   const rows = async key => (await db.prepare("SELECT cells FROM seed_rows WHERE db_key=?").all(key)).map(r=>JSON.parse(r.cells));
   const accounts = "accounting:chart-of-accounts";
