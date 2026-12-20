@@ -7,7 +7,8 @@
 // never returned to the browser.
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
-import { resolveEntity } from "@/lib/ai";
+import { decidePermission } from "@/lib/permission-matrix";
+import { resolveEntityStrict } from "@/lib/route-auth";
 import {
   createPlaidClient,
   exchangePublicToken,
@@ -29,7 +30,11 @@ export async function POST(request: Request) {
   } catch {
     return authJson({ error: "Invalid JSON body" }, 400);
   }
-  const entity = resolveEntity(session, typeof body.entity === "string" ? body.entity : null);
+  const entity = resolveEntityStrict(session, typeof body.entity === "string" ? body.entity : null);
+  if (!entity) return authJson({ error: "You do not have access to that business." }, 403);
+  if (!decidePermission({ role: session.role, action: "admin", resource: "integrations", entityAllowed: true }).allowed) {
+    return authJson({ error: "Your role cannot do that with this bank connection." }, 403);
+  }
   const publicToken = typeof body.public_token === "string" ? body.public_token : "";
   if (!publicToken.trim()) return authJson({ error: "Plaid did not return a token for that bank." }, 400);
   const institutionId = typeof body.institution_id === "string" ? body.institution_id : null;

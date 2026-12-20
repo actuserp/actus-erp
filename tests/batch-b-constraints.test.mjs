@@ -412,7 +412,7 @@ test("source: constraint sits at the top of My Day and the page asks six questio
   const crm = fs.readFileSync(path.join(root, "src", "app", "erp", "crm-app.js"), "utf8");
   const myDay = crm.slice(crm.indexOf("function renderMyDay()"));
   assert.ok(myDay.indexOf("myDayConstraint") < myDay.indexOf('myDaySection("Overdue"'), "constraint card is above the task lists");
-  assert.ok(crm.includes('fetch("/api/constraints?entity="'), "My Day reads the constraint analysis");
+  assert.ok(crm.includes('previewFetch("/api/constraints?entity="'), "My Day reads the constraint analysis");
   const page = fs.readFileSync(path.join(root, "src", "app", "constraints", "page.tsx"), "utf8");
   for (const q of ["What is limiting growth?", "What is the evidence?", "Which process?", "How much profit is unlocked?", "Who owns it?", "What did the intervention do?"]) {
     assert.ok(page.includes(q), q);

@@ -287,7 +287,7 @@ export async function POST(request: Request) {
       const deliveryId = text(body, "deliveryId");
       if (!deliveryId) return authJson({ error: "Pick a delivery first." }, 400);
       const delivery = action === "rerun-delivery"
-        ? await rerunDelivery(db, entity, deliveryId, session.name)
+        ? await rerunDelivery(db, entity, deliveryId, session.name, undefined, text(body, "requestId") || text(body, "idempotencyKey"))
         : await replayDelivery(db, entity, deliveryId, session.name);
       const dispatched = await processOutbox(db, { entity, limit: 10 }).catch(() => []);
       return authJson({ delivery, dispatched });

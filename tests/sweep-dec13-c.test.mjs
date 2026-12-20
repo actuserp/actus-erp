@@ -70,7 +70,7 @@ test("audit actor credits the signed-in name when no profile row matches", () =>
 });
 
 test("plaid calls carry the active entity and the panel is entity scoped", () => {
-  assert.match(client, /plaidStatus: function \(\) \{ return fetch\("\/api\/plaid\/status\?entity="/);
+  assert.match(client, /plaidStatus: function \(\) \{ return previewFetch\("\/api\/plaid\/status\?entity="/);
   assert.match(client, /plaidSync: function \(\) \{ return apiCall\("\/api\/plaid\/sync", \{ entity: state\.activeEntity \}\)/);
   assert.match(client, /var plMine = !PLAID\.entity \|\| PLAID\.entity === state\.activeEntity/);
   const state = fs.readFileSync(path.join(root, "src/lib/state.ts"), "utf8");

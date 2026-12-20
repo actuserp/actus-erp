@@ -6,7 +6,8 @@
 // a bank is not the same as removing the Plaid account.
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
-import { resolveEntity } from "@/lib/ai";
+import { decidePermission } from "@/lib/permission-matrix";
+import { resolveEntityStrict } from "@/lib/route-auth";
 import { createPlaidClient, plaidTableError, removePlaidItem } from "@/lib/plaid";
 import { deletePlaidConnection, getPlaidAccessToken, getPlaidConnection, getPlaidSettings } from "@/lib/plaid-store";
 
@@ -22,7 +23,11 @@ export async function POST(request: Request) {
   } catch {
     body = null;
   }
-  const entity = resolveEntity(session, body && typeof body.entity === "string" ? body.entity : null);
+  const entity = resolveEntityStrict(session, body && typeof body.entity === "string" ? body.entity : null);
+  if (!entity) return authJson({ error: "You do not have access to that business." }, 403);
+  if (!decidePermission({ role: session.role, action: "admin", resource: "integrations", entityAllowed: true }).allowed) {
+    return authJson({ error: "Your role cannot do that with this bank connection." }, 403);
+  }
   const db = getDb();
   try {
     const conn = await getPlaidConnection(entity, db);

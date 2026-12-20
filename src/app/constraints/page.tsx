@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useState } from "react";
 import StandaloneShell from "@/components/StandaloneShell";
 import { useConfirm } from "@/components/ConfirmModal";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 type Signal = { id: string; label: string; side: string; detail: string; weight: number; score: number; count: number; amount: number };
 type FunnelStage = { stage: string; label: string; measured: string; detail: string; health: string };
@@ -149,7 +150,7 @@ export default function ConstraintsPage() {
       if (targetWins) params.set("targetWins", targetWins);
       if (extraHours) params.set("extraCapacityHours", extraHours);
       if (changeCost) params.set("changeCost", changeCost);
-      const res = await fetch("/api/constraints?" + params.toString());
+      const res = await guardedFetch("/api/constraints?" + params.toString());
       const body = (await res.json()) as Analysis & { error?: string };
       if (!res.ok) {
         setAnalysis(null);
@@ -203,7 +204,7 @@ export default function ConstraintsPage() {
     setSaving(label);
     setError("");
     try {
-      const res = await fetch("/api/constraints", {
+      const res = await guardedFetch("/api/constraints", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...payload, entity: pickedEntity() }),
@@ -243,7 +244,7 @@ export default function ConstraintsPage() {
           .map((f) => `- Source problem: ${f.detail} Fix: ${f.fix}`),
         ...analysis.signals.map((s) => `- ${s.label}: ${s.detail}`),
       ].join("\n");
-      const res = await fetch("/api/ai/chat", {
+      const res = await guardedFetch("/api/ai/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: `${summary}\n\nThe user asks: ${question}`, history: next.slice(-10) }),

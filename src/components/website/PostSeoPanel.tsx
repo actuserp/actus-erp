@@ -15,6 +15,7 @@
 import { useEffect, useState } from "react";
 import SeoSnippetPreview from "./SeoSnippetPreview";
 import type { SeoAnalysis } from "@/lib/website/seo-analysis";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 export type PostSeoPanelProps = {
   targetId: string;
@@ -46,7 +47,7 @@ export default function PostSeoPanel({ targetId, bodyText = "", headings = [], i
 
   useEffect(() => {
     let cancelled = false;
-    fetch(`/api/website/seo?targetId=${encodeURIComponent(targetId)}`)
+    guardedFetch(`/api/website/seo?targetId=${encodeURIComponent(targetId)}`)
       .then((r) => r.json())
       .then((j) => {
         if (cancelled || !j.ok) return;
@@ -71,7 +72,7 @@ export default function PostSeoPanel({ targetId, bodyText = "", headings = [], i
 
   const save = async () => {
     setNote("Saving…");
-    const res = await fetch("/api/website/seo", {
+    const res = await guardedFetch("/api/website/seo", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...row }),
@@ -82,7 +83,7 @@ export default function PostSeoPanel({ targetId, bodyText = "", headings = [], i
 
   const runAnalysis = async () => {
     setNote("Checking…");
-    const res = await fetch("/api/website/seo", {
+    const res = await guardedFetch("/api/website/seo", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ targetId, analyze: { bodyText, headings, images } }),

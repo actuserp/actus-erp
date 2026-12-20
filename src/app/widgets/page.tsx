@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import StandaloneShell from "@/components/StandaloneShell";
 import { useConfirm } from "@/components/ConfirmModal";
 import { widgetDocument } from "@/lib/widget-runtime";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 type Block = {
   type: string; appKind?: string; title?: string; body?: string; src?: string;
@@ -91,7 +92,7 @@ export default function WidgetsPage() {
   const previewRef = useRef<HTMLIFrameElement>(null);
 
   const load = useCallback(async (wantEntity: string) => {
-    const res = await fetch("/api/widgets" + (wantEntity ? `?entity=${encodeURIComponent(wantEntity)}` : ""));
+    const res = await guardedFetch("/api/widgets" + (wantEntity ? `?entity=${encodeURIComponent(wantEntity)}` : ""));
     const json = await res.json().catch(() => ({}));
     if (!res.ok) {
       setMessage(json.error || "Sign in to use the Widget Library.");
@@ -115,7 +116,7 @@ export default function WidgetsPage() {
   async function post(body: Record<string, unknown>) {
     setBusy(true);
     try {
-      const res = await fetch("/api/widgets", {
+      const res = await guardedFetch("/api/widgets", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ entity, ...body }),

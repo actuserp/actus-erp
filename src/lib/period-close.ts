@@ -111,6 +111,11 @@ export async function closedPeriodFor(db: ActusDb, entity: string, date: string)
 }
 
 export async function assertPeriodOpen(db: ActusDb, entity: string, date: string): Promise<void> {
+  // A malformed date must never read as an open period: the lock
+  // compares ISO strings, so "2026-2-3" would slip past a closed
+  // February. Refuse it here, at the shared boundary.
+  assertIsoDate(date, "Journal entry date");
+  if (!entity?.trim()) throw new Error("A journal entry needs a business before its period can be checked.");
   const closed = await closedPeriodFor(db, entity, date);
   if (closed) throw new PeriodClosedError(entity, date);
 }
@@ -147,6 +152,19 @@ async function closePeriodInTx(
   const existing = await closedPeriodFor(db, input.entity, input.periodStart);
   if (existing && existing.periodStart === input.periodStart && existing.periodEnd === input.periodEnd) {
     return existing;
+  }
+  // Overlapping closes make reopen ambiguous: reopening one row
+  // would leave the overlap still locked with no clear owner.
+  // Exact re-close above is the idempotent retry; anything else
+  // that overlaps a closed period is refused by name.
+  const closes = await listPeriodCloses(db, input.entity);
+  const overlap = closes.find((c) =>
+    c.status === "closed" && c.periodStart <= input.periodEnd && input.periodStart <= c.periodEnd);
+  if (overlap) {
+    throw new Error(
+      `That period overlaps the closed period ${overlap.periodStart} to ${overlap.periodEnd} for this business. ` +
+      "Reopen that period first, or close a period that does not overlap it."
+    );
   }
   const id = "pc-" + input.entity.replace(/[^A-Za-z0-9]+/g, "-").toLowerCase() + "-" + input.periodStart + "-" + input.periodEnd;
   const now = new Date().toISOString();

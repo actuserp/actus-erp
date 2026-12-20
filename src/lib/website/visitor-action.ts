@@ -236,3 +236,46 @@ export function publicationDiff(
       .sort(),
   };
 }
+
+// A-plan 25 guard (Dec 20, 2026): lead capture idempotency across
+// the CRM inbox. A double submit creates one lead in the right
+// business and keeps the first source attribution.
+
+export function leadSubmissionDecision(input: {
+  formId: string;
+  entity: string;
+  idempotencyKey?: string | null;
+  email: string;
+  consent: boolean;
+  source: string;
+  existing: { id: string; entity: string; email: string; source: string; idempotencyKey: string }[];
+}) {
+  const key = (input.idempotencyKey ?? "").trim();
+  const email = normalizeEmail(input.email);
+  if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+    return { ok: false as const, reason: "Add a valid email address." };
+  }
+  const prior = key
+    ? input.existing.find((l) => l.entity === input.entity && l.idempotencyKey === key)
+    : undefined;
+  if (prior) {
+    return {
+      ok: true as const,
+      duplicate: true,
+      leadId: prior.id,
+      entity: prior.entity,
+      source: prior.source,
+      consentRecorded: input.consent,
+    };
+  }
+  const id = idempotentSubmissionId(input.formId, key) ??
+    "wf-s-" + createHash("sha256").update(`${input.entity}\n${email}\n${input.source}`).digest("hex").slice(0, 24);
+  return {
+    ok: true as const,
+    duplicate: false,
+    leadId: id,
+    entity: input.entity,
+    source: input.source.trim().slice(0, 200) || "website form",
+    consentRecorded: input.consent,
+  };
+}

@@ -36,6 +36,7 @@
 
 import { getDb } from "@/lib/db";
 import { jsonResponse, touchMeta } from "@/lib/crm-server";
+import { isResponse, requirePermission } from "@/lib/route-auth";
 import { getClient, getMode } from "@/lib/stripe";
 
 export const dynamic = "force-dynamic";
@@ -115,6 +116,10 @@ async function readCustom(db: ReturnType<typeof getDb>, colId: string, rowId: st
 }
 
 export async function POST(request: Request) {
+  // A03 matrix: payment actions are accounting writes
+  // (Admin, Owner, Manager, or Finance) in an assigned business.
+  const gate = await requirePermission(request, { action: "update", resource: "accounting" });
+  if (isResponse(gate)) return gate;
   const body = (await request.json().catch(() => null)) as { invoiceId?: unknown; method?: unknown; customerId?: unknown } | null;
   if (!body || typeof body.invoiceId !== "string" || !body.invoiceId) {
     return jsonResponse({ error: "invoiceId required" }, 400);

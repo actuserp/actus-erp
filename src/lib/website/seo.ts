@@ -835,3 +835,43 @@ export async function speedScores(): Promise<SpeedScore[]> {
     return { pageId: p.id, title: p.title, slug: p.slug, score: Math.max(0, score), weightKb, images: p.images.length, blocking, notes };
   }));
 }
+
+// A-plan 24/25 guards (Dec 20, 2026): one canonical URL per public
+// item on the declared host, and private previews out of search.
+
+/** Resolve the canonical for a public item. A saved canonical on a
+ * different host, with credentials, or with a query string is
+ * replaced by the item's own URL on the declared origin, so search
+ * engines never get pointed at another site or a tracking variant.
+ * Unpublished items get noindex and no sitemap entry. */
+export function resolveCanonicalUrl(input: {
+  savedCanonical?: string;
+  origin: string;
+  path: string;
+  published: boolean;
+}) {
+  const origin = input.origin.replace(/\/$/, "");
+  const own = origin + (input.path.startsWith("/") ? input.path : "/" + input.path);
+  let canonical = own;
+  let replaced = false;
+  const saved = (input.savedCanonical ?? "").trim();
+  if (saved) {
+    try {
+      const url = new URL(saved, origin);
+      const declared = new URL(origin);
+      if (url.origin === declared.origin && !url.username && !url.password && !url.search) {
+        canonical = url.origin + url.pathname;
+      } else {
+        replaced = true;
+      }
+    } catch {
+      replaced = true;
+    }
+  }
+  return {
+    canonical,
+    replacedSavedCanonical: replaced,
+    robots: input.published ? "index, follow" : "noindex, nofollow",
+    inSitemap: input.published,
+  };
+}

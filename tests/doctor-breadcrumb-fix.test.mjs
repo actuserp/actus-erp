@@ -44,7 +44,7 @@ test("health doctor preview, named confirm, run, result counts",()=>{
  const h=read("src/app/health/page.tsx");
  assert.match(h,/<h2 id="doctor-heading">Doctor<\/h2>/);
  assert.match(h,/preview: true/); assert.match(h,/Run repair/);
- assert.match(h,/confirm\(\{\s*title: `Run doctor repair for these/); assert.doesNotMatch(h,/window\.confirm/);
+ assert.match(h,/confirm\(\{\s*title: `Run doctor repair \$\{repair\.previewHash/); assert.doesNotMatch(h,/window\.confirm/);
  assert.match(h,/Last repair result/); assert.match(h,/second preview is empty/);
  assert.doesNotMatch(h,/never\s+migrates, seeds, or repairs/);
 });

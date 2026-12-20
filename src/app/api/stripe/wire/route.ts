@@ -1,5 +1,6 @@
 import { getDb } from "@/lib/db";
 import { jsonResponse, localToday } from "@/lib/crm-server";
+import { isResponse, requirePermission } from "@/lib/route-auth";
 import { feeTable } from "@/lib/payment-fees";
 import { maskAccountNumber, readWireSettings, wireSettingsComplete } from "@/lib/wire-settings";
 import {
@@ -74,6 +75,10 @@ async function writeCustom(db: ReturnType<typeof getDb>, dbKey: string, colId: s
 }
 
 export async function GET(request: Request) {
+  // Wire instructions include bank account details: export-level
+  // accounting access (Manager, Finance, Admin, or Owner).
+  const gate = await requirePermission(request, { action: "export", resource: "accounting" });
+  if (isResponse(gate)) return gate;
   const invoiceId = new URL(request.url).searchParams.get("invoiceId") || "";
   const db = getDb();
   const settings = await readWireSettings(db);
@@ -105,6 +110,10 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  // A03 matrix: payment actions are accounting writes
+  // (Admin, Owner, Manager, or Finance) in an assigned business.
+  const gate = await requirePermission(request, { action: "update", resource: "accounting" });
+  if (isResponse(gate)) return gate;
   const body = (await request.json().catch(() => null)) as { invoiceId?: unknown; action?: unknown; method?: unknown } | null;
   if (!body || typeof body.invoiceId !== "string" || !body.invoiceId) {
     return jsonResponse({ error: "invoiceId required" }, 400);

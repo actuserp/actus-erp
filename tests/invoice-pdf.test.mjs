@@ -31,7 +31,7 @@ test("source: the invoice panel offers the PDF download and says email is not av
 });
 
 test("source: the invoice panel, Stripe settings, and Connected apps all read /api/stripe/status", () => {
-  assert.ok(clientJs.includes('fetch("/api/stripe/status")'), "nothing fetches the Stripe status route");
+  assert.ok(clientJs.includes('previewFetch("/api/stripe/status")'), "nothing fetches the Stripe status route");
   assert.ok(clientJs.includes("fetchStripeStatus"), "no shared Stripe status fetch exists");
   assert.ok(clientJs.includes("Set via environment."), "Stripe settings never marks env-supplied keys");
   assert.ok(clientJs.includes('app === "stripe"'), "Connected apps never derives the Stripe row");

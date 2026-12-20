@@ -4,6 +4,7 @@ import { jsonResponse } from "@/lib/crm-server";
 import { reverseJournalEntry } from "@/lib/journal-posting";
 import { seedRowCells } from "@/lib/write-guards";
 import { normalizeEntityTag } from "@/lib/company-access";
+import { decidePermission } from "@/lib/permission-matrix";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -28,6 +29,11 @@ export async function POST(request: Request) {
   if (!entry) return jsonResponse({ error: "That journal entry does not exist." }, 404);
   if (!session.entities.includes(normalizeEntityTag(entry[4]))) {
     return jsonResponse({ error: "You do not have access to that business." }, 403);
+  }
+  // A03 matrix: reversing a posted entry is an accounting write
+  // (Admin, Owner, Manager, or Finance), never Viewer/Staff.
+  if (!decidePermission({ role: session.role, action: "update", resource: "accounting", entityAllowed: true }).allowed) {
+    return jsonResponse({ error: "Your role cannot reverse journal entries." }, 403);
   }
   try {
     const posted = await reverseJournalEntry(db, {

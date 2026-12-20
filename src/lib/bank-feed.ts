@@ -129,3 +129,74 @@ export function parseFeedRow(headers: string[], row: string[]): { date: string; 
   const description = descIdx !== -1 && descIdx !== payeeIdx ? (row[descIdx] || "").trim() : payee;
   return { date: row[dateIdx].trim(), payee: payee || description, description, amount: neg ? -Math.abs(amount) : amount };
 }
+
+// A-plan 28 guards (Dec 20, 2026): duplicate import and
+// pending-to-posted dedupe, closed-period refusal, account masking.
+
+export type BankImportTxn = {
+  providerId?: string;
+  accountId: string;
+  date: string;
+  payee: string;
+  amountCents: number;
+  state: "pending" | "posted";
+};
+
+export function bankTxnKey(txn: BankImportTxn): string {
+  if (txn.providerId?.trim()) return `${txn.accountId}|provider|${txn.providerId.trim()}`;
+  return `${txn.accountId}|${txn.date}|${normalizePayee(txn.payee)}|${txn.amountCents}`;
+}
+
+/** Replay-safe import: the same provider transaction arriving again,
+ * or pending then posted, reconciles once. A posted row replaces
+ * its pending twin; a corrected date on the same provider id is an
+ * update, not a second transaction. */
+export function dedupeBankTransactions(existing: BankImportTxn[], incoming: BankImportTxn[]) {
+  const byKey = new Map<string, BankImportTxn>();
+  for (const txn of existing) byKey.set(bankTxnKey(txn), txn);
+  let added = 0;
+  let updated = 0;
+  let duplicates = 0;
+  for (const txn of incoming) {
+    const key = bankTxnKey(txn);
+    const prior = byKey.get(key);
+    if (!prior) {
+      byKey.set(key, txn);
+      added += 1;
+    } else if (prior.state === "pending" && txn.state === "posted") {
+      byKey.set(key, txn);
+      updated += 1;
+    } else if (prior.date !== txn.date && txn.providerId) {
+      byKey.set(key, { ...prior, date: txn.date, state: txn.state });
+      updated += 1;
+    } else {
+      duplicates += 1;
+    }
+  }
+  const transactions = [...byKey.values()];
+  return {
+    transactions,
+    added,
+    updated,
+    duplicates,
+    totalCents: transactions.filter((t) => t.state === "posted").reduce((s, t) => s + t.amountCents, 0),
+  };
+}
+
+export function bankImportDecision(input: { date: string; periodClosedThrough?: string; consentExpired?: boolean }) {
+  if (input.consentExpired) return { ok: false, reason: "Bank consent expired. Reconnect the account before importing." };
+  if (input.periodClosedThrough && input.date <= input.periodClosedThrough) {
+    return { ok: false, reason: "That date falls in a closed period. Post a correction in the open period instead." };
+  }
+  return { ok: true, reason: "import allowed" };
+}
+
+/** Restricted viewers see a masked account label, never the number. */
+export function maskedBankAccountLabel(input: { accountNumber: string; bankName?: string; canSeeFull: boolean }) {
+  const digits = input.accountNumber.replace(/\D/g, "");
+  const masked = digits.length <= 4 ? "****" : "****" + digits.slice(-4);
+  return {
+    label: `${input.bankName?.trim() ? input.bankName.trim() + " " : ""}${input.canSeeFull ? input.accountNumber : masked}`,
+    masked: !input.canSeeFull,
+  };
+}

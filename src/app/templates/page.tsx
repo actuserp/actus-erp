@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useState } from "react";
 import StandaloneShell from "@/components/StandaloneShell";
 import { useConfirm } from "@/components/ConfirmModal";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 type Business = { entity: string; name: string };
 type TemplateCard = {
@@ -40,7 +41,7 @@ export default function TemplatesPage() {
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async (wantEntity: string) => {
-    const res = await fetch("/api/templates" + (wantEntity ? `?entity=${encodeURIComponent(wantEntity)}` : ""));
+    const res = await guardedFetch("/api/templates" + (wantEntity ? `?entity=${encodeURIComponent(wantEntity)}` : ""));
     const json = await res.json().catch(() => ({}));
     if (!res.ok) {
       setMessage(json.error || "Sign in as an Admin or Manager to use templates.");
@@ -61,7 +62,7 @@ export default function TemplatesPage() {
     setBusy(true);
     setMessage("");
     try {
-      const res = await fetch("/api/templates", {
+      const res = await guardedFetch("/api/templates", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ entity, ...body }),

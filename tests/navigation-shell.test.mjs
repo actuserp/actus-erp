@@ -235,7 +235,7 @@ test("source: the account menu lists Backups, Audit log, System health, and Visi
 
 test("source: the account menu hides governed pages from the visibility map", () => {
   assert.ok(
-    crmAppSrc.includes('fetch("/api/visibility?items=drive,ai,usage,backup,audit,health,constraints")'),
+    crmAppSrc.includes('previewFetch("/api/visibility?items=drive,ai,usage,backup,audit,health,constraints")'),
     "the app does not fetch the batch visibility answer"
   );
   assert.ok(crmAppSrc.includes("var STANDALONE_VISIBLE = { drive: true"), "no STANDALONE_VISIBLE map");

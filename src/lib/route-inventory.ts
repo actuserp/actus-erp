@@ -140,3 +140,126 @@ export function routeByRoleReport(roles: { role: string; permissions: string[] }
     ).map((r) => ({ route: r.route, shell: r.shell, activeSection: r.activeSection })),
   }));
 }
+
+/* ---------------- Shell route matrix (A04) ----------------
+ * The browser matrix is generated from the inventory, not written
+ * by hand: every staff route, at four widths, through loading,
+ * error, deep link, reload, entity switch, and Back, compared
+ * against /erp in the same state. The checks name the exact shell
+ * pieces that must survive; a screenshot run records pass/fail per
+ * cell. String checks alone miss visual drift, so the matrix is
+ * the checklist a human reviews changed screenshots against. */
+
+export const SHELL_VIEWPORTS = [390, 768, 1024, 1440] as const;
+export const SHELL_STATES = [
+  "loading",
+  "error",
+  "deep-link",
+  "reload",
+  "entity-switch",
+  "back",
+  "role-change",
+] as const;
+export const SHELL_CHECKS = [
+  "entity-rail",
+  "module-sidebar",
+  "subsidebar",
+  "one-search",
+  "back-button",
+  "collapse-state",
+  "keyboard-navigation",
+  "no-crm-your-3",
+  "no-clipped-controls",
+  "no-overlapping-sticky-headers",
+] as const;
+
+/** StandaloneShell active key per staff route; /erp is the shell itself. */
+export const SHELL_KEY_BY_ROUTE: Record<string, string> = {
+  "/erp": "erp",
+  "/ai": "ai",
+  "/audit": "audit",
+  "/backup": "backup",
+  "/constraints": "constraints",
+  "/drive": "drive",
+  "/health": "health",
+  "/onboarding": "onboarding",
+  "/settings/visibility": "visibility",
+  "/templates": "templates",
+  "/usage": "usage",
+  "/hosted-lab": "hosted-lab",
+  "/waitlist": "waitlist",
+  "/widgets": "widgets",
+  "/website-admin": "website-admin",
+  "/website-preview": "website-preview",
+};
+
+export type ShellMatrixCell = {
+  route: string;
+  shellKey: string;
+  activeSection: string;
+  viewport: number;
+  state: string;
+  checks: readonly string[];
+};
+
+export function shellRouteMatrix(): ShellMatrixCell[] {
+  const cells: ShellMatrixCell[] = [];
+  for (const entry of CLASSIFIED_ROUTES) {
+    if (entry.surface !== "staff") continue;
+    const shellKey = SHELL_KEY_BY_ROUTE[entry.route];
+    if (!shellKey) continue;
+    for (const viewport of SHELL_VIEWPORTS) {
+      for (const state of SHELL_STATES) {
+        cells.push({
+          route: entry.route,
+          shellKey,
+          activeSection: entry.activeSection,
+          viewport,
+          state,
+          checks: SHELL_CHECKS,
+        });
+      }
+    }
+  }
+  return cells;
+}
+
+/**
+ * Source-level matrix problems: a staff route with no shell key, a
+ * staff page that does not render StandaloneShell with its key, a
+ * public or embedded page that renders ERP shell pieces, or CRM
+ * "Your 3" copy anywhere in a page source. The test feeds every
+ * page.tsx in the checkout through here.
+ */
+export function shellMatrixProblems(
+  pages: { route: string; source: string }[]
+): string[] {
+  const problems: string[] = [];
+  for (const entry of CLASSIFIED_ROUTES) {
+    if (entry.surface === "staff" && !SHELL_KEY_BY_ROUTE[entry.route]) {
+      problems.push(`${entry.route}: staff route has no shell key`);
+    }
+  }
+  for (const page of pages) {
+    const entry = routeInventoryEntry(page.route);
+    if (!entry) {
+      problems.push(`${page.route}: page route is not classified`);
+      continue;
+    }
+    if (/Your 3/.test(page.source)) problems.push(`${page.route}: CRM "Your 3" copy present`);
+    if (entry.surface === "staff" && entry.route !== "/erp") {
+      const key = SHELL_KEY_BY_ROUTE[entry.route];
+      if (!page.source.includes('from "@/components/StandaloneShell"')) {
+        problems.push(`${page.route}: staff page does not render StandaloneShell`);
+      } else if (key && !page.source.includes(`<StandaloneShell active="${key}">`)) {
+        problems.push(`${page.route}: StandaloneShell active key is not "${key}"`);
+      }
+    }
+    if (entry.surface === "public" || entry.surface === "embedded") {
+      if (page.source.includes("StandaloneShell") || page.source.includes("ErpShell")) {
+        problems.push(`${page.route}: ${entry.surface} page renders ERP shell pieces`);
+      }
+    }
+  }
+  return problems;
+}

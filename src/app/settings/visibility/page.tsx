@@ -17,6 +17,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import StandaloneShell from "@/components/StandaloneShell";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 type VisibilityRow = { itemKey: string; subjectType: "role" | "user"; subjectId: string; visible: boolean };
 type GovernedItem = { key: string; label: string; description: string; rows: VisibilityRow[] };
@@ -46,7 +47,7 @@ export default function VisibilitySettingsPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch("/api/visibility");
+      const res = await guardedFetch("/api/visibility");
       const body = (await res.json()) as Matrix & { error?: string };
       if (!res.ok) {
         setMatrix(null);
@@ -76,7 +77,7 @@ export default function VisibilitySettingsPage() {
       setSaving(`Saving ${subjectType} ${subjectId}…`);
       setError("");
       try {
-        const res = await fetch("/api/visibility", {
+        const res = await guardedFetch("/api/visibility", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ item: itemKey, subjectType, subjectId, visible }),

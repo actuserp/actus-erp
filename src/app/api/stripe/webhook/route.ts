@@ -20,6 +20,10 @@
 //     event. Deduplicated on the payment intent id, so the two events
 //     for one Checkout payment record exactly one payment and one
 //     journal entry.
+//   charge.refunded — amount_refunded is cumulative, so only the
+//     unposted remainder posts. refund.created carries its own
+//     amount and posts once by refund id. A partial refund reopens
+//     the invoice balance; it never deletes the original payment.
 // Anything else is acknowledged (200, ignored) so Stripe stops
 // retrying it. A delivery whose session/intent points at no invoice
 // is likewise acknowledged as ignored, not retried forever.
@@ -38,6 +42,7 @@ import {
   centsToDollars,
   findInvoiceForStripe,
   recordStripePayment,
+  recordStripeRefund,
   stripeDate,
 } from "@/lib/stripe-payments";
 
@@ -159,6 +164,63 @@ export async function POST(request: Request) {
       amountPaid: result.amountPaid,
       amountOwed: result.amountOwed,
       amount: centsToDollars(amountCents),
+    });
+  }
+
+  if (event.type === "charge.refunded" || event.type === "refund.created") {
+    const obj = event.data.object as unknown as Record<string, unknown>;
+    const paymentIntentId =
+      typeof obj.payment_intent === "string" ? obj.payment_intent : null;
+    if (!paymentIntentId) {
+      return jsonResponse({ ok: true, ignored: true, reason: "Refund names no payment intent." });
+    }
+    const cumulative = event.type === "charge.refunded";
+    const amountCents = cumulative
+      ? Number(obj.amount_refunded ?? 0)
+      : Number(obj.amount ?? 0);
+    if (!Number.isSafeInteger(amountCents) || amountCents <= 0) {
+      return jsonResponse({ ok: true, ignored: true, reason: "Refund has no amount." });
+    }
+    if (!cumulative && obj.status && obj.status !== "succeeded") {
+      return jsonResponse({ ok: true, ignored: true, reason: "Refund has not succeeded yet." });
+    }
+    // The charge carries its refunds; the newest one is this
+    // event's refund, so a refund.created for the same money and
+    // this cumulative event dedupe on the same refund id instead
+    // of posting twice. Without the list, the event id keys it and
+    // the cumulative plan still stops a replay posting again.
+    const refunds = (obj.refunds as { data?: { id?: string; created?: number }[] } | undefined)?.data ?? [];
+    const newestRefund = [...refunds].sort(
+      (a, b) => (b.created ?? 0) - (a.created ?? 0) || String(b.id).localeCompare(String(a.id))
+    )[0];
+    const refundId = cumulative
+      ? (newestRefund?.id ?? event.id)
+      : String(obj.id ?? event.id);
+    const invoiceId = await findInvoiceForStripe(db, { paymentIntentId });
+    const result = await recordStripeRefund(
+      {
+        invoiceId: invoiceId ?? undefined,
+        stripePaymentId: paymentIntentId,
+        refundId,
+        amountCents,
+        cumulative,
+        date: eventDate(event),
+        eventId: event.id,
+      },
+      db
+    );
+    return jsonResponse({
+      ok: true,
+      refunded: true,
+      alreadyRecorded: result.alreadyRecorded,
+      duplicateEvent: result.duplicateEvent,
+      paymentId: result.paymentId,
+      paymentNumber: result.paymentNumber,
+      journalEntryId: result.journalEntryId,
+      invoiceStatus: result.invoiceStatus,
+      amountPaid: result.amountPaid,
+      amountOwed: result.amountOwed,
+      refundedTotal: result.refundedTotal,
     });
   }
 

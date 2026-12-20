@@ -700,3 +700,72 @@ export function widgetMigrationDryRun(
   if (!changes.length && !problems.length) changes.push("No data changes; stored widget data and approval history carry over unchanged.");
   return { compatible: problems.length === 0, changes, problems };
 }
+
+// A-plan 22 guards (Dec 20, 2026): sandbox policy, server-side write
+// authorization, private visibility, and rollback without state loss.
+
+const WIDGET_WRITE_KINDS = new Set<string>(WIDGET_ACTION_KINDS); // every declared action mutates or sends
+
+/** Sandbox policy for reviewed widget code: no external network, no
+ * unsupported operations, bridge methods only from the manifest. */
+export function widgetSandboxPolicy(manifest: WidgetContractManifest) {
+  const errors = validateWidgetContract(manifest);
+  const actions = Array.isArray(manifest.actions) ? (manifest.actions as WidgetActionDecl[]) : [];
+  const unsupported = actions.map((a) => String(a.kind)).filter((k) => !(WIDGET_ACTION_KINDS as readonly string[]).includes(k));
+  return {
+    ok: errors.length === 0 && unsupported.length === 0,
+    errors,
+    unsupported,
+    externalNetwork: false,
+    bridgeMethods: actions.map((a) => a.kind),
+    killSwitch: true,
+  };
+}
+
+/** Server-side authorization for one widget action. Viewer and
+ * Contractor never write through a widget, a private widget is
+ * invisible to others until shared, and undeclared actions deny. */
+export function authorizeWidgetAction(input: {
+  manifest: WidgetContractManifest;
+  actionId: string;
+  role: string;
+  ownerEmail: string;
+  actorEmail: string;
+  shared: boolean;
+  killed?: boolean;
+}) {
+  if (input.killed) return { allowed: false, reason: "This widget is disabled by the kill switch." };
+  const isOwner = input.ownerEmail.trim().toLowerCase() === input.actorEmail.trim().toLowerCase();
+  if (!isOwner && !input.shared) return { allowed: false, reason: "This private widget is not shared with you." };
+  const actions = Array.isArray(input.manifest.actions) ? (input.manifest.actions as WidgetActionDecl[]) : [];
+  const action = actions.find((a) => a.id === input.actionId);
+  if (!action) return { allowed: false, reason: "That action is not declared in the widget manifest." };
+  if (WIDGET_WRITE_KINDS.has(String(action.kind)) && ["Viewer", "Contractor"].includes(input.role)) {
+    return { allowed: false, reason: "Your role can read this widget. Writes need a Staff, Manager, or Admin teammate." };
+  }
+  if (action.role && action.role !== input.role && input.role !== "Admin") {
+    return { allowed: false, reason: `This action needs the ${action.role} role.` };
+  }
+  return { allowed: true, reason: "declared action, authorized role", write: WIDGET_WRITE_KINDS.has(String(action.kind)) };
+}
+
+/** Rollback repoints to an earlier version and keeps widget state;
+ * rolling forward again stays possible from the same history. */
+export function planWidgetRollback(input: {
+  versions: { version: number; digest: string }[];
+  currentVersion: number;
+  targetVersion: number;
+  stateKeys: string[];
+}) {
+  const target = input.versions.find((v) => v.version === input.targetVersion);
+  if (!target) return { ok: false, reason: "That widget version does not exist." };
+  if (input.targetVersion === input.currentVersion) return { ok: false, reason: "Already on that version." };
+  return {
+    ok: true,
+    fromVersion: input.currentVersion,
+    toVersion: target.version,
+    digest: target.digest,
+    preservedStateKeys: [...input.stateKeys],
+    historyKept: true,
+  };
+}

@@ -515,7 +515,7 @@ async function openTasks(db: ActusDb, entity: string) {
     seedColumnIndex(db, "projects:tasks", "Due", 3),
   ]);
   return rows
-    .filter((r) => String(r.cells[entityIdx] ?? "Entity 1") === entity)
+    .filter((r) => (String(r.cells[entityIdx] ?? "").trim() || "Entity 1") === entity)
     .filter((r) => OPEN_TASK_STATUSES.has(String(r.cells[statusIdx] ?? "").trim().toLowerCase()))
     .map((r) => ({
       id: r.id, title: String(r.cells[1] ?? ""), status: String(r.cells[statusIdx] ?? ""),
@@ -532,7 +532,7 @@ async function pendingApprovals(db: ActusDb, entity: string) {
     seedColumnIndex(db, key, "Due", 5),
   ]);
   return rows
-    .filter((r) => String(r.cells[entityIdx] ?? "Entity 1") === entity)
+    .filter((r) => (String(r.cells[entityIdx] ?? "").trim() || "Entity 1") === entity)
     .filter((r) => String(r.cells[statusIdx] ?? "").trim().toLowerCase() === "pending")
     .map((r) => ({
       id: r.id, title: String(r.cells[1] ?? ""), type: String(r.cells[2] ?? ""),
@@ -552,11 +552,11 @@ export async function ensureVacancyCoverageTask(
   const occ = occupantsAt(assignments.map(toAssignmentRow), roleId, at);
   if (occ.primaryUserIds.length) return { created: false, task: null, reason: "Role has a primary occupant." };
   const day = at.slice(0, 10);
-  const taskId = `vacancy-${roleId}-${day}`;
-  const existing = (await readSeedRows(db, "projects:tasks")).find((r) => r.id === taskId);
-  if (existing) {
-    return { created: false, task: { id: taskId, title: String(existing.cells[1] ?? "") }, reason: "Coverage task already open for today." };
-  }
+  // A08 dedupe: one open coverage task per vacant role per
+  // business, across days. Yesterday's still-open task is the
+  // coverage task; a new day must not stack a second one, and a
+  // same-id task in another business or already done must not
+  // block or impersonate this business's task.
   const [entityIdx, assignedIdx, statusIdx, dueIdx, priorityIdx] = await Promise.all([
     seedColumnIndex(db, "projects:tasks", "Entity", 6),
     seedColumnIndex(db, "projects:tasks", "Assigned to", 5),
@@ -564,6 +564,24 @@ export async function ensureVacancyCoverageTask(
     seedColumnIndex(db, "projects:tasks", "Due", 3),
     seedColumnIndex(db, "projects:tasks", "Priority", 4),
   ]);
+  const taskRows = await readSeedRows(db, "projects:tasks");
+  const openExisting = taskRows.find((r) =>
+    r.id.startsWith(`vacancy-${roleId}-`) &&
+    (String(r.cells[entityIdx] ?? "").trim() || "Entity 1") === entity &&
+    OPEN_TASK_STATUSES.has(String(r.cells[statusIdx] ?? "").trim().toLowerCase()));
+  if (openExisting) {
+    return {
+      created: false,
+      task: { id: openExisting.id, title: String(openExisting.cells[1] ?? "") },
+      reason: "Coverage task already open for this vacant role.",
+    };
+  }
+  let taskId = `vacancy-${roleId}-${day}`;
+  if (taskRows.some((r) => r.id === taskId)) {
+    let n = 2;
+    while (taskRows.some((r) => r.id === `${taskId}-${n}`)) n += 1;
+    taskId = `${taskId}-${n}`;
+  }
   const width = Math.max(entityIdx, assignedIdx, statusIdx, dueIdx, priorityIdx) + 1;
   const cells: unknown[] = Array.from({ length: width }, () => "");
   const due = new Date(Date.parse(at) + 7 * 86400000).toISOString().slice(0, 10);
@@ -1004,6 +1022,9 @@ export async function transferRunVisit(
       throw new Error("This visit already has a handoff waiting for acceptance.");
     }
     const acceptMinutes = input.acceptByMinutes ?? (Number(step?.responseMinutes ?? 0) || 240);
+    if (!Number.isFinite(acceptMinutes) || acceptMinutes <= 0 || acceptMinutes > 7 * 24 * 60) {
+      throw new Error("The accept-by window must be between 1 minute and 7 days.");
+    }
     const acceptBy = new Date(Date.parse(at) + acceptMinutes * 60000).toISOString();
     const transferId = newId("xfer");
     const resultingRevision = detail.revision + 1;
@@ -1172,6 +1193,24 @@ export async function acceptTransfer(
     }
     if (!actor.id || !eligible.includes(actor.id)) {
       throw new Error("Only the named replacement, an occupant of the destination queue, or (after escalation) the backup can accept this handoff.");
+    }
+    // A08 revalidation at acceptance, not only at transfer: the
+    // recipient may have left, lost this business, or become the
+    // run's requester on an approval step since the handoff was
+    // created. A pending handoff past its accept-by time belongs
+    // to escalation first; an escalated one may still be accepted
+    // by the backup it escalated to.
+    if (transfer.status === "pending-acceptance" && transfer.acceptBy && at > transfer.acceptBy) {
+      throw new Error("This handoff passed its accept-by time, so it escalates to the backup first. A manager can transfer it again if the same replacement should take it.");
+    }
+    const users = await listAllUsers(tx);
+    const me = users.find((u) => u.id === actor.id);
+    if (!me || me.status !== "Active" || !me.entities.includes(entity)) {
+      throw new Error("Only an active user in this business can accept this handoff.");
+    }
+    if (isApprovalStep(detail.currentStep, detail.currentNode?.kind ?? "") &&
+        String(detail.run.started_by_id ?? "") === actor.id) {
+      throw new Error("Separation of duties: the person who started this run cannot approve it. Pick a different replacement.");
     }
     if (actor.id === transfer.fromUserId) {
       throw new Error("The person handing off cannot accept their own handoff back. A manager transfers it back instead, for example on return from leave.");

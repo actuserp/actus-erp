@@ -12,6 +12,7 @@
 import { Suspense, useCallback, useEffect, useState } from "react";
 import StandaloneShell from "@/components/StandaloneShell";
 import { useConfirm } from "@/components/ConfirmModal";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 type AuditEntry = {
   id: string;
@@ -103,7 +104,7 @@ function AuditInner() {
       setLoading(true);
       setError("");
       try {
-        const res = await fetch("/api/audit?" + buildQuery({ limit: "200", offset: String(nextOffset) }));
+        const res = await guardedFetch("/api/audit?" + buildQuery({ limit: "200", offset: String(nextOffset) }));
         const body = (await res.json()) as AuditResponse & { error?: string };
         if (!res.ok) {
           setEntries([]);
@@ -129,7 +130,7 @@ function AuditInner() {
   const loadHistory = useCallback(async () => {
     setHistoryError("");
     try {
-      const res = await fetch("/api/csv/history");
+      const res = await guardedFetch("/api/csv/history");
       const body = (await res.json()) as { entries?: HistoryEntry[]; error?: string };
       if (!res.ok) {
         setHistoryError(body.error ?? `Import history failed (HTTP ${res.status}).`);
@@ -162,7 +163,7 @@ function AuditInner() {
     setRollingBack(entry.id);
     setNotice("");
     try {
-      const res = await fetch("/api/csv/rollback", {
+      const res = await guardedFetch("/api/csv/rollback", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ historyId: entry.id }),

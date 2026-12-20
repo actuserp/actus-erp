@@ -22,6 +22,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import StandaloneShell from "@/components/StandaloneShell";
 import { useConfirm } from "@/components/ConfirmModal";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 type Skill = {
   id: string;
@@ -159,12 +160,12 @@ export default function AiPage() {
   const loadAll = useCallback(async () => {
     setLoadError("");
     try {
-      const skillsRes = await fetch("/api/ai/skills");
+      const skillsRes = await guardedFetch("/api/ai/skills");
       const skillsBody = (await skillsRes.json().catch(() => null)) as { skills?: Skill[] } | null;
       if (!skillsRes.ok) throw new Error(errorText(skillsBody, "Could not load skills."));
       setSkills(skillsBody?.skills ?? []);
 
-      const tasksRes = await fetch("/api/ai/tasks");
+      const tasksRes = await guardedFetch("/api/ai/tasks");
       const tasksBody = (await tasksRes.json().catch(() => null)) as
         | { tasks?: WorkflowTask[]; links?: TaskLink[] }
         | null;
@@ -172,7 +173,7 @@ export default function AiPage() {
       setTasks(tasksBody?.tasks ?? []);
       setLinks(tasksBody?.links ?? []);
 
-      const keysRes = await fetch("/api/ai/keys");
+      const keysRes = await guardedFetch("/api/ai/keys");
       if (keysRes.status === 403) {
         setAdmin(false);
         setKeys([]);
@@ -188,7 +189,7 @@ export default function AiPage() {
         setProviders(keysBody?.providers ?? []);
       }
 
-      const settingsRes = await fetch("/api/ai/settings");
+      const settingsRes = await guardedFetch("/api/ai/settings");
       if (settingsRes.status === 403) {
         setSettings(null);
       } else {
@@ -216,7 +217,7 @@ export default function AiPage() {
     setNotice("");
     try {
       const url = editingSkillId ? `/api/ai/skills/${editingSkillId}` : "/api/ai/skills";
-      const res = await fetch(url, {
+      const res = await guardedFetch(url, {
         method: editingSkillId ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(skillForm),
@@ -236,7 +237,7 @@ export default function AiPage() {
 
   async function deleteSkill(id: string, name: string) {
     if (!(await confirm({ title: `Delete the skill "${name}"?`, body: "Tasks linked to it will lose the link.", confirmLabel: "Delete skill", danger: true }))) return;
-    const res = await fetch(`/api/ai/skills/${id}`, { method: "DELETE" });
+    const res = await guardedFetch(`/api/ai/skills/${id}`, { method: "DELETE" });
     const body = (await res.json().catch(() => null)) as { error?: string };
     if (!res.ok) {
       setNotice(errorText(body, "Could not delete the skill."));
@@ -261,7 +262,7 @@ export default function AiPage() {
 
   async function saveTaskLink(taskId: string) {
     const draft = linkDrafts[taskId] ?? { skillId: "", apiKeyId: "" };
-    const res = await fetch("/api/ai/tasks", {
+    const res = await guardedFetch("/api/ai/tasks", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ taskId, skillId: draft.skillId, apiKeyId: draft.apiKeyId }),
@@ -276,7 +277,7 @@ export default function AiPage() {
   }
 
   async function removeTaskLink(taskId: string) {
-    const res = await fetch(`/api/ai/tasks?taskId=${encodeURIComponent(taskId)}`, { method: "DELETE" });
+    const res = await guardedFetch(`/api/ai/tasks?taskId=${encodeURIComponent(taskId)}`, { method: "DELETE" });
     const body = (await res.json().catch(() => null)) as { error?: string };
     if (!res.ok) {
       setNotice(errorText(body, "Could not remove the task link."));
@@ -291,7 +292,7 @@ export default function AiPage() {
     setKeyBusy(true);
     setNotice("");
     try {
-      const res = await fetch("/api/ai/keys", {
+      const res = await guardedFetch("/api/ai/keys", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -319,7 +320,7 @@ export default function AiPage() {
 
   async function testKey(id: string) {
     setTestResults((prev) => ({ ...prev, [id]: "Testing…" }));
-    const res = await fetch(`/api/ai/keys/${id}/test`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    const res = await guardedFetch(`/api/ai/keys/${id}/test`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
     const body = (await res.json().catch(() => null)) as { ok?: boolean; detail?: string; error?: string };
     setTestResults((prev) => ({
       ...prev,
@@ -329,7 +330,7 @@ export default function AiPage() {
 
   async function deleteKey(id: string, label: string) {
     if (!(await confirm({ title: `Remove the API key "${label}"?`, body: "Tasks and settings that used it will fall back to empty.", confirmLabel: "Remove key", danger: true }))) return;
-    const res = await fetch(`/api/ai/keys/${id}`, { method: "DELETE" });
+    const res = await guardedFetch(`/api/ai/keys/${id}`, { method: "DELETE" });
     const body = (await res.json().catch(() => null)) as { error?: string };
     if (!res.ok) {
       setNotice(errorText(body, "Could not remove the key."));
@@ -342,7 +343,7 @@ export default function AiPage() {
   async function saveSettingsPatch(patch: Partial<Settings>) {
     if (!settings) return;
     const next = { ...settings, ...patch };
-    const res = await fetch("/api/ai/settings", {
+    const res = await guardedFetch("/api/ai/settings", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(next),
@@ -365,7 +366,7 @@ export default function AiPage() {
     const history = chatMessages.map((m) => ({ role: m.role, content: m.content }));
     setChatMessages((prev) => [...prev, { role: "user", content: message }]);
     try {
-      const res = await fetch("/api/ai/chat", {
+      const res = await guardedFetch("/api/ai/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message, history, apiKeyId: chatKeyId || undefined }),

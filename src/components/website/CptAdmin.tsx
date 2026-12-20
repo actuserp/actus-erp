@@ -6,12 +6,13 @@ import { useCallback, useEffect, useState } from "react";
 import { FieldGroupEditor } from "./FieldGroupEditor";
 import { DeviceToggle, type DeviceId } from "./DeviceToggle";
 import { cptShowInSidebar } from "@/lib/nav-rules.js";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 type Json = Record<string, unknown>;
 const SUPPORTS = ["title", "editor", "featured image", "excerpt", "author", "revisions"];
 
 async function api(path: string, init?: RequestInit): Promise<Json> {
-  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...init });
+  const res = await guardedFetch(path, { headers: { "Content-Type": "application/json" }, ...init });
   return res.json() as Promise<Json>;
 }
 

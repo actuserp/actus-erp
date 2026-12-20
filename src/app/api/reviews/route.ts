@@ -12,6 +12,7 @@
 
 import { getDb } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
+import { decidePermission } from "@/lib/permission-matrix";
 import { normalizeEntityTag } from "@/lib/company-access";
 import { jsonResponse } from "@/lib/crm-server";
 import {
@@ -56,6 +57,13 @@ export async function POST(request: Request) {
     summary?: string;
   };
   if (body.action !== "complete") return jsonResponse({ error: "unknown action (complete)" }, 400);
+  // A03 matrix: completing a performance review is a manager act.
+  if (
+    !["Admin", "Owner", "Manager"].includes(session.role) ||
+    !decidePermission({ role: session.role, action: "update", resource: "records", entityAllowed: true }).allowed
+  ) {
+    return jsonResponse({ error: "Only a Manager or Admin can complete a review." }, 403);
+  }
   if (typeof body.reviewId !== "string" || !body.reviewId) {
     return jsonResponse({ error: "reviewId required" }, 400);
   }

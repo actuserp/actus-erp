@@ -1073,3 +1073,53 @@ export async function configureWorkspaceTab(
   } catch { /* audit best-effort */ }
   return tab;
 }
+
+// A-plan 21 guards (Dec 20, 2026): revision checks, undo, and
+// personal-over-business precedence for tabs and views.
+
+/** A tab edit carries the revision it was based on. A race loses
+ * cleanly with the current revision named, never a silent overwrite. */
+export function tabRevisionGuard(input: { expectedRevision: number; currentRevision: number }) {
+  const ok = Number.isSafeInteger(input.expectedRevision) && input.expectedRevision === input.currentRevision;
+  return ok
+    ? { ok: true, nextRevision: input.currentRevision + 1 }
+    : { ok: false, reason: "This tab changed since you opened it. Reload to see the current version.", currentRevision: input.currentRevision };
+}
+
+export type TabSnapshot = { tabId: string; revision: number; label: string; hidden: boolean; position: number; parentId: string };
+/** Undo restores the prior snapshot as a new revision, so history
+ * stays append-only and a second undo cannot resurrect stale state
+ * over a newer edit without a revision check. */
+export function planTabUndo(input: { history: TabSnapshot[]; currentRevision: number }) {
+  const prior = [...input.history].sort((a, b) => b.revision - a.revision).find((s) => s.revision < input.currentRevision);
+  if (!prior) return { ok: false, reason: "Nothing to undo." };
+  return { ok: true, restore: prior, nextRevision: input.currentRevision + 1 };
+}
+
+/** Personal overrides win for that person only; business defaults
+ * stay intact for everyone else. */
+export function resolveTabVisibility(input: {
+  businessHidden: boolean;
+  personalHidden?: boolean | null;
+  businessLabel: string;
+  personalLabel?: string | null;
+}) {
+  return {
+    hidden: input.personalHidden ?? input.businessHidden,
+    label: input.personalLabel?.trim() ? input.personalLabel.trim() : input.businessLabel,
+    personalOverride: input.personalHidden != null || !!input.personalLabel?.trim(),
+    businessDefaultIntact: true,
+  };
+}
+
+/** Duplicate and restore keep stable identity rules: a copy gets a
+ * new id, a restore keeps the original id and its records. */
+export function tabCopyDecision(input: { sourceId: string; mode: "duplicate" | "restore"; trashed: boolean }) {
+  if (input.mode === "restore" && !input.trashed) return { ok: false, reason: "Only a trashed tab can be restored." };
+  return {
+    ok: true,
+    keepId: input.mode === "restore",
+    keepRecords: true,
+    sourceId: input.sourceId,
+  };
+}

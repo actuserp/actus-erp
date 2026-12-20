@@ -198,3 +198,76 @@ export function defaultFields(): EsignFieldInput[] {
     { type: "date", page: 1, x: 0.55, y: 0.82, width: 0.2, height: 0.06 },
   ];
 }
+
+// A-plan 29 guards (Dec 20, 2026): invitation scope, revocation on
+// replacement, tamper-evident completion, and portal visibility.
+
+/** A signing link is scoped to one business, one recipient, and one
+ * document version. Replacement, revocation, or the exact expiry
+ * moment each deny, and a signed envelope cannot sign again. */
+export function signingAccessDecision(input: {
+  envelope: {
+    entity: string; recipientEmail: string; documentVersion: number;
+    status: string; expiresAt: string; revokedAt?: string; replacedByVersion?: number;
+  };
+  entity: string;
+  recipientEmail: string;
+  documentVersion: number;
+  now: string;
+}) {
+  const e = input.envelope;
+  const deny = (reason: string) => ({ allowed: false, reason });
+  if (e.revokedAt) return deny("This signing link was revoked.");
+  if (e.replacedByVersion !== undefined && e.replacedByVersion !== e.documentVersion) {
+    return deny("A newer version replaced this document. Use the latest link.");
+  }
+  if (e.entity !== input.entity) return deny("This link belongs to a different business.");
+  if (e.recipientEmail.trim().toLowerCase() !== input.recipientEmail.trim().toLowerCase()) {
+    return deny("This link was sent to a different recipient.");
+  }
+  if (e.documentVersion !== input.documentVersion) return deny("This link is for a different document version.");
+  if (isTerminalStatus(e.status)) return deny(`This document is already ${e.status.toLowerCase()}.`);
+  const now = Date.parse(input.now);
+  const expiry = Date.parse(e.expiresAt);
+  if (!Number.isFinite(now) || !Number.isFinite(expiry) || now >= expiry) return deny("This signing link expired.");
+  return { allowed: true, reason: "scoped link active" };
+}
+
+/** Completion receipt binds signer, consent time, document version,
+ * and final artifact digest. Any later change breaks verification. */
+export function esignCompletionReceipt(input: {
+  envelopeId: string; signerEmail: string; consentAt: string;
+  documentVersion: number; artifactBytes: Uint8Array;
+}) {
+  const artifactDigest = contentHash(input.artifactBytes);
+  const receiptDigest = crypto.createHash("sha256")
+    .update([input.envelopeId, input.signerEmail.trim().toLowerCase(), input.consentAt, input.documentVersion, artifactDigest].join("|"))
+    .digest("hex");
+  return { envelopeId: input.envelopeId, artifactDigest, receiptDigest, documentVersion: input.documentVersion };
+}
+export function verifyEsignCompletionReceipt(
+  receipt: { envelopeId: string; artifactDigest: string; receiptDigest: string; documentVersion: number },
+  input: { signerEmail: string; consentAt: string; artifactBytes: Uint8Array }
+) {
+  const rebuilt = esignCompletionReceipt({
+    envelopeId: receipt.envelopeId,
+    signerEmail: input.signerEmail,
+    consentAt: input.consentAt,
+    documentVersion: receipt.documentVersion,
+    artifactBytes: input.artifactBytes,
+  });
+  return { ok: rebuilt.artifactDigest === receipt.artifactDigest && rebuilt.receiptDigest === receipt.receiptDigest };
+}
+
+/** Client portal visibility: approved records for that client only.
+ * Private notes and unrelated documents never appear. */
+export function portalRecordVisible(input: {
+  record: { entity: string; clientId: string; approvedForPortal: boolean; privateNote?: boolean };
+  entity: string;
+  clientId: string;
+}) {
+  return input.record.approvedForPortal === true &&
+    !input.record.privateNote &&
+    input.record.entity === input.entity &&
+    input.record.clientId === input.clientId;
+}

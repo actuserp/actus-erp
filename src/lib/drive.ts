@@ -392,6 +392,9 @@ export async function createDriveFile(
     trashedAt: "",
   };
   await db.withTransaction(async (tx) => {
+    const usage = await tx.prepare("SELECT COALESCE(SUM(size_bytes), 0) AS total FROM drive_file_versions WHERE entity_id = ?").get(entityId) as { total?: unknown } | undefined;
+    const quota = driveQuotaCheck({ usedBytes: num(usage?.total), incomingBytes: input.sizeBytes });
+    if (!quota.ok) throw new Error(quota.reason === "Drive quota exceeded" ? "Drive is full for this business. Purge trashed files or raise the quota." : "That file is too large for Drive.");
     await tx
       .prepare(
         "INSERT INTO drive_files (id, entity_id, folder_id, name, storage_name, content_type, size_bytes, owner_id, owner_name, link_kind, link_id, link_label, current_version, created_at, updated_at, trashed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, '')"
@@ -422,6 +425,9 @@ export async function addDriveFileVersion(
     const current = await tx.prepare("SELECT current_version, trashed_at FROM drive_files WHERE entity_id=? AND id=? FOR UPDATE")
       .get(entityId, file.id) as {current_version:number; trashed_at:string} | undefined;
     if (!current || current.trashed_at || file.entityId !== entityId) throw new Error("File unavailable for version upload.");
+    const usage = await tx.prepare("SELECT COALESCE(SUM(size_bytes), 0) AS total FROM drive_file_versions WHERE entity_id = ?").get(entityId) as { total?: unknown } | undefined;
+    const quota = driveQuotaCheck({ usedBytes: num(usage?.total), incomingBytes: input.sizeBytes });
+    if (!quota.ok) throw new Error(quota.reason === "Drive quota exceeded" ? "Drive is full for this business. Purge trashed files or raise the quota." : "That file is too large for Drive.");
     const version = Number(current.current_version) + 1;
     await tx
       .prepare(
@@ -612,4 +618,63 @@ export function driveTableError(err: unknown): string {
     return "Drive tables are not set up yet. Run the database migrations with the Doctor, then try again.";
   }
   return message;
+}
+
+// A-plan 18 guards (Dec 20, 2026): digest binding, quota, share
+// revocation, and orphan reconciliation as pure decisions the routes
+// and recovery checks share.
+
+/** SHA-256 of stored bytes. A version is only the bytes whose digest
+ * matches the digest recorded for that version. */
+export function driveDigest(bytes: Uint8Array): string {
+  return crypto.createHash("sha256").update(bytes).digest("hex");
+}
+export function verifyDriveVersion(input: {
+  bytes: Uint8Array; expectedDigest: string; expectedSize?: number;
+}) {
+  const digest = driveDigest(input.bytes);
+  const sizeOk = input.expectedSize === undefined || input.expectedSize === input.bytes.byteLength;
+  return { ok: sizeOk && /^[0-9a-f]{64}$/i.test(input.expectedDigest) && digest === input.expectedDigest.toLowerCase(), digest, sizeBytes: input.bytes.byteLength };
+}
+
+/** Quota decision: every version counts, trashed included, and the
+ * per-file cap applies before the business quota. */
+export function driveQuotaCheck(input: { usedBytes: number; incomingBytes: number; quotaBytes?: number }) {
+  const quota = input.quotaBytes ?? DRIVE_QUOTA_BYTES;
+  const used = Math.max(0, Math.floor(input.usedBytes) || 0);
+  const incoming = Math.floor(input.incomingBytes);
+  if (!Number.isFinite(incoming) || incoming < 0) return { ok: false, reason: "invalid size", usedBytes: used, quotaBytes: quota, remainingBytes: Math.max(0, quota - used) };
+  if (incoming > DRIVE_MAX_FILE_BYTES) return { ok: false, reason: "file exceeds the per-file cap", usedBytes: used, quotaBytes: quota, remainingBytes: Math.max(0, quota - used) };
+  if (used + incoming > quota) return { ok: false, reason: "Drive quota exceeded", usedBytes: used, quotaBytes: quota, remainingBytes: Math.max(0, quota - used) };
+  return { ok: true, reason: "within quota", usedBytes: used, quotaBytes: quota, remainingBytes: quota - used - incoming };
+}
+
+/** External share decision at download time. Revoke, trash, a
+ * membership change, or the exact expiry moment each deny; a
+ * previously downloaded copy is outside this check by definition. */
+export function driveShareAccess(input: {
+  share: { revokedAt: string; expiresAt: string };
+  file: { trashedAt: string; entityId: string };
+  now: string;
+  memberEntityIds?: string[];
+}) {
+  const now = Date.parse(input.now);
+  const expiry = Date.parse(input.share.expiresAt);
+  if (input.share.revokedAt) return { allowed: false, reason: "share revoked" };
+  if (input.file.trashedAt) return { allowed: false, reason: "file trashed" };
+  if (!Number.isFinite(now) || !Number.isFinite(expiry) || now >= expiry) return { allowed: false, reason: "share expired" };
+  if (input.memberEntityIds && !input.memberEntityIds.includes(input.file.entityId)) return { allowed: false, reason: "membership revoked" };
+  return { allowed: true, reason: "share active" };
+}
+
+/** Reconcile metadata against storage object names after an
+ * interrupted upload or a bucket restore: orphans are bytes with no
+ * version row, missing are version rows with no bytes. */
+export function reconcileDriveObjects(input: { versionStorageNames: string[]; storageObjectNames: string[] }) {
+  const versions = new Set(input.versionStorageNames);
+  const objects = new Set(input.storageObjectNames);
+  const orphans = [...objects].filter((n) => !versions.has(n)).sort();
+  const missing = [...versions].filter((n) => !objects.has(n)).sort();
+  const duplicates = input.storageObjectNames.length - objects.size;
+  return { ok: orphans.length === 0 && missing.length === 0 && duplicates === 0, orphans, missing, duplicates };
 }

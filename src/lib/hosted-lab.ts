@@ -125,14 +125,18 @@ export function operatorConsoleView(inst: Installation, usage: Record<string, nu
 }
 export type SupportGrant = { id: string; installationId: string; approver: string; supportIdentity: string; reason: string; caseId: string; resources: string[]; actions: string[]; approvedAt: string; expiresAt: string; revokedAt: string };
 export function createSupportGrant(input: Omit<SupportGrant, "id" | "expiresAt" | "revokedAt"> & { minutes?: number }): SupportGrant {
-  const mins = Math.min(input.minutes ?? SUPPORT_GRANT_DEFAULT_MINUTES, 120);
+  const mins = Math.max(1, Math.min(input.minutes ?? SUPPORT_GRANT_DEFAULT_MINUTES, SUPPORT_GRANT_DEFAULT_MINUTES));
   return { ...input, id: `grant-${hash(input.installationId + input.caseId + input.approvedAt).slice(0, 12)}`, expiresAt: new Date(new Date(input.approvedAt).getTime() + mins * 60000).toISOString(), revokedAt: "" };
 }
 export function checkSupportAccess(grant: SupportGrant | null, req: { installationId: string; resource: string; action: string; at: string; supportIdentity: string }) {
   const deny = (reason: string) => ({ allowed: false, reason, discloseExistence: false, audit: { at: req.at, resource: req.resource, action: req.action, result: "denied" } });
   if (!grant) return deny("no customer-approved grant");
   if (grant.revokedAt) return deny("revoked");
-  if (new Date(req.at) > new Date(grant.expiresAt)) return deny("expired");
+  const at = Date.parse(req.at), start = Date.parse(grant.approvedAt), expiry = Date.parse(grant.expiresAt);
+  if (!Number.isFinite(at) || !Number.isFinite(start) || !Number.isFinite(expiry)) return deny("invalid timestamp");
+  if (expiry - start > SUPPORT_GRANT_DEFAULT_MINUTES * 60000 || expiry <= start) return deny("grant window exceeds 30 minutes");
+  if (at < start) return deny("not yet approved");
+  if (at >= expiry) return deny("expired");
   if (grant.installationId !== req.installationId || grant.supportIdentity !== req.supportIdentity) return deny("scope mismatch");
   if (!grant.resources.includes(req.resource) || !grant.actions.includes(req.action)) return deny("out of scope");
   if (/credential|export|impersonat/i.test(req.resource + req.action)) return deny("excluded action");
@@ -200,8 +204,9 @@ export type UsageEvent = { installationId: string; metric: string; quantity: num
 export function aggregateUsage(events: UsageEvent[], allowances: Record<string, number> = {}) {
   const seen = new Set<string>(); const totals: Record<string, number> = {}; const alerts: string[] = []; const alerted = new Set<string>();
   for (const e of events) {
-    if (seen.has(e.eventKey)) continue; seen.add(e.eventKey);
     const key = `${e.installationId}:${e.metric}:${e.period}`;
+    const dedupe = `${key}:${e.eventKey}`;
+    if (!e.eventKey || seen.has(dedupe)) continue; seen.add(dedupe);
     totals[key] = (totals[key] ?? 0) + e.quantity;
     const allow = allowances[e.metric];
     if (allow) for (const pct of [70, 90, 100]) {
@@ -238,4 +243,210 @@ export function syntheticLabSummary() {
   const north = advanceProvisioning(createInstallation({ requestId: "north-lab", ownerEmail: "owner@north.example" }), { actor: "lab" });
   const south = advanceProvisioning(createInstallation({ requestId: "south-lab", ownerEmail: "owner@south.example" }), { actor: "lab" });
   return { synthetic: true, installations: [operatorConsoleView(north), operatorConsoleView(south)], plans: PLAN_PRICES_CENTS, payoutsEnabled: false, realCharges: false, publicDeploy: false };
+}
+
+// A-plan hosted guards 11-17 and 32 (Dec 20, 2026). Code guards only:
+// no paid resource, provider call, or customer invitation happens here.
+
+/** 13: support access is fail-closed on the audit log. The receipt is
+ * appended before access is granted; a throwing or refusing sink
+ * denies even an otherwise valid grant. Receipts carry no reason,
+ * case text, or customer content. */
+export async function authorizeSupportAccess(
+  grant: SupportGrant | null,
+  req: { installationId: string; resource: string; action: string; at: string; supportIdentity: string },
+  appendLog: (receipt: Record<string, string>) => Promise<boolean> | boolean
+) {
+  const decision = checkSupportAccess(grant, req);
+  const receipt = {
+    at: req.at,
+    installation: fingerprint(req.installationId),
+    support: fingerprint(req.supportIdentity),
+    resource: req.resource,
+    action: req.action,
+    result: decision.allowed ? "allowed" : "denied",
+    grant: grant ? fingerprint(grant.id) : "none",
+  };
+  let logged = false;
+  try { logged = (await appendLog(receipt)) === true; } catch { logged = false; }
+  if (!logged) return { allowed: false, reason: "support log unavailable, access denied", logged: false, receipt };
+  return { allowed: decision.allowed, reason: decision.reason, logged: true, receipt };
+}
+
+/** 11: two installations must share no provider binding, domain, or
+ * credential fingerprint. Shared values are reported by fingerprint
+ * only, never by value. */
+export function validateInstallationBindings(
+  installations: { id: string; providerRefs: Record<string, string>; domain?: string; credentialFingerprints?: string[] }[]
+) {
+  const seen = new Map<string, string>();
+  const conflicts: { kind: string; fingerprint: string; installations: string[] }[] = [];
+  const claim = (kind: string, value: string, id: string) => {
+    if (!value) return;
+    const key = `${kind}:${value}`;
+    const prior = seen.get(key);
+    if (prior && prior !== id) conflicts.push({ kind, fingerprint: fingerprint(value), installations: [prior, id] });
+    else seen.set(key, id);
+  };
+  const ids = new Set<string>();
+  for (const inst of installations) {
+    if (ids.has(inst.id)) conflicts.push({ kind: "installation-id", fingerprint: fingerprint(inst.id), installations: [inst.id, inst.id] });
+    ids.add(inst.id);
+    for (const [phase, ref] of Object.entries(inst.providerRefs)) claim(`provider:${phase}`, ref, inst.id);
+    claim("domain", (inst.domain ?? "").toLowerCase(), inst.id);
+    for (const fp of inst.credentialFingerprints ?? []) claim("credential", fp, inst.id);
+  }
+  return { ok: conflicts.length === 0, conflicts };
+}
+
+/** 12: a backup manifest digest binds names, sizes, and object
+ * digests in sorted order, so a swapped or truncated object changes
+ * the manifest even when the file list looks the same. */
+export function backupManifestDigest(objects: { name: string; size: number; sha256: string }[]): string {
+  const lines = [...objects]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((o) => `${o.name}|${o.size}|${o.sha256.toLowerCase()}`);
+  return hash(lines.join("\n"));
+}
+export function verifyBackupManifest(
+  objects: { name: string; size: number; sha256: string }[],
+  expectedDigest: string
+) {
+  const names = objects.map((o) => o.name);
+  const wellFormed = objects.length > 0 && new Set(names).size === names.length &&
+    objects.every((o) => o.name.trim() && Number.isSafeInteger(o.size) && o.size >= 0 && /^[0-9a-f]{64}$/i.test(o.sha256));
+  const digest = backupManifestDigest(objects);
+  return { ok: wellFormed && digest === expectedDigest.toLowerCase(), digest, objects: objects.length };
+}
+
+/** 14: threshold alerts from installation-scoped metrics. Payloads
+ * and customer content are never copied into an alert. */
+export function evaluateHostedAlerts(input: {
+  installationId: string;
+  at: string;
+  metrics: { backupAgeHours?: number | null; outboxAgeMinutes?: number | null; errorRatePct?: number | null; failedLogins?: number | null; storageFailures?: number | null; billingLagHours?: number | null };
+  thresholds?: Partial<Record<string, number>>;
+}) {
+  const limits: Record<string, number> = {
+    backupAgeHours: 24, outboxAgeMinutes: 15, errorRatePct: 5,
+    failedLogins: 20, storageFailures: 1, billingLagHours: 24,
+    ...(input.thresholds ?? {}),
+  };
+  const alerts: { metric: string; value: number; limit: number; installation: string; at: string; runbook: string }[] = [];
+  for (const [metric, value] of Object.entries(input.metrics)) {
+    if (value == null || !Number.isFinite(value)) continue;
+    const limit = limits[metric];
+    if (limit !== undefined && value > limit) {
+      alerts.push({ metric, value, limit, installation: fingerprint(input.installationId), at: input.at, runbook: `hosted-${metric}` });
+    }
+  }
+  return { alerts, healthy: alerts.length === 0 };
+}
+
+/** 15: canary promotion and rollback decision. A failed canary, a
+ * destructive migration inside the rollback window, or a missing
+ * restore point each block promotion; rollback repoints to the prior
+ * artifact and never deletes queued work. */
+export function releaseRolloutDecision(input: {
+  currentDigest: string; candidateDigest: string; canarySmokeOk: boolean;
+  restorePointVerified: boolean; destructiveMigration: boolean; rollbackWindowOpen: boolean;
+}) {
+  const blockers: string[] = [];
+  if (!input.candidateDigest || input.candidateDigest === input.currentDigest) blockers.push("candidate digest missing or unchanged");
+  if (!input.canarySmokeOk) blockers.push("canary smoke failed");
+  if (!input.restorePointVerified) blockers.push("no verified restore point");
+  if (input.destructiveMigration && input.rollbackWindowOpen) blockers.push("destructive migration inside rollback window");
+  const promote = blockers.length === 0;
+  return {
+    promote,
+    activeDigest: promote ? input.candidateDigest : input.currentDigest,
+    rollbackDigest: input.currentDigest,
+    blockers,
+    queuedWorkPreserved: true,
+    fleetWide: false,
+  };
+}
+
+/** 16: billing state to entitlement. Grace and cancellation keep
+ * export open and data intact; only active or trialing unlocks
+ * privileged hosted actions. */
+export function entitlementForBillingState(state: string) {
+  const active = state === "active" || state === "trialing";
+  return {
+    privilegedAllowed: active,
+    readOnly: state === "past_due_grace" || state === "canceled_export_open" || state === "refunded_review" || state === "disputed_review",
+    exportAllowed: true,
+    dataDeleted: false,
+    tenantLedgerPosted: false,
+  };
+}
+
+/** 17: referral reversal on refund, capped at the original accrual,
+ * payouts still off. A full refund reverses the full accrual. */
+export function referralReversalCents(input: { accruedCents: number; paidCents: number; refundedCents: number }) {
+  if (input.paidCents <= 0 || input.accruedCents <= 0) return { reversedCents: 0, payoutPossible: false };
+  const share = Math.min(1, Math.max(0, input.refundedCents) / input.paidCents);
+  return { reversedCents: Math.min(input.accruedCents, Math.round(input.accruedCents * share)), payoutPossible: false };
+}
+
+/** 32: pilot evidence is dated receipts bound to one release, one
+ * installation pair, one operator, and artifact hashes. Each receipt
+ * carries a digest over its own fields; a removed, stale, mismatched,
+ * or tampered receipt returns the decision to blocked. Asserted
+ * booleans alone never pass. */
+export const PILOT_EVIDENCE_KINDS = [
+  "isolation", "recovery", "support-log", "alerts", "rollback",
+  "billing-reconciliation", "export", "onboarding",
+] as const;
+export type PilotEvidenceReceipt = {
+  kind: string; releaseDigest: string; installationPair: string;
+  operator: string; artifactHash: string; at: string; digest: string;
+};
+export function pilotEvidenceDigest(r: Omit<PilotEvidenceReceipt, "digest">): string {
+  return hash([r.kind, r.releaseDigest, r.installationPair, r.operator, r.artifactHash, r.at].join("|"));
+}
+export function pilotEvidenceDecision(input: {
+  receipts: PilotEvidenceReceipt[];
+  releaseDigest: string;
+  installationPair: string;
+  now: string;
+  maxAgeDays?: number;
+  perInstallationCents: number | null;
+  ownerApproved: boolean;
+  costsRecorded: boolean;
+  privacyReviewed: boolean;
+  termsReviewed: boolean;
+}) {
+  const now = Date.parse(input.now);
+  const maxAgeMs = (input.maxAgeDays ?? 30) * 86400000;
+  const valid = new Map<string, PilotEvidenceReceipt>();
+  const rejected: string[] = [];
+  for (const r of input.receipts) {
+    const at = Date.parse(r.at);
+    const ok = (PILOT_EVIDENCE_KINDS as readonly string[]).includes(r.kind) &&
+      r.releaseDigest === input.releaseDigest &&
+      r.installationPair === input.installationPair &&
+      !!r.operator.trim() && /^[0-9a-f]{16,}$/i.test(r.artifactHash) &&
+      Number.isFinite(at) && Number.isFinite(now) && at <= now && now - at <= maxAgeMs &&
+      r.digest === pilotEvidenceDigest(r);
+    if (ok && !valid.has(r.kind)) valid.set(r.kind, r);
+    else rejected.push(r.kind || "unknown");
+  }
+  const missing = PILOT_EVIDENCE_KINDS.filter((k) => !valid.has(k));
+  const blockers: string[] = [...missing.map((k) => `missing evidence: ${k}`)];
+  if (input.perInstallationCents === null || !Number.isSafeInteger(input.perInstallationCents) || input.perInstallationCents < 0) blockers.push("measured cost missing");
+  if (!input.costsRecorded) blockers.push("costs not recorded");
+  if (!input.privacyReviewed) blockers.push("privacy not reviewed");
+  if (!input.termsReviewed) blockers.push("terms not reviewed");
+  if (!input.ownerApproved) blockers.push("owner approval missing");
+  const ready = blockers.length === 0;
+  return {
+    decision: ready ? "ready for a limited paid pilot" : "blocked, keep private lab",
+    ready,
+    missing,
+    rejected,
+    blockers,
+    evidenceDigest: hash([...valid.values()].map((r) => r.digest).sort().join("|")),
+    invitingPayingCustomers: false,
+  };
 }

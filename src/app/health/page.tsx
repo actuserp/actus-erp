@@ -10,12 +10,14 @@
 import { Suspense, useCallback, useEffect, useState } from "react";
 import StandaloneShell from "@/components/StandaloneShell";
 import { useConfirm } from "@/components/ConfirmModal";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 type HealthCheck = { id: string; label: string; status: "pass" | "warn" | "fail"; detail: string };
 type HealthReport = { ok: boolean; checkedAt: string; checks: HealthCheck[]; versionLabel?: string };
 type Changeset = { id: string; siteId: string; createdAt: string; converted: number; created: number; designCaptured: boolean };
-type RestorePreview = { changeset: Changeset; plan: { lines: string[]; conflicts: { id: string; slug: string; reason: string }[] } };
-type RepairReport = { ok: boolean; preview: boolean; previewToken?: string; changed: boolean; warnings: string[]; remaining?: string[]; items: string[]; counts: { items: number; websitePagesRescoped: number; keptDatabases: number }; summary: string; error?: string };
+type BackupGate = { satisfied: boolean; reason: string; latestBackup: { name: string; when: string } | null };
+type RestorePreview = { changeset: Changeset; plan: { lines: string[]; conflicts: { id: string; slug: string; reason: string }[] }; restoreHash?: string; backupGate?: BackupGate };
+type RepairReport = { ok: boolean; preview: boolean; previewToken?: string; previewHash?: string; backupGate?: BackupGate; changed: boolean; warnings: string[]; remaining?: string[]; items: string[]; counts: { items: number; websitePagesRescoped: number; keptDatabases: number }; summary: string; error?: string };
 
 function HealthInner() {
   const { confirm, confirmModal } = useConfirm();
@@ -34,7 +36,7 @@ function HealthInner() {
     setChecking(true);
     setError("");
     try {
-      const res = await fetch("/api/health");
+      const res = await guardedFetch("/api/health");
       const body = (await res.json()) as HealthReport & { error?: string };
       if (!res.ok) {
         setReport(null);
@@ -53,7 +55,7 @@ function HealthInner() {
   const previewRepair = useCallback(async () => {
     setRepairBusy(true); setRepairError("");
     try {
-      const res = await fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preview: true }) });
+      const res = await guardedFetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preview: true }) });
       const body = (await res.json()) as RepairReport;
       if (!res.ok) { setRepair(null); setRepairError(body.error ?? `Repair preview failed (HTTP ${res.status}).`); return; }
       setRepair(body);
@@ -63,7 +65,7 @@ function HealthInner() {
 
   const loadChangesets = useCallback(async () => {
     try {
-      const res = await fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ listChangesets: true }) });
+      const res = await guardedFetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ listChangesets: true }) });
       const body = (await res.json()) as { changesets?: Changeset[] };
       if (res.ok && body.changesets) setChangesets(body.changesets);
     } catch { /* rollback list is best effort */ }
@@ -71,15 +73,19 @@ function HealthInner() {
 
   const runRepair = useCallback(async () => {
     if (!repair?.changed || repair.items.length === 0) return;
+    if (!repair.backupGate?.satisfied) {
+      setRepairError(repair.backupGate?.reason ?? "Download a fresh backup first, then refresh the Doctor preview.");
+      return;
+    }
     if (!(await confirm({
-      title: `Run doctor repair for these ${repair.items.length} item(s)?`,
-      body: "Exactly these previewed items will run. If the data changed since the preview, the repair stops and asks for a fresh preview.",
+      title: `Run doctor repair ${repair.previewHash ?? ""} for these ${repair.items.length} item(s)?`,
+      body: `Exactly these previewed items will run under preview ${repair.previewHash ?? "(unnamed)"}. ${repair.backupGate.reason} Confirming also confirms that backup. If the data changed since the preview, the repair stops and asks for a fresh preview.`,
       items: repair.items,
       confirmLabel: "Run repair",
     }))) return;
     setRepairBusy(true); setRepairError(""); setRepairResult(null);
     try {
-      const res = await fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preview: false, previewToken: repair.previewToken }) });
+      const res = await guardedFetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preview: false, previewToken: repair.previewToken, previewHash: repair.previewHash, backupConfirmed: true }) });
       const body = (await res.json()) as RepairReport;
       if (!res.ok) { if (res.status === 409) await previewRepair(); setRepairError(body.error ?? `Repair failed (HTTP ${res.status}).`); return; }
       setRepairResult(body);
@@ -93,7 +99,7 @@ function HealthInner() {
   const previewRestore = useCallback(async (id: string) => {
     setRestoreNote("");
     try {
-      const res = await fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ restorePreview: id }) });
+      const res = await guardedFetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ restorePreview: id }) });
       const body = (await res.json()) as RestorePreview & { error?: string };
       if (!res.ok) { setRestoreNote(body.error ?? "Restore preview failed."); return; }
       setRestorePreview(body);
@@ -102,14 +108,18 @@ function HealthInner() {
 
   const runRestore = useCallback(async () => {
     if (!restorePreview) return;
+    if (!restorePreview.backupGate?.satisfied) {
+      setRestoreNote(restorePreview.backupGate?.reason ?? "Download a fresh backup first, then preview the restore again.");
+      return;
+    }
     if (!(await confirm({
-      title: `Restore conversion ${restorePreview.changeset.id}?`,
-      body: "Exactly these previewed restores will run. Rows edited after conversion conflict and are refused, never overwritten.",
+      title: `Restore conversion ${restorePreview.changeset.id} (${restorePreview.restoreHash ?? "unnamed preview"})?`,
+      body: `Exactly these previewed restores will run. ${restorePreview.backupGate.reason} Confirming also confirms that backup. Rows edited after conversion conflict and are refused, never overwritten.`,
       items: restorePreview.plan.lines,
       confirmLabel: "Restore conversion",
     }))) return;
     try {
-      const res = await fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ restoreChangesetId: restorePreview.changeset.id }) });
+      const res = await guardedFetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ restoreChangesetId: restorePreview.changeset.id, restoreHash: restorePreview.restoreHash, backupConfirmed: true }) });
       const body = (await res.json()) as { restored?: number; deleted?: number; conflicts?: unknown[]; error?: string };
       if (!res.ok) { setRestoreNote(body.error ?? "Restore failed."); return; }
       setRestoreNote(`Restored ${body.restored ?? 0} page(s), deleted ${body.deleted ?? 0} created draft(s), ${body.conflicts?.length ?? 0} conflict(s) refused.`);
@@ -203,7 +213,8 @@ function HealthInner() {
         {repairResult ? <p><strong>Last repair result:</strong> {repairResult.summary} {repairResult.remaining?.length === 0 && "The second preview is empty."}</p> : null}
         {repair ? (
           <div>
-            <p><strong>{repair.preview ? "Repair preview" : "Repair result"}:</strong> {repair.counts.items} item(s), {repair.counts.websitePagesRescoped} website page/site move(s), {repair.counts.keptDatabases} kept database(s) left in place.</p>
+            <p><strong>{repair.preview ? "Repair preview" : "Repair result"} {repair.previewHash ?? ""}:</strong> {repair.counts.items} item(s), {repair.counts.websitePagesRescoped} website page/site move(s), {repair.counts.keptDatabases} kept database(s) left in place.</p>
+            {repair.backupGate ? <p>{repair.backupGate.satisfied ? "Backup gate: " : "Backup needed: "}{repair.backupGate.reason}</p> : null}
             {repair.items.length ? <ul>{repair.items.map((item) => <li key={item}>{item}</li>)}</ul> : <p>Nothing to repair.</p>}
             {repair.warnings?.length ? <><strong>Warnings · left untouched</strong><ul>{repair.warnings.map(w => <li key={w}>{w}</li>)}</ul></> : null}
             <p>{repair.summary}</p>
@@ -226,7 +237,8 @@ function HealthInner() {
         {restoreNote ? <p>{restoreNote}</p> : null}
         {restorePreview ? (
           <div>
-            <p><strong>Restore preview:</strong> {restorePreview.changeset.id}</p>
+            <p><strong>Restore preview {restorePreview.restoreHash ?? ""}:</strong> {restorePreview.changeset.id}</p>
+            {restorePreview.backupGate ? <p>{restorePreview.backupGate.satisfied ? "Backup gate: " : "Backup needed: "}{restorePreview.backupGate.reason}</p> : null}
             <ul>{restorePreview.plan.lines.map((line) => <li key={line}>{line}</li>)}</ul>
             <button onClick={runRestore}>Restore conversion</button>
           </div>

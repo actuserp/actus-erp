@@ -662,6 +662,11 @@ export type ConstraintCandidate = {
   /** Waiting and blocked labor divided by this week's staffed minutes, when known. */
   availableMinutes?: number | null;
   loadRatio: number | null;
+  /** A10: how much to trust the capacity behind loadRatio. Leave
+   *  and planned commitments are already subtracted; unknown or
+   *  ambiguous capacity says so instead of inventing minutes. */
+  capacityConfidence?: "high" | "medium" | "low";
+  capacityNotes?: string[];
   linkedJobs: { dbKey: string; recordId: string; title: string; href: string }[];
   visitKeys: string[];
   historyCompletedRuns: number;
@@ -695,15 +700,29 @@ function addDaysIso(date: string, days: number): string {
   return new Date(base + days * 86400000).toISOString().slice(0, 10);
 }
 
+export type CapacityInput = {
+  person: string;
+  availableHours: number;
+  /** Approved leave this week. Absent means none recorded; null
+   *  means unknown, which makes capacity unknown, not zero. */
+  leaveHours?: number | null;
+  /** Planned commitments already promised this week. */
+  committedHours?: number | null;
+  week?: string;
+};
+
 // A named capacity row is safe only when it identifies one person.
 // Treat undated rows as current defaults and prefer a dated week.
-function availableForWeek(ids: Set<string>, users: ProcessUser[], rows: { person: string; availableHours: number; week?: string }[], asOf: string) {
+// Net minutes subtract leave and planned commitments, so the same
+// hour is never promised to two queues.
+function availableForWeek(ids: Set<string>, users: ProcessUser[], rows: CapacityInput[], asOf: string) {
   if (!ids.size) return null;
   const date = new Date(asOf.slice(0, 10) + "T00:00:00Z");
   if (!Number.isFinite(date.getTime())) return null;
   date.setUTCDate(date.getUTCDate() - (date.getUTCDay() + 6) % 7);
   const monday = date.toISOString().slice(0, 10);
   let minutes = 0;
+  const notes: string[] = [];
   for (const id of ids) {
     const name = users.find(u => u.id === id)?.name.trim().toLowerCase();
     const unique = name && users.filter(u => u.name.trim().toLowerCase() === name).length === 1;
@@ -711,9 +730,17 @@ function availableForWeek(ids: Set<string>, users: ProcessUser[], rows: { person
     const current = matching.filter(r => r.week?.slice(0, 10) === monday);
     const selected = current.length ? current : matching.filter(r => !r.week);
     if (selected.length !== 1 || !Number.isFinite(selected[0].availableHours) || selected[0].availableHours <= 0) return null;
-    minutes += selected[0].availableHours * 60;
+    const row = selected[0];
+    for (const [label, value] of [["leave", row.leaveHours], ["planned commitments", row.committedHours]] as const) {
+      if (value === null || (value !== undefined && (!Number.isFinite(value) || value < 0))) {
+        return null;
+      }
+      if (value) notes.push(`${Math.round(value * 60)} minutes of ${label} already subtracted for ${row.person}.`);
+    }
+    const netHours = Math.max(0, row.availableHours - (row.leaveHours ?? 0) - (row.committedHours ?? 0));
+    minutes += netHours * 60;
   }
-  return minutes;
+  return { minutes, notes };
 }
 
 export function rankConstraintCandidates(
@@ -723,7 +750,7 @@ export function rankConstraintCandidates(
     stale?: boolean;
     asOf?: string;
     users?: ProcessUser[];
-    capacity?: { person: string; availableHours: number; week?: string }[];
+    capacity?: CapacityInput[];
   } = {}
 ): ConstraintRanking {
   const asOf = opts.asOf ?? queue.generatedAt.slice(0, 10);
@@ -774,12 +801,22 @@ export function rankConstraintCandidates(
     );
     const eligibleIds = new Set(visits.flatMap((v) => v.eligibleUserIds));
     const staffedCount = eligibleIds.size;
-    const budgets = [...eligibleIds].map(user => {
-      const minutes = availableForWeek(new Set([user]), opts.users ?? [], opts.capacity ?? [], asOf);
-      return minutes === null ? null : minutes / (stepCounts.get(user) ?? 1);
+    const budgetRows = [...eligibleIds].map(user => {
+      const budget = availableForWeek(new Set([user]), opts.users ?? [], opts.capacity ?? [], asOf);
+      return budget === null ? null : {
+        minutes: budget.minutes / (stepCounts.get(user) ?? 1),
+        notes: budget.notes,
+      };
     });
-    const availableMinutes = budgets.length && budgets.every(n => n !== null)
-      ? budgets.reduce((sum,n) => sum + n, 0) : null;
+    const availableMinutes = budgetRows.length && budgetRows.every(n => n !== null)
+      ? budgetRows.reduce((sum,n) => sum + (n?.minutes ?? 0), 0) : null;
+    const capacityNotes = [...new Set(budgetRows.flatMap(n => n?.notes ?? []))];
+    if (availableMinutes === 0 && staffedCount > 0) {
+      capacityNotes.push("Leave and planned commitments use the whole week for the eligible people, so no minutes remain for this queue.");
+    }
+    if (availableMinutes === null && staffedCount > 0) {
+      capacityNotes.push("Capacity for at least one eligible person is missing, duplicated, stale, or unknown, so no load ratio is shown.");
+    }
     const timed = visits.every(v => v.remainingLaborMinutes > 0 && Number.isFinite(v.remainingLaborMinutes));
     const uncovered = staffedCount === 0;
     const eligibleLaborMinutes = uncovered
@@ -840,6 +877,7 @@ export function rankConstraintCandidates(
         `${staffedCount} eligible ${staffedCount === 1 ? "person is" : "people are"} staffed for ${first.role || "this step"}, so this is load or sequencing, not a vacancy.`
       );
     }
+    counterevidence.push(...capacityNotes);
     const ownerName =
       (opts.users ?? []).find((u) => eligibleIds.has(u.id))?.name ||
       first.role ||
@@ -875,6 +913,8 @@ export function rankConstraintCandidates(
       uncovered,
       availableMinutes,
       loadRatio: timed && availableMinutes ? eligibleLaborMinutes / availableMinutes : null,
+      capacityConfidence: !availableMinutes ? "low" : capacityNotes.length ? "medium" : "high",
+      capacityNotes,
       linkedJobs,
       visitKeys: visits.map((v) => v.key).sort(),
       historyCompletedRuns,
@@ -883,9 +923,9 @@ export function rankConstraintCandidates(
         role: first.role,
         action,
         defer: `Defer new starts into ${first.stepTitle} until the oldest waiting job clears.`,
-        confidence: opts.stale
+        confidence: opts.stale || availableMinutes === null
           ? "low"
-          : linkedShare >= 0.8 && overdueJobs.length > 0
+          : linkedShare >= 0.8 && overdueJobs.length > 0 && !capacityNotes.length
             ? "high"
             : linkedJobs.length > 0
               ? "medium"
@@ -929,4 +969,67 @@ export function rankConstraintCandidates(
         : "No winner: nothing is blocked or waiting right now. Completed history does not create a constraint.";
   }
   return { candidates, winner, winnerReason, queueRevision: queue.revision };
+}
+
+// A-plan 26 guards (Dec 20, 2026): one actionable My Day item per
+// work item across urgent alerts, mentions, and workflow notices.
+
+export type MyDayItem = {
+  workItemId: string;
+  title: string;
+  owner: string;
+  dueAt: string;
+  urgency: number;
+  source: "my-day" | "urgent" | "mention" | "workflow";
+  nextAction: string;
+  deepLink: string;
+  resolved?: boolean;
+};
+
+/** Dedupe by work item id: the merged item keeps the highest
+ * urgency, the earliest due time, every source, and one next
+ * action. Resolved items drop out of every list at once. */
+export function dedupeMyDayItems(items: MyDayItem[]) {
+  const byId = new Map<string, MyDayItem & { sources: string[] }>();
+  for (const item of items) {
+    if (!item.workItemId || item.resolved) continue;
+    const prior = byId.get(item.workItemId);
+    if (!prior) {
+      byId.set(item.workItemId, { ...item, sources: [item.source] });
+      continue;
+    }
+    prior.sources = [...new Set([...prior.sources, item.source])];
+    if (item.urgency > prior.urgency) {
+      prior.urgency = item.urgency;
+      prior.nextAction = item.nextAction;
+      prior.deepLink = item.deepLink;
+    }
+    if (item.dueAt && (!prior.dueAt || item.dueAt < prior.dueAt)) prior.dueAt = item.dueAt;
+  }
+  const merged = [...byId.values()].sort((a, b) =>
+    b.urgency - a.urgency || String(a.dueAt).localeCompare(String(b.dueAt)) || a.workItemId.localeCompare(b.workItemId));
+  return {
+    items: merged,
+    count: merged.length,
+    duplicatesRemoved: items.filter((i) => i.workItemId && !i.resolved).length - merged.length,
+  };
+}
+
+/** Quiet hours suppress the alert, never the work item: the item
+ * stays in My Day and the alert waits for the window to end.
+ * Membership loss removes both. */
+export function myDayAlertDecision(input: {
+  isMember: boolean;
+  localHour: number;
+  quietStartHour?: number;
+  quietEndHour?: number;
+  urgency: number;
+}) {
+  if (!input.isMember) return { showItem: false, sendAlert: false, reason: "membership revoked" };
+  const start = input.quietStartHour ?? 22;
+  const end = input.quietEndHour ?? 7;
+  const hour = ((Math.floor(input.localHour) % 24) + 24) % 24;
+  const quiet = start <= end ? hour >= start && hour < end : hour >= start || hour < end;
+  if (quiet && input.urgency < 90) return { showItem: true, sendAlert: false, reason: "quiet hours, alert deferred" };
+  return { showItem: true, sendAlert: true, reason: quiet ? "urgent enough to break quiet hours" : "alert now" };
 }

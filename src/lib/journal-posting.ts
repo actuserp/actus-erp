@@ -55,6 +55,8 @@ export type PostJournalEntryInput = {
 export type PostedJournalEntry = {
   entryId: string;
   entryNumber: string;
+  /** True when this entry was already reversed and nothing posted. */
+  alreadyRecorded?: boolean;
 };
 
 async function maxSuffix(db: ActusDb, dbKey: string, pattern: RegExp, cellIdx: number | null): Promise<number> {
@@ -159,43 +161,69 @@ export async function postJournalEntry(db: ActusDb, input: PostJournalEntryInput
  * debits and credits swapped, dated in an open period (the caller
  * picks the date; a closed-period date is refused by the lock).
  * The original entry is never edited or deleted.
+ *
+ * A06: reversing the same entry twice would move the books past
+ * zero, so a second call returns the reversal that already exists
+ * and posts nothing. The read, the existing-reversal check, and
+ * the posting run in one transaction under a per-entry advisory
+ * lock, so two managers reversing at once cannot both post. An
+ * entry with no business is refused instead of defaulting into
+ * the first business.
  */
 export async function reverseJournalEntry(
   db: ActusDb,
   input: { entryId: string; date: string; memo?: string }
 ): Promise<PostedJournalEntry> {
-  const entryRow = (await db
-    .prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?")
-    .get(ENTRIES_DB, input.entryId)) as { cells: string } | undefined;
-  if (!entryRow) throw new Error("That journal entry does not exist.");
-  const entry = JSON.parse(entryRow.cells) as unknown[];
   assertIsoDate(input.date, "Reversal date");
-  const originalDate = String(entry[2] ?? "");
-  if (isIsoDate(originalDate) && input.date < originalDate) {
-    throw new Error(
-      `A reversal cannot be dated before the entry it reverses (${originalDate}). Pick the original date or a later date in an open period.`
-    );
-  }
-  const entryNumber = String(entry[1] ?? input.entryId);
-  const entity = String(entry[4] ?? "") || "Entity 1";
-  const lineRows = (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ?").all(LINES_DB)) as {
-    cells: string;
-  }[];
-  const lines: JournalLineInput[] = lineRows
-    .map((r) => JSON.parse(r.cells) as unknown[])
-    .filter((c) => String(c[2] ?? "") === input.entryId)
-    .map((c) => ({
-      accountId: String(c[3] ?? ""),
-      debit: Number(c[5]) || 0,
-      credit: Number(c[4]) || 0,
-      label: (n: string) => n + " - reversal of " + entryNumber,
-    }));
-  if (!lines.length) throw new Error("That journal entry has no lines to reverse.");
-  return postJournalEntry(db, {
-    date: input.date,
-    memo: input.memo || String(entry[3] ?? entryNumber),
-    entity,
-    lines,
-    reversalOf: entryNumber,
+  return withDbTransaction(db, async (tx) => {
+    await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get("actus-reversal:" + input.entryId);
+    const entryRow = (await tx
+      .prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ?")
+      .get(ENTRIES_DB, input.entryId)) as { cells: string } | undefined;
+    if (!entryRow) throw new Error("That journal entry does not exist.");
+    const entry = JSON.parse(entryRow.cells) as unknown[];
+    const originalDate = String(entry[2] ?? "");
+    if (isIsoDate(originalDate) && input.date < originalDate) {
+      throw new Error(
+        `A reversal cannot be dated before the entry it reverses (${originalDate}). Pick the original date or a later date in an open period.`
+      );
+    }
+    const entryNumber = String(entry[1] ?? input.entryId);
+    const entity = String(entry[4] ?? "").trim();
+    if (!entity) {
+      throw new Error("That journal entry names no business, so its reversal cannot be posted safely. Review the entry first.");
+    }
+    const allEntries = (await tx.prepare("SELECT id, cells FROM seed_rows WHERE db_key = ?").all(ENTRIES_DB)) as {
+      id: string; cells: string;
+    }[];
+    const prefix = `Reversal of ${entryNumber}:`;
+    for (const row of allEntries) {
+      const cells = JSON.parse(row.cells) as unknown[];
+      if (String(cells[4] ?? "").trim() === entity && String(cells[3] ?? "").startsWith(prefix)) {
+        return { entryId: row.id, entryNumber: String(cells[1] ?? row.id), alreadyRecorded: true };
+      }
+    }
+    const lineRows = (await tx.prepare("SELECT cells FROM seed_rows WHERE db_key = ?").all(LINES_DB)) as {
+      cells: string;
+    }[];
+    const lines: JournalLineInput[] = lineRows
+      .map((r) => JSON.parse(r.cells) as unknown[])
+      .filter((c) => String(c[2] ?? "") === input.entryId)
+      .map((c) => ({
+        accountId: String(c[3] ?? ""),
+        debit: Number(c[5]) || 0,
+        credit: Number(c[4]) || 0,
+        label: (n: string) => n + " - reversal of " + entryNumber,
+      }));
+    if (!lines.length) throw new Error("That journal entry has no lines to reverse.");
+    const posted = await postJournalEntry(tx, {
+      date: input.date,
+      memo: input.memo || String(entry[3] ?? entryNumber),
+      entity,
+      lines,
+      reversalOf: entryNumber,
+      inTransaction: true,
+    });
+    return { ...posted, alreadyRecorded: false };
   });
 }

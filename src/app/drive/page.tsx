@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import StandaloneShell from "@/components/StandaloneShell";
 import { useConfirm } from "@/components/ConfirmModal";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 type DriveFolder = { id: string; parentId: string; name: string; trashedAt: string };
 type DriveFile = {
@@ -101,7 +102,7 @@ export default function DrivePage() {
     if (folderId) params.set("folderId", folderId);
     if (search.trim()) params.set("search", search.trim());
     if (trashed) params.set("trashed", "1");
-    const res = await fetch("/api/drive?" + params.toString());
+    const res = await guardedFetch("/api/drive?" + params.toString());
     const body = (await res.json().catch(() => null)) as (DriveState & { error?: string }) | null;
     if (!res.ok || !body || body.error) {
       setError(body?.error || "Drive could not load. Try again in a moment.");
@@ -120,7 +121,7 @@ export default function DrivePage() {
     setBusy(true);
     setError("");
     try {
-      const res = await fetch("/api/drive", {
+      const res = await guardedFetch("/api/drive", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ entity: state?.entity || currentEntity(), ...body }),
@@ -158,7 +159,7 @@ export default function DrivePage() {
         const form = new FormData();
         form.append("cacheControl", "3600");
         form.append("", file);
-        const put = await fetch(init.signedUrl, {
+        const put = await guardedFetch(init.signedUrl, {
           method: "PUT",
           headers: { "x-upsert": "false" },
           body: form,
@@ -185,7 +186,7 @@ export default function DrivePage() {
         form.set("entity", state.entity);
         if (existingFileId) form.set("fileId", existingFileId);
         else form.set("folderId", folderId);
-        const res = await fetch("/api/drive/upload", { method: "POST", body: form });
+        const res = await guardedFetch("/api/drive/upload", { method: "POST", body: form });
         const json = (await res.json().catch(() => null)) as { error?: string } | null;
         if (!res.ok || json?.error) {
           setError(json?.error || "The upload failed. Try again.");
@@ -222,7 +223,7 @@ export default function DrivePage() {
   async function searchLinkRecords() {
     const params = new URLSearchParams({ kind: linkKind, q: linkQuery });
     if (state?.entity) params.set("entity", state.entity);
-    const res = await fetch("/api/drive/link-search?" + params.toString());
+    const res = await guardedFetch("/api/drive/link-search?" + params.toString());
     const body = (await res.json().catch(() => null)) as { results?: { id: string; label: string }[]; error?: string } | null;
     if (!res.ok || !body || body.error) {
       setError(body?.error || "Record search failed. Try again.");

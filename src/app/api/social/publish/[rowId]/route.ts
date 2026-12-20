@@ -17,6 +17,7 @@ import { authJson, getSessionUser } from "@/lib/auth";
 import { normalizeEntityTag } from "@/lib/company-access";
 import { logSocialPublished } from "@/lib/audit";
 import { publishSocialPost } from "@/lib/social";
+import { decidePermission } from "@/lib/permission-matrix";
 
 export const dynamic = "force-dynamic";
 
@@ -45,6 +46,11 @@ export async function POST(_request: Request, { params }: { params: Promise<{ ro
   // Any Active role may publish; admin-only was not the UI's rule.
   const session = await getSessionUser(_request);
   if (!session) return authJson({ error: "Not signed in" }, 401);
+  // A03 matrix: publishing is a records write; Viewer and
+  // Contractor are read only even though any staff role may publish.
+  if (!decidePermission({ role: session.role, action: "update", resource: "records", entityAllowed: true }).allowed) {
+    return authJson({ error: "Your role is read only." }, 403);
+  }
   const { rowId } = await params;
   const db = getDb();
   const parsed = await parseDbKey(db, DB_KEY);

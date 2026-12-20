@@ -1,6 +1,7 @@
 import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import { runRuleNow } from "@/lib/automation";
+import { isResponse, requirePermission } from "@/lib/route-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -8,6 +9,10 @@ export const dynamic = "force-dynamic";
 // runs even when its trigger would not fire, so this is the way to test a
 // rule and to catch up a missed run. A rule marked Off does not run.
 export async function POST(request: Request) {
+  // A03 matrix: running a rule writes records, so Viewer and
+  // Contractor are refused and the business is server-resolved.
+  const gate = await requirePermission(request, { action: "update", resource: "records" });
+  if (isResponse(gate)) return gate;
   const body = (await request.json()) as {
     ruleId?: string;
     db?: string;

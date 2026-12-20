@@ -17,6 +17,7 @@
 import { useState } from "react";
 import type { PostType } from "@/lib/website/types";
 import { cptShowInSidebar } from "@/lib/nav-rules.js";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 export function PostTypeManager(props: {
   databases: { key: string; label: string }[];
@@ -34,7 +35,7 @@ export function PostTypeManager(props: {
   const [status, setStatus] = useState("");
 
   async function refresh() {
-    const res = await fetch("/api/website/post-types");
+    const res = await guardedFetch("/api/website/post-types");
     const data = (await res.json()) as { ok?: boolean; postTypes?: PostType[] };
     if (data.postTypes) setPostTypes(data.postTypes);
   }
@@ -42,7 +43,7 @@ export function PostTypeManager(props: {
   async function save() {
     setStatus("Saving…");
     try {
-      const res = await fetch("/api/website/post-types", {
+      const res = await guardedFetch("/api/website/post-types", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -78,7 +79,7 @@ export function PostTypeManager(props: {
             {p.schema ? ` — schema: ${p.schema}` : ""}{" "}
             <label>
               <input type="checkbox" checked={cptShowInSidebar(p)} onChange={async (e) => {
-                await fetch("/api/website/post-types", {
+                await guardedFetch("/api/website/post-types", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({

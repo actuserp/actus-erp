@@ -276,3 +276,52 @@ export function checkProposalDecision(input: {
   }
   return { ok: true };
 }
+
+// A-plan 23 guards (Dec 20, 2026): reauthorization at execution time.
+// A skill or MCP token that was valid at proposal time must still be
+// valid, in scope, and inside budget when the change would apply.
+
+export function authorizeAiExecution(input: {
+  entity: string;
+  actorEntities: string[];
+  actorRevoked?: boolean;
+  tokenRevoked?: boolean;
+  tokenExpiresAt?: string;
+  tokenScopes?: string[];
+  requiredScope?: string;
+  now: string;
+  requestsUsedToday: number;
+  dailyRequestBudget: number;
+  estimatedTokens?: number;
+  tokenBudget?: number;
+  skillVersion?: string;
+  boundSkillVersion?: string;
+}) {
+  const deny = (code: string, reason: string) => ({ allowed: false as const, code, reason, effectApplied: false });
+  if (input.actorRevoked) return deny("revoked", "This person's access was revoked, so the AI action was not applied.");
+  if (input.tokenRevoked) return deny("token-revoked", "This token was revoked, so the AI action was not applied.");
+  if (!input.actorEntities.includes(input.entity)) return deny("cross-business", "This action belongs to a business the actor cannot access.");
+  if (input.tokenExpiresAt) {
+    const expiry = Date.parse(input.tokenExpiresAt);
+    const now = Date.parse(input.now);
+    if (!Number.isFinite(expiry) || !Number.isFinite(now) || now >= expiry) return deny("expired", "This token expired, so the AI action was not applied.");
+  }
+  if (input.requiredScope && !(input.tokenScopes ?? []).includes(input.requiredScope)) {
+    return deny("scope", `This token does not carry the ${input.requiredScope} scope.`);
+  }
+  if (input.boundSkillVersion && input.skillVersion !== input.boundSkillVersion) {
+    return deny("skill-version", "The skill version changed since this step was bound. Review the new version first.");
+  }
+  const budget = checkAiBudget(input);
+  if (!("ok" in budget && budget.ok)) return deny("budget", "reason" in budget ? String(budget.reason) : "AI budget reached.");
+  return { allowed: true as const, code: "ok", reason: "reauthorized at execution", effectApplied: false };
+}
+
+/** A replayed AI decision applies once: the second identical
+ * decision returns the first outcome and changes nothing. */
+export function aiDecisionReplayGuard(input: { decisionKey: string; appliedKeys: string[] }) {
+  const key = input.decisionKey.trim();
+  if (!key) return { apply: false, duplicate: false, reason: "A decision key is required." };
+  if (input.appliedKeys.includes(key)) return { apply: false, duplicate: true, reason: "Already applied once." };
+  return { apply: true, duplicate: false, reason: "first application" };
+}

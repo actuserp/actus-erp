@@ -60,6 +60,13 @@ export type ProfitJob = {
   profit: number;
   margin: number | null;
   invoiceCount: number;
+  /** A07: margin is only as good as its cost inputs. A default
+   *  rate, an excluded draft/void document, or a duplicate row
+   *  makes coverage incomplete and says why, instead of presenting
+   *  an inflated margin as exact. */
+  costCoverage: "complete" | "incomplete";
+  costCoverageNotes: string[];
+  duplicateRowsIgnored: number;
   invoices: ProfitInvoiceLine[];
   time: ProfitTimeLine[];
   expenses: ProfitExpenseLine[];
@@ -123,26 +130,64 @@ export function computeJobProfit(args: {
   activeEntity: string;
   visible: (row: unknown[], entityIndex: number) => boolean;
 }): ProfitJob[] {
-  const people = new Map<string, { rate: number; role: string }>();
+  const people = new Map<string, { rate: number; role: string; rateKnown: boolean }>();
   for (const u of args.users) {
-    if (!u[1]) continue;
+    if (!u[1] || people.has(String(u[1]))) continue;
     const rate = Number(u[5]);
     people.set(String(u[1]), {
       // A missing, blank, or zero cost rate means no rate was set, so the
       // default applies; the client (profitRateFor) uses the same rule,
-      // so the CSV export and the live numbers agree.
+      // so the CSV export and the live numbers agree. rateKnown flags
+      // the estimate so margin coverage can say so.
       rate: Number.isFinite(rate) && rate > 0 ? rate : PROFIT_DEFAULT_RATE,
       role: String(u[2] || ""),
+      rateKnown: Number.isFinite(rate) && rate > 0,
     });
   }
+  // A07 dedupe: approving or importing the same row twice must not
+  // double its cost or revenue. Stable row ids are the identity;
+  // the first copy counts and later copies are reported per job.
+  const dedupe = (rows: unknown[][]) => {
+    const seen = new Set<string>();
+    const kept: unknown[][] = [];
+    const duplicates: unknown[][] = [];
+    for (const row of rows) {
+      const id = String(row[0] ?? "");
+      if (id && seen.has(id)) { duplicates.push(row); continue; }
+      if (id) seen.add(id);
+      kept.push(row);
+    }
+    return { kept, duplicates };
+  };
+  const duplicateCountByJob = new Map<string, number>();
+  const noteDuplicates = (rows: unknown[][], jobIndex: number) => {
+    for (const row of rows) {
+      const jobId = jobIdFromMarker(row[jobIndex]);
+      if (jobId) duplicateCountByJob.set(jobId, (duplicateCountByJob.get(jobId) || 0) + 1);
+    }
+  };
+  const coverageNotesByJob = new Map<string, Set<string>>();
+  const noteCoverage = (jobId: string, note: string) => {
+    if (!coverageNotesByJob.has(jobId)) coverageNotesByJob.set(jobId, new Set());
+    coverageNotesByJob.get(jobId)!.add(note);
+  };
+  const EXCLUDED_DOC = new Set(["draft", "void", "voided", "cancelled", "canceled", "rejected"]);
 
+  const timeRows = dedupe(args.time);
+  noteDuplicates(timeRows.duplicates, 2);
   const timeByJob = new Map<string, ProfitTimeLine[]>();
-  for (const t of args.time) {
+  for (const t of timeRows.kept) {
     const jobId = jobIdFromMarker(t[2]);
     if (!jobId) continue;
     const person = String(t[3] || "");
     const hours = Number(t[4]) || 0;
-    const who = people.get(person) ?? { rate: PROFIT_DEFAULT_RATE, role: "" };
+    const who = people.get(person) ?? { rate: PROFIT_DEFAULT_RATE, role: "", rateKnown: false };
+    if (!who.rateKnown) {
+      noteCoverage(jobId, `No cost rate recorded for ${person || "an unnamed person"}, so the $${PROFIT_DEFAULT_RATE} default rate was used.`);
+    }
+    if (!Number.isFinite(Number(t[4]))) {
+      noteCoverage(jobId, "A time entry has unreadable hours and counted as zero.");
+    }
     const line: ProfitTimeLine = {
       id: String(t[0]),
       person,
@@ -158,11 +203,17 @@ export function computeJobProfit(args: {
     timeByJob.set(jobId, list);
   }
 
+  const expenseRows = dedupe(args.expenses);
+  noteDuplicates(expenseRows.duplicates, 11);
   const expensesByJob = new Map<string, ProfitExpenseLine[]>();
-  for (const e of args.expenses) {
+  for (const e of expenseRows.kept) {
     if (!args.visible(e, 5)) continue; // Entity is column index 5.
     const jobId = jobIdFromMarker(e[11]);
     if (!jobId) continue;
+    if (EXCLUDED_DOC.has(String(e[10] || "").trim().toLowerCase())) {
+      noteCoverage(jobId, "A draft, void, or rejected expense was left out of job cost.");
+      continue;
+    }
     const line: ProfitExpenseLine = {
       id: String(e[0]),
       title: String(e[1] || ""),
@@ -173,8 +224,10 @@ export function computeJobProfit(args: {
     expensesByJob.set(jobId, list);
   }
 
+  const invoiceRows = dedupe(args.invoices);
+  noteDuplicates(invoiceRows.duplicates, 13);
   const invoicesByJob = new Map<string, ProfitInvoiceLine[]>();
-  for (const inv of args.invoices) {
+  for (const inv of invoiceRows.kept) {
     // Invoices have no Entity column: an invoice counts when its company
     // belongs to the active entity.
     const invCompanyId = companyIdFromMarker(inv[2]) || "";
@@ -183,6 +236,10 @@ export function computeJobProfit(args: {
     // A job-linked invoice with no company cell still belongs to that
     // job; only a company in another entity excludes it.
     if (invCompanyId && args.companyEntity(invCompanyId) !== args.activeEntity) continue;
+    if (EXCLUDED_DOC.has(String(inv[8] || "").trim().toLowerCase())) {
+      noteCoverage(jobId, "A draft or void invoice was left out of job revenue.");
+      continue;
+    }
     const line: ProfitInvoiceLine = {
       id: String(inv[0]),
       title: String(inv[1] || ""),
@@ -195,7 +252,7 @@ export function computeJobProfit(args: {
   }
 
   const out: ProfitJob[] = [];
-  for (const j of args.jobs) {
+  for (const j of dedupe(args.jobs).kept) {
     const companyId = companyIdFromMarker(j[2]) || "";
     if (args.companyEntity(companyId) !== args.activeEntity) continue;
     const timeLines = timeByJob.get(String(j[0])) || [];
@@ -221,6 +278,15 @@ export function computeJobProfit(args: {
       profit,
       margin: revenue > 0 ? profit / revenue : null,
       invoiceCount: invoiceLines.length,
+      costCoverage: (coverageNotesByJob.get(String(j[0]))?.size || duplicateCountByJob.get(String(j[0])))
+        ? "incomplete" : "complete",
+      costCoverageNotes: [
+        ...(coverageNotesByJob.get(String(j[0])) ?? []),
+        ...(duplicateCountByJob.get(String(j[0]))
+          ? [`${duplicateCountByJob.get(String(j[0]))} duplicate row${duplicateCountByJob.get(String(j[0])) === 1 ? " was" : "s were"} ignored so nothing counted twice.`]
+          : []),
+      ],
+      duplicateRowsIgnored: duplicateCountByJob.get(String(j[0])) || 0,
       invoices: invoiceLines,
       time: timeLines,
       expenses: expenseLines,
@@ -247,7 +313,12 @@ export function computeClientProfit(args: {
 }): ProfitClient[] {
   const revenueByCompany = new Map<string, number>();
   const invoiceCountByCompany = new Map<string, number>();
+  const seenInvoiceIds = new Set<string>();
   for (const inv of args.invoices) {
+    const invId = String(inv[0] ?? "");
+    if (invId && seenInvoiceIds.has(invId)) continue;
+    if (invId) seenInvoiceIds.add(invId);
+    if (["draft", "void", "voided", "cancelled", "canceled"].includes(String(inv[8] || "").trim().toLowerCase())) continue;
     const companyId = companyIdFromMarker(inv[2]) || "";
     if (!companyId) continue;
     if (args.companyEntity(companyId) !== args.activeEntity) continue;
@@ -305,14 +376,24 @@ export function computeUnattributed(args: {
     invoices: { count: 0, amount: 0 },
     expenses: { count: 0, amount: 0 },
   };
+  const seenInv = new Set<string>();
   for (const inv of args.invoices) {
+    const invId = String(inv[0] ?? "");
+    if (invId && seenInv.has(invId)) continue;
+    if (invId) seenInv.add(invId);
+    if (["draft", "void", "voided", "cancelled", "canceled"].includes(String(inv[8] || "").trim().toLowerCase())) continue;
     const companyId = companyIdFromMarker(inv[2]) || "";
     if (companyId && args.companyEntity(companyId) !== args.activeEntity) continue;
     if (jobIdFromMarker(inv[13])) continue;
     out.invoices.count += 1;
     out.invoices.amount += Number(inv[4]) || 0;
   }
+  const seenExp = new Set<string>();
   for (const e of args.expenses) {
+    const expId = String(e[0] ?? "");
+    if (expId && seenExp.has(expId)) continue;
+    if (expId) seenExp.add(expId);
+    if (["draft", "void", "voided", "cancelled", "canceled", "rejected"].includes(String(e[10] || "").trim().toLowerCase())) continue;
     if (!args.visible(e, 5)) continue;
     if (jobIdFromMarker(e[11])) continue;
     out.expenses.count += 1;

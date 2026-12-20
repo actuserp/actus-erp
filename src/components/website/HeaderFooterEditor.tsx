@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { DeviceToggle, type DeviceId } from "./DeviceToggle";
 import { ACTUS_FOOTER } from "@/lib/website/actus-footer";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 type Link = { label: string; href: string; children?: Link[] };
 type Column = { title: string; links: Link[] };
@@ -50,7 +51,7 @@ export function HeaderFooterEditor() {
 
   const load = useCallback(async (forSite?: string) => {
     try {
-      const res = await fetch("/api/website/settings" + (forSite ? "?siteId=" + encodeURIComponent(forSite) : ""));
+      const res = await guardedFetch("/api/website/settings" + (forSite ? "?siteId=" + encodeURIComponent(forSite) : ""));
       const j = (await res.json()) as Record<string, unknown>;
       const siteList = (j.sites as { id: string; name: string }[]) ?? [];
       setSites(siteList);
@@ -109,7 +110,7 @@ export function HeaderFooterEditor() {
       socialLinks: social, footerNewsletter: newsletter, footerContact: contact, aiLink,
     };
     if (!siteId) { setMsg("Pick a site first."); return; }
-    const res = await fetch("/api/website/settings", {
+    const res = await guardedFetch("/api/website/settings", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ section: "headerFooter", siteId, design }),
     });
