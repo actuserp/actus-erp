@@ -41,7 +41,8 @@ function fakeDb() {
   const rows = (t) => (tables[t] ??= []);
   const db = {
     tables,
-    async exec() { return undefined; },
+    queries: [],
+    async exec(sql) { db.queries.push({ q: sql, args: [] }); return undefined; },
     async withTransaction(fn) {
       const snapshot = JSON.parse(JSON.stringify(tables));
       try { return await fn(db); }
@@ -56,6 +57,7 @@ function fakeDb() {
       return {
         async get(...args) { return (await this.all(...args))[0]; },
         async all(...args) {
+          db.queries.push({ q, args });
           if (q.includes("pg_advisory_xact_lock")) return [{}];
           let m;
           if ((m = q.match(/SELECT COALESCE\(MAX\((\w+)\),\s*(-?\d+)\) AS (\w+) FROM (\w+) WHERE (.+)$/))) {
@@ -82,6 +84,7 @@ function fakeDb() {
           throw new Error("fakeDb all: " + q);
         },
         async run(...args) {
+          db.queries.push({ q, args });
           let m;
           if ((m = q.match(/INSERT( OR IGNORE)? INTO (\w+) \(([^)]+)\) VALUES \(([^)]+)\)(?: ON CONFLICT ?\(([^)]+)\) DO (NOTHING|UPDATE SET (.+))| ON CONFLICT DO NOTHING)?$/))) {
             const cols = m[3].split(",").map((c) => c.trim());
@@ -313,12 +316,167 @@ test("A05 partial refund reopens the invoice; cumulative replay posts nothing tw
   }, db), /not recorded/);
 });
 
+test("PR65 cumulative charge reconciles constituent refunds; older refund.created dedupes", async () => {
+  const db = seedBooks(fakeDb());
+  await stripe.recordStripePayment({
+    invoiceId: "inv1", amountCents: 10000, stripePaymentId: "pi_fixture_1",
+    date: "2026-12-10", eventId: "evt_pay_1",
+  }, db);
+
+  // First delivery is the cumulative charge event carrying both
+  // refunds: $25 older, then $35 newer, $60 cumulative. Each must
+  // post under its own id at its own amount, never $60 under the
+  // newest id.
+  const charge = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1", refundId: "re_newer",
+    amountCents: 6000, cumulative: true,
+    constituentRefunds: [
+      { refundId: "re_older", amountCents: 2500 },
+      { refundId: "re_newer", amountCents: 3500 },
+    ],
+    date: "2026-12-12", eventId: "evt_charge_refunded",
+  }, db);
+  assert.equal(charge.alreadyRecorded, false);
+  assert.deepEqual(charge.postedRefundIds, ["re_older", "re_newer"]);
+  assert.equal(charge.unreconciledCents, 0);
+  assert.equal(charge.refundedTotal, 60);
+  assert.equal(charge.amountPaid, 40);
+  assert.equal(charge.amountOwed, 60);
+  const refundAmounts = seedRowsOf(db, "accounting:payments")
+    .map((r) => JSON.parse(r.cells)).filter((c) => c[5] === "Refund")
+    .map((c) => c[3]).sort((a, b) => a - b);
+  assert.deepEqual(refundAmounts, [-35, -25]);
+  const refundIds = (db.tables.custom_values ?? [])
+    .filter((r) => r.col_id === stripe.COL_STRIPE_REFUND_ID)
+    .map((r) => JSON.parse(r.value)).sort();
+  assert.deepEqual(refundIds, ["re_newer", "re_older"]);
+  const count = seedRowsOf(db, "accounting:payments").length;
+  const entries = seedRowsOf(db, "accounting:journal-entries").length;
+
+  // The older refund's own event arrives later. It is already
+  // recorded under its own id, so it posts nothing a second time.
+  const older = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1", refundId: "re_older",
+    amountCents: 2500, date: "2026-12-12", eventId: "evt_ref_older",
+  }, db);
+  assert.equal(older.alreadyRecorded, true);
+  assert.deepEqual(older.postedRefundIds, []);
+  assert.equal(older.refundedTotal, 60);
+  assert.equal(older.amountPaid, 40);
+
+  // Replaying the cumulative charge event under a new event id
+  // also posts nothing: every constituent already exists.
+  const replay = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1", refundId: "re_newer",
+    amountCents: 6000, cumulative: true,
+    constituentRefunds: [
+      { refundId: "re_older", amountCents: 2500 },
+      { refundId: "re_newer", amountCents: 3500 },
+    ],
+    date: "2026-12-12", eventId: "evt_charge_refunded_2",
+  }, db);
+  assert.equal(replay.alreadyRecorded, true);
+  assert.equal(seedRowsOf(db, "accounting:payments").length, count);
+  assert.equal(seedRowsOf(db, "accounting:journal-entries").length, entries);
+});
+
+test("PR65 partial constituent list leaves shortfall unposted until its own event", async () => {
+  const db = seedBooks(fakeDb());
+  await stripe.recordStripePayment({
+    invoiceId: "inv1", amountCents: 10000, stripePaymentId: "pi_fixture_1",
+    date: "2026-12-10", eventId: "evt_pay_1",
+  }, db);
+
+  // The charge list is truncated to the newest refund. Only its
+  // $35 posts; the $25 shortfall is not assigned to re_newer.
+  const charge = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1", refundId: "re_newer",
+    amountCents: 6000, cumulative: true,
+    constituentRefunds: [{ refundId: "re_newer", amountCents: 3500 }],
+    date: "2026-12-12", eventId: "evt_charge_partial_list",
+  }, db);
+  assert.deepEqual(charge.postedRefundIds, ["re_newer"]);
+  assert.equal(charge.unreconciledCents, 2500);
+  assert.equal(charge.refundedTotal, 35);
+  assert.equal(charge.amountPaid, 65);
+
+  const older = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1", refundId: "re_older",
+    amountCents: 2500, date: "2026-12-12", eventId: "evt_ref_older",
+  }, db);
+  assert.equal(older.alreadyRecorded, false);
+  assert.equal(older.refundedTotal, 60);
+  assert.equal(older.amountPaid, 40);
+
+  // A constituent already recorded at a different amount is a
+  // conflict to review, and the whole batch rolls back.
+  const count = seedRowsOf(db, "accounting:payments").length;
+  await assert.rejects(stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1", refundId: "re_third",
+    amountCents: 7000, cumulative: true,
+    constituentRefunds: [
+      { refundId: "re_older", amountCents: 3000 },
+      { refundId: "re_third", amountCents: 1000 },
+    ],
+    date: "2026-12-12", eventId: "evt_charge_conflict",
+  }, db), /different amount/);
+  assert.equal(seedRowsOf(db, "accounting:payments").length, count);
+});
+
+test("PR65 refund locks the original payment before reading refund state", async () => {
+  const db = seedBooks(fakeDb());
+  await stripe.recordStripePayment({
+    invoiceId: "inv1", amountCents: 10000, stripePaymentId: "pi_fixture_1",
+    date: "2026-12-10", eventId: "evt_pay_1",
+  }, db);
+  db.queries.length = 0;
+  await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1", refundId: "re_newer",
+    amountCents: 6000, cumulative: true,
+    constituentRefunds: [
+      { refundId: "re_older", amountCents: 2500 },
+      { refundId: "re_newer", amountCents: 3500 },
+    ],
+    date: "2026-12-12", eventId: "evt_charge_lock",
+  }, db);
+  const idx = (pred) => db.queries.findIndex(pred);
+  const paymentLock = idx((x) =>
+    x.q.includes("pg_advisory_xact_lock") &&
+    x.args[0] === "actus-stripe-refund-payment:pi_fixture_1");
+  const refundLocks = db.queries
+    .filter((x) => x.q.includes("pg_advisory_xact_lock") && String(x.args[0]).startsWith("actus-stripe-refund:"))
+    .map((x) => x.args[0]);
+  const rowLock = idx((x) => /FROM seed_rows WHERE db_key = \? AND id = \? FOR UPDATE/.test(x.q));
+  const firstCustomRead = idx((x) => x.q.includes("FROM custom_values"));
+  const priorRefundRead = idx((x) =>
+    x.q.includes("FROM custom_values") && x.args[1] === stripe.COL_STRIPE_REFUND_OF);
+  const eventRead = idx((x) => x.q.includes("FROM stripe_webhook_events"));
+  assert.ok(paymentLock >= 0, "advisory lock keyed to the original Stripe payment");
+  assert.deepEqual(refundLocks, ["actus-stripe-refund:re_newer", "actus-stripe-refund:re_older"]);
+  assert.ok(rowLock > paymentLock, "original payment row locked FOR UPDATE");
+  // The one custom read before the row lock identifies the
+  // original payment row to lock; it runs after the advisory
+  // payment lock and reads no refund state.
+  assert.ok(firstCustomRead > paymentLock, "original lookup only after the advisory lock");
+  const refundIdRead = idx((x) =>
+    x.q.includes("FROM custom_values") && x.args[1] === stripe.COL_STRIPE_REFUND_ID);
+  assert.ok(refundIdRead > rowLock, "refund idempotency read only after the locks");
+  assert.ok(priorRefundRead > rowLock, "prior refunds read only after the locks");
+  assert.ok(eventRead > rowLock, "event idempotency read only after the locks");
+});
+
 test("A05 webhook handles refund events through the refund service", () => {
   const route = fs.readFileSync(
     path.join(root, "src", "app", "api", "stripe", "webhook", "route.ts"), "utf8");
   assert.match(route, /charge\.refunded/);
   assert.match(route, /refund\.created/);
   assert.match(route, /recordStripeRefund/);
+  // PR65: the charge's refunds reconcile individually, at their
+  // own amounts, instead of the cumulative total landing on the
+  // newest refund id.
+  assert.match(route, /constituentRefunds/);
+  assert.match(route, /amountCents: Number\(r\.amount\)/);
+  assert.doesNotMatch(route, /newestRefund\?\.id/);
 });
 
 // --- A06 period lock, reversal, report filter -----------------------------

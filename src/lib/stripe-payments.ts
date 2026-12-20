@@ -164,16 +164,42 @@ export function planStripeRefund(input: {
   };
 }
 
+/** One refund that makes up a charge's cumulative amount_refunded. */
+export type StripeRefundConstituent = {
+  /** Stripe refund id (re_...), this refund's own idempotency key. */
+  refundId: string;
+  /** This refund's own amount, never the cumulative total. */
+  amountCents: number;
+};
+
 export type RecordStripeRefundInput = {
   /** Invoice row id. Optional when the original payment names it. */
   invoiceId?: string;
   /** Original Stripe payment intent (or session fallback) id. */
   stripePaymentId: string;
-  /** Stripe refund id (re_...), the idempotency key for this refund. */
+  /** Stripe refund id (re_...), the idempotency key for this refund.
+   *  For a cumulative charge event with constituentRefunds this is
+   *  only the headline refund (the newest one); each constituent
+   *  still posts and dedupes under its own id. */
   refundId: string;
   amountCents: number;
   /** True when amountCents is Stripe's cumulative amount_refunded. */
   cumulative?: boolean;
+  /**
+   * Every succeeded refund on the charge, for a cumulative
+   * charge.refunded event. Each constituent is reconciled by its
+   * own id and own amount, so a later refund.created for an older
+   * constituent dedupes instead of posting its amount a second
+   * time on top of a cumulative row keyed to the newest refund.
+   * The list may be partial (Stripe truncates it): constituents
+   * that are present post, and any cumulative shortfall is left
+   * unposted for the missing refunds' own events rather than
+   * being assigned to a refund it does not belong to. It is
+   * reported as unreconciledCents. An empty list means the charge
+   * carried no refund list, and the cumulative remainder posts
+   * under refundId as before.
+   */
+  constituentRefunds?: StripeRefundConstituent[];
   date?: string;
   eventId?: string;
   actor?: string;
@@ -183,6 +209,11 @@ export type RecordStripeRefundResult = RecordStripePaymentResult & {
   refundId: string;
   refundedTotal: number;
   originalPaymentId: string;
+  /** Refund ids this call posted a new row for, in posting order. */
+  postedRefundIds: string[];
+  /** Cumulative cents not yet attributed to a known refund id.
+   *  Zero except when a charge event's refund list was partial. */
+  unreconciledCents: number;
 };
 
 async function readCells(db: ActusDb, dbKey: string, id: string): Promise<unknown[] | null> {
@@ -616,7 +647,14 @@ async function recordStripePaymentLocked(
  * idempotent by refund id and by webhook event id, partial refunds
  * accumulate against the original payment only, and a refund dated
  * in a closed period is refused by the same period lock as a
- * payment: the correction then posts in an open period.
+ * payment: the correction then posts in an open period. A
+ * cumulative charge event reconciles its constituent refunds one
+ * by one under their own ids, and the whole read-plan-post unit
+ * runs under a transaction-scoped lock on the original payment,
+ * taken before any refund state is read, so another process
+ * delivering a refund for the same payment waits and then sees
+ * this unit's rows instead of planning against the same prior
+ * total.
  */
 export async function recordStripeRefund(
   input: RecordStripeRefundInput,
@@ -634,6 +672,30 @@ async function recordStripeRefundLocked(
   if (!input.refundId?.trim()) throw new Error("A Stripe refund needs its refund id, so a replay can be recognised.");
   const date = input.date || localToday();
   assertIsoDate(date, "Refund date");
+
+  // Constituent refunds of a cumulative charge event, deduped by
+  // id. The same id at two amounts is inconsistent Stripe data:
+  // refuse it instead of picking one amount to post.
+  const constituents: StripeRefundConstituent[] = [];
+  if (input.constituentRefunds?.length) {
+    if (!input.cumulative) {
+      throw new Error("Constituent refunds only reconcile a cumulative charge refund. Send each refund on its own, or mark the amount cumulative.");
+    }
+    const byId = new Map<string, number>();
+    for (const c of input.constituentRefunds) {
+      if (!c.refundId?.trim()) throw new Error("A constituent Stripe refund needs its refund id, so a replay can be recognised.");
+      assertStripeAmountCents(c.amountCents, "Constituent Stripe refund amount");
+      const seenAmount = byId.get(c.refundId);
+      if (seenAmount !== undefined && seenAmount !== c.amountCents) {
+        throw new Error("That Stripe refund is listed at two different amounts. Review it before recording it.");
+      }
+      if (seenAmount === undefined) {
+        byId.set(c.refundId, c.amountCents);
+        constituents.push({ refundId: c.refundId, amountCents: c.amountCents });
+      }
+    }
+  }
+
   await ensureStripeEventTable(db);
   await ensureStripeColumn(db, PAYMENTS_DB, COL_STRIPE_PAYMENT_ID, "Stripe payment");
   await ensureStripeColumn(db, PAYMENTS_DB, COL_STRIPE_REFUND_ID, "Stripe refund");
@@ -643,8 +705,38 @@ async function recordStripeRefundLocked(
   let auditInfo: { payNumber: string; invoiceId: string; amount: number; paidBefore: number; paidAfter: number } | null = null;
   const result = await withDbTransaction<RecordStripeRefundResult>(db, async (tx) => {
     db = tx;
+    // Cross-process lock first, before any refund state or
+    // idempotency row is read. withJournalLock only serializes
+    // this process; two processes delivering refunds for the same
+    // original payment could otherwise both read the same prior
+    // total, both plan against it, and both post. The advisory
+    // transaction lock is keyed to the original Stripe payment
+    // and held until commit, so the second process waits, then
+    // re-reads prior refunds and idempotency under the lock and
+    // sees the first process's rows. Refund ids are locked too,
+    // in sorted order, so the same refund id claimed against two
+    // different payments cannot post twice either.
+    await db
+      .prepare("SELECT pg_advisory_xact_lock(hashtext(?))")
+      .get("actus-stripe-refund-payment:" + input.stripePaymentId);
+    const refundIdsToLock = [...new Set([input.refundId, ...constituents.map((c) => c.refundId)])].sort();
+    for (const refundId of refundIdsToLock) {
+      await db
+        .prepare("SELECT pg_advisory_xact_lock(hashtext(?))")
+        .get("actus-stripe-refund:" + refundId);
+    }
+
     const originalPaymentId = await findRowByCustom(db, PAYMENTS_DB, COL_STRIPE_PAYMENT_ID, input.stripePaymentId);
     if (!originalPaymentId) {
+      throw new Error("That Stripe payment is not recorded, so its refund cannot be recorded yet. Record the payment first, then replay the refund.");
+    }
+    // Lock the original payment row itself for this transaction,
+    // still before prior refunds, the event table, or any refund
+    // idempotency row is read.
+    const lockedOriginal = (await db
+      .prepare("SELECT cells FROM seed_rows WHERE db_key = ? AND id = ? FOR UPDATE")
+      .get(PAYMENTS_DB, originalPaymentId)) as { cells: string } | undefined;
+    if (!lockedOriginal) {
       throw new Error("That Stripe payment is not recorded, so its refund cannot be recorded yet. Record the payment first, then replay the refund.");
     }
     const invoiceId = await paymentInvoiceId(db, originalPaymentId);
@@ -667,11 +759,18 @@ async function recordStripeRefundLocked(
       if (of !== originalPaymentId) continue;
       priorRefundCents += Math.abs(await paymentAmountCents(db, r.row_id));
     }
+    if (priorRefundCents > originalCents) {
+      throw new Error("Recorded refunds already exceed the original Stripe payment. Review before posting another refund.");
+    }
+
+    const unreconciledFor = (refundedTotalCents: number) =>
+      input.cumulative ? Math.max(0, input.amountCents - refundedTotalCents) : 0;
 
     const finish = async (
       paymentId: string, alreadyRecorded: boolean, duplicateEvent: boolean,
       journalEntryId: string | null, journalEntryNumber: string | null,
-      refundedTotalCents: number
+      refundedTotalCents: number,
+      postedRefundIds: string[] = []
     ): Promise<RecordStripeRefundResult> => {
       const done = await finishInvoiceTotals(db, invoiceId);
       return {
@@ -682,18 +781,19 @@ async function recordStripeRefundLocked(
         refundId: input.refundId,
         refundedTotal: centsToDollars(refundedTotalCents),
         originalPaymentId,
+        postedRefundIds,
+        unreconciledCents: unreconciledFor(refundedTotalCents),
       };
     };
 
-    // Duplicate delivery by event id, then by refund id. Either one
-    // must name a refund of this same payment.
+    // Duplicate delivery by event id. It must name a refund of
+    // this same payment, or the original payment itself when the
+    // event posted no refund row.
     if (input.eventId) {
       const seen = (await db
         .prepare("SELECT payment_id FROM stripe_webhook_events WHERE event_id = ?")
         .get(input.eventId)) as { payment_id: string } | undefined;
       if (seen) {
-        // A cumulative replay marks the event against the original
-        // payment itself, because it posted no refund row.
         if (seen.payment_id !== originalPaymentId &&
             (await readCustom(db, PAYMENTS_DB, COL_STRIPE_REFUND_OF, seen.payment_id)) !== originalPaymentId) {
           throw new Error("That Stripe event is already recorded against a different payment. Review it before recording it again.");
@@ -701,74 +801,149 @@ async function recordStripeRefundLocked(
         return finish(seen.payment_id, true, true, null, null, priorRefundCents);
       }
     }
-    const existingRefundId = await findRowByCustom(db, PAYMENTS_DB, COL_STRIPE_REFUND_ID, input.refundId);
-    if (existingRefundId) {
-      if ((await readCustom(db, PAYMENTS_DB, COL_STRIPE_REFUND_OF, existingRefundId)) !== originalPaymentId) {
-        throw new Error("That Stripe refund is already recorded against a different payment. Review it before recording it again.");
+
+    // What may post, item by item. With constituents, each item
+    // is one refund at its own amount; without them, the single
+    // item is this refund, or the cumulative remainder when the
+    // charge carried no refund list to reconcile.
+    type RefundItem = { refundId: string; amountCents: number; existingPaymentId: string | null };
+    const items: RefundItem[] = [];
+    if (constituents.length) {
+      for (const c of constituents) {
+        const existingPaymentId = await findRowByCustom(db, PAYMENTS_DB, COL_STRIPE_REFUND_ID, c.refundId);
+        if (existingPaymentId) {
+          if ((await readCustom(db, PAYMENTS_DB, COL_STRIPE_REFUND_OF, existingPaymentId)) !== originalPaymentId) {
+            throw new Error("That Stripe refund is already recorded against a different payment. Review it before recording it again.");
+          }
+          const recordedCents = Math.abs(await paymentAmountCents(db, existingPaymentId));
+          if (recordedCents !== c.amountCents) {
+            throw new Error("That Stripe refund is already recorded for a different amount. Review it before recording it again.");
+          }
+        }
+        items.push({ refundId: c.refundId, amountCents: c.amountCents, existingPaymentId });
       }
-      if (input.eventId) await markEvent(db, input.eventId, "duplicate-refund", invoiceId, existingRefundId);
-      return finish(existingRefundId, true, false, null, null, priorRefundCents);
+    } else {
+      const existingPaymentId = await findRowByCustom(db, PAYMENTS_DB, COL_STRIPE_REFUND_ID, input.refundId);
+      if (existingPaymentId) {
+        if ((await readCustom(db, PAYMENTS_DB, COL_STRIPE_REFUND_OF, existingPaymentId)) !== originalPaymentId) {
+          throw new Error("That Stripe refund is already recorded against a different payment. Review it before recording it again.");
+        }
+        if (!input.cumulative) {
+          const recordedCents = Math.abs(await paymentAmountCents(db, existingPaymentId));
+          if (recordedCents !== input.amountCents) {
+            throw new Error("That Stripe refund is already recorded for a different amount. Review it before recording it again.");
+          }
+          if (input.eventId) await markEvent(db, input.eventId, "duplicate-refund", invoiceId, existingPaymentId);
+          return finish(existingPaymentId, true, false, null, null, priorRefundCents);
+        }
+        // A cumulative amount at or below what already posted is
+        // a replay. A cumulative amount above it, keyed to a
+        // refund that already posted, means the increase belongs
+        // to some other refund: posting the remainder under this
+        // id would double-post when that refund's own event
+        // arrives, so refuse it until the constituents are known.
+        const plan = planStripeRefund({
+          originalCents, priorRefundCents,
+          amountCents: input.amountCents, cumulative: true,
+        });
+        if (plan.alreadyRecorded) {
+          if (input.eventId) await markEvent(db, input.eventId, "duplicate-refund", invoiceId, existingPaymentId);
+          return finish(existingPaymentId, true, false, null, null, plan.refundedTotalCents);
+        }
+        throw new Error(
+          "That cumulative Stripe refund grew past the refund already recorded under this refund id. " +
+          "Reconcile the charge's constituent refunds individually before recording the increase."
+        );
+      }
+      const plan = planStripeRefund({
+        originalCents, priorRefundCents,
+        amountCents: input.amountCents, cumulative: input.cumulative,
+      });
+      if (plan.alreadyRecorded) {
+        // A cumulative replay at or below the posted total:
+        // nothing new to post, and no second row for the money.
+        if (input.eventId) await markEvent(db, input.eventId, "duplicate-refund", invoiceId, originalPaymentId);
+        return finish(originalPaymentId, true, false, null, null, plan.refundedTotalCents);
+      }
+      items.push({ refundId: input.refundId, amountCents: plan.incrementalCents, existingPaymentId: null });
     }
 
-    const plan = planStripeRefund({
-      originalCents, priorRefundCents,
-      amountCents: input.amountCents, cumulative: input.cumulative,
-    });
-    if (plan.alreadyRecorded) {
-      // A cumulative replay at or below the posted total: nothing
-      // new to post, and no second row for the same money.
-      if (input.eventId) await markEvent(db, input.eventId, "duplicate-refund", invoiceId, originalPaymentId);
-      return finish(originalPaymentId, true, false, null, null, plan.refundedTotalCents);
+    const toPost = items.filter((i) => !i.existingPaymentId);
+    const postedTotalCents = priorRefundCents + toPost.reduce((s, i) => s + i.amountCents, 0);
+    if (postedTotalCents > originalCents) {
+      throw new Error("That refund exceeds the original Stripe payment, so it cannot be recorded against this invoice.");
     }
-    const amount = centsToDollars(plan.incrementalCents);
+    if (!toPost.length) {
+      const lastExisting = items[items.length - 1]?.existingPaymentId ?? originalPaymentId;
+      if (input.eventId) await markEvent(db, input.eventId, "duplicate-refund", invoiceId, lastExisting);
+      return finish(lastExisting, true, false, null, null, priorRefundCents);
+    }
 
     const entity = await invoiceEntity(db, invoice);
     await lockPeriodBusiness(db, entity);
     await assertPeriodOpen(db, entity, date);
-    const allocated = await allocateJournalIds(db, 2);
     const coa = (
       (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ?").all(COA_DB)) as { cells: string }[]
     ).map((r) => JSON.parse(r.cells) as unknown as CoaRow);
     const cashId = accountIdByCode(coa, entity, CASH_ACCOUNT_CODE);
     const recvId = accountIdByCode(coa, entity, RECEIVABLES_ACCOUNT_CODE);
     if (!cashId || !recvId) throw new Error("Cash or receivables account not found for entity " + entity + ".");
-
-    const payId = await nextId(db, PAYMENTS_DB, "pay");
-    const payNumber = "PAY-" + (await nextDocNumber(db, PAYMENTS_DB, 1, "PAY"));
-    const memo = "Refund " + payNumber + " issued";
-    await insertSeedRow(db, ENTRIES_DB, allocated.entryId, [allocated.entryId, allocated.entryNumber, date, memo, entity]);
-    await insertMeta(db, ENTRIES_DB, allocated.entryId, localToday(), CREATED_BY);
-    await insertSeedRow(db, LINES_DB, allocated.lineIds[0], [
-      allocated.lineIds[0],
-      allocated.entryNumber + " - " + RECEIVABLES_ACCOUNT_CODE + " Accounts receivable",
-      allocated.entryId, recvId, amount, 0, memo,
-    ]);
-    await insertMeta(db, LINES_DB, allocated.lineIds[0], localToday(), CREATED_BY);
-    await insertSeedRow(db, LINES_DB, allocated.lineIds[1], [
-      allocated.lineIds[1],
-      allocated.entryNumber + " - " + CASH_ACCOUNT_CODE + " Business checking",
-      allocated.entryId, cashId, 0, amount, memo,
-    ]);
-    await insertMeta(db, LINES_DB, allocated.lineIds[1], localToday(), CREATED_BY);
-
-    const marker = "@sb:" + INVOICES_DB + ":" + invoiceId;
-    const payCells: unknown[] = [payId, payNumber, marker, -amount, date, "Refund", allocated.entryId];
     const paymentOwner = await colIndex(db, PAYMENTS_DB, "Entity");
-    if (paymentOwner >= 0) {
-      while (payCells.length <= paymentOwner + 1) payCells.push("");
-      payCells[paymentOwner + 1] = entity;
+    const marker = "@sb:" + INVOICES_DB + ":" + invoiceId;
+
+    let lastPayId = originalPaymentId;
+    let lastPayNumber = "";
+    let lastEntryId: string | null = null;
+    let lastEntryNumber: string | null = null;
+    let postedCents = 0;
+    for (const item of toPost) {
+      const amount = centsToDollars(item.amountCents);
+      const allocated = await allocateJournalIds(db, 2);
+      const payId = await nextId(db, PAYMENTS_DB, "pay");
+      const payNumber = "PAY-" + (await nextDocNumber(db, PAYMENTS_DB, 1, "PAY"));
+      const memo = "Refund " + payNumber + " issued";
+      await insertSeedRow(db, ENTRIES_DB, allocated.entryId, [allocated.entryId, allocated.entryNumber, date, memo, entity]);
+      await insertMeta(db, ENTRIES_DB, allocated.entryId, localToday(), CREATED_BY);
+      await insertSeedRow(db, LINES_DB, allocated.lineIds[0], [
+        allocated.lineIds[0],
+        allocated.entryNumber + " - " + RECEIVABLES_ACCOUNT_CODE + " Accounts receivable",
+        allocated.entryId, recvId, amount, 0, memo,
+      ]);
+      await insertMeta(db, LINES_DB, allocated.lineIds[0], localToday(), CREATED_BY);
+      await insertSeedRow(db, LINES_DB, allocated.lineIds[1], [
+        allocated.lineIds[1],
+        allocated.entryNumber + " - " + CASH_ACCOUNT_CODE + " Business checking",
+        allocated.entryId, cashId, 0, amount, memo,
+      ]);
+      await insertMeta(db, LINES_DB, allocated.lineIds[1], localToday(), CREATED_BY);
+
+      const payCells: unknown[] = [payId, payNumber, marker, -amount, date, "Refund", allocated.entryId];
+      if (paymentOwner >= 0) {
+        while (payCells.length <= paymentOwner + 1) payCells.push("");
+        payCells[paymentOwner + 1] = entity;
+      }
+      await insertSeedRow(db, PAYMENTS_DB, payId, payCells);
+      await insertMeta(db, PAYMENTS_DB, payId, localToday(), CREATED_BY);
+      await writeCustom(db, PAYMENTS_DB, COL_STRIPE_REFUND_ID, payId, item.refundId);
+      await writeCustom(db, PAYMENTS_DB, COL_STRIPE_REFUND_OF, payId, originalPaymentId);
+
+      lastPayId = payId;
+      lastPayNumber = payNumber;
+      lastEntryId = allocated.entryId;
+      lastEntryNumber = allocated.entryNumber;
+      postedCents += item.amountCents;
     }
-    await insertSeedRow(db, PAYMENTS_DB, payId, payCells);
-    await insertMeta(db, PAYMENTS_DB, payId, localToday(), CREATED_BY);
-    await writeCustom(db, PAYMENTS_DB, COL_STRIPE_REFUND_ID, payId, input.refundId);
-    await writeCustom(db, PAYMENTS_DB, COL_STRIPE_REFUND_OF, payId, originalPaymentId);
 
     await assertPeriodOpen(db, entity, date);
-    const done = await finish(payId, false, false, allocated.entryId, allocated.entryNumber, plan.refundedTotalCents);
-    if (input.eventId) await markEvent(db, input.eventId, "refund-recorded", invoiceId, payId);
+    const done = await finish(
+      lastPayId, false, false, lastEntryId, lastEntryNumber,
+      postedTotalCents, toPost.map((i) => i.refundId)
+    );
+    if (input.eventId) await markEvent(db, input.eventId, "refund-recorded", invoiceId, lastPayId);
+    const postedAmount = centsToDollars(postedCents);
     auditInfo = {
-      payNumber, invoiceId, amount,
-      paidBefore: done.amountPaid + amount, paidAfter: done.amountPaid,
+      payNumber: lastPayNumber, invoiceId, amount: postedAmount,
+      paidBefore: done.amountPaid + postedAmount, paidAfter: done.amountPaid,
     };
     return done;
   });

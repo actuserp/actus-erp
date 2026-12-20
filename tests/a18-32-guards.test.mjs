@@ -363,6 +363,7 @@ test("27 purchasing ledger: PDF scenario reconciles to the cent, duplicates and 
   let movements = [];
   const r1 = purchasing.receiveStock({ po, movements, receiptKey: "rcpt-1", quantity: 6, at: "2026-12-20T09:00:00Z" });
   movements = [...movements, r1.movement];
+  assert.equal(r1.movement.purchaseOrderId, "po-1");
   assert.equal(r1.remainingToReceive, 4);
   const replay = purchasing.receiveStock({ po, movements, receiptKey: "rcpt-1", quantity: 6, at: "2026-12-20T09:01:00Z" });
   assert.equal(replay.duplicate, true);
@@ -391,6 +392,96 @@ test("27 purchasing ledger: PDF scenario reconciles to the cent, duplicates and 
   assert.equal(after.onHandQuantity, 3);
   assert.equal(after.balanced, true);
   assert.throws(() => purchasing.reverseMovement({ movements: [...movements, reversal], movementId: returned.movement.id, at: "t" }), /already reversed/);
+});
+
+test("PR65 received quantities scope to the PO; on-hand stays item/location pool", () => {
+  const po1 = { id: "po-1", itemId: "widget", locationId: "main", quantity: 10, unitCostCents: 1000, approved: true };
+  const po2 = { id: "po-2", itemId: "widget", locationId: "main", quantity: 10, unitCostCents: 1200, approved: true };
+  let movements = [];
+
+  const full1 = purchasing.receiveStock({ po: po1, movements, receiptKey: "po1-rcpt-1", quantity: 10, at: "t" });
+  movements = [...movements, full1.movement];
+  assert.equal(full1.movement.purchaseOrderId, "po-1");
+  assert.equal(full1.remainingToReceive, 0);
+
+  // Same item, same location, different PO: po-1 being fully
+  // received must not block or count against po-2.
+  const part2 = purchasing.receiveStock({ po: po2, movements, receiptKey: "po2-rcpt-1", quantity: 6, at: "t" });
+  movements = [...movements, part2.movement];
+  assert.equal(part2.movement.purchaseOrderId, "po-2");
+  assert.equal(part2.receivedTotal, 6);
+  assert.equal(part2.remainingToReceive, 4);
+  assert.throws(
+    () => purchasing.receiveStock({ po: po2, movements, receiptKey: "po2-rcpt-2", quantity: 5, at: "t" }),
+    /exceed the ordered 10 \(6 already received\)/
+  );
+  // A receipt key from po-1 presented for po-2 is a conflict.
+  assert.throws(
+    () => purchasing.receiveStock({ po: po2, movements, receiptKey: "po1-rcpt-1", quantity: 1, at: "t" }),
+    /different purchase order/
+  );
+
+  // On-hand is the pool across both POs, at each PO's unit cost.
+  assert.deepEqual(purchasing.stockOnHand(movements, "widget", "main"),
+    { quantity: 16, valueCents: 10 * 1000 + 6 * 1200 });
+
+  // Reconciliation received value is per PO; on-hand stays pool.
+  const returned = purchasing.issueStock({
+    movements, kind: "vendor-return", itemId: "widget", locationId: "main",
+    quantity: 1, unitCostCents: 1000, reference: "bill-po1", purchaseOrderId: "po-1", at: "t",
+  });
+  movements = [...movements, returned.movement];
+  assert.equal(returned.movement.purchaseOrderId, "po-1");
+  const rec1 = purchasing.reconcilePurchasing({ po: po1, movements });
+  assert.deepEqual(
+    [rec1.receivedQuantity, rec1.remainingToReceive, rec1.receivedCents, rec1.vendorCreditCents, rec1.payableCents],
+    [10, 0, 10000, 1000, 9000]
+  );
+  const rec2 = purchasing.reconcilePurchasing({ po: po2, movements });
+  assert.deepEqual(
+    [rec2.receivedQuantity, rec2.remainingToReceive, rec2.receivedCents, rec2.vendorCreditCents, rec2.payableCents],
+    [6, 4, 7200, 0, 7200]
+  );
+  assert.deepEqual([rec1.onHandQuantity, rec2.onHandQuantity], [15, 15]);
+  assert.equal(rec1.balanced, true);
+  assert.equal(rec2.balanced, true);
+
+  // Issuing checks the pool: all 15 remaining can issue even
+  // though no single PO received 15.
+  const consumed = purchasing.issueStock({
+    movements, kind: "consumption", itemId: "widget", locationId: "main",
+    quantity: 15, unitCostCents: 1000, reference: "job-pool", at: "t",
+  });
+  assert.equal(consumed.remaining.quantity, 0);
+
+  // Reversing po-2's receipt carries its PO and frees only po-2.
+  const reversal = purchasing.reverseMovement({ movements, movementId: part2.movement.id, at: "t" });
+  assert.equal(reversal.purchaseOrderId, "po-2");
+  const afterReversal = [...movements, reversal];
+  const rec2After = purchasing.reconcilePurchasing({ po: po2, movements: afterReversal });
+  assert.deepEqual(
+    [rec2After.receivedQuantity, rec2After.remainingToReceive, rec2After.payableCents],
+    [0, 10, 0]
+  );
+  assert.equal(purchasing.reconcilePurchasing({ po: po1, movements: afterReversal }).receivedQuantity, 10);
+  const receiveAgain = purchasing.receiveStock({
+    po: po2, movements: afterReversal, receiptKey: "po2-rcpt-3", quantity: 10, at: "t",
+  });
+  assert.equal(receiveAgain.receivedTotal, 10);
+
+  // A legacy receipt with no PO recorded counts toward on-hand
+  // but toward no PO's received quantity, and a PO with no id is
+  // refused instead of scoping receipts to item and location.
+  const legacy = [{
+    id: "mov-legacy", kind: "receipt", itemId: "widget", locationId: "main",
+    quantity: 10, unitCostCents: 1000, reference: "legacy-rcpt", at: "t",
+  }];
+  assert.equal(purchasing.stockOnHand(legacy, "widget", "main").quantity, 10);
+  assert.equal(purchasing.receiveStock({ po: po1, movements: legacy, receiptKey: "new-rcpt", quantity: 10, at: "t" }).receivedTotal, 10);
+  assert.throws(
+    () => purchasing.receiveStock({ po: { ...po1, id: "" }, movements: [], receiptKey: "x", quantity: 1, at: "t" }),
+    /needs its id/
+  );
 });
 
 // ---- 28 banking / payroll -------------------------------------------------------

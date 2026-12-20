@@ -20,10 +20,16 @@
 //     event. Deduplicated on the payment intent id, so the two events
 //     for one Checkout payment record exactly one payment and one
 //     journal entry.
-//   charge.refunded — amount_refunded is cumulative, so only the
-//     unposted remainder posts. refund.created carries its own
-//     amount and posts once by refund id. A partial refund reopens
-//     the invoice balance; it never deletes the original payment.
+//   charge.refunded — amount_refunded is cumulative, and the
+//     charge carries the refunds that make it up. Each succeeded
+//     constituent refund reconciles under its own id at its own
+//     amount, so a refund.created for an older constituent dedupes
+//     instead of posting again on top of the cumulative total.
+//     Only when the charge carries no refund list does the
+//     unposted cumulative remainder post as one row. refund.created
+//     carries its own amount and posts once by refund id. A partial
+//     refund reopens the invoice balance; it never deletes the
+//     original payment.
 // Anything else is acknowledged (200, ignored) so Stripe stops
 // retrying it. A delivery whose session/intent points at no invoice
 // is likewise acknowledged as ignored, not retried forever.
@@ -184,17 +190,32 @@ export async function POST(request: Request) {
     if (!cumulative && obj.status && obj.status !== "succeeded") {
       return jsonResponse({ ok: true, ignored: true, reason: "Refund has not succeeded yet." });
     }
-    // The charge carries its refunds; the newest one is this
-    // event's refund, so a refund.created for the same money and
-    // this cumulative event dedupe on the same refund id instead
-    // of posting twice. Without the list, the event id keys it and
-    // the cumulative plan still stops a replay posting again.
-    const refunds = (obj.refunds as { data?: { id?: string; created?: number }[] } | undefined)?.data ?? [];
-    const newestRefund = [...refunds].sort(
-      (a, b) => (b.created ?? 0) - (a.created ?? 0) || String(b.id).localeCompare(String(a.id))
-    )[0];
+    // The charge carries its refunds. Reconcile every succeeded
+    // constituent under its own id at its own amount, oldest
+    // first: assigning the cumulative total to the newest refund
+    // id would leave an older refund unrecorded under its own id,
+    // so its later refund.created would post its amount again.
+    // Without the list, the event id keys the cumulative remainder
+    // and the cumulative plan still stops a replay posting again.
+    const refunds = cumulative
+      ? ((obj.refunds as {
+          data?: { id?: string; created?: number; amount?: number; status?: string }[];
+        } | undefined)?.data ?? [])
+      : [];
+    const constituentRefunds = refunds
+      .filter(
+        (r) =>
+          typeof r.id === "string" && r.id.trim() &&
+          Number.isSafeInteger(r.amount) && (r.amount ?? 0) > 0 &&
+          (!r.status || r.status === "succeeded")
+      )
+      .sort(
+        (a, b) => (a.created ?? 0) - (b.created ?? 0) || String(a.id).localeCompare(String(b.id))
+      )
+      .map((r) => ({ refundId: String(r.id), amountCents: Number(r.amount) }));
+    const newestRefund = constituentRefunds[constituentRefunds.length - 1];
     const refundId = cumulative
-      ? (newestRefund?.id ?? event.id)
+      ? (newestRefund?.refundId ?? event.id)
       : String(obj.id ?? event.id);
     const invoiceId = await findInvoiceForStripe(db, { paymentIntentId });
     const result = await recordStripeRefund(
@@ -204,6 +225,7 @@ export async function POST(request: Request) {
         refundId,
         amountCents,
         cumulative,
+        constituentRefunds: cumulative ? constituentRefunds : undefined,
         date: eventDate(event),
         eventId: event.id,
       },
@@ -221,6 +243,8 @@ export async function POST(request: Request) {
       amountPaid: result.amountPaid,
       amountOwed: result.amountOwed,
       refundedTotal: result.refundedTotal,
+      postedRefundIds: result.postedRefundIds,
+      unreconciledCents: result.unreconciledCents,
     });
   }
 
