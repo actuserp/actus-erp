@@ -689,5 +689,6 @@ test("PR65 Drive quota rejection deletes orphaned uploaded objects", () => {
   for (const rel of ["src/app/api/drive/route.ts", "src/app/api/drive/upload/route.ts"]) {
     const src = fs.readFileSync(path.join(root, rel), "utf8");
     assert.equal((src.match(/deleteFromStorage\(storageName\)\.catch/g) || []).length, 2, rel + " cleans new-file and version orphans");
+    assert.ok((src.match(/isDriveStorageReferenced\(db, storageName\)/g) || []).length >= 2, rel + " preserves committed objects on duplicate races");
   }
 });

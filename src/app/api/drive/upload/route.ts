@@ -22,6 +22,7 @@ import {
   driveUsageBytes,
   getDriveFile,
   getDriveFolder,
+  isDriveStorageReferenced,
 } from "@/lib/drive";
 import { contentTypeFor, deleteFromStorage, uploadToStorage } from "@/lib/uploads";
 
@@ -63,7 +64,7 @@ export async function POST(request: Request) {
     const bytes = Buffer.from(await upload.arrayBuffer());
     const existingId = typeof form.get("fileId") === "string" ? (form.get("fileId") as string) : "";
     if (existingId) {
-      const existing = await getDriveFile(db, entity, existingId);
+      const existing = await getDriveFile(db, entity, existingId, session.userId);
       if (!existing || existing.trashedAt) return authJson({ error: "File not found in this business." }, 404);
       const storageName = driveStorageName(existing.id, existing.currentVersion + 1, existing.name);
       await uploadToStorage(storageName, bytes, contentTypeFor(existing.name));
@@ -76,7 +77,7 @@ export async function POST(request: Request) {
           uploadedBy: session.name,
         });
       } catch (err) {
-        await deleteFromStorage(storageName).catch(() => undefined);
+        if (!(await isDriveStorageReferenced(db, storageName).catch(() => true))) await deleteFromStorage(storageName).catch(() => undefined);
         throw err;
       }
       return authJson({ file });
@@ -114,7 +115,7 @@ export async function POST(request: Request) {
         fileId
       );
     } catch (err) {
-      await deleteFromStorage(storageName).catch(() => undefined);
+      if (!(await isDriveStorageReferenced(db, storageName).catch(() => true))) await deleteFromStorage(storageName).catch(() => undefined);
       throw err;
     }
     return authJson({ file });

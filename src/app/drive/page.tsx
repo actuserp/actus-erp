@@ -17,6 +17,10 @@ type DriveFile = {
   id: string;
   folderId: string;
   name: string;
+  provider?: "actus" | "google" | "microsoft";
+  connectionId?: string;
+  remoteId?: string;
+  webUrl?: string;
   contentType: string;
   sizeBytes: number;
   ownerName: string;
@@ -30,8 +34,39 @@ type DriveFile = {
 type DriveVersion = { id: string; version: number; sizeBytes: number; uploadedBy: string; createdAt: string };
 type DriveShare = { id: string; expiresAt: string; createdBy: string; revokedAt: string; downloadCount: number };
 type DriveEvent = { id: string; action: string; actor: string; detail: string; createdAt: string };
+type DriveProviderId = "actus" | "google" | "microsoft";
+type DriveConnection = {
+  id: string;
+  provider: "google" | "microsoft";
+  providerLabel: string;
+  scope: "user" | "business";
+  ownerName: string;
+  accountLabel: string;
+  state: string;
+};
+type ProviderInfo = { id: DriveProviderId; label: string; configured: boolean; allowed: boolean };
+type ConnectionsState = {
+  entity: string;
+  canWrite: boolean;
+  isAdmin: boolean;
+  policy: { googleEnabled: boolean; microsoftEnabled: boolean };
+  providers: ProviderInfo[];
+  connections: DriveConnection[];
+  callbackUri: string;
+  googlePicker?: { apiKey: string; appId: string };
+};
+type RemoteFile = {
+  remoteId: string;
+  name: string;
+  contentType: string;
+  sizeBytes: number;
+  webUrl: string;
+  isFolder: boolean;
+  canDownload: boolean;
+};
 type DriveState = {
   entity: string;
+  provider?: DriveProviderId;
   folderId: string;
   path: DriveFolder[];
   folders: DriveFolder[];
@@ -91,6 +126,12 @@ export default function DrivePage() {
   const [linkKind, setLinkKind] = useState("client");
   const [linkQuery, setLinkQuery] = useState("");
   const [linkResults, setLinkResults] = useState<{ id: string; label: string }[]>([]);
+  const [provider, setProvider] = useState<DriveProviderId>("actus");
+  const [connectionsState, setConnectionsState] = useState<ConnectionsState | null>(null);
+  const [connectionId, setConnectionId] = useState("");
+  const [remoteFiles, setRemoteFiles] = useState<RemoteFile[]>([]);
+  const [connectScope, setConnectScope] = useState<"user" | "business">("user");
+  const [exportConnectionId, setExportConnectionId] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const versionInputRef = useRef<HTMLInputElement>(null);
   const { confirm, confirmModal } = useConfirm();
@@ -102,6 +143,7 @@ export default function DrivePage() {
     if (folderId) params.set("folderId", folderId);
     if (search.trim()) params.set("search", search.trim());
     if (trashed) params.set("trashed", "1");
+    params.set("provider", provider);
     const res = await guardedFetch("/api/drive?" + params.toString());
     const body = (await res.json().catch(() => null)) as (DriveState & { error?: string }) | null;
     if (!res.ok || !body || body.error) {
@@ -110,7 +152,40 @@ export default function DrivePage() {
     }
     setError("");
     setState(body);
-  }, [folderId, search, trashed]);
+  }, [folderId, search, trashed, provider]);
+
+  const loadConnections = useCallback(async () => {
+    const params = new URLSearchParams();
+    const entity = currentEntity();
+    if (entity) params.set("entity", entity);
+    const res = await guardedFetch("/api/drive/connections?" + params.toString());
+    const body = (await res.json().catch(() => null)) as (ConnectionsState & { error?: string }) | null;
+    if (!res.ok || !body || body.error) return;
+    setConnectionsState(body);
+    setConnectionId((current) => {
+      if (current && body.connections.some((c) => c.id === current && c.provider === provider && c.state === "connected")) return current;
+      const first = body.connections.find((c) => c.provider === provider && c.state === "connected");
+      return first ? first.id : "";
+    });
+  }, [provider]);
+
+  useEffect(() => {
+    void loadConnections();
+  }, [loadConnections]);
+
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const wanted = params.get("provider");
+      if (wanted === "google" || wanted === "microsoft" || wanted === "actus") setProvider(wanted);
+      const connected = params.get("connected");
+      const driveError = params.get("driveError");
+      if (connected) setNotice(connected + " connected. Pick the connection below to see its files.");
+      if (driveError) setError(driveError);
+    } catch {
+      // Plain Drive load.
+    }
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), search ? 300 : 0);
@@ -140,8 +215,131 @@ export default function DrivePage() {
     }
   }
 
+  async function actConnections(body: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await guardedFetch("/api/drive/connections", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entity: state?.entity || currentEntity(), ...body }),
+      });
+      const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!res.ok || !json || json.error) {
+        setError(typeof json?.error === "string" ? json.error : "That drive action failed. Try again.");
+        return null;
+      }
+      return json;
+    } catch {
+      setError("That drive action failed. Check the connection and try again.");
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function listRemote() {
+    if (!connectionId) return;
+    const json = await actConnections({ action: "list-remote", connectionId });
+    if (json) setRemoteFiles((json.files as RemoteFile[]) || []);
+  }
+
+  async function pickGoogleFiles() {
+    const picker = connectionsState?.googlePicker;
+    if (!connectionId || !picker?.apiKey || !picker?.appId) {
+      setError("Google Picker is not configured on this install yet. An Admin adds the Picker API key and app ID, then existing Google files can be picked here.");
+      return;
+    }
+    const json = await actConnections({ action: "picker-token", connectionId });
+    const accessToken = json && typeof json.accessToken === "string" ? json.accessToken : "";
+    if (!accessToken) return;
+    const w = window as unknown as {
+      gapi?: { load: (name: string, cb: () => void) => void };
+      google?: { picker: Record<string, unknown> };
+    };
+    const loadScript = () =>
+      new Promise<void>((resolve, reject) => {
+        if (w.gapi) return resolve();
+        const script = document.createElement("script");
+        script.src = "https://apis.google.com/js/api.js";
+        script.onload = () => resolve();
+        script.onerror = () => reject(new Error("picker load failed"));
+        document.head.appendChild(script);
+      });
+    try {
+      await loadScript();
+      await new Promise<void>((resolve) => w.gapi?.load("picker", () => resolve()));
+      const gp = w.google?.picker as unknown as {
+        DocsView: new () => { setIncludeFolders: (v: boolean) => unknown };
+        PickerBuilder: new () => {
+          addView: (v: unknown) => unknown;
+          setOAuthToken: (t: string) => unknown;
+          setDeveloperKey: (k: string) => unknown;
+          setAppId: (id: string) => unknown;
+          enableFeature: (f: unknown) => unknown;
+          setCallback: (cb: (data: { action?: string; docs?: Record<string, unknown>[] }) => void) => unknown;
+          build: () => { setVisible: (v: boolean) => void };
+        };
+        Feature: { MULTISELECT_ENABLED: unknown };
+        Action: { PICKED: string };
+      };
+      const view = new gp.DocsView();
+      view.setIncludeFolders(true);
+      const builder = new gp.PickerBuilder() as unknown as Record<string, (...args: unknown[]) => unknown>;
+      builder.addView(view);
+      builder.setOAuthToken(accessToken);
+      builder.setDeveloperKey(picker.apiKey);
+      builder.setAppId(picker.appId);
+      builder.enableFeature(gp.Feature.MULTISELECT_ENABLED);
+      builder.setCallback((data: { action?: string; docs?: Record<string, unknown>[] }) => {
+        if (data.action !== gp.Action.PICKED || !data.docs?.length) return;
+        setRemoteFiles(
+          data.docs.map((doc) => ({
+            remoteId: String(doc.id || ""),
+            name: String(doc.name || "Google file"),
+            contentType: String(doc.mimeType || ""),
+            sizeBytes: Number(doc.sizeBytes) || 0,
+            webUrl: String(doc.url || ""),
+            isFolder: String(doc.mimeType || "").endsWith(".folder"),
+            canDownload: true,
+          })).filter((f) => f.remoteId)
+        );
+        setNotice("Picked from Google Drive. Link or import each file below.");
+      });
+      (builder.build() as { setVisible: (v: boolean) => void }).setVisible(true);
+    } catch {
+      setError("Google Picker could not load. Check the Picker API key restrictions, then try again.");
+    }
+  }
+
   async function uploadOne(file: File, existingFileId?: string) {
     if (!state) return;
+    if (provider !== "actus" && !existingFileId) {
+      if (!connectionId) {
+        setError("Connect and pick a drive connection first, then upload.");
+        return;
+      }
+      setBusy(true);
+      setError("");
+      try {
+        const form = new FormData();
+        form.set("file", file);
+        form.set("entity", state.entity);
+        form.set("connectionId", connectionId);
+        const res = await guardedFetch("/api/drive/connections", { method: "POST", body: form });
+        const json = (await res.json().catch(() => null)) as { error?: string } | null;
+        if (!res.ok || json?.error) {
+          setError(json?.error || "The upload failed. Try again.");
+          return;
+        }
+        setNotice(file.name + " uploaded and linked.");
+        await load();
+        await listRemote();
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     setBusy(true);
     setError("");
     setNotice("");
@@ -281,6 +479,206 @@ export default function DrivePage() {
           <p className="drive-notice">Your role can view and download files in Drive.</p>
         ) : null}
 
+        <div className="drive-actions" role="tablist" aria-label="Drive provider" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+          {(
+            [
+              { id: "actus", label: "Actus Drive" },
+              { id: "google", label: "Google Drive" },
+              { id: "microsoft", label: "Microsoft OneDrive" },
+            ] as { id: DriveProviderId; label: string }[]
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={provider === item.id}
+              className={"btn" + (provider === item.id ? " btn-primary" : "")}
+              onClick={() => {
+                setProvider(item.id);
+                setDetail(null);
+                setRemoteFiles([]);
+                setTrashed(false);
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        {provider !== "actus" && connectionsState ? (
+          <section className="drive-detail" aria-label="Provider connection">
+            <h2>{provider === "google" ? "Google Drive" : "Microsoft OneDrive"}</h2>
+            <p>
+              {provider === "google"
+                ? "Actus can only see files it created or files you pick for Actus. Files stay in your Google account and use none of the included Actus Drive storage."
+                : "Actus gets its own folder inside OneDrive and nothing else. Files stay in your Microsoft account and use none of the included Actus Drive storage."}{" "}
+              Link a file to keep it with the work, import a copy into Actus Drive, or export an Actus Drive file out.
+              Sharing stays with the provider, where its own permissions decide who can open a file.
+            </p>
+            {(() => {
+              const info = connectionsState.providers.find((item) => item.id === provider);
+              if (info && !info.allowed) return <p className="drive-error">An Admin has switched this provider off for this business.</p>;
+              if (info && !info.configured) {
+                return (
+                  <p className="drive-error">
+                    This provider is not configured on this install yet. An Admin adds the client ID and secret to the
+                    server environment and registers this redirect URI with the provider: {connectionsState.callbackUri}
+                  </p>
+                );
+              }
+              return null;
+            })()}
+            {connectionsState.canWrite ? (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                <label>
+                  Connect as{" "}
+                  <select value={connectScope} onChange={(e) => setConnectScope(e.target.value as "user" | "business")}>
+                    <option value="user">My drive (private to me)</option>
+                    {connectionsState.isAdmin ? <option value="business">Business drive (shared, Admin)</option> : null}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy}
+                  onClick={async () => {
+                    const json = await actConnections({ action: "start", provider, scope: connectScope });
+                    if (json && typeof json.authorizeUrl === "string") window.location.href = json.authorizeUrl;
+                  }}
+                >
+                  Connect {provider === "google" ? "Google Drive" : "Microsoft OneDrive"}
+                </button>
+              </div>
+            ) : null}
+            {connectionsState.connections.filter((c) => c.provider === provider).length ? (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                <label>
+                  Connection{" "}
+                  <select value={connectionId} onChange={(e) => { setConnectionId(e.target.value); setRemoteFiles([]); }}>
+                    <option value="">Pick a connection</option>
+                    {connectionsState.connections
+                      .filter((c) => c.provider === provider)
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.scope === "business" ? "Business" : c.ownerName} · {c.accountLabel || c.providerLabel} · {c.state}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <button type="button" className="btn" disabled={busy || !connectionId} onClick={() => void listRemote()}>
+                  Show files
+                </button>
+                {provider === "google" && connectionsState.canWrite ? (
+                  <button type="button" className="btn" disabled={busy || !connectionId} onClick={() => void pickGoogleFiles()}>
+                    Pick existing Google files
+                  </button>
+                ) : null}
+                {connectionsState.canWrite && connectionId ? (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={busy}
+                    onClick={async () => {
+                      const ok = await confirm({
+                        title: "Disconnect this drive?",
+                        body: "Actus deletes its tokens and stops reading the provider. Files stay where they are, and linked records stay as history.",
+                        confirmLabel: "Disconnect",
+                      });
+                      if (ok && (await actConnections({ action: "disconnect", connectionId }))) {
+                        setConnectionId("");
+                        setRemoteFiles([]);
+                        await loadConnections();
+                        await load();
+                      }
+                    }}
+                  >
+                    Disconnect
+                  </button>
+                ) : null}
+              </div>
+            ) : (
+              <p>No connection yet for this provider.</p>
+            )}
+            {remoteFiles.length ? (
+              <ul>
+                {remoteFiles.map((remote) => (
+                  <li key={remote.remoteId}>
+                    {remote.name} · {remote.isFolder ? "Folder" : formatBytes(remote.sizeBytes)}{" "}
+                    {remote.webUrl ? (
+                      <a href={remote.webUrl} target="_blank" rel="noreferrer">
+                        Open
+                      </a>
+                    ) : null}{" "}
+                    {connectionsState.canWrite && !remote.isFolder ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={busy}
+                          onClick={async () => {
+                            if (await actConnections({ action: "link-remote", connectionId, remoteId: remote.remoteId })) {
+                              setNotice(remote.name + " linked. The file stays with the provider.");
+                              await load();
+                            }
+                          }}
+                        >
+                          Link
+                        </button>{" "}
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={busy}
+                          onClick={async () => {
+                            if (await actConnections({ action: "import-remote", connectionId, remoteId: remote.remoteId })) {
+                              setNotice(remote.name + " imported into Actus Drive.");
+                            }
+                          }}
+                        >
+                          Import copy
+                        </button>
+                      </>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {connectionsState.isAdmin ? (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={connectionsState.policy.googleEnabled}
+                    onChange={async (e) => {
+                      const json = await actConnections({
+                        action: "set-policy",
+                        googleEnabled: e.target.checked,
+                        microsoftEnabled: connectionsState.policy.microsoftEnabled,
+                      });
+                      if (json) await loadConnections();
+                    }}
+                  />{" "}
+                  Allow Google Drive
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={connectionsState.policy.microsoftEnabled}
+                    onChange={async (e) => {
+                      const json = await actConnections({
+                        action: "set-policy",
+                        googleEnabled: connectionsState.policy.googleEnabled,
+                        microsoftEnabled: e.target.checked,
+                      });
+                      if (json) await loadConnections();
+                    }}
+                  />{" "}
+                  Allow Microsoft OneDrive
+                </label>
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+
         <div className="drive-toolbar">
           <input
             type="search"
@@ -294,6 +692,7 @@ export default function DrivePage() {
           </button>
           {state?.canWrite && !trashed ? (
             <>
+              {provider === "actus" ? (
               <button
                 type="button"
                 className="btn"
@@ -306,6 +705,7 @@ export default function DrivePage() {
               >
                 New folder
               </button>
+              ) : null}
               <button type="button" className="btn btn-primary" disabled={busy} onClick={() => fileInputRef.current?.click()}>
                 Upload files
               </button>
@@ -323,7 +723,7 @@ export default function DrivePage() {
           ) : null}
         </div>
 
-        {!trashed && !search && state ? (
+        {provider === "actus" && !trashed && !search && state ? (
           <nav className="drive-crumbs" aria-label="Folder path">
             <button type="button" onClick={() => setFolderId("")}>Drive</button>
             {state.path.map((folder) => (
@@ -335,7 +735,7 @@ export default function DrivePage() {
           </nav>
         ) : null}
 
-        {state?.canWrite && !trashed ? (
+        {provider === "actus" && state?.canWrite && !trashed ? (
           <div
             className={"drive-drop" + (dragging ? " dragging" : "")}
             onDragOver={(e) => {
@@ -354,12 +754,12 @@ export default function DrivePage() {
         ) : null}
 
         {!state ? <p>Loading Drive…</p> : null}
-        {state && state.folders.length === 0 && state.files.length === 0 ? (
-          <p>{trashed ? "Trash is empty." : search ? "No files match that search." : "Nothing here yet. Upload the first file."}</p>
+        {state && (provider !== "actus" || state.folders.length === 0) && state.files.length === 0 ? (
+          <p>{trashed ? "Trash is empty." : search ? "No files match that search." : provider === "actus" ? "Nothing here yet. Upload the first file." : "No linked files yet. Connect above, show files, then link or import one."}</p>
         ) : null}
 
         <div className="drive-grid">
-          {state?.folders.map((folder) => (
+          {provider === "actus" ? state?.folders.map((folder) => (
             <article key={folder.id} className="drive-card">
               <h3>
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true" style={{ verticalAlign: "-3px", marginRight: 6 }}>
@@ -402,12 +802,16 @@ export default function DrivePage() {
                 ) : null}
               </div>
             </article>
-          ))}
+          )) : null}
           {state?.files.map((file) => (
             <article key={file.id} className="drive-card">
               <h3>{file.name}</h3>
               <span className="drive-meta">
-                {formatBytes(file.sizeBytes)} · v{file.currentVersion} · {file.ownerName}
+                {formatBytes(file.sizeBytes)}
+                {file.provider && file.provider !== "actus"
+                  ? " · " + (file.provider === "google" ? "Google Drive" : "Microsoft OneDrive")
+                  : " · v" + file.currentVersion}{" "}
+                · {file.ownerName}
               </span>
               {file.linkKind ? (
                 <span>
@@ -423,6 +827,11 @@ export default function DrivePage() {
                 <a className="btn" href={downloadUrl(file)}>
                   Download
                 </a>
+                {file.webUrl ? (
+                  <a className="btn" href={file.webUrl} target="_blank" rel="noreferrer">
+                    Open in provider
+                  </a>
+                ) : null}
                 {state.canWrite ? (
                   <button
                     type="button"
@@ -467,7 +876,11 @@ export default function DrivePage() {
             <div>
               <h2>{detailFile.name}</h2>
               <span className="drive-meta">
-                {formatBytes(detailFile.sizeBytes)} · version {detailFile.currentVersion} · uploaded by {detailFile.ownerName}
+                {formatBytes(detailFile.sizeBytes)}
+                {detailFile.provider && detailFile.provider !== "actus"
+                  ? " · " + (detailFile.provider === "google" ? "Google Drive" : "Microsoft OneDrive") + " linked file"
+                  : " · version " + detailFile.currentVersion}{" "}
+                · uploaded by {detailFile.ownerName}
               </span>
             </div>
             {detailFile.contentType.startsWith("image/") ? (
@@ -484,7 +897,62 @@ export default function DrivePage() {
               <a className="btn btn-primary" href={downloadUrl(detailFile)}>
                 Download
               </a>
-              {state.canWrite ? (
+              {detailFile.webUrl ? (
+                <a className="btn" href={detailFile.webUrl} target="_blank" rel="noreferrer">
+                  Open in provider
+                </a>
+              ) : null}
+              {state.canWrite && detailFile.provider && detailFile.provider !== "actus" && detailFile.connectionId && detailFile.remoteId ? (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy}
+                  onClick={async () => {
+                    if (
+                      await actConnections({
+                        action: "import-remote",
+                        connectionId: detailFile.connectionId,
+                        remoteId: detailFile.remoteId,
+                      })
+                    ) {
+                      setNotice(detailFile.name + " imported into Actus Drive.");
+                    }
+                  }}
+                >
+                  Import copy to Actus Drive
+                </button>
+              ) : null}
+              {state.canWrite && (!detailFile.provider || detailFile.provider === "actus") && connectionsState?.connections.some((c) => c.state === "connected") ? (
+                <>
+                  <label>
+                    Export to{" "}
+                    <select value={exportConnectionId} onChange={(e) => setExportConnectionId(e.target.value)}>
+                      <option value="">Pick a connection</option>
+                      {connectionsState.connections
+                        .filter((c) => c.state === "connected")
+                        .map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.providerLabel} · {c.scope === "business" ? "Business" : c.ownerName}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={busy || !exportConnectionId}
+                    onClick={async () => {
+                      if (await actConnections({ action: "export-file", connectionId: exportConnectionId, fileId: detailFile.id })) {
+                        setNotice(detailFile.name + " exported. The copy lives with the provider and is linked here.");
+                        await load();
+                      }
+                    }}
+                  >
+                    Export copy
+                  </button>
+                </>
+              ) : null}
+              {state.canWrite && (!detailFile.provider || detailFile.provider === "actus") ? (
                 <>
                   <button
                     type="button"
@@ -613,6 +1081,7 @@ export default function DrivePage() {
               ) : null}
             </section>
 
+            {!detailFile.provider || detailFile.provider === "actus" ? (
             <section>
               <h3>Share link</h3>
               <p>Create an expiring link for someone outside the business. Anyone with the link can download this file until it expires or you revoke it.</p>
@@ -675,7 +1144,16 @@ export default function DrivePage() {
                 </ul>
               ) : null}
             </section>
-
+            ) : (
+              <section>
+                <h3>Sharing and versions</h3>
+                <p>
+                  Actus share links and version history work for Actus Drive files. For this linked file, sharing and
+                  versions stay with the provider, where its own permissions decide who can open it.
+                </p>
+              </section>
+            )}
+            {!detailFile.provider || detailFile.provider === "actus" ? (
             <section>
               <h3>Versions</h3>
               <ul>
@@ -688,6 +1166,7 @@ export default function DrivePage() {
                 ))}
               </ul>
             </section>
+            ) : null}
           </section>
         ) : null}
 
