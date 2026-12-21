@@ -8,7 +8,10 @@
 // P2) bypassed it. This module is the one classifier every staff
 // surface routes through: crm-app.js mirrors it in previewFetch, and
 // the standalone staff pages and website editor components call
-// guardedFetch below.
+// guardedFetch in preview-guard.ts. This file is deliberately not
+// named preview-guard.js: sharing that basename with the TS wrapper
+// made extensionless "@/lib/preview-guard" imports resolve here,
+// where guardedFetch does not exist.
 //
 // Default is deny: a mutating method is blocked in preview unless it
 // is on the explicit read-only or public-surface allowlist. A new

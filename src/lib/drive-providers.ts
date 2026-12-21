@@ -207,6 +207,19 @@ export function publicConnection(conn: DriveConnection) {
   return { ...rest, providerLabel: DRIVE_PROVIDERS[conn.provider].label };
 }
 
+/** Picker hands a raw access token to a browser: connection owner only, even for a business connection another writer may use through Actus. */
+export function canReceivePickerToken(
+  connection: Pick<DriveConnection, "provider" | "ownerUserId">,
+  userId: string
+): boolean {
+  return connection.provider === "google" && Boolean(userId) && connection.ownerUserId === userId;
+}
+
+/** Upload destination guard: the provider the user saw must be the connection's provider. Missing or mismatched expectations fail closed. */
+export function expectedProviderMatches(actualProvider: string, expectedProvider: unknown): boolean {
+  return typeof expectedProvider === "string" && expectedProvider === actualProvider;
+}
+
 export function canUseConnection(
   connection: Pick<DriveConnection, "state" | "entityId" | "scope" | "ownerUserId">,
   viewer: { entityId: string; userId: string }
@@ -341,8 +354,10 @@ export async function getDriveProviderPolicy(db: ActusDb, entityId: string): Pro
     if (!row) return { googleEnabled: true, microsoftEnabled: true };
     return { googleEnabled: Number(row.google_enabled) !== 0, microsoftEnabled: Number(row.microsoft_enabled) !== 0 };
   } catch {
-    // Pre-0044 install: providers allowed, connect still needs env.
-    return { googleEnabled: true, microsoftEnabled: true };
+    // Fail closed: if policy cannot be read (including a pre-0044
+    // install), pause external providers rather than enabling both
+    // against a possible Admin switch-off. Actus Drive is unaffected.
+    return { googleEnabled: false, microsoftEnabled: false };
   }
 }
 

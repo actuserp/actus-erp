@@ -26,7 +26,7 @@ import {
   cptShowInSidebar, cptSubKey, customTabVisibleInSidebar, isHiddenWebsiteTab,
   parseCptSettings, pinVisibleInGroup,
 } from "../../lib/nav-rules.js";
-import { previewMutationDecision } from "../../lib/preview-guard.js";
+import { previewMutationDecision } from "../../lib/preview-policy.js";
 
 export function initCrmApp(data, session, options) {
       "use strict";
@@ -165,7 +165,7 @@ export function initCrmApp(data, session, options) {
          source of truth for rendering, exactly as in the mockup. ---- */
       /* VIEW AS (A01): every direct fetch in this file goes through
          previewFetch, not just apiCall. The shared classifier in
-         src/lib/preview-guard.js defaults to deny: a mutating request
+         src/lib/preview-policy.js defaults to deny: a mutating request
          in preview never leaves the browser unless it is a named
          read-only computation, an identity change, or the active
          business view state. This closes the handoff-accept P2

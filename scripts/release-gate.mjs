@@ -89,20 +89,65 @@ if (reviewFile) {
   });
 }
 
+// Resolve npm's CLI entry point and run it with this Node binary.
+// On Windows `npm` is a .cmd shim, which spawnSync cannot launch
+// without a shell (ENOENT/EINVAL), so spawning "npm" directly never
+// ran the gate there. npm_execpath is set when this script itself
+// was started through npm; otherwise npm ships beside Node
+// (node_modules/npm on Windows, ../lib/node_modules/npm on POSIX).
+function resolveNpmCli() {
+  const nodeDir = path.dirname(process.execPath);
+  const candidates = [
+    process.env.npm_execpath,
+    path.join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js"),
+    path.join(nodeDir, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"),
+  ];
+  // PATH fallback for installs where npm does not sit beside Node:
+  // on Windows the npm.cmd shim's directory holds
+  // node_modules/npm/bin/npm-cli.js; on POSIX the npm entry is
+  // usually a symlink straight to npm-cli.js.
+  for (const dir of (process.env.PATH || "").split(path.delimiter)) {
+    if (!dir) continue;
+    candidates.push(path.join(dir, "node_modules", "npm", "bin", "npm-cli.js"));
+    try {
+      const real = fs.realpathSync(path.join(dir, "npm"));
+      if (path.basename(real) === "npm-cli.js") candidates.push(real);
+    } catch {
+      // No npm entry in this PATH directory.
+    }
+  }
+  for (const candidate of candidates) {
+    if (candidate && candidate.endsWith(".js") && fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
 const commandChecks = [];
 if (full) {
+  const npmCli = resolveNpmCli();
   for (const [id, cmd] of [
     ["typecheck-full-lib", ["run", "typecheck"]],
     ["build", ["run", "build"]],
     ["test", ["test"]],
   ]) {
-    const run = spawnSync("npm", cmd, { cwd: root, stdio: "inherit" });
-    commandChecks.push({
-      id,
-      ok: run.status === 0,
-      detail: run.status === 0 ? `npm ${cmd.join(" ")} passed` : `npm ${cmd.join(" ")} exited ${run.status}`,
-    });
-    if (run.status !== 0) break;
+    if (!npmCli) {
+      commandChecks.push({
+        id,
+        ok: false,
+        detail: `npm ${cmd.join(" ")} not run: could not resolve npm-cli.js beside ${process.execPath}, from npm_execpath, or on PATH`,
+      });
+      break;
+    }
+    const run = spawnSync(process.execPath, [npmCli, ...cmd], { cwd: root, stdio: "inherit" });
+    // A spawn failure (run.error) leaves run.status null; report the
+    // error itself instead of a bare "exited null".
+    const detail = run.error
+      ? `npm ${cmd.join(" ")} failed to spawn (${process.execPath} ${npmCli}): ${run.error.code ? run.error.code + " " : ""}${run.error.message}`
+      : run.status === 0
+        ? `npm ${cmd.join(" ")} passed`
+        : `npm ${cmd.join(" ")} exited ${run.status}${run.signal ? " (signal " + run.signal + ")" : ""}`;
+    commandChecks.push({ id, ok: !run.error && run.status === 0, detail });
+    if (run.error || run.status !== 0) break;
   }
 }
 

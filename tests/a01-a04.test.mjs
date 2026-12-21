@@ -14,7 +14,11 @@ register("./ts-resolve-hooks.mjs", import.meta.url);
 register("./ts-alias-hooks.mjs", import.meta.url);
 
 const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
-const { previewMutationDecision } = await import("../src/lib/preview-guard.js");
+// path.relative yields backslash separators on Windows; every
+// comparison below (allowlist keys, route strings) uses forward
+// slashes, so normalize before comparing.
+const toPosix = (p) => p.split(path.sep).join("/");
+const { previewMutationDecision } = await import("../src/lib/preview-policy.js");
 const doctorGate = await import("../src/lib/doctor-gate.ts");
 const releaseGate = await import("../src/lib/release-gate.ts");
 const matrix = await import("../src/lib/permission-matrix.ts");
@@ -91,13 +95,45 @@ test("01: crm-app has no direct fetch outside previewFetch", () => {
   const raw = crm.match(/(?<![\w.])fetch\(/g) || [];
   assert.equal(raw.length, 1, "only previewFetch itself may call fetch");
   assert.ok(crm.includes("function previewFetch(url, init)"));
-  assert.ok(crm.includes('from "../../lib/preview-guard.js"'));
+  assert.ok(crm.includes('from "../../lib/preview-policy.js"'));
   // Handoff: disabled in preview, checked at click, in the SOP
   // callback, and at the businessRolesPost boundary.
   assert.ok(crm.includes('data-accept-handoff="\' + i + \'"\' + (isPreviewing() ? " disabled" : "")'));
   assert.ok(crm.includes("function staleHandoffDialog()"));
   assert.ok(crm.includes('body.action !== "departure-preview"'));
   assert.ok(crm.includes("closeModal(); /* A01: dialogs belong to the business they opened in */"));
+});
+
+test("01: preview-guard resolves to the TS wrapper; no JS/TS basename collision", async () => {
+  // Regression: preview-guard.js beside preview-guard.ts made the
+  // extensionless "@/lib/preview-guard" import resolve to the JS
+  // classifier, which has no guardedFetch, so staff pages got
+  // undefined at runtime behind a build warning. The classifier is
+  // preview-policy.js; only the TS wrapper owns the preview-guard
+  // basename.
+  assert.ok(fs.existsSync(path.join(root, "src/lib/preview-policy.js")));
+  assert.ok(fs.existsSync(path.join(root, "src/lib/preview-guard.ts")));
+  assert.ok(!fs.existsSync(path.join(root, "src/lib/preview-guard.js")), "preview-guard.js must not shadow preview-guard.ts");
+  const wrapper = read("src/lib/preview-guard.ts");
+  assert.ok(wrapper.includes('from "./preview-policy.js"'));
+  const guard = await import("../src/lib/preview-guard.ts");
+  assert.equal(typeof guard.guardedFetch, "function", "guardedFetch must resolve from preview-guard");
+  assert.equal(typeof guard.previewMutationDecision, "function");
+  // No src/lib basename may exist as both plain JS and TS: an
+  // extensionless import of such a name is ambiguous.
+  const byBase = new Map();
+  for (const name of fs.readdirSync(path.join(root, "src/lib"))) {
+    const m = /^(.*)\.(js|mjs|ts|tsx)$/.exec(name);
+    if (!m) continue;
+    const kinds = byBase.get(m[1]) ?? new Set();
+    kinds.add(m[2] === "ts" || m[2] === "tsx" ? "ts" : "js");
+    byBase.set(m[1], kinds);
+  }
+  for (const [base, kinds] of byBase) {
+    assert.equal(kinds.size, 1, `src/lib/${base} exists as both JS and TS`);
+  }
+  // Windows path normalization used by the allowlist/route checks.
+  assert.equal(toPosix(["src", "app", "erp", "CrmApp.tsx"].join(path.sep)), "src/app/erp/CrmApp.tsx");
 });
 
 test("01: staff tsx surfaces route through guardedFetch; raw fetch is allowlisted", () => {
@@ -116,7 +152,7 @@ test("01: staff tsx surfaces route through guardedFetch; raw fetch is allowliste
   ]);
   for (const dir of ["src/app", "src/components"]) {
     for (const file of walk(path.join(root, dir), ".tsx")) {
-      const rel = path.relative(root, file);
+      const rel = toPosix(path.relative(root, file));
       const src = fs.readFileSync(file, "utf8");
       const raw = src.match(/(?<![\w.])fetch\(/g) || [];
       if (raw.length) assert.ok(allowlist.has(rel), `${rel} has ${raw.length} raw fetch call(s)`);
@@ -200,6 +236,21 @@ test("02: release gate refuses private seed, stale version, drift, and open revi
     "version binding must be evaluated after the full build steps"
   );
   assert.ok(read("package.json").includes("--skipLibCheck false"), "typecheck must run full library checks");
+  // Windows: npm is a .cmd shim spawnSync cannot launch, so the gate
+  // runs npm-cli.js through this Node binary and reports spawn errors.
+  assert.ok(gateScript.includes("npm-cli.js") && gateScript.includes("process.execPath"), "release gate must spawn npm via its resolved CLI path");
+  assert.ok(!gateScript.includes('spawnSync("npm"'), "release gate must not spawn the npm shim directly");
+  assert.ok(gateScript.includes("run.error"), "release gate must report spawn errors, not a bare exited null");
+  // CI must run the strict typecheck script (skipLibCheck false), not
+  // bare tsc against tsconfig's skipLibCheck: true, and must fail the
+  // build on missing-export warnings Next only warns about.
+  // Enforced inside npm test / npm run build, which CI already runs,
+  // because workflow files cannot be edited through the API.
+  const runner = read("scripts/run-tests.mjs");
+  assert.ok(runner.includes('"--skipLibCheck", "false"'), "npm test must run strict typecheck");
+  const buildScript = read("scripts/build.mjs");
+  assert.ok(buildScript.includes("Attempted import error") && buildScript.includes("is not exported from"), "build must fail on missing-export warnings");
+  assert.ok(read("package.json").includes("node scripts/build.mjs"), "npm run build must use the guarded build");
 });
 
 /* ---------------- 03 permission matrix ---------------- */
@@ -266,7 +317,7 @@ test("03: every API route classifies; mutating session routes carry an auth mark
   assert.ok(routeFiles.length > 150, "route inventory should cover the whole API");
   for (const file of routeFiles) {
     const rel = path.relative(path.join(root, "src/app"), path.dirname(file));
-    const route = "/" + rel.split(path.sep).join("/");
+    const route = "/" + toPosix(rel);
     const policy = matrix.classifyApiRoute(route);
     assert.ok(policy.surface && policy.resource && policy.purpose, route);
     const src = fs.readFileSync(file, "utf8");
@@ -307,7 +358,7 @@ test("04: every page renders its classified shell; no CRM Your 3", () => {
   const pages = walk(path.join(root, "src/app"), "page.tsx").map((file) => {
     const rel = path.relative(path.join(root, "src/app"), path.dirname(file));
     return {
-      route: rel === "." ? "/" : "/" + rel.split(path.sep).join("/"),
+      route: rel === "." ? "/" : "/" + toPosix(rel),
       source: fs.readFileSync(file, "utf8"),
     };
   });

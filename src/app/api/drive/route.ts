@@ -100,7 +100,7 @@ export async function GET(request: Request) {
       ? providerParam
       : undefined;
   try {
-    const [folders, allFolders, files, usageBytes, events, pathParts] = await Promise.all([
+    const [folders, allFolders, files, usageBytes, activity, pathParts] = await Promise.all([
       listDriveFolders(db, entity, { trashed }),
       listDriveFolders(db, entity),
       // Viewer scope keeps user-connection files private. On a
@@ -120,7 +120,11 @@ export async function GET(request: Request) {
           : listDriveFiles(db, entity, { folderId, trashed, search: search || undefined });
       }),
       driveUsageBytes(db, entity),
-      listDriveEvents(db, entity, 30, session.userId).catch(() => listDriveEvents(db, entity, 30)),
+      // Activity is viewer-scoped for privacy. On error report it
+      // unavailable; never retry without the viewer filter.
+      listDriveEvents(db, entity, 30, session.userId)
+        .then((events) => ({ events, eventsUnavailable: false }))
+        .catch(() => ({ events: [] as Awaited<ReturnType<typeof listDriveEvents>>, eventsUnavailable: true })),
       folderId && !trashed ? driveFolderPath(db, entity, folderId) : Promise.resolve([]),
     ]);
     const visibleFolders = trashed || search ? folders : folders.filter((f) => f.parentId === folderId);
@@ -137,7 +141,8 @@ export async function GET(request: Request) {
       maxFileBytes: DRIVE_MAX_FILE_BYTES,
       canWrite: driveCanWrite(session.role),
       storageConfigured: storageConfigured(),
-      events,
+      events: activity.events,
+      eventsUnavailable: activity.eventsUnavailable,
     });
   } catch (err) {
     return authJson({ error: driveTableError(err) }, 500);
