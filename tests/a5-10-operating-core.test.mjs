@@ -906,3 +906,11 @@ test("PR65 pending-only refund list posts nothing; succeeded refund.updated reco
   assert.ok(webhook.includes("refunds.length > 0 && constituentRefunds.length === 0"));
   assert.ok(webhook.includes("Charge refunds have not succeeded yet."));
 });
+
+test("PR65 duplicate refund totals take the business posting lock first", () => {
+  const src = fs.readFileSync(path.join(root, "src/lib/stripe-payments.ts"), "utf8");
+  const refundFn = src.slice(src.indexOf("recordStripeRefundLocked"));
+  const lockAt = refundFn.indexOf("await lockPeriodBusiness(db, entity);");
+  const finishAt = refundFn.indexOf("const finish = async");
+  assert.ok(lockAt >= 0 && finishAt > lockAt, "business lock precedes every finish() duplicate path");
+});

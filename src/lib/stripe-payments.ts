@@ -747,6 +747,14 @@ async function recordStripeRefundLocked(
     const invoice = await readCells(db, INVOICES_DB, invoiceId);
     if (!invoice) throw new Error("Invoice " + invoiceId + " not found.");
     const originalCents = await paymentAmountCents(db, originalPaymentId);
+    // Serialize with every other posting for this business before
+    // any duplicate path recomputes invoice totals in finish().
+    // The original-payment lock alone does not serialize a new
+    // payment, or a refund of another payment, on this invoice:
+    // finishInvoiceTotals could read stale rows, wait on that
+    // transaction's invoice update, then overwrite its totals.
+    const entity = await invoiceEntity(db, invoice);
+    await lockPeriodBusiness(db, entity);
 
     // Prior refunds of this payment: negative payment rows naming it.
     const refundRows = (await db
@@ -879,8 +887,6 @@ async function recordStripeRefundLocked(
       return finish(lastExisting, true, false, null, null, priorRefundCents);
     }
 
-    const entity = await invoiceEntity(db, invoice);
-    await lockPeriodBusiness(db, entity);
     await assertPeriodOpen(db, entity, date);
     const coa = (
       (await db.prepare("SELECT cells FROM seed_rows WHERE db_key = ?").all(COA_DB)) as { cells: string }[]
