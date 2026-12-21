@@ -628,7 +628,7 @@ async function markConnectionState(db: ActusDb, conn: DriveConnection, state: Co
 
 // One in-flight refresh per connection per process: Microsoft
 // rotates refresh tokens, so parallel refreshes can strand one.
-const refreshInFlight = new Map<string, Promise<string>>();
+const refreshInFlight = new Map<string, { owner: DriveConnection; promise: Promise<string> }>();
 
 /** A usable access token, refreshing when needed. Throws plainly on reauth. */
 export async function connectionAccessToken(
@@ -658,7 +658,16 @@ export async function connectionAccessToken(
     }
   }
   const existing = refreshInFlight.get(conn.id);
-  if (existing) return existing;
+  if (existing) {
+    const token = await existing.promise;
+    // Propagate refreshed credentials to this caller's copy so its
+    // next token lookup does not refresh again with stale tokens.
+    conn.accessTokenEnc = existing.owner.accessTokenEnc;
+    conn.refreshTokenEnc = existing.owner.refreshTokenEnc;
+    conn.accessTokenExpiresAt = existing.owner.accessTokenExpiresAt;
+    conn.state = existing.owner.state;
+    return token;
+  }
   const run = (async () => {
     try {
       const tokens = await refreshOAuthTokens(conn.provider, refreshToken, fetchImpl);
@@ -697,7 +706,7 @@ export async function connectionAccessToken(
       refreshInFlight.delete(conn.id);
     }
   })();
-  refreshInFlight.set(conn.id, run);
+  refreshInFlight.set(conn.id, { owner: conn, promise: run });
   return run;
 }
 

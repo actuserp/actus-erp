@@ -102,6 +102,9 @@ export function previewMutationDecision(input) {
   const body = bodyObject(input.body);
   const action = body && typeof body.action === "string" ? body.action : "";
   // Action-multiplexed routes: only the named read actions pass.
+  if (path === "/api/drive" && action === "file-detail") {
+    return { blocked: false, reason: "drive file detail read" };
+  }
   if (path === "/api/business-roles" && action === "departure-preview") {
     return { blocked: false, reason: "departure preview computation" };
   }

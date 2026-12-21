@@ -450,3 +450,10 @@ test("stale refresh failure cannot invalidate a reconnected connection", () => {
   const src = read("src/lib/drive-providers.ts");
   assert.ok(src.includes("AND state = 'connected' AND refresh_token_enc = ?"), "state marking conditional on credential version");
 });
+
+test("refresh waiters get updated credentials; drive detail reads in preview", () => {
+  const src = read("src/lib/drive-providers.ts");
+  assert.ok(src.includes("conn.refreshTokenEnc = existing.owner.refreshTokenEnc"), "waiter copy updated");
+  const guard = read("src/lib/preview-guard.js");
+  assert.ok(guard.includes('path === "/api/drive" && action === "file-detail"'), "file-detail allowed in preview");
+});
