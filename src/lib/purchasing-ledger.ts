@@ -11,8 +11,13 @@
 // average carrying value, a vendor return attributed to one PO at
 // that PO's receipt cost, and an issue that exhausts the pool
 // clears its carrying value to exactly zero, so zero units can
-// never carry a nonzero (or negative) value. Lots, taxes, and
-// scrap are out of scope here.
+// never carry a nonzero (or negative) value. When an attributed
+// return's PO-priced vendor credit differs from the carrying
+// value it can remove (exhausting a mixed-cost pool, or a PO cost
+// above the value left after weighted-average consumption), the
+// credit is preserved in full and the difference is recorded
+// separately as a valuation difference, never discarded into
+// the payable. Lots, taxes, and scrap are out of scope here.
 //
 // Received quantities are scoped to one purchase order: a receipt
 // movement persists the PO it was received against, and only that
@@ -39,6 +44,26 @@ export type StockMovement = {
    * whose value is quantity times unitCostCents.
    */
   valueCents?: number;
+  /**
+   * Vendor returns only: the full credit against the payable, in
+   * cents. For a return attributed to one PO this is that PO's
+   * receipt cost, even when valueCents (the inventory carrying
+   * value actually removed) is smaller or larger because earlier
+   * weighted-average consumption left the pool carrying a
+   * different value. Absent on legacy vendor returns, whose
+   * credit is their movement value.
+   */
+  vendorCreditCents?: number;
+  /**
+   * Vendor returns only: vendorCreditCents less valueCents, the
+   * valuation difference to account for separately (a credit
+   * above the carrying value removed is positive, below it
+   * negative). Zero when the credit and the carrying value
+   * agree, which is every unattributed return. Copied onto the
+   * reversal of the return, so reversing it unwinds the credit
+   * and the difference, not just the inventory value.
+   */
+  valuationDifferenceCents?: number;
   /** Receipt key, job id, or vendor bill reference, by kind. */
   reference: string;
   /**
@@ -84,6 +109,22 @@ function whole(value: number, label: string): number {
  *  has one, else quantity times unit cost (legacy movements). */
 function movementValueCents(m: StockMovement): number {
   return m.valueCents ?? m.quantity * m.unitCostCents;
+}
+
+/** Payable credit a vendor return carries: its recorded credit
+ *  when it has one, else its movement value (legacy returns). */
+function movementVendorCreditCents(m: StockMovement): number {
+  return m.vendorCreditCents ?? movementValueCents(m);
+}
+
+/** Valuation difference a vendor return carries: credit less
+ *  inventory value removed. Derived for movements that record a
+ *  credit but no difference; zero for legacy returns. */
+function movementValuationDifferenceCents(m: StockMovement): number {
+  return (
+    m.valuationDifferenceCents ??
+    movementVendorCreditCents(m) - movementValueCents(m)
+  );
 }
 
 function purchaseOrderIdOf(po: PurchaseOrder): string {
@@ -248,7 +289,20 @@ function vendorReturnCostCents(input: {
  * attributed to one PO at that PO's receipt cost, and an issue
  * that exhausts the pool takes the whole remaining carrying
  * value so zero units are left valued at exactly zero. A legacy
- * unitCostCents in the input is ignored, whatever it says. */
+ * unitCostCents in the input is ignored, whatever it says.
+ *
+ * costCents is the inventory carrying value the issue removes.
+ * For an attributed vendor return that need not equal the
+ * vendor credit: exhausting a mixed-cost pool removes whatever
+ * carrying value weighted-average consumption left behind, and
+ * a partial return cannot remove more carrying value than the
+ * pool holds (the units left behind must not go negative), yet
+ * the vendor still credits the full PO cost. The movement
+ * therefore records valueCents (inventory), vendorCreditCents
+ * (payable), and valuationDifferenceCents (credit less value)
+ * separately, and the return value mirrors all three, so no
+ * part of the PO-priced credit is discarded into the payable
+ * and zero units still carry exactly zero value. */
 export function issueStock(input: {
   movements: StockMovement[];
   kind: "consumption" | "vendor-return";
@@ -261,7 +315,16 @@ export function issueStock(input: {
   reference: string;
   purchaseOrderId?: string;
   at: string;
-}): { movement: StockMovement; costCents: number; remaining: { quantity: number; valueCents: number } } {
+}): {
+  movement: StockMovement;
+  /** Inventory carrying value removed (the movement's valueCents). */
+  costCents: number;
+  /** Full payable credit for a vendor return; 0 for consumption. */
+  vendorCreditCents: number;
+  /** Vendor credit less carrying value removed; 0 when they agree. */
+  valuationDifferenceCents: number;
+  remaining: { quantity: number; valueCents: number };
+} {
   const quantity = whole(input.quantity, "Quantity");
   if (!input.reference.trim()) throw new PurchasingError("A job or vendor reference is required.", 400);
   const purchaseOrderId = input.purchaseOrderId?.trim() ? input.purchaseOrderId.trim() : undefined;
@@ -285,22 +348,38 @@ export function issueStock(input: {
         })
       : null;
   let costCents: number;
-  if (quantity === onHand.quantity) {
+  let vendorCreditCents = 0;
+  if (poReturnCostCents !== null) {
+    // The vendor credits the full PO cost, whatever carrying
+    // value the pool has left to remove. Exhausting the pool
+    // removes its whole remaining carrying value so zero units
+    // clear to exactly zero; a partial return removes at most
+    // the carrying value on hand (never below zero), so the
+    // units left behind cannot carry a negative value. Any gap
+    // between the credit and the value removed is the valuation
+    // difference recorded below, not a lost credit.
+    vendorCreditCents = poReturnCostCents;
+    costCents =
+      quantity === onHand.quantity
+        ? onHand.valueCents
+        : Math.min(poReturnCostCents, Math.max(onHand.valueCents, 0));
+  } else if (quantity === onHand.quantity) {
     // Exhausting the pool clears its carrying value to zero,
     // whatever rounding or legacy valuation left in it.
     costCents = onHand.valueCents;
-  } else if (poReturnCostCents !== null) {
-    costCents = poReturnCostCents;
-    // Units remain after this return, so their carrying value
-    // must not go negative even if this PO cost more than the
-    // pool average the earlier issues left behind.
-    if (onHand.valueCents >= 0) costCents = Math.min(costCents, onHand.valueCents);
   } else {
     costCents =
       onHand.valueCents <= 0
         ? 0
         : Math.round((onHand.valueCents * quantity) / onHand.quantity);
   }
+  if (input.kind === "vendor-return" && poReturnCostCents === null) {
+    // An unattributed return credits exactly the carrying value
+    // it removes; there is no PO price to preserve.
+    vendorCreditCents = costCents;
+  }
+  const valuationDifferenceCents =
+    input.kind === "vendor-return" ? vendorCreditCents - costCents : 0;
   const movement: StockMovement = {
     id: `mov-${input.kind}-${input.reference}-${input.movements.length + 1}`,
     kind: input.kind,
@@ -309,6 +388,9 @@ export function issueStock(input: {
     quantity,
     unitCostCents: Math.round(costCents / quantity),
     valueCents: costCents,
+    ...(input.kind === "vendor-return"
+      ? { vendorCreditCents, valuationDifferenceCents }
+      : {}),
     reference: input.reference,
     ...(purchaseOrderId ? { purchaseOrderId } : {}),
     at: input.at,
@@ -316,6 +398,8 @@ export function issueStock(input: {
   return {
     movement,
     costCents,
+    vendorCreditCents,
+    valuationDifferenceCents,
     remaining: {
       quantity: onHand.quantity - quantity,
       valueCents: onHand.valueCents - costCents,
@@ -365,6 +449,12 @@ export function reverseMovement(input: {
     quantity: original.quantity,
     unitCostCents: original.unitCostCents,
     ...(original.valueCents !== undefined ? { valueCents: original.valueCents } : {}),
+    ...(original.vendorCreditCents !== undefined
+      ? { vendorCreditCents: original.vendorCreditCents }
+      : {}),
+    ...(original.valuationDifferenceCents !== undefined
+      ? { valuationDifferenceCents: original.valuationDifferenceCents }
+      : {}),
     reference: original.reference,
     ...(original.purchaseOrderId ? { purchaseOrderId: original.purchaseOrderId } : {}),
     reversesId: original.id,
@@ -380,10 +470,15 @@ export function reverseMovement(input: {
  * attributed to a different PO never counts here. On-hand quantity
  * and value stay the item-and-location pool across every PO, and
  * balanced checks that pool: pool on-hand equals everything
- * received into the pool, less production and vendor returns,
- * plus the net of reversals. The payable is this PO's net
- * received value less its net vendor credit, so a reversed
- * receipt or a reversed vendor return moves it back.
+ * received into the pool, less production and the inventory
+ * value vendor returns removed, plus the net of reversals.
+ * The payable is this PO's net received value less its net
+ * vendor credit, so a reversed receipt or a reversed vendor
+ * return moves it back. Vendor credit is the full PO-priced
+ * credit, not the carrying value removed: when the two differ
+ * (a mixed-cost pool exhausted or clamped), the gap is
+ * reported as valuationDifferenceCents, net of reversals, to
+ * account for separately instead of leaving it in the payable.
  */
 export function reconcilePurchasing(input: {
   po: PurchaseOrder;
@@ -402,7 +497,12 @@ export function reconcilePurchasing(input: {
   const receivedCents = sum(mine, "receipt");
   const receivedQuantity = receivedQuantityForPo(input.movements, purchaseOrderId);
   const productionCostCents = sum(attributedOrLegacy, "consumption");
-  const vendorCreditCents = sum(attributedOrLegacy, "vendor-return");
+  // Credit against the payable, which for an attributed return
+  // is the full PO cost even when the inventory value it
+  // removed was clamped or cleared at a different amount.
+  const vendorCreditCents = attributedOrLegacy
+    .filter((m) => m.kind === "vendor-return")
+    .reduce((total, m) => total + movementVendorCreditCents(m), 0);
   const onHand = stockOnHand(pool, input.po.itemId, input.po.locationId);
   const reversalNetFor = (rows: StockMovement[]) =>
     rows
@@ -425,10 +525,32 @@ export function reconcilePurchasing(input: {
           ? original.purchaseOrderId === purchaseOrderId
           : original.purchaseOrderId === purchaseOrderId || !original.purchaseOrderId;
       })
-      .reduce((s, m) => s + movementValueCents(m), 0);
+      // A reversed vendor return unwinds its full credit from
+      // the payable, not just the inventory value it removed.
+      .reduce(
+        (s, m) =>
+          s + (kind === "vendor-return" ? movementVendorCreditCents(m) : movementValueCents(m)),
+        0
+      );
+  const valuationDifferenceCents =
+    attributedOrLegacy
+      .filter((m) => m.kind === "vendor-return")
+      .reduce((total, m) => total + movementValuationDifferenceCents(m), 0) -
+    pool
+      .filter((m) => m.kind === "reversal")
+      .filter((m) => {
+        const original = input.movements.find((o) => o.id === m.reversesId);
+        return (
+          original?.kind === "vendor-return" &&
+          (original.purchaseOrderId === purchaseOrderId || !original.purchaseOrderId)
+        );
+      })
+      .reduce((total, m) => total + movementValuationDifferenceCents(m), 0);
   const poolReceivedCents = sum(pool, "receipt");
   const poolProductionCents = sum(pool, "consumption");
-  const poolVendorCents = sum(pool, "vendor-return");
+  // Inventory value vendor returns removed from the pool, which
+  // is what balanced checks; the payable credit can differ.
+  const poolVendorValueCents = sum(pool, "vendor-return");
   return {
     purchaseOrderId,
     receivedQuantity,
@@ -436,6 +558,7 @@ export function reconcilePurchasing(input: {
     receivedCents,
     productionCostCents,
     vendorCreditCents,
+    valuationDifferenceCents,
     onHandQuantity: onHand.quantity,
     onHandValueCents: onHand.valueCents,
     payableCents:
@@ -443,6 +566,6 @@ export function reconcilePurchasing(input: {
       (vendorCreditCents - reversalCentsFor("vendor-return")),
     balanced:
       onHand.valueCents ===
-      poolReceivedCents - poolProductionCents - poolVendorCents + reversalNetFor(pool),
+      poolReceivedCents - poolProductionCents - poolVendorValueCents + reversalNetFor(pool),
   };
 }

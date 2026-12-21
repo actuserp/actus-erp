@@ -687,7 +687,11 @@ async function recordStripePaymentLocked(
  * shortfall is saved as a pending reconciliation and posts
  * nothing, so each refund still posts exactly once, under its
  * own id, when its own event arrives. The webhook event id is
- * delivery tracking only, never a refund idempotency key. The
+ * delivery tracking only, never a refund idempotency key: an
+ * event first recorded as pending (no itemized list, or a
+ * partial one) does not block its own replay once constituents
+ * are available, because each constituent still dedupes under
+ * its refund id. The
  * whole read-plan-post unit
  * runs under a transaction-scoped lock on the original payment,
  * taken before any refund state is read, so another process
@@ -890,17 +894,48 @@ async function recordStripeRefundLocked(
 
     // Duplicate delivery by event id. It must name a refund of
     // this same payment, or the original payment itself when the
-    // event posted no refund row.
+    // event posted no refund row. One exception: an event first
+    // recorded while its refunds were still pending (no itemized
+    // list, or a partial list leaving a pending shortfall) is
+    // not finished business. Replaying that same event once its
+    // constituents are available must process them, or the
+    // pending money could never post from this delivery; refund
+    // id dedupe below is what stops any constituent that already
+    // posted from posting twice. A replay carrying no unrecorded
+    // constituent is still a plain duplicate.
     if (input.eventId) {
       const seen = (await db
-        .prepare("SELECT payment_id FROM stripe_webhook_events WHERE event_id = ?")
-        .get(input.eventId)) as { payment_id: string } | undefined;
+        .prepare("SELECT payment_id, type FROM stripe_webhook_events WHERE event_id = ?")
+        .get(input.eventId)) as { payment_id: string; type: string | null } | undefined;
       if (seen) {
         if (seen.payment_id !== originalPaymentId &&
             (await readCustom(db, PAYMENTS_DB, COL_STRIPE_REFUND_OF, seen.payment_id)) !== originalPaymentId) {
           throw new Error("That Stripe event is already recorded against a different payment. Review it before recording it again.");
         }
-        return finish(seen.payment_id, true, true, null, null, priorRefundCents);
+        // Still pending: recorded as pending, or a saved
+        // shortfall remains, and the cumulative target (this
+        // delivery included) is not yet fully posted. Once it
+        // is, this event is finished and stays a duplicate.
+        const pendingEvent =
+          (seen.type === "refund-pending-reconciliation" ||
+            storedTargetCents > priorRefundCents) &&
+          targetCents > priorRefundCents;
+        let hasUnrecordedConstituent = false;
+        if (pendingEvent) {
+          for (const c of constituents) {
+            if (!(await findRowByCustom(db, PAYMENTS_DB, COL_STRIPE_REFUND_ID, c.refundId))) {
+              hasUnrecordedConstituent = true;
+              break;
+            }
+          }
+        }
+        if (!hasUnrecordedConstituent) {
+          return finish(seen.payment_id, true, true, null, null, priorRefundCents);
+        }
+        // Fall through and process the constituents. The event
+        // row stays as first recorded (markEvent is insert-or-
+        // ignore); once the pending shortfall clears, a further
+        // replay of this event is a duplicate again.
       }
     }
 

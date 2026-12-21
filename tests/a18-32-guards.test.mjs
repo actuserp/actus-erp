@@ -677,6 +677,113 @@ test("27 issue value is derived, never caller-supplied; exhausting clears carryi
   );
 });
 
+test("27 attributed vendor return preserves PO credit when the pool value differs", () => {
+  // The reported case: receive 1 at 100 and 1 at 300 on another
+  // PO, consume 1 at the weighted average 200, then return the
+  // 300 PO unit, exhausting the pool. Inventory clears to zero
+  // units at zero value, but the vendor still credits the full
+  // 300: the extra 100 is a valuation difference, not a payable
+  // left behind on a fully returned PO.
+  const poCheap = { id: "po-cheap", itemId: "widget", locationId: "main", quantity: 1, unitCostCents: 100, approved: true };
+  const poDear = { id: "po-dear", itemId: "widget", locationId: "main", quantity: 1, unitCostCents: 300, approved: true };
+  let movements = [purchasing.receiveStock({ po: poCheap, movements: [], receiptKey: "cheap-1", quantity: 1, at: "t" }).movement];
+  movements = [...movements, purchasing.receiveStock({ po: poDear, movements, receiptKey: "dear-1", quantity: 1, at: "t" }).movement];
+  const consumed = purchasing.issueStock({
+    movements, kind: "consumption", itemId: "widget", locationId: "main",
+    quantity: 1, reference: "job-mixed", at: "t",
+  });
+  assert.equal(consumed.costCents, 200);
+  assert.deepEqual(consumed.remaining, { quantity: 1, valueCents: 200 });
+  movements = [...movements, consumed.movement];
+
+  const returned = purchasing.issueStock({
+    movements, kind: "vendor-return", itemId: "widget", locationId: "main",
+    quantity: 1, reference: "bill-dear", purchaseOrderId: "po-dear", at: "t",
+  });
+  assert.equal(returned.costCents, 200);
+  assert.equal(returned.vendorCreditCents, 300);
+  assert.equal(returned.valuationDifferenceCents, 100);
+  assert.equal(returned.movement.valueCents, 200);
+  assert.equal(returned.movement.vendorCreditCents, 300);
+  assert.equal(returned.movement.valuationDifferenceCents, 100);
+  assert.deepEqual(returned.remaining, { quantity: 0, valueCents: 0 });
+  movements = [...movements, returned.movement];
+  assert.deepEqual(purchasing.stockOnHand(movements, "widget", "main"), { quantity: 0, valueCents: 0 });
+  const recDear = purchasing.reconcilePurchasing({ po: poDear, movements });
+  assert.deepEqual(
+    [recDear.vendorCreditCents, recDear.valuationDifferenceCents, recDear.payableCents,
+     recDear.onHandQuantity, recDear.onHandValueCents, recDear.balanced],
+    [300, 100, 0, 0, 0, true]
+  );
+
+  // Reversing the return unwinds the full 300 credit and the
+  // 100 difference, and puts the 200 carrying value back.
+  const reversal = purchasing.reverseMovement({ movements, movementId: returned.movement.id, at: "t" });
+  assert.equal(reversal.valueCents, 200);
+  assert.equal(reversal.vendorCreditCents, 300);
+  assert.equal(reversal.valuationDifferenceCents, 100);
+  const afterReversal = [...movements, reversal];
+  assert.deepEqual(purchasing.stockOnHand(afterReversal, "widget", "main"), { quantity: 1, valueCents: 200 });
+  const recReversed = purchasing.reconcilePurchasing({ po: poDear, movements: afterReversal });
+  assert.deepEqual(
+    [recReversed.payableCents, recReversed.valuationDifferenceCents, recReversed.balanced],
+    [300, 0, true]
+  );
+
+  // The mirror image: returning the cheap PO unit last removes
+  // 200 of carrying value for a 100 credit, a negative
+  // difference, and that PO's payable still clears to zero.
+  const returnedCheap = purchasing.issueStock({
+    movements: movements.slice(0, 3), kind: "vendor-return", itemId: "widget", locationId: "main",
+    quantity: 1, reference: "bill-cheap", purchaseOrderId: "po-cheap", at: "t",
+  });
+  assert.deepEqual(
+    [returnedCheap.costCents, returnedCheap.vendorCreditCents, returnedCheap.valuationDifferenceCents],
+    [200, 100, -100]
+  );
+  const recCheap = purchasing.reconcilePurchasing({
+    po: poCheap, movements: [...movements.slice(0, 3), returnedCheap.movement],
+  });
+  assert.deepEqual(
+    [recCheap.vendorCreditCents, recCheap.valuationDifferenceCents, recCheap.payableCents, recCheap.balanced],
+    [100, -100, 0, true]
+  );
+
+  // Partial clamp: 9 at 100 plus 2 at 1000 carry 2900 over 11
+  // units. Consuming 9 at the weighted average leaves 2 units
+  // carrying 527, so returning one 1000 PO unit cannot remove
+  // 1000 of inventory value without driving the remaining unit
+  // negative. It removes the 527 on hand, credits the full
+  // 1000, and records the 473 difference.
+  const poBulk = { id: "po-bulk", itemId: "gadget", locationId: "main", quantity: 9, unitCostCents: 100, approved: true };
+  const poPricey = { id: "po-pricey", itemId: "gadget", locationId: "main", quantity: 2, unitCostCents: 1000, approved: true };
+  let pool = [purchasing.receiveStock({ po: poBulk, movements: [], receiptKey: "bulk-1", quantity: 9, at: "t" }).movement];
+  pool = [...pool, purchasing.receiveStock({ po: poPricey, movements: pool, receiptKey: "pricey-1", quantity: 2, at: "t" }).movement];
+  const used = purchasing.issueStock({
+    movements: pool, kind: "consumption", itemId: "gadget", locationId: "main",
+    quantity: 9, reference: "job-bulk", at: "t",
+  });
+  assert.deepEqual(used.remaining, { quantity: 2, valueCents: 527 });
+  pool = [...pool, used.movement];
+  const partial = purchasing.issueStock({
+    movements: pool, kind: "vendor-return", itemId: "gadget", locationId: "main",
+    quantity: 1, reference: "bill-pricey", purchaseOrderId: "po-pricey", at: "t",
+  });
+  assert.deepEqual(
+    [partial.costCents, partial.vendorCreditCents, partial.valuationDifferenceCents],
+    [527, 1000, 473]
+  );
+  assert.deepEqual(partial.remaining, { quantity: 1, valueCents: 0 });
+  pool = [...pool, partial.movement];
+  assert.deepEqual(purchasing.stockOnHand(pool, "gadget", "main"), { quantity: 1, valueCents: 0 });
+  const recPricey = purchasing.reconcilePurchasing({ po: poPricey, movements: pool });
+  assert.deepEqual(
+    [recPricey.receivedCents, recPricey.vendorCreditCents, recPricey.valuationDifferenceCents,
+     recPricey.payableCents, recPricey.balanced],
+    [2000, 1000, 473, 1000, true]
+  );
+});
+
 // ---- 28 banking / payroll -------------------------------------------------------
 
 test("28 bank dedupe pending to posted once, closed period and consent guards, masking", () => {
