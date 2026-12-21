@@ -49,12 +49,24 @@ export type DriveFolder = {
   trashedAt: string;
 };
 
+export type DriveProviderId = "actus" | "google" | "microsoft";
+
 export type DriveFile = {
   id: string;
   entityId: string;
   folderId: string;
   name: string;
   storageName: string;
+  // Provider choice (migration 0044). Actus Drive rows keep
+  // provider "actus" and a storage object. Google/OneDrive rows are
+  // link records: bytes stay with the provider, storageName is
+  // empty, and connectionId + remoteId + webUrl point at the file.
+  provider: DriveProviderId;
+  connectionId: string;
+  remoteId: string;
+  remoteVersion: string;
+  remoteModifiedAt: string;
+  webUrl: string;
   contentType: string;
   sizeBytes: number;
   ownerId: string;
@@ -153,6 +165,12 @@ function fileFromRow(row: Record<string, unknown>): DriveFile {
     folderId: text(row.folder_id),
     name: text(row.name),
     storageName: text(row.storage_name),
+    provider: (["google", "microsoft"].includes(text(row.provider)) ? text(row.provider) : "actus") as DriveProviderId,
+    connectionId: text(row.connection_id),
+    remoteId: text(row.remote_id),
+    remoteVersion: text(row.remote_version),
+    remoteModifiedAt: text(row.remote_modified_at),
+    webUrl: text(row.web_url),
     contentType: text(row.content_type),
     sizeBytes: num(row.size_bytes),
     ownerId: text(row.owner_id),
@@ -317,7 +335,18 @@ export async function updateDriveFolder(
 export async function listDriveFiles(
   db: ActusDb,
   entityId: string,
-  options: { folderId?: string; trashed?: boolean; search?: string; linkKind?: string; linkId?: string } = {}
+  options: {
+    folderId?: string;
+    trashed?: boolean;
+    search?: string;
+    linkKind?: string;
+    linkId?: string;
+    provider?: DriveProviderId;
+    // When set, external files on a user-scope connection are only
+    // visible to that connection's owner. Business-scope external
+    // files and Actus Drive files are visible business-wide.
+    viewerUserId?: string;
+  } = {}
 ): Promise<DriveFile[]> {
   const clauses = ["entity_id = ?"];
   const params: (string | number)[] = [entityId];
@@ -338,18 +367,43 @@ export async function listDriveFiles(
     clauses.push("link_kind = ? AND link_id = ?");
     params.push(options.linkKind, options.linkId);
   }
+  if (options.provider) {
+    clauses.push("COALESCE(NULLIF(provider, ''), 'actus') = ?");
+    params.push(options.provider);
+  }
+  if (options.viewerUserId !== undefined) {
+    clauses.push(
+      "(COALESCE(NULLIF(provider, ''), 'actus') = 'actus' OR connection_id IN " +
+        "(SELECT id FROM drive_connections WHERE entity_id = ? AND (scope = 'business' OR owner_user_id = ?)))"
+    );
+    params.push(entityId, options.viewerUserId);
+  }
   const rows = (await db
     .prepare(`SELECT * FROM drive_files WHERE ${clauses.join(" AND ")} ORDER BY name ASC LIMIT 500`)
     .all(...params)) as Record<string, unknown>[];
   return rows.map(fileFromRow);
 }
 
-export async function getDriveFile(db: ActusDb, entityId: string, id: string): Promise<DriveFile | null> {
+export async function getDriveFile(
+  db: ActusDb,
+  entityId: string,
+  id: string,
+  viewerUserId?: string
+): Promise<DriveFile | null> {
   if (!id) return null;
   const row = (await db
     .prepare("SELECT * FROM drive_files WHERE entity_id = ? AND id = ?")
     .get(entityId, id)) as Record<string, unknown> | undefined;
-  return row ? fileFromRow(row) : null;
+  if (!row) return null;
+  const file = fileFromRow(row);
+  if (viewerUserId !== undefined && file.provider !== "actus") {
+    const conn = (await db
+      .prepare("SELECT scope, owner_user_id FROM drive_connections WHERE entity_id = ? AND id = ?")
+      .get(entityId, file.connectionId)) as { scope?: unknown; owner_user_id?: unknown } | undefined;
+    if (!conn) return null;
+    if (text(conn.scope) !== "business" && text(conn.owner_user_id) !== viewerUserId) return null;
+  }
+  return file;
 }
 
 export type DriveUploadRecord = {
@@ -379,6 +433,12 @@ export async function createDriveFile(
     folderId: input.folderId,
     name: input.name,
     storageName: input.storageName,
+    provider: "actus",
+    connectionId: "",
+    remoteId: "",
+    remoteVersion: "",
+    remoteModifiedAt: "",
+    webUrl: "",
     contentType: input.contentType,
     sizeBytes: input.sizeBytes,
     ownerId: input.ownerId,
@@ -413,6 +473,82 @@ export async function createDriveFile(
   return file;
 }
 
+export type ExternalDriveFileRecord = {
+  provider: Exclude<DriveProviderId, "actus">;
+  connectionId: string;
+  remoteId: string;
+  remoteVersion?: string;
+  remoteModifiedAt?: string;
+  webUrl?: string;
+  name: string;
+  contentType: string;
+  sizeBytes: number;
+  ownerId: string;
+  ownerName: string;
+  linkKind?: string;
+  linkId?: string;
+  linkLabel?: string;
+};
+
+/**
+ * Register a Google Drive or OneDrive file as a linked Drive record.
+ * No version row and no storage object: the bytes stay with the
+ * provider, so the file uses none of the included 10 GB. Linking
+ * the same remote file on the same connection twice returns the
+ * existing record instead of duplicating it.
+ */
+export async function createExternalDriveFile(
+  db: ActusDb,
+  entityId: string,
+  input: ExternalDriveFileRecord
+): Promise<DriveFile> {
+  const existing = (await db
+    .prepare("SELECT * FROM drive_files WHERE entity_id = ? AND connection_id = ? AND remote_id = ?")
+    .get(entityId, input.connectionId, input.remoteId)) as Record<string, unknown> | undefined;
+  if (existing) {
+    const file = fileFromRow(existing);
+    if (!file.trashedAt) return file;
+    const restored = await updateDriveFile(db, entityId, file.id, { trashed: false }, input.ownerName);
+    return restored ?? file;
+  }
+  const now = new Date().toISOString();
+  const file: DriveFile = {
+    id: newId("dfile"),
+    entityId,
+    folderId: "",
+    name: input.name,
+    storageName: "",
+    provider: input.provider,
+    connectionId: input.connectionId,
+    remoteId: input.remoteId,
+    remoteVersion: input.remoteVersion ?? "",
+    remoteModifiedAt: input.remoteModifiedAt ?? "",
+    webUrl: input.webUrl ?? "",
+    contentType: input.contentType,
+    sizeBytes: input.sizeBytes,
+    ownerId: input.ownerId,
+    ownerName: input.ownerName,
+    linkKind: input.linkKind ?? "",
+    linkId: input.linkId ?? "",
+    linkLabel: input.linkLabel ?? "",
+    currentVersion: 1,
+    createdAt: now,
+    updatedAt: now,
+    trashedAt: "",
+  };
+  await db
+    .prepare(
+      "INSERT INTO drive_files (id, entity_id, folder_id, name, storage_name, provider, connection_id, remote_id, remote_version, remote_modified_at, web_url, content_type, size_bytes, owner_id, owner_name, link_kind, link_id, link_label, current_version, created_at, updated_at, trashed_at) VALUES (?, ?, '', ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, '')"
+    )
+    .run(
+      file.id, entityId, file.name, file.provider, file.connectionId, file.remoteId, file.remoteVersion,
+      file.remoteModifiedAt, file.webUrl, file.contentType, file.sizeBytes, file.ownerId, file.ownerName,
+      file.linkKind, file.linkId, file.linkLabel, now, now
+    );
+  await logDriveEvent(db, entityId, file.id, "linked-" + file.provider, file.ownerName, file.name);
+  return file;
+}
+
 /** Add a new version to an existing file; older versions stay. */
 export async function addDriveFileVersion(
   db: ActusDb,
@@ -420,6 +556,9 @@ export async function addDriveFileVersion(
   file: DriveFile,
   input: { storageName: string; contentType: string; sizeBytes: number; uploadedBy: string }
 ): Promise<DriveFile> {
+  if (file.provider !== "actus") {
+    throw new Error("Versions live with the provider for Google Drive and OneDrive files. Import a copy into Actus Drive to version it here.");
+  }
   const now = new Date().toISOString();
   const version = await db.withTransaction(async (tx) => {
     const current = await tx.prepare("SELECT current_version, trashed_at FROM drive_files WHERE entity_id=? AND id=? FOR UPDATE")
@@ -454,6 +593,12 @@ export async function listDriveVersions(db: ActusDb, entityId: string, fileId: s
     fileId: text(row.file_id),
     version: num(row.version),
     storageName: text(row.storage_name),
+    provider: (["google", "microsoft"].includes(text(row.provider)) ? text(row.provider) : "actus") as DriveProviderId,
+    connectionId: text(row.connection_id),
+    remoteId: text(row.remote_id),
+    remoteVersion: text(row.remote_version),
+    remoteModifiedAt: text(row.remote_modified_at),
+    webUrl: text(row.web_url),
     contentType: text(row.content_type),
     sizeBytes: num(row.size_bytes),
     uploadedBy: text(row.uploaded_by),
@@ -508,8 +653,14 @@ export async function updateDriveFile(
 }
 
 /** Permanently remove a trashed file's metadata; returns storage names to delete. */
-export async function purgeDriveFile(db: ActusDb, entityId: string, id: string, actor: string): Promise<string[] | null> {
-  const file = await getDriveFile(db, entityId, id);
+export async function purgeDriveFile(
+  db: ActusDb,
+  entityId: string,
+  id: string,
+  actor: string,
+  viewerUserId?: string
+): Promise<string[] | null> {
+  const file = await getDriveFile(db, entityId, id, viewerUserId);
   if (!file || !file.trashedAt) return null;
   const versions = await listDriveVersions(db, entityId, id);
   await db.withTransaction(async (tx) => {
@@ -544,6 +695,9 @@ export async function createDriveShare(
   file: DriveFile,
   input: { days: number; createdBy: string }
 ): Promise<{ share: DriveShare; token: string }> {
+  if (file.provider !== "actus") {
+    throw new Error("Actus share links work for Actus Drive files. Share Google Drive and OneDrive files from the provider, where its own permissions decide who can open them.");
+  }
   const days = Math.min(90, Math.max(1, Math.floor(input.days) || 7));
   const token = crypto.randomBytes(32).toString("base64url");
   const now = new Date();
@@ -600,7 +754,7 @@ export async function resolveDriveShare(
   if (share.revokedAt) return null;
   if (!(Date.parse(share.expiresAt) > Date.now())) return null;
   const file = await getDriveFile(db, text(row.entity_id), share.fileId);
-  if (!file || file.trashedAt) return null;
+  if (!file || file.trashedAt || file.provider !== "actus") return null;
   return { share, file };
 }
 

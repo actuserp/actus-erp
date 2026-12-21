@@ -8,6 +8,13 @@ import { authJson, getSessionUser } from "@/lib/auth";
 import { isItemVisible } from "@/lib/visibility";
 import { resolveEntity } from "@/lib/ai";
 import { driveTableError, getDriveFile, listDriveVersions, logDriveEvent } from "@/lib/drive";
+import {
+  canUseConnection,
+  downloadRemoteFile,
+  getDriveConnection,
+  getDriveProviderPolicy,
+  getRemoteFile,
+} from "@/lib/drive-providers";
 import { downloadUpload } from "@/lib/uploads";
 
 export const dynamic = "force-dynamic";
@@ -34,8 +41,35 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     return authJson({ error: "Drive is not visible for your role." }, 403);
   }
   try {
-    const file = await getDriveFile(db, entity, id);
+    const file = await getDriveFile(db, entity, id, session.userId);
     if (!file) return authJson({ error: "File not found in this business." }, 404);
+    if (file.provider !== "actus") {
+      // Linked Google Drive / OneDrive file: bytes stream from the
+      // provider through the connection this viewer may use. A
+      // user-scope connection never serves another person's file.
+      const conn = await getDriveConnection(db, entity, file.connectionId);
+      if (!conn || !canUseConnection(conn, { entityId: entity, userId: session.userId })) {
+        return authJson({ error: "That drive connection needs reconnecting before this file can download." }, 403);
+      }
+      const policy = await getDriveProviderPolicy(db, entity);
+      if (!(conn.provider === "google" ? policy.googleEnabled : policy.microsoftEnabled)) {
+        return authJson({ error: "An Admin has switched that provider off for this business." }, 403);
+      }
+      const remote = await getRemoteFile(db, conn, file.remoteId);
+      const downloaded = await downloadRemoteFile(db, conn, remote);
+      await logDriveEvent(db, entity, file.id, "downloaded-" + file.provider, session.name, file.name);
+      const inlineExternal = url.searchParams.get("inline") === "1" && INLINE_TYPES.has(downloaded.contentType);
+      const safeExternalName = downloaded.name.replace(/["\r\n]/g, "_");
+      return new Response(new Uint8Array(downloaded.bytes), {
+        headers: {
+          "Content-Type": downloaded.contentType || "application/octet-stream",
+          "Content-Length": String(downloaded.bytes.length),
+          "Content-Disposition": `${inlineExternal ? "inline" : "attachment"}; filename="${safeExternalName}"`,
+          "Cache-Control": "private, no-store",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
     const wantedVersion = Number(url.searchParams.get("version")) || file.currentVersion;
     let storageName = file.storageName;
     let contentType = file.contentType;

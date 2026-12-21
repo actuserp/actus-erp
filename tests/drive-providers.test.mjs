@@ -1,0 +1,366 @@
+// Drive provider choice (Dec 21, 2026): Actus Drive, Google Drive,
+// or Microsoft OneDrive. Pure rules, OAuth shapes, provider API
+// calls against mocked fetch, connection storage against a scratch
+// database when Postgres is reachable, and the wiring guarantees:
+// tokens never in API responses or backups, user connections
+// private, external bytes outside the 10 GB quota, share links and
+// versions Actus-Drive only.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { register } from "node:module";
+import { findLivePostgres, setupMigratedScratchDb } from "./test-db.mjs";
+
+register("./ts-resolve-hooks.mjs", import.meta.url);
+register("./ts-alias-hooks.mjs", import.meta.url);
+
+process.env.GOOGLE_DRIVE_CLIENT_ID = "google-client";
+process.env.GOOGLE_DRIVE_CLIENT_SECRET = "google-secret";
+process.env.MICROSOFT_DRIVE_CLIENT_ID = "microsoft-client";
+process.env.MICROSOFT_DRIVE_CLIENT_SECRET = "microsoft-secret";
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+
+const providers = await import("../src/lib/drive-providers.ts");
+const drive = await import("../src/lib/drive.ts");
+const { BACKUP_TABLES, validateBackup } = await import("../src/lib/backup.ts");
+
+test("admin policy: Actus Drive always available, external can switch off", () => {
+  assert.deepEqual(providers.allowedProviders({ googleEnabled: false }), ["actus", "microsoft"]);
+  assert.equal(
+    providers.validateProviderChoice({ provider: "google", scope: "user", policy: { googleEnabled: false } }).ok,
+    false
+  );
+  assert.equal(providers.validateProviderChoice({ provider: "google", scope: "business", role: "Member" }).ok, false);
+  assert.equal(providers.validateProviderChoice({ provider: "google", scope: "business", role: "Admin" }).ok, true);
+  assert.equal(providers.validateProviderChoice({ provider: "microsoft", scope: "user", syncMode: "two_way" }).ok, false);
+  assert.equal(providers.canWriteToProvider("Viewer"), false);
+  assert.equal(providers.canWriteToProvider("Contractor"), false);
+  assert.equal(providers.canWriteToProvider("Manager"), true);
+});
+
+test("OAuth URLs carry least-privilege scopes, PKCE, state, and no secret", () => {
+  const g = providers.buildAuthorizeUrl("google", {
+    clientId: "cid",
+    redirectUri: "https://example.com/api/drive/connections/callback",
+    state: "s1",
+    codeChallenge: "ch",
+  });
+  assert.ok(g.includes("drive.file"), g);
+  assert.ok(g.includes("code_challenge_method=S256"));
+  assert.ok(g.includes("access_type=offline"));
+  assert.ok(!g.includes("client_secret"));
+  const m = providers.buildAuthorizeUrl("microsoft", {
+    clientId: "cid",
+    redirectUri: "https://example.com/api/drive/connections/callback",
+    state: "s1",
+    codeChallenge: "ch",
+  });
+  assert.ok(decodeURIComponent(m).replace(/\+/g, " ").includes("Files.ReadWrite.AppFolder offline_access"), m);
+  assert.ok(!m.includes("client_secret"));
+});
+
+test("connection state machine and token refresh window", () => {
+  assert.equal(providers.nextConnectionState("disconnected", "start_connect"), "connecting");
+  assert.equal(providers.nextConnectionState("connecting", "callback_ok"), "connected");
+  assert.equal(providers.nextConnectionState("connected", "refresh_failed"), "needs_reauth");
+  assert.equal(providers.nextConnectionState("disconnected", "callback_ok"), null);
+  const now = Date.parse("2026-12-21T12:00:00Z");
+  assert.equal(
+    providers.tokenAction(
+      { state: "connected", refreshTokenPresent: true, accessTokenExpiresAt: new Date(now + 60_000).toISOString() },
+      now
+    ),
+    "refresh"
+  );
+  assert.equal(
+    providers.tokenAction(
+      { state: "connected", refreshTokenPresent: true, accessTokenExpiresAt: new Date(now + 3_600_000).toISOString() },
+      now
+    ),
+    "use"
+  );
+  assert.equal(providers.tokenAction({ state: "connected", refreshTokenPresent: false }, now), "reauth");
+});
+
+test("visibility: business scope shared in-business only, user scope private", () => {
+  const biz = { state: "connected", entityId: "e1", scope: "business", ownerUserId: "u1" };
+  assert.equal(providers.canUseConnection(biz, { entityId: "e1", userId: "u2" }), true);
+  assert.equal(providers.canUseConnection(biz, { entityId: "e2", userId: "u1" }), false);
+  const mine = { state: "connected", entityId: "e1", scope: "user", ownerUserId: "u1" };
+  assert.equal(providers.canUseConnection(mine, { entityId: "e1", userId: "u2" }), false);
+  assert.equal(providers.canUseConnection({ ...mine, state: "needs_reauth" }, { entityId: "e1", userId: "u1" }), false);
+});
+
+test("quota counts Actus Drive bytes only", () => {
+  assert.equal(
+    providers.quotaBytesFor([
+      { provider: "actus", sizeBytes: 100 },
+      { provider: "google", sizeBytes: 999 },
+      { provider: "microsoft", sizeBytes: 999 },
+      { provider: "actus", sizeBytes: 50, purgedAt: "2026-12-21" },
+    ]),
+    100
+  );
+});
+
+test("normalizers and conflict detection", () => {
+  const gf = providers.normalizeGoogleFile(
+    { id: "g1", name: "Quote.pdf", mimeType: "application/pdf", size: "2048", headRevisionId: "7", webViewLink: "https://drive.example/g1" },
+    "c1"
+  );
+  assert.deepEqual([gf.provider, gf.remoteId, gf.sizeBytes, gf.remoteVersion], ["google", "g1", 2048, "7"]);
+  const mf = providers.normalizeMicrosoftFile(
+    { id: "m1", name: "Quote.pdf", size: 2048, cTag: "ctag1", file: { mimeType: "application/pdf" }, webUrl: "https://onedrive.example/m1" },
+    "c2"
+  );
+  assert.deepEqual([mf.provider, mf.remoteId, mf.remoteVersion], ["microsoft", "m1", "ctag1"]);
+  assert.equal(providers.detectConflict({ remoteVersion: "7" }, { remoteVersion: "7" }), "clean");
+  assert.equal(providers.detectConflict({ remoteVersion: "7" }, { remoteVersion: "8" }), "conflict");
+  assert.equal(providers.detectConflict({}, { remoteVersion: "8" }), "unknown");
+});
+
+test("public connection shape never carries tokens", () => {
+  const pub = providers.publicConnection({
+    id: "dconn-1",
+    entityId: "e1",
+    provider: "google",
+    scope: "user",
+    ownerUserId: "u1",
+    ownerName: "Owner",
+    accountLabel: "owner@example.com",
+    state: "connected",
+    syncMode: "link_only",
+    accessTokenExpiresAt: "",
+    rootFolderRemoteId: "",
+    createdAt: "",
+    updatedAt: "",
+    accessTokenEnc: "enc-access",
+    refreshTokenEnc: "enc-refresh",
+  });
+  const json = JSON.stringify(pub);
+  assert.ok(!json.includes("enc-access") && !json.includes("enc-refresh") && !json.includes("TokenEnc"), json);
+  const detail = JSON.stringify(providers.auditDetail("google", "connected"));
+  assert.ok(!/token|secret|code/i.test(detail.replace("connected", "")), detail);
+});
+
+test("migration 0044 is additive and tokens stay out of backups", () => {
+  const migration = read("supabase/migrations/0044_drive_providers.sql");
+  assert.ok(migration.includes("CREATE TABLE IF NOT EXISTS drive_connections"));
+  assert.ok(migration.includes("CREATE TABLE IF NOT EXISTS drive_oauth_attempts"));
+  assert.ok(migration.includes("ALTER TABLE drive_files ADD COLUMN IF NOT EXISTS provider"));
+  assert.ok(!BACKUP_TABLES.drive_connections, "connections never back up");
+  assert.ok(!BACKUP_TABLES.drive_oauth_attempts, "attempts never back up");
+  assert.ok(BACKUP_TABLES.drive_provider_settings, "policy backs up");
+  const providerCol = BACKUP_TABLES.drive_files.cols.find((c) => c.name === "provider");
+  assert.ok(providerCol?.nullable, "pre-0044 backups restore");
+});
+
+test("pre-0044 backup rows restore as Actus Drive files", () => {
+  const tables = {};
+  for (const [name, spec] of Object.entries(BACKUP_TABLES)) {
+    tables[name] = [];
+    void spec;
+  }
+  delete tables.drive_provider_settings;
+  tables.drive_files = [
+    {
+      id: "dfile-1", entity_id: "Entity 8", folder_id: "", name: "a.pdf", storage_name: "drive-dfile-1-v1-abc123.pdf",
+      content_type: "application/pdf", size_bytes: 10, owner_id: "u1", owner_name: "Owner", link_kind: "",
+      link_id: "", link_label: "", current_version: 1, created_at: "", updated_at: "", trashed_at: "",
+    },
+  ];
+  const result = validateBackup({ kind: "actus-backup", version: 2, exportedAt: "2026-12-21T00:00:00Z", tables });
+  assert.equal(result.ok, true, JSON.stringify(result.errors ?? []));
+  assert.equal(tables.drive_files[0].provider, "actus");
+  assert.deepEqual(tables.drive_provider_settings, []);
+});
+
+test("routes and page wiring: shell, guards, no token responses", () => {
+  const page = read("src/app/drive/page.tsx");
+  assert.ok(page.includes('<StandaloneShell active="drive">'), "exact ERP shell");
+  assert.ok(page.includes("Google Drive") && page.includes("Microsoft OneDrive"), "provider switcher");
+  assert.ok(page.includes("Import copy") && page.includes("Export copy"), "import and export");
+  const route = read("src/app/api/drive/connections/route.ts");
+  assert.ok(route.includes("publicConnection"), "responses strip tokens");
+  assert.ok(!route.includes("accessTokenEnc") && !route.includes("refreshTokenEnc"), "route never reads token fields");
+  assert.ok(route.includes("driveCanWrite"), "write role gate");
+  const callback = read("src/app/api/drive/connections/callback/route.ts");
+  assert.ok(callback.includes("consumeOAuthAttempt"), "single-use state");
+  assert.ok(callback.includes("attempt.userId !== session.userId"), "attempt bound to signer");
+  const download = read("src/app/api/drive/files/[id]/download/route.ts");
+  assert.ok(download.includes("canUseConnection"), "download checks connection ownership");
+});
+
+function jsonResponse(body, status = 200, headers = {}) {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
+}
+
+test("token exchange and refresh shapes against mocked provider", async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url: String(url), body: String(init?.body ?? "") });
+    return jsonResponse({ access_token: "at-1", refresh_token: "rt-1", expires_in: 3600, scope: "x" });
+  };
+  const tokens = await providers.exchangeOAuthCode(
+    "google",
+    { code: "code-1", redirectUri: "https://example.com/cb", codeVerifier: "verifier-1" },
+    fetchImpl
+  );
+  assert.equal(tokens.accessToken, "at-1");
+  assert.ok(calls[0].url.includes("oauth2.googleapis.com/token"));
+  assert.ok(calls[0].body.includes("code_verifier=verifier-1"));
+  assert.ok(calls[0].body.includes("grant_type=authorization_code"));
+  const refreshed = await providers.refreshOAuthTokens("microsoft", "rt-old", async (url, init) => {
+    assert.ok(String(url).includes("login.microsoftonline.com"));
+    assert.ok(String(init.body).includes("grant_type=refresh_token"));
+    return jsonResponse({ access_token: "at-2", expires_in: 3600 });
+  });
+  assert.equal(refreshed.refreshToken, "rt-old", "absent rotation keeps stored token");
+});
+
+test("scratch database: connect, link, privacy, quota, disconnect", async (t) => {
+  const live = await findLivePostgres();
+  if (!live) {
+    t.skip("no live Postgres reachable");
+    return;
+  }
+  const scratch = await setupMigratedScratchDb(live.admin, live.url, "actus_drive_providers");
+  process.env.DATABASE_URL = scratch.url;
+  const dbMod = await import("../src/lib/db.ts");
+  const db = dbMod.getDb();
+  try {
+    const entity = "Entity 8";
+    // Attempt lifecycle: start, consume once, replay finds nothing.
+    const { authorizeUrl } = await providers.startDriveConnect(db, {
+      entityId: entity,
+      userId: "u1",
+      userName: "Owner One",
+      provider: "google",
+      scope: "user",
+      redirectUri: "https://example.com/api/drive/connections/callback",
+    });
+    const state = new URL(authorizeUrl).searchParams.get("state");
+    assert.ok(state);
+    const attempt = await providers.consumeOAuthAttempt(db, state);
+    assert.equal(attempt?.userId, "u1");
+    assert.ok(attempt?.codeVerifier);
+    assert.equal(await providers.consumeOAuthAttempt(db, state), null, "single use");
+
+    const conn = await providers.saveDriveConnection(db, {
+      entityId: entity,
+      provider: "google",
+      scope: "user",
+      ownerUserId: "u1",
+      ownerName: "Owner One",
+      accountLabel: "owner@example.com",
+      tokens: {
+        accessToken: "access-plain",
+        refreshToken: "refresh-plain",
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        scope: "https://www.googleapis.com/auth/drive.file",
+      },
+    });
+    assert.ok(!conn.accessTokenEnc.includes("access-plain"), "tokens encrypted at rest");
+    assert.equal(await providers.connectionAccessToken(db, conn), "access-plain");
+
+    // Link a remote file twice: one record, zero quota.
+    const linked = await drive.createExternalDriveFile(db, entity, {
+      provider: "google",
+      connectionId: conn.id,
+      remoteId: "g-file-1",
+      remoteVersion: "7",
+      webUrl: "https://drive.example/g-file-1",
+      name: "Quote.pdf",
+      contentType: "application/pdf",
+      sizeBytes: 5000,
+      ownerId: "u1",
+      ownerName: "Owner One",
+    });
+    const again = await drive.createExternalDriveFile(db, entity, {
+      provider: "google",
+      connectionId: conn.id,
+      remoteId: "g-file-1",
+      name: "Quote.pdf",
+      contentType: "application/pdf",
+      sizeBytes: 5000,
+      ownerId: "u1",
+      ownerName: "Owner One",
+    });
+    assert.equal(again.id, linked.id, "link is idempotent");
+    assert.equal(await drive.driveUsageBytes(db, entity), 0, "external bytes use no quota");
+
+    // Privacy: another viewer cannot list or open the linked file.
+    const mine = await drive.listDriveFiles(db, entity, { provider: "google", viewerUserId: "u1" });
+    assert.equal(mine.length, 1);
+    const theirs = await drive.listDriveFiles(db, entity, { provider: "google", viewerUserId: "u2" });
+    assert.equal(theirs.length, 0);
+    assert.equal(await drive.getDriveFile(db, entity, linked.id, "u2"), null);
+    assert.ok(await drive.getDriveFile(db, entity, linked.id, "u1"));
+
+    // Share links and versions refuse external files.
+    await assert.rejects(() => drive.createDriveShare(db, entity, linked, { days: 7, createdBy: "Owner One" }));
+    await assert.rejects(() =>
+      drive.addDriveFileVersion(db, entity, linked, {
+        storageName: "drive-x-v2-abc123.pdf",
+        contentType: "application/pdf",
+        sizeBytes: 1,
+        uploadedBy: "Owner One",
+      })
+    );
+
+    // Remote list/download/upload against mocked Google.
+    const googleFetch = async (url, init) => {
+      const u = String(url);
+      if (u.includes("/drive/v3/files?")) {
+        return jsonResponse({
+          files: [
+            { id: "g-file-1", name: "Quote.pdf", mimeType: "application/pdf", size: "5000", headRevisionId: "7", webViewLink: "https://drive.example/g-file-1" },
+          ],
+        });
+      }
+      if (u.includes("alt=media")) return new Response("pdf-bytes", { status: 200 });
+      if (u.includes("uploadType=multipart")) {
+        assert.ok(String(init.headers["Content-Type"]).includes("multipart/related"));
+        return jsonResponse({ id: "g-new", name: "Export.pdf", mimeType: "application/pdf", size: "9", headRevisionId: "1", webViewLink: "https://drive.example/g-new" });
+      }
+      throw new Error("unexpected fetch " + u);
+    };
+    const remoteList = await providers.listRemoteFiles(db, conn, googleFetch);
+    assert.equal(remoteList[0].remoteId, "g-file-1");
+    const downloaded = await providers.downloadRemoteFile(db, conn, remoteList[0], googleFetch);
+    assert.equal(downloaded.bytes.toString(), "pdf-bytes");
+    const uploaded = await providers.uploadRemoteFile(
+      db,
+      conn,
+      { name: "Export.pdf", contentType: "application/pdf", bytes: Buffer.from("pdf-bytes") },
+      googleFetch
+    );
+    assert.equal(uploaded.remoteId, "g-new");
+
+    // Disconnect revokes at Google and deletes tokens; records stay.
+    let revoked = false;
+    await providers.disconnectDriveConnection(db, conn, "Owner One", async (url) => {
+      if (String(url).includes("oauth2.googleapis.com/revoke")) revoked = true;
+      return jsonResponse({});
+    });
+    assert.equal(revoked, true);
+    const after = await providers.getDriveConnection(db, entity, conn.id);
+    assert.equal(after.state, "revoked");
+    assert.equal(after.accessTokenEnc, "");
+    assert.equal(after.refreshTokenEnc, "");
+    assert.ok(await drive.getDriveFile(db, entity, linked.id, "u1"), "link record stays as history");
+
+    // Policy round trip.
+    await providers.setDriveProviderPolicy(db, entity, { googleEnabled: false, microsoftEnabled: true }, "Admin");
+    const policy = await providers.getDriveProviderPolicy(db, entity);
+    assert.deepEqual(policy, { googleEnabled: false, microsoftEnabled: true });
+  } finally {
+    await dbMod.closeDb().catch(() => undefined);
+    await live.admin.query(`DROP DATABASE IF EXISTS "${scratch.dbName}"`).catch(() => undefined);
+    await live.admin.end().catch(() => undefined);
+  }
+});

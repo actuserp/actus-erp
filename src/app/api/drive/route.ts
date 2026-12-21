@@ -93,11 +93,25 @@ export async function GET(request: Request) {
   const trashed = url.searchParams.get("trashed") === "1";
   const folderId = url.searchParams.get("folderId") ?? "";
   const search = (url.searchParams.get("search") ?? "").slice(0, 100);
+  const providerParam = url.searchParams.get("provider");
+  const provider =
+    providerParam === "google" || providerParam === "microsoft" || providerParam === "actus"
+      ? providerParam
+      : undefined;
   try {
     const [folders, allFolders, files, usageBytes, events, pathParts] = await Promise.all([
       listDriveFolders(db, entity, { trashed }),
       listDriveFolders(db, entity),
-      listDriveFiles(db, entity, { folderId, trashed, search: search || undefined }),
+      // Viewer scope keeps user-connection files private. On a
+      // pre-0044 install the provider columns do not exist yet and
+      // every file is an Actus Drive file, so fall back plainly.
+      listDriveFiles(db, entity, {
+        folderId: provider && provider !== "actus" ? undefined : folderId,
+        trashed,
+        search: search || undefined,
+        provider,
+        viewerUserId: session.userId,
+      }).catch(() => listDriveFiles(db, entity, { folderId, trashed, search: search || undefined })),
       driveUsageBytes(db, entity),
       listDriveEvents(db, entity, 30),
       folderId && !trashed ? driveFolderPath(db, entity, folderId) : Promise.resolve([]),
@@ -105,6 +119,7 @@ export async function GET(request: Request) {
     const visibleFolders = trashed || search ? folders : folders.filter((f) => f.parentId === folderId);
     return authJson({
       entity,
+      provider: provider ?? "actus",
       folderId,
       path: pathParts,
       folders: visibleFolders,
@@ -187,8 +202,14 @@ export async function POST(request: Request) {
       case "restore-file":
       case "link-file": {
         const id = typeof body.id === "string" ? body.id : "";
-        const file = await getDriveFile(db, entity, id);
+        const file = await getDriveFile(db, entity, id, session.userId);
         if (!file) return authJson({ error: "File not found in this business." }, 404);
+        if (file.provider !== "actus" && (action === "rename-file" || action === "move-file")) {
+          return authJson(
+            { error: "That file lives with its provider. Rename or move it there; Actus keeps the link." },
+            400
+          );
+        }
         if (action === "rename-file") {
           const name = cleanDriveName(body.name);
           if (!name) return authJson({ error: "Give the file a name." }, 400);
@@ -212,7 +233,7 @@ export async function POST(request: Request) {
       }
       case "purge-file": {
         const id = typeof body.id === "string" ? body.id : "";
-        const storageNames = await purgeDriveFile(db, entity, id, actor);
+        const storageNames = await purgeDriveFile(db, entity, id, actor, session.userId);
         if (!storageNames) return authJson({ error: "Only a trashed file can be purged." }, 400);
         for (const name of storageNames) await deleteFromStorage(name);
         return authJson({ purged: true });
@@ -243,7 +264,7 @@ export async function POST(request: Request) {
         if (!name || !fileId.startsWith("dfile-") || !isDriveStorageName(storageName) || !storageName.startsWith("drive-" + fileId + "-v1-")) {
           return authJson({ error: "That upload does not match a Drive upload start." }, 400);
         }
-        if (await getDriveFile(db, entity, fileId)) {
+        if (await getDriveFile(db, entity, fileId, session.userId)) {
           return authJson({ error: "That upload was already finished." }, 409);
         }
         const folderId = typeof body.folderId === "string" ? body.folderId : "";
@@ -292,8 +313,11 @@ export async function POST(request: Request) {
       }
       case "version-init": {
         const id = typeof body.id === "string" ? body.id : "";
-        const file = await getDriveFile(db, entity, id);
+        const file = await getDriveFile(db, entity, id, session.userId);
         if (!file || file.trashedAt) return authJson({ error: "File not found in this business." }, 404);
+        if (file.provider !== "actus") {
+          return authJson({ error: "Versions live with the provider for linked files. Import a copy to version it in Actus Drive." }, 400);
+        }
         const sizeBytes = Number(body.sizeBytes) || 0;
         if (sizeBytes <= 0 || sizeBytes > DRIVE_MAX_FILE_BYTES) {
           return authJson({ error: "Files can be up to 100 MB each in Drive." }, 400);
@@ -308,8 +332,11 @@ export async function POST(request: Request) {
       case "version-complete": {
         const id = typeof body.id === "string" ? body.id : "";
         const storageName = typeof body.storageName === "string" ? body.storageName : "";
-        const file = await getDriveFile(db, entity, id);
+        const file = await getDriveFile(db, entity, id, session.userId);
         if (!file || file.trashedAt) return authJson({ error: "File not found in this business." }, 404);
+        if (file.provider !== "actus") {
+          return authJson({ error: "Versions live with the provider for linked files." }, 400);
+        }
         const expectedPrefix = "drive-" + file.id + "-v" + (file.currentVersion + 1) + "-";
         if (!isDriveStorageName(storageName) || !storageName.startsWith(expectedPrefix)) {
           return authJson({ error: "That upload does not match a Drive version start." }, 400);
@@ -343,7 +370,7 @@ export async function POST(request: Request) {
       }
       case "file-detail": {
         const id = typeof body.id === "string" ? body.id : "";
-        const file = await getDriveFile(db, entity, id);
+        const file = await getDriveFile(db, entity, id, session.userId);
         if (!file) return authJson({ error: "File not found in this business." }, 404);
         const [versions, shares] = await Promise.all([
           listDriveVersions(db, entity, id),
@@ -353,8 +380,14 @@ export async function POST(request: Request) {
       }
       case "create-share": {
         const id = typeof body.id === "string" ? body.id : "";
-        const file = await getDriveFile(db, entity, id);
+        const file = await getDriveFile(db, entity, id, session.userId);
         if (!file || file.trashedAt) return authJson({ error: "File not found in this business." }, 404);
+        if (file.provider !== "actus") {
+          return authJson(
+            { error: "Actus share links work for Actus Drive files. Share linked files from the provider, where its own permissions decide who can open them." },
+            400
+          );
+        }
         const { share, token } = await createDriveShare(db, entity, file, {
           days: Number(body.days) || 7,
           createdBy: actor,

@@ -63,7 +63,7 @@ export async function POST(request: Request) {
     const bytes = Buffer.from(await upload.arrayBuffer());
     const existingId = typeof form.get("fileId") === "string" ? (form.get("fileId") as string) : "";
     if (existingId) {
-      const existing = await getDriveFile(db, entity, existingId);
+      const existing = await getDriveFile(db, entity, existingId, session.userId);
       if (!existing || existing.trashedAt) return authJson({ error: "File not found in this business." }, 404);
       const storageName = driveStorageName(existing.id, existing.currentVersion + 1, existing.name);
       await uploadToStorage(storageName, bytes, contentTypeFor(existing.name));
