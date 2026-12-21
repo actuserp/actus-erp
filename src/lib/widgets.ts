@@ -42,10 +42,10 @@ import warrantyPackage from "../../examples/warranty-inspections/widget.json" wi
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { ActusDb } from "./db";
 import { logAuditEvent } from "./audit";
-import { createWorkspaceTab, deleteWorkspaceTab } from "./workspace-tabs";
+import { createWorkspaceTab, deleteWorkspaceTab, updateWorkspaceTab } from "./workspace-tabs";
 import {
   validateWidgetContract,
-  widgetSandboxPolicy, planWidgetRollback,
+  widgetSandboxPolicy, planWidgetRollback, planTeamAdoption,
   sanitizeWidgetForCommunity,
   validateWidgetPlacement,
   widgetMigrationDryRun,
@@ -166,6 +166,7 @@ export type WidgetManifest = {
 
 export type WidgetTier = "core" | "community" | "private";
 export type WidgetPackage = {
+  personal?: boolean;
   manifest: WidgetManifest;
   signature: string;
   status: "approved" | "pending-review" | "rejected" | "changes-requested" | "private";
@@ -1085,7 +1086,7 @@ function rowToPackage(r: PackageRow): WidgetPackage | null {
     screenshots = [];
   }
   return {
-    manifest, signature: r.signature, status, tier: rowTier(r),
+    manifest, signature: r.signature, status, tier: rowTier(r), personal: Boolean(r.personal_owner),
     releaseId, checksum, ownerEntity,
     sourceUrl: r.source_url || "", reviewNote: r.review_note || "",
     checks, screenshots,
@@ -1558,6 +1559,9 @@ export async function updateWidget(
         config: { blocks: [] }, actor,
       });
       tabId = created.id;
+    } else if (locked.scope === "user" && currentPkg?.personal && pkg.personal &&
+        currentPkg.manifest.parentKey !== pkg.manifest.parentKey) {
+      await updateWorkspaceTab(tx, entity, tabId, {parentKey: pkg.manifest.parentKey || ""}, actor);
     }
     await tx.prepare(
       "UPDATE widget_installs SET version = ?, tier = ?, owner_entity = ?, release_id = ?, " +
@@ -1664,12 +1668,56 @@ export async function submitWidgetPackage(
       tier, sourceUrl, ownerEntity, JSON.stringify(checks), JSON.stringify(screenshots),
       releaseId, checksum, personalOwner);
     return {
-      manifest, signature, status, tier, releaseId, checksum, ownerEntity,
+      manifest, signature, status, tier, releaseId, checksum, ownerEntity, personal: Boolean(personalOwner),
       sourceUrl, reviewNote: "", checks, screenshots,
       createdBy: actor, createdAt: now,
     } satisfies WidgetPackage;
   });
   return saved;
+}
+
+/** Only the owner, acting as manager, can promote a personal release.
+ * Copy its verified manifest into a separate business store. Never
+ * change the audience of the original or copy records by default. */
+export async function adoptTeamWidget(db: ActusDb, input: {
+  entity: string; slug: string; ownerEmail: string; actor: string;
+  releaseId?: string; parentKey?: string; actorRole: string;
+  managerAuthorized: boolean; migratePersonalData: boolean; migrationReviewed: boolean;
+}) {
+  const plan = planTeamAdoption(input);
+  if (!plan.ok) throw new Error(plan.error);
+  const {entity, ownerEmail, actor} = input;
+  return db.withTransaction(async tx => {
+    let pkg = resolveRelease(await listWidgetLibrary(tx, entity, ownerEmail), input);
+    if (pkg.personal) {
+      if (!input.releaseId || !ownerEmail.trim()) throw new Error("Select your exact personal release.");
+      const source = await authorizeWidgetBridge(tx, {
+        entity, ownerEmail, slug: input.slug, scope: "user", releaseId: input.releaseId,
+      });
+      if (!source.pkg.personal) throw new Error("Select a personal release.");
+      const key = createHash("sha256").update(source.pkg.releaseId).digest("hex").slice(0,32);
+      pkg = await submitWidgetPackage(tx, {...source.pkg.manifest, slug: "team-" + key}, actor,
+        {tier:"private", ownerEntity:entity, status:"private"});
+    }
+    const slug = pkg.manifest.slug;
+    await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get("widget-install:"+entity+":"+slug+":business:");
+    if (await findInstallRow(tx,entity,slug,"business","") ||
+        await tx.prepare("SELECT 1 FROM widget_data WHERE entity=? AND slug=? AND scope='business' LIMIT 1").get(entity,slug)) {
+      throw new Error("A team install or retained data already exists. Review it before adopting again.");
+    }
+    const result = await installWidget(tx, {
+      entity, slug, scope:"business", ownerEmail, actor, releaseId:pkg.releaseId, parentKey:input.parentKey,
+    });
+    let migrated = 0;
+    if (plan.migratePersonal) {
+      const personal = await getWidgetData(tx,entity,input.slug,"user",ownerEmail);
+      for (const [key,value] of Object.entries(personal)) {
+        await setWidgetData(tx,entity,slug,"business","",key,value);
+        migrated++;
+      }
+    }
+    return {install:result.install, freshStore:plan.freshStore, migratedKeys:migrated};
+  });
 }
 
 /**
@@ -1835,7 +1883,7 @@ export async function authorizeWidgetBridge(
     // is still refused.
     ownerKeys?: string[];
   }
-): Promise<{ install: WidgetInstall; pkg: WidgetPackage }> {
+): Promise<{ install: WidgetInstall; pkg: WidgetPackage; verifiedActorKey: string }> {
   if (!(await tablesExist(db))) throw new Error("Widget tables are not migrated yet. Run the doctor, then try again.");
   const row = input.installId
     ? ((await db.prepare(`SELECT ${INSTALL_COLS} FROM widget_installs WHERE id = ?`)
@@ -1883,7 +1931,10 @@ export async function authorizeWidgetBridge(
   if (wanted.length && !wanted.some((perm) => widgetMay(pkg.manifest, perm))) {
     throw new Error(`This widget did not declare ${wanted.join(" or ")}.`);
   }
-  return { install: { ...install, tier: pkg.tier, releaseId: pkg.releaseId, checksum: pkg.checksum }, pkg };
+  // The personal branch above verified the stored identity against the
+  // session's accepted keys, including a unique legacy display name.
+  const verifiedActorKey = install.scope === "user" ? install.ownerEmail : input.ownerEmail;
+  return { install: { ...install, tier: pkg.tier, releaseId: pkg.releaseId, checksum: pkg.checksum }, pkg, verifiedActorKey };
 }
 
 /**

@@ -36,6 +36,7 @@ type Manifest = {
   parentKey: string; blocks: Block[]; aiPrompt?: string;
 };
 type Pkg = {
+  personal?: boolean;
   manifest: Manifest; status: string; tier: string; releaseId: string;
   ownerEntity: string; sourceUrl: string;
   reviewNote: string; checks: { id: string; label: string; ok: boolean; detail: string }[];
@@ -300,13 +301,14 @@ export default function WidgetsPage() {
   }
 
   async function install(pkg: Pkg, scope: "business" | "user") {
+    const adopting = scope === "business" && pkg.personal === true;
     const ok = await confirm({
       title: `Add "${pkg.manifest.name}" ${scope === "business" ? `to ${entityName || "this business"}` : "just for you"}?`,
-      body: `It becomes its own sub-tab. Permissions it asks for: ${pkg.manifest.permissions.join(", ")}. It cannot run code or reach the internet.`,
+      body: adopting ? `Everyone in this business can use a separate copy. Your personal entries stay private. Permissions: ${pkg.manifest.permissions.join(", ")}.` : `It becomes its own sub-tab. Permissions it asks for: ${pkg.manifest.permissions.join(", ")}. It cannot run code or reach the internet.`,
       confirmLabel: "Add to my ERP",
     });
     if (!ok) return;
-    const json = await post({ action: "install", slug: pkg.manifest.slug, scope, releaseId: pkg.releaseId });
+    const json = await post({ action: adopting ? "adopt-team" : "install", managerAuthorized: adopting, slug: pkg.manifest.slug, scope, releaseId: pkg.releaseId });
     if (json) {
       setMessage(`"${pkg.manifest.name}" added. Find it in the sidebar as its own tab.`);
       await load(entity);
@@ -462,8 +464,8 @@ export default function WidgetsPage() {
                         {scope === "business" ? `Everyone in ${entityName || "this business"}` : "Just for me"}
                       </strong>
                       {!inst && (
-                        <button disabled={busy} onClick={() => void install(pkg, scope)}>
-                          {scope === "business" ? "Add to my ERP" : "Add just for me"}
+                        <button disabled={busy || (scope === "business" && !canManage)} onClick={() => void install(pkg, scope)}>
+                          {scope === "business" ? (pkg.personal ? "Create team copy" : "Add to my ERP") : "Add just for me"}
                         </button>
                       )}
                       {inst && (

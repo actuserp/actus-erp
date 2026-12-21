@@ -123,10 +123,39 @@ test("persist two industry cycles and verify Drive version history in isolated P
       const {install}=await W.installWidget(db,args);
       assert.ok(install.tabId);
       await W.setWidgetData(db,entity,slug,"user",ownerEmail,"entries",[{units:7}]);
-      const second=await W.submitWidgetPackage(db,{...manifest,version:"1.0.1"},actor,opts);
+      const promote={...args,actorRole:"Manager",managerAuthorized:true,migratePersonalData:false,migrationReviewed:false};
+      await assert.rejects(W.adoptTeamWidget(db,{...promote,actorRole:"Staff"}));
+      await assert.rejects(W.adoptTeamWidget(db,{...promote,ownerEmail:"other@example.test"}));
+      await assert.rejects(W.adoptTeamWidget(db,{...promote,migratePersonalData:true}));
+      const fresh=await W.adoptTeamWidget(db,promote);
+      assert.notEqual(fresh.install.slug,slug);
+      assert.equal(fresh.migratedKeys,0);
+      assert.deepEqual(await W.getWidgetData(db,entity,fresh.install.slug,"business",""),{});
+      await W.authorizeWidgetBridge(db,{entity,ownerEmail:"other@example.test",installId:fresh.install.id,permission:"data:read-own"});
+      await assert.rejects(W.adoptTeamWidget(db,promote),/already exists/);
+      assert.equal(await visible("other@example.test"),false);
+      const {retainerExceptionsManifest}=await import("../src/lib/widget-apps.ts");
+      await W.submitWidgetPackage(db,retainerExceptionsManifest(actor),actor,{...opts,personalOwner:""});
+      const legacy=await W.installWidget(db,{entity,slug:"retainer-exceptions",scope:"user",ownerEmail:"Legacy Owner",actor});
+      const action={entity,installId:legacy.install.id,ownerEmail,permission:"tasks:create"};
+      await assert.rejects(W.authorizeWidgetBridge(db,action),/another user/);
+      const access=await W.authorizeWidgetBridge(db,{...action,ownerKeys:["Legacy Owner"]});
+      const {authorizeWidgetAction}=await import("../src/lib/widget-contract.ts");
+      const task={actorEmail:access.verifiedActorKey,ownerEmail:access.install.ownerEmail,shared:false,
+        manifest:access.pkg.manifest,actionId:"follow-up-task"};
+      assert.equal(authorizeWidgetAction({...task,role:"Manager"}).allowed,true);
+      assert.equal(authorizeWidgetAction({...task,role:"Viewer"}).allowed,false);
+      const second=await W.submitWidgetPackage(db,{...manifest,version:"1.0.1",parentKey:"crm"},actor,opts);
       for (const releaseId of [second.releaseId,first.releaseId]) {
         const updated=await W.updateWidget(db,entity,slug,"user",ownerEmail,actor,{installId:install.id,releaseId});
         assert.equal(updated.releaseId,releaseId);
+        const tab=await db.prepare("SELECT parent_key FROM workspace_tabs WHERE id=?").get(updated.tabId);
+        assert.equal(tab.parent_key,releaseId===second.releaseId?"crm":"projects");
+        if (releaseId===second.releaseId) {
+          const copy=await W.adoptTeamWidget(db,{...promote,releaseId,migratePersonalData:true,migrationReviewed:true});
+          assert.equal(copy.migratedKeys,1);
+          assert.deepEqual((await W.getWidgetData(db,entity,copy.install.slug,"business","")).entries,[{units:7}]);
+        }
         assert.deepEqual((await W.getWidgetData(db,entity,slug,"user",ownerEmail)).entries,[{units:7}]);
       }
     } finally {
