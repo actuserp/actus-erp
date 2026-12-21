@@ -37,7 +37,14 @@ function argValue(name) {
   const i = args.indexOf(name);
   return i >= 0 && i + 1 < args.length ? args[i + 1] : null;
 }
-const sha = argValue("--sha") || process.env.GITHUB_SHA || null;
+const packing = args.includes("--pack");
+function git(...args) {
+  const r = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  if (r.status !== 0) throw new Error("A verified git checkout is required to pack");
+  return r.stdout.trim();
+}
+const sha = packing ? git("rev-parse", "HEAD") : argValue("--sha") || process.env.GITHUB_SHA || null;
+if (packing && git("status", "--porcelain")) throw new Error("Pack from a clean checkout with evidence files outside the tree");
 const full = args.includes("--full");
 
 const SKIP_DIRS = new Set(["node_modules", ".next", ".git", ".vercel", "data"]);
@@ -59,7 +66,9 @@ function inventory(dir, prefix = "") {
 
 let paths;
 const pathsFile = argValue("--paths");
-if (pathsFile) {
+if (packing) {
+  paths = [...new Set([...git("ls-files", "-z").split("\0").filter(Boolean), ...inventory(root)])];
+} else if (pathsFile) {
   paths = fs.readFileSync(pathsFile, "utf8").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 } else {
   paths = inventory(root);
@@ -67,9 +76,10 @@ if (pathsFile) {
 
 const reports = [gate.evaluateArchiveInventory(paths)];
 
-const fixtureFile = argValue("--fixture-json");
+const fixtureFile = argValue("--fixture-json") || process.env.ACTUS_FIXTURE_JSON;
 if (fixtureFile) {
   const fixture = JSON.parse(fs.readFileSync(fixtureFile, "utf8"));
+  if (packing && fixture.headSha !== sha) throw new Error("Fixture evidence must name the checkout SHA");
   reports.push(gate.evaluateFixtureGate(fixture.first, fixture.second));
 } else {
   reports.push({
@@ -78,9 +88,10 @@ if (fixtureFile) {
   });
 }
 
-const reviewFile = argValue("--review-json");
+const reviewFile = argValue("--review-json") || process.env.ACTUS_REVIEW_JSON;
 if (reviewFile) {
   const review = JSON.parse(fs.readFileSync(reviewFile, "utf8"));
+  if (packing && review.headSha !== sha) throw new Error("Review evidence must name the checkout SHA");
   reports.push(gate.evaluateReviewState({ ...review, headSha: sha }));
 } else {
   reports.push({
@@ -123,7 +134,7 @@ function resolveNpmCli() {
 }
 
 const commandChecks = [];
-if (full) {
+if (full && reports.every(r => r.ok)) {
   const npmCli = resolveNpmCli();
   for (const [id, cmd] of [
     ["typecheck-full-lib", ["run", "typecheck"]],
@@ -165,6 +176,7 @@ try {
 }
 reports.push(gate.evaluateVersionBinding({ expectedSha: sha, versionCommit }));
 
+if (packing && (git("rev-parse", "HEAD") !== sha || git("status", "--porcelain"))) throw new Error("Checkout changed during packaging");
 const combined = gate.combineGateReports([...reports, { ok: commandChecks.every((c) => c.ok), checks: commandChecks }]);
 console.log(JSON.stringify({ sha, inventoryFiles: paths.length, ...combined }, null, 2));
 process.exit(combined.ok ? 0 : 1);

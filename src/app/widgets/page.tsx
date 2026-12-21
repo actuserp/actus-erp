@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import StandaloneShell from "@/components/StandaloneShell";
 import { useConfirm } from "@/components/ConfirmModal";
 import { widgetDocument } from "@/lib/widget-runtime";
+import { composePersonalWidget } from "@/lib/personal-widget";
 import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 type Block = {
@@ -82,6 +83,8 @@ export default function WidgetsPage() {
   const [githubUrl, setGithubUrl] = useState("");
   const [privateUrl, setPrivateUrl] = useState("");
   const [reviewNote, setReviewNote] = useState("");
+  const [formTitle, setFormTitle] = useState("");
+  const [formFields, setFormFields] = useState("");
   const [draftText, setDraftText] = useState("");
   const [draftErrors, setDraftErrors] = useState<string[]>([]);
   const [draftChecks, setDraftChecks] = useState<{ id: string; label: string; ok: boolean; detail: string }[]>([]);
@@ -560,6 +563,29 @@ export default function WidgetsPage() {
           </section>
         )}
 
+        <section style={{...card,marginTop:"1.5rem"}} aria-label="Custom personal widget">
+          <h2 style={{marginTop:0}}>Build a private tracker</h2>
+          <p>Create your own entry form and saved list. Each field gets its own line. Add :date or :number for typed values.</p>
+          <label>Widget name<br/><input value={formTitle} placeholder="Supplier substitutions"
+            onChange={e=>setFormTitle(e.target.value)} maxLength={80}/></label>
+          <label style={{display:"block",margin:"12px 0"}}>Fields<br/>
+            <textarea value={formFields} rows={5} placeholder={"Supplier\nOriginal item\nSubstitute\nDue:date\nUnits:number"}
+              style={{width:"100%",maxWidth:480}} onChange={e=>setFormFields(e.target.value)}/>
+          </label>
+          <button disabled={busy || !formTitle.trim() || !formFields.trim() || !!draftText.trim()} onClick={()=>{
+            try {
+              const draft = composePersonalWidget(formTitle,formFields);
+              setDraftText(JSON.stringify(draft,null,2));
+              setDraftParent(draft.parentKey);
+              setPreviewManifest(null);
+              setDraftErrors([]);
+              setMessage("Draft created. Review the JSON below, preview and save to My Library.");
+              document.getElementById("widget-create")?.scrollIntoView();
+            } catch (e) { setMessage(e instanceof Error ? e.message : "Check your fields."); }
+          }}>Create editable draft</button>
+          {draftText.trim() && <p>Save your current draft before clearing the JSON editor to start another tracker.</p>}
+          <p>Entries stay in this widget. To request business actions, edit a supported manifest and review its permissions below.</p>
+        </section>
         <h2 id="widget-create" style={{ marginTop: "2rem" }}>Create with AI</h2>
         <section style={card}>
           <p>

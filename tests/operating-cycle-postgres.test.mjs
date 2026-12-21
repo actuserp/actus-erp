@@ -78,6 +78,62 @@ test("persist two industry cycles and verify Drive version history in isolated P
   });
   const put = (key,row)=>db.prepare("INSERT INTO seed_rows (db_key,id,cells,position) VALUES (?,?,?,900)").run(key,row[0],JSON.stringify(row));
   const rows = async key => (await db.prepare("SELECT cells FROM seed_rows WHERE db_key=?").all(key)).map(r=>JSON.parse(r.cells));
+  await t.test("single-product stock survives reload, races, retries, reversal and business isolation",async()=>{
+    const {purchaseStock} = await import("../src/lib/purchase-stock.ts");
+    const entity = "Stock test";
+    await put("purchasing:purchase-orders",["stock-po","PO-1","",100,"Ordered","",entity]);
+    await put("purchasing:products-and-stock",["stock-product","Wood","SKU",0,1,"",10,entity]);
+    await put("purchasing:locations",["stock-location","Main","Shop","", "",entity]);
+    const base = {poId:"stock-po", itemId:"stock-product",locationId:"stock-location",ordered:10};
+    const apply=(kind,quantity,ref,scope=entity)=>purchaseStock(db,scope,"test-admin",
+      {...base,requestId:"operation-"+ref,kind,quantity,reference:ref});
+    await assert.rejects(apply("receipt",6,"wrong","outside"),/business/);
+    await Promise.all([apply("receipt",6,"first"),apply("receipt",6,"first")]);
+    await assert.rejects(apply("receipt",7,"first"),/Retry/);
+    await apply("receipt",4,"second");
+    await apply("consumption",7,"job");
+    await apply("vendor-return",1,"credit");
+    const state=await purchaseStock(db,entity,"test-admin");
+    const b=state.balances[0];
+    assert.deepEqual([b.onHandQuantity,b.onHandValueCents,b.productionCostCents,b.vendorCreditCents,b.payableCents,b.balanced],
+      [2,2000,7000,1000,9000,true]);
+    assert.equal(state.entries.length,4);
+    await assert.rejects(apply("consumption",3,"excess"));
+    const undo=await apply("reversal",1,state.entries[3].movement.id);
+    assert.equal(undo.balances[0].onHandQuantity,3);
+    assert.equal((await purchaseStock(db,"outside","test-admin")).entries.length,0);
+  });
+  await t.test("private custom tracker: install, isolate, upgrade and roll back without losing entries",async()=>{
+    const W=await import("../src/lib/widgets.ts");
+    const {composePersonalWidget}=await import("../src/lib/personal-widget.ts");
+    const prior=process.env.ACTUS_WIDGET_SIGNING_SECRET;
+    process.env.ACTUS_WIDGET_SIGNING_SECRET=crypto.randomUUID();
+    try {
+      const ownerEmail="owner@example.test", entity="Entity 1", actor="Fixture";
+      const manifest=composePersonalWidget("Supplier substitution requests","Supplier\nOriginal item\nDue:date\nUnits:number");
+      const {slug}=manifest;
+      const opts={tier:"private",status:"private",ownerEntity:entity,personalOwner:ownerEmail};
+      const first=await W.submitWidgetPackage(db,manifest,actor,opts);
+      const visible=async who=>(await W.listWidgetLibrary(db,entity,who)).some(p=>p.releaseId===first.releaseId);
+      assert.equal(await visible(ownerEmail),true);
+      assert.equal(await visible("other@example.test"),false);
+      const args={entity,slug,ownerEmail,scope:"user",actor,releaseId:first.releaseId};
+      await assert.rejects(W.installWidget(db,{...args,ownerEmail:"other@example.test"}));
+      await assert.rejects(W.installWidget(db,{...args,scope:"business"}));
+      const {install}=await W.installWidget(db,args);
+      assert.ok(install.tabId);
+      await W.setWidgetData(db,entity,slug,"user",ownerEmail,"entries",[{units:7}]);
+      const second=await W.submitWidgetPackage(db,{...manifest,version:"1.0.1"},actor,opts);
+      for (const releaseId of [second.releaseId,first.releaseId]) {
+        const updated=await W.updateWidget(db,entity,slug,"user",ownerEmail,actor,{installId:install.id,releaseId});
+        assert.equal(updated.releaseId,releaseId);
+        assert.deepEqual((await W.getWidgetData(db,entity,slug,"user",ownerEmail)).entries,[{units:7}]);
+      }
+    } finally {
+      if(prior===undefined) delete process.env.ACTUS_WIDGET_SIGNING_SECRET;
+      else process.env.ACTUS_WIDGET_SIGNING_SECRET=prior;
+    }
+  });
   const accounts = "accounting:chart-of-accounts";
   const chart = (await rows(accounts)).filter(r=>r[5]==="Entity 1");
   for(const s of CYCLE_SCENARIOS) await t.test(s.industry,async()=>{
@@ -111,6 +167,36 @@ test("persist two industry cycles and verify Drive version history in isolated P
     assert.deepEqual(journals.map(r=>r[0]),[posted.journalEntryId]);
     const lines=(await rows("accounting:journal-lines")).filter(r=>r[2]===posted.journalEntryId);
     for(const index of [4,5]) assert.equal(lines.reduce((n,row)=>n+Number(row[index]),0),total);
+
+    const { recordStripeRefund } = await import("../src/lib/stripe-payments.ts");
+    const { retryPendingRefunds } = await import("../src/lib/refund-recovery.ts");
+    const eventCreated = Date.parse("2026-12-19T17:00:00Z")/1000;
+    const payment = "pi_cycle_"+key;
+    const pending = await recordStripeRefund({
+      invoiceId, stripePaymentId:payment, cumulative:true, amountCents:6000,
+      date:"2026-12-19",eventCreated,eventId:"evt_partial_"+key,
+      constituentRefunds:[{refundId:"re_newer_"+key,amountCents:3500}],
+    },db);
+    assert.equal(pending.pendingReconciliationCents,2500);
+    const failed = await retryPendingRefunds(db, async()=>{ throw Error("offline"); });
+    assert.equal(failed.deferred,1);
+    await db.prepare("UPDATE stripe_refund_reconciliations SET last_attempt_at=NULL WHERE stripe_payment_id=?").run(payment);
+    const provider = async id=>{
+      assert.equal(id,payment);
+      return [
+        {id:"re_older_"+key,amount:2500,created:eventCreated-10,status:"succeeded"},
+        {id:"re_newer_"+key,amount:3500,created:eventCreated,status:"succeeded"},
+        {id:"re_later_"+key,amount:100,created:eventCreated+1,status:"succeeded"},
+      ];
+    };
+    const runs = await Promise.all([retryPendingRefunds(db,provider),retryPendingRefunds(db,provider)]);
+    assert.equal(runs.reduce((n,r)=>n+r.recovered,0),1);
+    assert.equal((await retryPendingRefunds(db,provider)).attempted,0);
+    const replay = await recordStripeRefund({invoiceId,stripePaymentId:payment,refundId:"re_older_"+key,
+      amountCents:2500,date:"2026-12-19",eventId:"evt_late_"+key},db);
+    assert.equal(replay.alreadyRecorded,true);
+    assert.equal(replay.amountOwed,60);
+    assert.deepEqual((await payments()).filter(p=>Number(p[3])<0).map(p=>p[4]),["2026-12-19","2026-12-19"]);
   });
 
   await t.test("Drive concurrent versions, isolation, revoke and trash",async()=>{

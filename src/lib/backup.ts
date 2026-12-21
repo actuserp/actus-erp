@@ -502,11 +502,21 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
     ],
     orderBy: "received_at, event_id",
   },
+  purchase_movements: {
+    cols: [
+      { name: "entity" }, { name: "request_id" }, { name: "sequence_no", num: true },
+      { name: "po_id" }, { name: "actor_id" }, { name: "entry_json" },
+    ],
+    orderBy: "entity, sequence_no",
+  },
   stripe_refund_reconciliations: {
     cols: [
       { name: "stripe_payment_id" },
       { name: "invoice_id", nullable: true },
       { name: "cumulative_cents", num: true, nullable: true },
+      { name: "snapshot_seconds", num: true, nullable: true },
+      { name: "last_attempt_at", nullable: true },
+      { name: "retry_status", nullable: true },
       { name: "updated_at", nullable: true },
     ],
     orderBy: "stripe_payment_id",
@@ -698,6 +708,7 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
   // the defaults and revalidates every signature.
   widget_packages: {
     cols: [
+      { name: "personal_owner", nullable: true },
       { name: "slug" }, { name: "version" }, { name: "manifest", json: true },
       { name: "signature" }, { name: "status" }, { name: "created_by" },
       { name: "created_at" }, { name: "tier" }, { name: "source_url" },
@@ -1062,6 +1073,7 @@ async function selectTableRows(
   try {
     rows = (await db.prepare(sql).all()) as Record<string, unknown>[];
   } catch (err) {
+    if (table === "purchase_movements" && isMissingTableError(err)) return [];
     if ((table === "import_history" || table.startsWith("ai_") || table === "page_visibility" || table === "workspace_tabs" || table === "entity_workspace" || table === "user_active_views" || table === "user_layouts" || table === "user_home_preferences" || table === "waitlist_signups" || table.startsWith("team_channel") || table === "period_closes" || table === "payroll_originator_settings" || table === "recovery_rehearsals" || table.startsWith("constraint_") || table.startsWith("process_") || table === "ai_skill_versions" || table === "ai_step_proposals" || table === "template_installs" || table.startsWith("widget_") || table === "website_proposals" || table.startsWith("referral") || table.startsWith("drive_") || table === "stripe_refund_reconciliations") && isMissingTableError(err)) return [];
     // Accounting Reports tables (migration 0035) read as empty on
     // a database that predates them, the same tolerance as above.
@@ -1202,7 +1214,7 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
         // Migration 0044 (Drive providers) likewise.
         "drive_connections", "drive_provider_settings",
         // Refund reconciliation (migration 0045) likewise.
-        "stripe_refund_reconciliations",
+        "stripe_refund_reconciliations", "purchase_movements",
       ].includes(name)) {
         tables[name] = [];
         continue;

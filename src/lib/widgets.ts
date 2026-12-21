@@ -45,6 +45,7 @@ import { logAuditEvent } from "./audit";
 import { createWorkspaceTab, deleteWorkspaceTab } from "./workspace-tabs";
 import {
   validateWidgetContract,
+  widgetSandboxPolicy, planWidgetRollback,
   sanitizeWidgetForCommunity,
   validateWidgetPlacement,
   widgetMigrationDryRun,
@@ -401,7 +402,7 @@ export function validateManifest(input: unknown): { ok: true; manifest: WidgetMa
     ...(m.dataSchemaVersion !== undefined ? { dataSchemaVersion: Number(m.dataSchemaVersion) } : {}),
     ...(m.teamQueue !== undefined ? { teamQueue: m.teamQueue === true } : {}),
   };
-  for (const err of validateWidgetContract(m)) {
+  for (const err of widgetSandboxPolicy(m).errors) {
     errors.push(`${err.path}: ${err.message}`);
   }
   if (UNSAFE_RE.test(JSON.stringify(manifest))) {
@@ -1012,7 +1013,7 @@ async function tablesExist(db: ActusDb): Promise<boolean> {
 
 type PackageRow = {
   slug: string; version: string; manifest: string; signature: string; status: string;
-  created_by: string; created_at: string; tier?: string; source_url?: string;
+  personal_owner?: string; created_by: string; created_at: string; tier?: string; source_url?: string;
   owner_entity?: string; review_note?: string; checks_json?: string;
   screenshots_json?: string; release_id?: string; checksum?: string;
 };
@@ -1025,7 +1026,7 @@ type InstallRow = {
 
 const PACKAGE_COLS =
   "slug, version, manifest, signature, status, created_by, created_at, tier, source_url, " +
-  "owner_entity, review_note, checks_json, screenshots_json, release_id, checksum";
+  "owner_entity, review_note, checks_json, screenshots_json, release_id, checksum, personal_owner";
 const INSTALL_COLS =
   "id, entity, slug, version, scope, owner_email, enabled, tab_id, installed_by, " +
   "installed_at, updated_at, tier, owner_entity, release_id, checksum";
@@ -1111,13 +1112,14 @@ function builtinPackage(manifest: WidgetManifest): WidgetPackage {
  * list, so an installable v1 and reviewable v2 and v3 coexist
  * (audit F22). Private releases never list for another business.
  */
-export async function listWidgetLibrary(db: ActusDb, entity = ""): Promise<WidgetPackage[]> {
+export async function listWidgetLibrary(db: ActusDb, entity = "", personalOwner = ""): Promise<WidgetPackage[]> {
   const out: WidgetPackage[] = BUILTIN_WIDGETS.map(builtinPackage);
   if (!(await tablesExist(db))) return out;
   const rows = (await db
     .prepare(`SELECT ${PACKAGE_COLS} FROM widget_packages ORDER BY slug, owner_entity, version`)
     .all()) as PackageRow[];
   for (const r of rows) {
+    if (r.personal_owner && r.personal_owner !== personalOwner.trim().toLowerCase()) continue;
     const pkg = rowToPackage(r);
     if (!pkg) continue;
     if (pkg.tier === "private" && (!entity || pkg.ownerEntity !== entity)) continue;
@@ -1332,7 +1334,7 @@ export async function installWidget(
   }
 ): Promise<{ install: WidgetInstall; manifest: WidgetManifest }> {
   if (!(await tablesExist(db))) throw new Error("Widget tables are not migrated yet. Run the doctor, then try again.");
-  const library = await listWidgetLibrary(db, input.entity);
+  const library = await listWidgetLibrary(db, input.entity, input.scope === "user" ? input.ownerEmail : "");
   const pkg = resolveRelease(library, input);
   if (!verifyManifestSignature(pkg.manifest, pkg.signature)) {
     throw new Error("That widget package failed signature verification.");
@@ -1494,7 +1496,7 @@ export async function updateWidget(
   if (!row) throw new Error("That widget is not installed here.");
   assertCanManageInstall(row, ownerEmail, options.canManageBusiness);
   const current = rowToInstall(row);
-  const library = await listWidgetLibrary(db, entity);
+  const library = await listWidgetLibrary(db, entity, row.scope === "user" ? row.owner_email : "");
   const pkg = options.releaseId
     ? resolveRelease(library, { entity, slug: row.slug, releaseId: options.releaseId })
     : latestWidgetRelease(library, row.slug, current.ownerEntity);
@@ -1515,6 +1517,19 @@ export async function updateWidget(
   // schema jump) is refused before anything changes; rollback to
   // a compatible prior release preserves data and history.
   const currentPkg = library.find((p) => p.releaseId === current.releaseId);
+  if (compareVersions(pkg.manifest.version, current.version) < 0) {
+    if (!currentPkg) throw new Error("The installed release must be available before a rollback.");
+    const history = widgetCatalog(library)
+      .filter(p => p.ownerEntity === current.ownerEntity && p.manifest.slug === row.slug)
+      .sort((a,b) => compareVersions(a.manifest.version,b.manifest.version));
+    const plan = planWidgetRollback({
+      versions: history.map((p,version) => ({version,digest:p.checksum})),
+      currentVersion: history.findIndex(p => p.releaseId === current.releaseId),
+      targetVersion: history.findIndex(p => p.releaseId === pkg.releaseId),
+      stateKeys: [entity,row.slug,row.owner_email],
+    });
+    if (!plan.ok || plan.digest !== pkg.checksum) throw new Error("Cannot verify the rollback target.");
+  }
   if (currentPkg) {
     const dry = widgetMigrationDryRun(currentPkg.manifest, pkg.manifest);
     if (!dry.compatible) {
@@ -1580,13 +1595,15 @@ export async function updateWidget(
  */
 export async function submitWidgetPackage(
   db: ActusDb, manifestInput: unknown, actor: string,
-  options: { sourceUrl?: string; screenshots?: string[]; tier?: WidgetTier; ownerEntity?: string; status?: WidgetPackage["status"] } = {}
+  options: { personalOwner?: string; sourceUrl?: string; screenshots?: string[]; tier?: WidgetTier; ownerEntity?: string; status?: WidgetPackage["status"] } = {}
 ): Promise<WidgetPackage> {
   if (!(await tablesExist(db))) throw new Error("Widget tables are not migrated yet. Run the doctor, then try again.");
   const checked = validateManifest(manifestInput);
   if (!checked.ok) throw new Error(checked.errors.join(" "));
   const manifest = checked.manifest;
   const tier = options.tier || "community";
+  const personalOwner = options.personalOwner?.trim().toLowerCase() ?? "";
+  if (personalOwner && tier !== "private") throw new Error("Personal drafts must stay private.");
   const ownerEntity = tier === "private" ? (options.ownerEntity || "") : "";
   if (tier === "private" && !ownerEntity) {
     throw new Error("A private widget needs the business it belongs to.");
@@ -1621,7 +1638,7 @@ export async function submitWidgetPackage(
       .get(manifest.slug, manifest.version, ownerEntity)) as PackageRow | undefined;
     if (prior) {
       const priorPkg = rowToPackage(prior);
-      const identical = priorPkg !== null && priorPkg.checksum === checksum;
+      const identical = priorPkg !== null && priorPkg.checksum === checksum && (prior.personal_owner || "") === personalOwner;
       if (identical && (tier === "private" || prior.created_by === actor)) {
         return priorPkg;
       }
@@ -1641,11 +1658,11 @@ export async function submitWidgetPackage(
     }
     await tx.prepare(
       "INSERT INTO widget_packages (slug, version, manifest, signature, status, created_by, created_at, " +
-        "tier, source_url, owner_entity, checks_json, screenshots_json, release_id, checksum) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        "tier, source_url, owner_entity, checks_json, screenshots_json, release_id, checksum, personal_owner) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).run(manifest.slug, manifest.version, JSON.stringify(manifest), signature, status, actor, now,
       tier, sourceUrl, ownerEntity, JSON.stringify(checks), JSON.stringify(screenshots),
-      releaseId, checksum);
+      releaseId, checksum, personalOwner);
     return {
       manifest, signature, status, tier, releaseId, checksum, ownerEntity,
       sourceUrl, reviewNote: "", checks, screenshots,
@@ -1843,7 +1860,7 @@ export async function authorizeWidgetBridge(
   }
   const install = rowToInstall(row);
   if (!install.enabled) throw new Error("That widget is disabled here.");
-  const library = await listWidgetLibrary(db, input.entity);
+  const library = await listWidgetLibrary(db, input.entity, install.scope === "user" ? install.ownerEmail : "");
   const pkg = widgetCatalog(library).find((p) =>
     p.manifest.slug === install.slug &&
     p.manifest.version === install.version &&

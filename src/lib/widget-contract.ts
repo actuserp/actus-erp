@@ -711,13 +711,13 @@ const WIDGET_WRITE_KINDS = new Set<string>(WIDGET_ACTION_KINDS); // every declar
 export function widgetSandboxPolicy(manifest: WidgetContractManifest) {
   const errors = validateWidgetContract(manifest);
   const actions = Array.isArray(manifest.actions) ? (manifest.actions as WidgetActionDecl[]) : [];
-  const unsupported = actions.map((a) => String(a.kind)).filter((k) => !(WIDGET_ACTION_KINDS as readonly string[]).includes(k));
+  const unsupported = actions.map((a) => String(a?.kind)).filter((k) => !(WIDGET_ACTION_KINDS as readonly string[]).includes(k));
   return {
     ok: errors.length === 0 && unsupported.length === 0,
     errors,
     unsupported,
     externalNetwork: false,
-    bridgeMethods: actions.map((a) => a.kind),
+    bridgeMethods: actions.map((a) => a?.kind),
     killSwitch: true,
   };
 }

@@ -338,6 +338,7 @@ export async function POST(request: Request) {
         refundId,
         amountCents,
         cumulative,
+        eventCreated: event.created,
         constituentRefunds: cumulative ? constituentRefunds : undefined,
         date: eventDate(event),
         eventId: event.id,

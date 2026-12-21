@@ -73,6 +73,7 @@ test("11 installation bindings: shared provider ref, domain, or credential confl
   const north = { id: "inst-north", providerRefs: { database: "db-1", storage: "st-1" }, domain: "north.example", credentialFingerprints: ["fp-a"] };
   const south = { id: "inst-south", providerRefs: { database: "db-2", storage: "st-2" }, domain: "south.example", credentialFingerprints: ["fp-b"] };
   assert.equal(H.validateInstallationBindings([north, south]).ok, true);
+  assert.equal(H.validateInstallationBindings([{id:"n",providerRefs:{}},{id:"s",providerRefs:{}}]).ok,false);
   const shared = H.validateInstallationBindings([north, { ...south, providerRefs: { database: "db-1" } }]);
   assert.equal(shared.ok, false);
   assert.equal(shared.conflicts[0].kind, "provider:database");
@@ -100,7 +101,14 @@ test("14 hosted alerts fire over threshold with no customer content", () => {
   });
   assert.deepEqual(r.alerts.map((a) => a.metric).sort(), ["backupAgeHours", "errorRatePct"]);
   assert.doesNotMatch(JSON.stringify(r), /inst-north/);
-  assert.equal(H.evaluateHostedAlerts({ installationId: "x", at: "t", metrics: { backupAgeHours: 2 } }).healthy, true);
+  assert.equal(H.evaluateHostedAlerts({ installationId: "x", at: "t", metrics: { backupAgeHours: 2 } }).healthy, false);
+  const at = "2026-12-21T10:00:00Z";
+  const sample = { installationId:"n", at, now:at, metrics:{backupAgeHours:1, outboxAgeMinutes:0, errorRatePct:0, failedLogins:0, storageFailures:0, billingLagHours:0} };
+  assert.equal(H.evaluateHostedAlerts(sample).healthy,true);
+  for (const metrics of [{}, {...sample.metrics,backupAgeHours:null}]) {
+    assert.equal(H.evaluateHostedAlerts({...sample,metrics}).status, "unknown");
+  }
+  assert.equal(H.evaluateHostedAlerts({...sample,now:"2026-12-21T10:06:00Z"}).status,"unknown");
 });
 
 test("15 rollout: failed canary, destructive migration, missing restore point block", () => {

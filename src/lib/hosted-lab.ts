@@ -254,16 +254,7 @@ export function pilotDecision(
     // Fail closed: asserted booleans alone never open the gate.
     rehearsalMissing.push("two-installation isolation and recovery rehearsal evidence");
   } else {
-    const { valid, pairOk } = validPilotReceipts(rehearsal);
-    if (!pairOk) rehearsalMissing.push("rehearsal installation pair must name two distinct installations");
-    for (const kind of ["isolation", "recovery"] as const) {
-      if (!valid.has(kind)) rehearsalMissing.push(`rehearsal evidence: ${kind}`);
-    }
-    const isolation = valid.get("isolation");
-    const recovery = valid.get("recovery");
-    if (isolation && recovery && isolation.artifactHash.toLowerCase() === recovery.artifactHash.toLowerCase()) {
-      rehearsalMissing.push("isolation and recovery rehearsals must be separate artifacts");
-    }
+    rehearsalMissing.push(...receiptRequirements(rehearsal).blockers);
   }
   const missing = [...required.filter(k => evidence[k] !== true), ...rehearsalMissing];
   const cost = costs.perInstallationCents;
@@ -313,6 +304,7 @@ export function validateInstallationBindings(
   const seen = new Map<string, string>();
   const conflicts: { kind: string; fingerprint: string; installations: string[] }[] = [];
   const claim = (kind: string, value: string, id: string) => {
+    value = value.trim();
     if (!value) return;
     const key = `${kind}:${value}`;
     const prior = seen.get(key);
@@ -324,10 +316,14 @@ export function validateInstallationBindings(
     if (ids.has(inst.id)) conflicts.push({ kind: "installation-id", fingerprint: fingerprint(inst.id), installations: [inst.id, inst.id] });
     ids.add(inst.id);
     for (const [phase, ref] of Object.entries(inst.providerRefs)) claim(`provider:${phase}`, ref, inst.id);
-    claim("domain", (inst.domain ?? "").toLowerCase(), inst.id);
+    claim("domain", (inst.domain ?? "").trim().toLowerCase().replace(/\.$/, ""), inst.id);
     for (const fp of inst.credentialFingerprints ?? []) claim("credential", fp, inst.id);
   }
-  return { ok: conflicts.length === 0, conflicts };
+  const incomplete = installations.length < 2 || installations.some(i =>
+    !i.id.trim() || !i.domain?.trim() || !i.providerRefs.database?.trim() ||
+    !i.providerRefs.storage?.trim() || !i.credentialFingerprints?.length ||
+    i.credentialFingerprints.some(fp => !fp.trim()));
+  return { ok: !incomplete && conflicts.length === 0, conflicts, incomplete };
 }
 
 /** 12: a backup manifest digest binds names, sizes, and object
@@ -355,6 +351,7 @@ export function verifyBackupManifest(
 export function evaluateHostedAlerts(input: {
   installationId: string;
   at: string;
+  now?: string;
   metrics: { backupAgeHours?: number | null; outboxAgeMinutes?: number | null; errorRatePct?: number | null; failedLogins?: number | null; storageFailures?: number | null; billingLagHours?: number | null };
   thresholds?: Partial<Record<string, number>>;
 }) {
@@ -371,7 +368,16 @@ export function evaluateHostedAlerts(input: {
       alerts.push({ metric, value, limit, installation: fingerprint(input.installationId), at: input.at, runbook: `hosted-${metric}` });
     }
   }
-  return { alerts, healthy: alerts.length === 0 };
+  const missing = Object.keys(limits).filter(key => {
+    const value = input.metrics[key as keyof typeof input.metrics];
+    return value == null || !Number.isFinite(value) || value < 0 ||
+      !Number.isFinite(limits[key]) || limits[key] < 0;
+  });
+  const sample = Date.parse(input.at);
+  const age = Date.parse(input.now ?? new Date().toISOString()) - sample;
+  const stale = !Number.isFinite(age) || age < 0 || age > 5 * 60_000;
+  const status = alerts.length ? "unhealthy" : stale || missing.length || !input.installationId.trim() ? "unknown" : "healthy";
+  return { alerts, missing, stale, status, healthy: status === "healthy" };
 }
 
 /** 15: canary promotion and rollback decision. A failed canary, a
@@ -463,6 +469,20 @@ function validPilotReceipts(input: PilotRehearsalEvidence) {
   }
   return { valid, rejected, pairOk };
 }
+function receiptRequirements(input: PilotRehearsalEvidence) {
+  const { valid, rejected, pairOk } = validPilotReceipts(input);
+  const missing = PILOT_EVIDENCE_KINDS.filter(k => !valid.has(k));
+  const blockers = missing.map(k => "missing evidence: " + k);
+  if (!pairOk) blockers.push("installation pair must name two distinct installations");
+  if (!input.releaseDigest.trim()) blockers.push("release digest missing");
+  if (rejected.length) blockers.push("invalid or duplicate evidence");
+  const isolation = valid.get("isolation");
+  const recovery = valid.get("recovery");
+  if (isolation && recovery && isolation.artifactHash.toLowerCase() === recovery.artifactHash.toLowerCase()) {
+    blockers.push("isolation and recovery rehearsals must be separate artifacts");
+  }
+  return { valid, rejected, missing, blockers };
+}
 export function pilotEvidenceDecision(input: {
   receipts: PilotEvidenceReceipt[];
   releaseDigest: string;
@@ -475,20 +495,12 @@ export function pilotEvidenceDecision(input: {
   privacyReviewed: boolean;
   termsReviewed: boolean;
 }) {
-  const { valid, rejected, pairOk } = validPilotReceipts(input);
-  const missing = PILOT_EVIDENCE_KINDS.filter((k) => !valid.has(k));
-  const blockers: string[] = [...missing.map((k) => `missing evidence: ${k}`)];
-  if (!pairOk) blockers.push("installation pair must name two distinct installations");
-  const isolation = valid.get("isolation");
-  const recovery = valid.get("recovery");
-  if (isolation && recovery && isolation.artifactHash.toLowerCase() === recovery.artifactHash.toLowerCase()) {
-    blockers.push("isolation and recovery rehearsals must be separate artifacts");
-  }
+  const {valid, rejected, missing, blockers} = receiptRequirements(input);
   if (input.perInstallationCents === null || !Number.isSafeInteger(input.perInstallationCents) || input.perInstallationCents < 0) blockers.push("measured cost missing");
-  if (!input.costsRecorded) blockers.push("costs not recorded");
-  if (!input.privacyReviewed) blockers.push("privacy not reviewed");
-  if (!input.termsReviewed) blockers.push("terms not reviewed");
-  if (!input.ownerApproved) blockers.push("owner approval missing");
+  if (input.costsRecorded !== true) blockers.push("costs not recorded");
+  if (input.privacyReviewed !== true) blockers.push("privacy not reviewed");
+  if (input.termsReviewed !== true) blockers.push("terms not reviewed");
+  if (input.ownerApproved !== true) blockers.push("owner approval missing");
   const ready = blockers.length === 0;
   return {
     decision: ready ? "ready for a limited paid pilot" : "blocked, keep private lab",

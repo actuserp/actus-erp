@@ -13,7 +13,7 @@ import { useConfirm } from "@/components/ConfirmModal";
 import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 type HealthCheck = { id: string; label: string; status: "pass" | "warn" | "fail"; detail: string };
-type HealthReport = { ok: boolean; checkedAt: string; checks: HealthCheck[]; versionLabel?: string };
+type HealthReport = { ok: boolean; checkedAt: string; checks: HealthCheck[]; versionLabel?: string; refunds?: {pending:number;closed:number} | null };
 type Changeset = { id: string; siteId: string; createdAt: string; converted: number; created: number; designCaptured: boolean };
 type BackupGate = { satisfied: boolean; reason: string; latestBackup: { name: string; when: string } | null };
 type RestorePreview = { changeset: Changeset; plan: { lines: string[]; conflicts: { id: string; slug: string; reason: string }[] }; restoreHash?: string; backupGate?: BackupGate };
@@ -168,6 +168,12 @@ function HealthInner() {
         </p>
       ) : null}
       {!report && !error ? <p>{checking ? "Checking..." : "No health report yet. Use Recheck."}</p> : null}
+      {report && !report.refunds ? <p role="status">Refund queue unavailable. Check the database migrations.</p> : null}
+      {report?.refunds?.pending ? (
+        <p role="status">Stripe refunds awaiting reconciliation across this installation: {report.refunds.pending}.
+          {" "}{report.refunds.closed} require accounting review for a closed period.
+          {" "}Check the scheduled automation log and compare the original invoices with Stripe before taking action.</p>
+      ) : null}
       {report ? (
         <table style={{ width: "100%", borderCollapse: "collapse" }}>
           <thead>
