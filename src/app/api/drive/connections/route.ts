@@ -32,6 +32,7 @@ import {
   driveTableError,
   driveUsageBytes,
   getDriveFile,
+  isDriveStorageReferenced,
   logDriveEvent,
 } from "@/lib/drive";
 import {
@@ -191,7 +192,7 @@ async function importRemote(entity: string, session: SessionUser, conn: DriveCon
     await logDriveEvent(db, entity, file.id, "imported-" + conn.provider, session.name, name);
     return authJson({ file });
   } catch (err) {
-    await deleteFromStorage(storageName).catch(() => undefined);
+    if (!(await isDriveStorageReferenced(db, storageName).catch(() => true))) await deleteFromStorage(storageName).catch(() => undefined);
     throw err;
   }
 }

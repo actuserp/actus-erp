@@ -416,3 +416,14 @@ test("scratch database: connect, link, privacy, quota, disconnect", async (t) =>
     await live.admin.end().catch(() => undefined);
   }
 });
+
+test("duplicate completion cleanup preserves committed storage objects", () => {
+  const driveSrc = fs.readFileSync(path.join(root, "src/lib/drive.ts"), "utf8");
+  assert.ok(driveSrc.includes("FROM drive_files WHERE storage_name = ?"), "file rows checked");
+  assert.ok(driveSrc.includes("FROM drive_file_versions WHERE storage_name = ?"), "version rows checked");
+  for (const rel of ["src/app/api/drive/route.ts", "src/app/api/drive/upload/route.ts", "src/app/api/drive/connections/route.ts"]) {
+    const src = fs.readFileSync(path.join(root, rel), "utf8");
+    assert.equal((src.match(/deleteFromStorage\(storageName\)/g) || []).length, (src.match(/isDriveStorageReferenced\(db, storageName\)/g) || []).length, rel + " guards every cleanup");
+    assert.ok(src.includes("isDriveStorageReferenced(db, storageName).catch(() => true)"), rel + " fails closed");
+  }
+});

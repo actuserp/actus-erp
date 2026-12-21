@@ -22,6 +22,7 @@ import {
   driveUsageBytes,
   getDriveFile,
   getDriveFolder,
+  isDriveStorageReferenced,
 } from "@/lib/drive";
 import { contentTypeFor, deleteFromStorage, uploadToStorage } from "@/lib/uploads";
 
@@ -76,7 +77,7 @@ export async function POST(request: Request) {
           uploadedBy: session.name,
         });
       } catch (err) {
-        await deleteFromStorage(storageName).catch(() => undefined);
+        if (!(await isDriveStorageReferenced(db, storageName).catch(() => true))) await deleteFromStorage(storageName).catch(() => undefined);
         throw err;
       }
       return authJson({ file });
@@ -114,7 +115,7 @@ export async function POST(request: Request) {
         fileId
       );
     } catch (err) {
-      await deleteFromStorage(storageName).catch(() => undefined);
+      if (!(await isDriveStorageReferenced(db, storageName).catch(() => true))) await deleteFromStorage(storageName).catch(() => undefined);
       throw err;
     }
     return authJson({ file });

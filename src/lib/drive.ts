@@ -425,6 +425,17 @@ export async function getDriveFile(
   return file;
 }
 
+/** True when a committed file or version row references this storage object. Cleanup must preserve referenced objects: a duplicate completion race can fail after the winner commits. */
+export async function isDriveStorageReferenced(db: ActusDb, storageName: string): Promise<boolean> {
+  if (!storageName) return false;
+  const row = (await db
+    .prepare(
+      "SELECT 1 AS found FROM drive_files WHERE storage_name = ? UNION ALL SELECT 1 AS found FROM drive_file_versions WHERE storage_name = ? LIMIT 1"
+    )
+    .get(storageName, storageName)) as { found?: unknown } | undefined;
+  return Boolean(row);
+}
+
 export type DriveUploadRecord = {
   folderId: string;
   name: string;

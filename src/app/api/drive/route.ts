@@ -27,6 +27,7 @@ import {
   driveUsageBytes,
   getDriveFile,
   getDriveFolder,
+  isDriveStorageReferenced,
   isDriveStorageName,
   listDriveEvents,
   listDriveFiles,
@@ -284,12 +285,12 @@ export async function POST(request: Request) {
           return authJson({ error: "The uploaded file did not land in storage. Try the upload again." }, 400);
         }
         if (info.sizeBytes > DRIVE_MAX_FILE_BYTES) {
-          await deleteFromStorage(storageName);
+          if (!(await isDriveStorageReferenced(db, storageName).catch(() => true))) await deleteFromStorage(storageName);
           return authJson({ error: "Files can be up to 100 MB each in Drive." }, 400);
         }
         const quotaError = await checkQuota(db, entity, info.sizeBytes);
         if (quotaError) {
-          await deleteFromStorage(storageName);
+          if (!(await isDriveStorageReferenced(db, storageName).catch(() => true))) await deleteFromStorage(storageName);
           return authJson({ error: quotaError }, 413);
         }
         let file;
@@ -312,7 +313,7 @@ export async function POST(request: Request) {
         } catch (err) {
           // Transactional quota check can fail after bytes landed;
           // remove the orphaned object before rethrowing.
-          await deleteFromStorage(storageName).catch(() => undefined);
+          if (!(await isDriveStorageReferenced(db, storageName).catch(() => true))) await deleteFromStorage(storageName).catch(() => undefined);
           throw err;
         }
         return authJson({ file });
@@ -352,12 +353,12 @@ export async function POST(request: Request) {
           return authJson({ error: "The uploaded file did not land in storage. Try the upload again." }, 400);
         }
         if (info.sizeBytes > DRIVE_MAX_FILE_BYTES) {
-          await deleteFromStorage(storageName);
+          if (!(await isDriveStorageReferenced(db, storageName).catch(() => true))) await deleteFromStorage(storageName);
           return authJson({ error: "Files can be up to 100 MB each in Drive." }, 400);
         }
         const quotaError = await checkQuota(db, entity, info.sizeBytes);
         if (quotaError) {
-          await deleteFromStorage(storageName);
+          if (!(await isDriveStorageReferenced(db, storageName).catch(() => true))) await deleteFromStorage(storageName);
           return authJson({ error: quotaError }, 413);
         }
         let updated;
@@ -369,7 +370,7 @@ export async function POST(request: Request) {
             uploadedBy: actor,
           });
         } catch (err) {
-          await deleteFromStorage(storageName).catch(() => undefined);
+          if (!(await isDriveStorageReferenced(db, storageName).catch(() => true))) await deleteFromStorage(storageName).catch(() => undefined);
           throw err;
         }
         return authJson({ file: updated });
