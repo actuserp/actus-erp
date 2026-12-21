@@ -844,6 +844,63 @@ test("A05 webhook handles refund events through the refund service", () => {
   assert.doesNotMatch(route, /newestRefund\?\.id/);
 });
 
+test("A05 fetched refunds are restricted to the charge.refunded snapshot and capped at its cumulative total", () => {
+  // Delayed delivery: the event was created at t=1500 with a
+  // cumulative 5000, but by delivery time a second 5000 refund
+  // exists, created at t=2000. It must not post at the event
+  // date under this event; its own later event posts it.
+  const delayed = stripe.selectStripeRefundConstituentsForEvent({
+    candidates: [
+      { refundId: "re_first", amountCents: 5000, created: 1000 },
+      { refundId: "re_after_event", amountCents: 5000, created: 2000 },
+    ],
+    eventCreated: 1500,
+    cumulativeCents: 5000,
+  });
+  assert.deepEqual(delayed, [{ refundId: "re_first", amountCents: 5000 }]);
+
+  // Same-second and pending-at-the-event refunds pass the
+  // created check, so the cumulative cap is the backstop: a
+  // candidate that would overshoot the event total is skipped
+  // and a smaller constituent can still fill it exactly.
+  const capped = stripe.selectStripeRefundConstituentsForEvent({
+    candidates: [
+      { refundId: "re_first", amountCents: 3000, created: 1000 },
+      { refundId: "re_same_second", amountCents: 3000, created: 1500 },
+      { refundId: "re_small", amountCents: 2000, created: 1500 },
+    ],
+    eventCreated: 1500,
+    cumulativeCents: 5000,
+  });
+  assert.deepEqual(capped, [
+    { refundId: "re_first", amountCents: 3000 },
+    { refundId: "re_small", amountCents: 2000 },
+  ]);
+  assert.equal(capped.reduce((s, r) => s + r.amountCents, 0), 5000);
+
+  // A refund the event payload itself named is snapshot truth
+  // and wins the cap over a fetched-only refund.
+  const payloadWins = stripe.selectStripeRefundConstituentsForEvent({
+    candidates: [
+      { refundId: "re_fetched_only", amountCents: 5000, created: 1000 },
+      { refundId: "re_in_payload", amountCents: 5000, created: 1400, fromEventPayload: true },
+    ],
+    eventCreated: 1500,
+    cumulativeCents: 5000,
+  });
+  assert.deepEqual(payloadWins, [{ refundId: "re_in_payload", amountCents: 5000 }]);
+
+  // The route applies the restriction at the Stripe fetch and
+  // again through the selector, for payload and fetched alike.
+  const route = fs.readFileSync(
+    path.join(root, "src", "app", "api", "stripe", "webhook", "route.ts"), "utf8");
+  assert.ok(route.includes("created: { lte: event.created }"), "fetch restricted at Stripe");
+  assert.ok(route.includes("r.created <= event.created"), "fetched refunds rechecked");
+  assert.ok(route.includes("selectStripeRefundConstituentsForEvent"), "snapshot selector used");
+  assert.ok(route.includes("eventCreated: event.created"), "selector bound to the event");
+  assert.ok(route.includes("cumulativeCents: amountCents"), "selector capped at the cumulative total");
+});
+
 // --- A06 period lock, reversal, report filter -----------------------------
 
 test("A06 reversal posts swapped lines once; retry returns the same reversal", async () => {

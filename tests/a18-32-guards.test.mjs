@@ -784,6 +784,105 @@ test("27 attributed vendor return preserves PO credit when the pool value differ
   );
 });
 
+test("27 partial receipts at different costs: final vendor return allocates the uncredited remainder", () => {
+  // The reported rounding case: three partial receipts of one
+  // unit each at 34, 33, and 33 cents (100 received on the PO),
+  // then three one-unit attributed returns. Re-rounding 100 / 3
+  // on every return credits 33 + 33 + 33 and leaves 1 cent of
+  // payable on a fully returned PO; the final return must
+  // allocate the remaining receipt value instead.
+  const po = { id: "po-rounding", itemId: "widget", locationId: "main", quantity: 3, unitCostCents: 34, approved: true };
+  let movements = [];
+  for (const [index, unitCostCents] of [34, 33, 33].entries()) {
+    const receipt = purchasing.receiveStock({
+      po: { ...po, unitCostCents }, movements,
+      receiptKey: `rounding-rcpt-${index + 1}`, quantity: 1, at: "t",
+    });
+    assert.equal(receipt.movement.valueCents, unitCostCents);
+    movements = [...movements, receipt.movement];
+  }
+  assert.deepEqual(purchasing.stockOnHand(movements, "widget", "main"),
+    { quantity: 3, valueCents: 100 });
+
+  const credits = [];
+  const returns = [];
+  for (let index = 0; index < 3; index++) {
+    const returned = purchasing.issueStock({
+      movements, kind: "vendor-return", itemId: "widget", locationId: "main",
+      quantity: 1, reference: `rounding-bill-${index + 1}`,
+      purchaseOrderId: "po-rounding", at: "t",
+    });
+    credits.push(returned.vendorCreditCents);
+    assert.equal(returned.movement.vendorCreditCents, returned.vendorCreditCents);
+    assert.equal(returned.valuationDifferenceCents, 0);
+    returns.push(returned);
+    movements = [...movements, returned.movement];
+  }
+  assert.deepEqual(credits, [33, 33, 34]);
+  assert.deepEqual(purchasing.stockOnHand(movements, "widget", "main"),
+    { quantity: 0, valueCents: 0 });
+  const rec = purchasing.reconcilePurchasing({ po, movements });
+  assert.deepEqual(
+    [rec.receivedCents, rec.vendorCreditCents, rec.payableCents, rec.balanced],
+    [100, 100, 0, true]
+  );
+
+  // Reversing the final return puts its 34 credit back into the
+  // uncredited remainder, so returning that unit again credits
+  // 34 again and the payable clears again, not 33 with a cent
+  // left behind.
+  const reversal = purchasing.reverseMovement({
+    movements, movementId: returns[2].movement.id, at: "t",
+  });
+  movements = [...movements, reversal];
+  assert.equal(purchasing.reconcilePurchasing({ po, movements }).payableCents, 34);
+  const returnedAgain = purchasing.issueStock({
+    movements, kind: "vendor-return", itemId: "widget", locationId: "main",
+    quantity: 1, reference: "rounding-bill-3-again",
+    purchaseOrderId: "po-rounding", at: "t",
+  });
+  assert.equal(returnedAgain.vendorCreditCents, 34);
+  movements = [...movements, returnedAgain.movement];
+  const recAgain = purchasing.reconcilePurchasing({ po, movements });
+  assert.deepEqual([recAgain.payableCents, recAgain.balanced], [0, true]);
+
+  // A reversed intermediate return also unwinds its credit from
+  // the net issued total: 33, reverse it, then the three returns
+  // that stand still credit 33 + 33 + 34 net and clear payable.
+  let pool = movements.slice(0, 3);
+  const first = purchasing.issueStock({
+    movements: pool, kind: "vendor-return", itemId: "widget", locationId: "main",
+    quantity: 1, reference: "rounding-mid-1", purchaseOrderId: "po-rounding", at: "t",
+  });
+  assert.equal(first.vendorCreditCents, 33);
+  pool = [...pool, first.movement];
+  const second = purchasing.issueStock({
+    movements: pool, kind: "vendor-return", itemId: "widget", locationId: "main",
+    quantity: 1, reference: "rounding-mid-2", purchaseOrderId: "po-rounding", at: "t",
+  });
+  assert.equal(second.vendorCreditCents, 33);
+  pool = [...pool, second.movement];
+  pool = [...pool, purchasing.reverseMovement({ movements: pool, movementId: second.movement.id, at: "t" })];
+  assert.equal(purchasing.reconcilePurchasing({ po, movements: pool }).payableCents, 67);
+  const third = purchasing.issueStock({
+    movements: pool, kind: "vendor-return", itemId: "widget", locationId: "main",
+    quantity: 1, reference: "rounding-mid-3", purchaseOrderId: "po-rounding", at: "t",
+  });
+  assert.equal(third.vendorCreditCents, 33);
+  pool = [...pool, third.movement];
+  const fourth = purchasing.issueStock({
+    movements: pool, kind: "vendor-return", itemId: "widget", locationId: "main",
+    quantity: 1, reference: "rounding-mid-4", purchaseOrderId: "po-rounding", at: "t",
+  });
+  assert.equal(fourth.vendorCreditCents, 34);
+  pool = [...pool, fourth.movement];
+  const recMid = purchasing.reconcilePurchasing({ po, movements: pool });
+  assert.deepEqual(
+    [recMid.onHandQuantity, recMid.onHandValueCents, recMid.payableCents, recMid.balanced],
+    [0, 0, 0, true]
+  );
+});
+
 // ---- 28 banking / payroll -------------------------------------------------------
 
 test("28 bank dedupe pending to posted once, closed period and consent guards, masking", () => {

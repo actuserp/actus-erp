@@ -172,6 +172,99 @@ export type StripeRefundConstituent = {
   amountCents: number;
 };
 
+/** A candidate constituent before it is checked against the
+ *  charge.refunded event that reported the cumulative total. */
+export type StripeRefundConstituentCandidate = StripeRefundConstituent & {
+  /** Stripe creation time, in seconds. Omitted only for a refund
+   *  named in the event payload itself, whose presence in that
+   *  snapshot already proves it existed when the event was made. */
+  created?: number;
+  /** True when the event payload named this refund. Payload
+   *  refunds are snapshot truth, so they win over fetched-only
+   *  refunds when the cumulative cap forces a choice. */
+  fromEventPayload?: boolean;
+};
+
+/**
+ * Pick the constituents that belong to one charge.refunded event.
+ *
+ * A delayed delivery is the trap: the event reports the
+ * cumulative amount_refunded as of event.created, but fetching
+ * the charge's refunds at delivery time can return refunds
+ * created after the event. Posting those here would backdate
+ * them to the event date and overstate the event's cumulative
+ * total, so candidates created after the event are excluded;
+ * each excluded refund posts from its own later event instead.
+ * The selected total is also capped at the event's cumulative
+ * amount, which covers a refund created in the same second as
+ * the event but after its snapshot, or one that was still
+ * pending at the event and has since succeeded: neither was in
+ * amount_refunded, so neither may post under this event. A
+ * candidate that would overshoot the cap is skipped, so a
+ * smaller constituent can still fill the cumulative total
+ * exactly; any shortfall left over stays a pending
+ * reconciliation in recordStripeRefund.
+ */
+export function selectStripeRefundConstituentsForEvent(input: {
+  candidates: readonly StripeRefundConstituentCandidate[];
+  /** The webhook event's creation time, in seconds. */
+  eventCreated: number;
+  /** The event's cumulative amount_refunded, in cents. */
+  cumulativeCents: number;
+}): StripeRefundConstituent[] {
+  assertStripeAmountCents(input.cumulativeCents, "Cumulative Stripe refund amount");
+  if (!Number.isSafeInteger(input.eventCreated) || input.eventCreated < 0) {
+    throw new Error("Stripe event creation time must be a whole number of seconds, zero or more.");
+  }
+  // Dedupe by refund id, keeping the first candidate's amount
+  // (callers pass fetched refunds first, so fetched amounts win
+  // over payload amounts) while merging the snapshot evidence:
+  // the earliest creation time and payload membership either
+  // copy carries.
+  const byId = new Map<string, Required<Omit<StripeRefundConstituentCandidate, "created">> & { created: number }>();
+  for (const c of input.candidates) {
+    const refundId = c.refundId?.trim() ?? "";
+    if (!refundId || refundId.startsWith("evt_")) continue;
+    if (!Number.isSafeInteger(c.amountCents) || c.amountCents <= 0) continue;
+    // A creation time that cannot be read cannot prove the
+    // refund existed at the event, so it does not post here.
+    if (c.created !== undefined && (!Number.isSafeInteger(c.created) || c.created < 0)) continue;
+    const created = c.created ?? 0;
+    const seen = byId.get(refundId);
+    if (seen) {
+      seen.created = Math.min(seen.created, created);
+      seen.fromEventPayload = seen.fromEventPayload || Boolean(c.fromEventPayload);
+    } else {
+      byId.set(refundId, {
+        refundId,
+        amountCents: c.amountCents,
+        created,
+        fromEventPayload: Boolean(c.fromEventPayload),
+      });
+    }
+  }
+  const inSnapshot = [...byId.values()].filter((c) => c.created <= input.eventCreated);
+  // Snapshot-named refunds first, then oldest first: when the
+  // cap forces a choice, the refunds the event itself named
+  // are the ones its cumulative total was made of.
+  inSnapshot.sort(
+    (a, b) =>
+      Number(b.fromEventPayload) - Number(a.fromEventPayload) ||
+      a.created - b.created ||
+      a.refundId.localeCompare(b.refundId)
+  );
+  const selected: typeof inSnapshot = [];
+  let selectedCents = 0;
+  for (const c of inSnapshot) {
+    if (selectedCents + c.amountCents > input.cumulativeCents) continue;
+    selected.push(c);
+    selectedCents += c.amountCents;
+  }
+  // Post oldest first, as before.
+  selected.sort((a, b) => a.created - b.created || a.refundId.localeCompare(b.refundId));
+  return selected.map((c) => ({ refundId: c.refundId, amountCents: c.amountCents }));
+}
+
 export type RecordStripeRefundInput = {
   /** Invoice row id. Optional when the original payment names it. */
   invoiceId?: string;

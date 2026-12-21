@@ -27,7 +27,11 @@
 //     instead of posting again on top of the cumulative total.
 //     When the charge carries no refund list, or a list that does
 //     not add up to the cumulative total, the succeeded refunds
-//     are fetched from Stripe; if they still cannot be itemized
+//     are fetched from Stripe, restricted to refunds created no
+//     later than the event and capped at its cumulative total:
+//     a delayed delivery must not pull in a refund created after
+//     the event and post it at the event date, so that refund
+//     waits for its own later event. If they still cannot be itemized
 //     (no secret key, Stripe unreachable, refunds still pending),
 //     the cumulative total is saved as a pending reconciliation
 //     and nothing posts until each refund arrives under its own
@@ -59,6 +63,7 @@ import {
   findRowByCustom,
   recordStripePayment,
   recordStripeRefund,
+  selectStripeRefundConstituentsForEvent,
   stripeDate,
 } from "@/lib/stripe-payments";
 
@@ -214,17 +219,28 @@ export async function POST(request: Request) {
           data?: { id?: string; created?: number; amount?: number; status?: string }[];
         } | undefined)?.data ?? [])
       : [];
-    let constituentRefunds = refunds
+    const payloadConstituents = refunds
       .filter(
         (r) =>
           typeof r.id === "string" && r.id.trim() &&
           Number.isSafeInteger(r.amount) && (r.amount ?? 0) > 0 &&
           (!r.status || r.status === "succeeded")
       )
-      .sort(
-        (a, b) => (a.created ?? 0) - (b.created ?? 0) || String(a.id).localeCompare(String(b.id))
-      )
-      .map((r) => ({ refundId: String(r.id), amountCents: Number(r.amount) }));
+      .map((r) => ({
+        refundId: String(r.id),
+        amountCents: Number(r.amount),
+        created: typeof r.created === "number" ? r.created : undefined,
+        fromEventPayload: true,
+      }));
+    // Only constituents from this event's snapshot may post at
+    // the event date, and never more than its cumulative total.
+    let constituentRefunds = cumulative
+      ? selectStripeRefundConstituentsForEvent({
+          candidates: payloadConstituents,
+          eventCreated: event.created,
+          cumulativeCents: amountCents,
+        })
+      : [];
     // The charge names its refunds and none has succeeded yet
     // (pending or requires action). No money has moved, so
     // nothing posts; the cumulative total is saved as a pending
@@ -259,7 +275,13 @@ export async function POST(request: Request) {
     // cumulative total (Stripe truncates it, and newer API
     // versions may omit it): fetch the charge's succeeded
     // refunds from Stripe so each one posts under its own id
-    // now. No secret key, an unreachable Stripe, or refunds
+    // now. The fetch is restricted to this event's snapshot
+    // (created no later than the event) at Stripe, again on
+    // each fetched refund, and again by the cumulative cap in
+    // selectStripeRefundConstituentsForEvent, because delivery
+    // can lag creation: a refund made after the event belongs
+    // to its own later event, never backdated to this one.
+    // No secret key, an unreachable Stripe, or refunds
     // still pending all fall through with whatever list we
     // have; recordStripeRefund saves the unattributed shortfall
     // as a pending reconciliation instead of posting it under a
@@ -275,11 +297,15 @@ export async function POST(request: Request) {
           for (let page = 0; page < 20; page++) {
             const list = await client.refunds.list({
               charge: chargeId,
+              created: { lte: event.created },
               limit: 100,
               ...(startingAfter ? { starting_after: startingAfter } : {}),
             });
             for (const r of list.data) {
-              if (r.status === "succeeded" && Number.isSafeInteger(r.amount) && r.amount > 0) {
+              if (
+                r.status === "succeeded" && Number.isSafeInteger(r.amount) && r.amount > 0 &&
+                r.created <= event.created
+              ) {
                 fetched.push({ refundId: r.id, amountCents: r.amount, created: r.created });
               }
             }
@@ -287,15 +313,16 @@ export async function POST(request: Request) {
             startingAfter = list.data[list.data.length - 1].id;
           }
           if (fetched.length > 0) {
-            // The fetched list is authoritative; payload entries
-            // it does not name are kept, fetched amounts win.
-            const byId = new Map(fetched.map((r) => [r.refundId, r]));
-            for (const r of constituentRefunds) {
-              if (!byId.has(r.refundId)) byId.set(r.refundId, { ...r, created: 0 });
-            }
-            constituentRefunds = [...byId.values()]
-              .sort((a, b) => a.created - b.created || a.refundId.localeCompare(b.refundId))
-              .map((r) => ({ refundId: r.refundId, amountCents: r.amountCents }));
+            // Fetched amounts win over payload amounts for the
+            // same refund; payload entries the fetch does not
+            // name are kept as snapshot evidence. Selection
+            // re-applies the snapshot restriction and caps the
+            // total at this event's cumulative amount.
+            constituentRefunds = selectStripeRefundConstituentsForEvent({
+              candidates: [...fetched, ...payloadConstituents],
+              eventCreated: event.created,
+              cumulativeCents: amountCents,
+            });
           }
         }
       } catch {

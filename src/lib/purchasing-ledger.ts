@@ -232,7 +232,18 @@ export function stockOnHand(movements: StockMovement[], itemId: string, location
  *  the vendor credits what that PO paid, not the pool average and
  *  never a caller-supplied figure. Refused when the PO has no
  *  receipts here to derive from, or when net returns attributed
- *  to it would exceed what it received. */
+ *  to it would exceed what it received.
+ *
+ *  Partial receipts at different costs make the per-unit credit
+ *  a rounded share of the receipt total (three units received
+ *  for 34, 33, and 33 cents credit 33 each if every return
+ *  re-rounds 100 / 3, leaving a cent of payable on a fully
+ *  returned PO). Net credits already issued against the PO are
+ *  therefore tracked, net of vendor-return reversals, and the
+ *  return that takes the last received unit allocates the
+ *  receipt value still uncredited (34 in that case), so a fully
+ *  returned PO's payable clears to exactly zero. No return
+ *  credits more than the receipt value still uncredited. */
 function vendorReturnCostCents(input: {
   movements: StockMovement[];
   itemId: string;
@@ -243,6 +254,12 @@ function vendorReturnCostCents(input: {
   let receivedQuantity = 0;
   let receivedValueCents = 0;
   let returnedQuantity = 0;
+  // Net vendor credit already issued against this PO: credits
+  // on its attributed returns, less the credit a reversal of
+  // one of those returns unwinds. This is what lets the final
+  // return allocate the exact uncredited remainder instead of
+  // re-rounding the per-unit share.
+  let netVendorCreditCents = 0;
   for (const m of input.movements) {
     if (m.itemId !== input.itemId || m.locationId !== input.locationId) continue;
     if (m.kind === "reversal") {
@@ -253,6 +270,7 @@ function vendorReturnCostCents(input: {
         receivedValueCents -= movementValueCents(m);
       } else if (original.kind === "vendor-return") {
         returnedQuantity -= m.quantity;
+        netVendorCreditCents -= movementVendorCreditCents(m);
       }
     } else if (m.purchaseOrderId !== input.purchaseOrderId) {
       continue;
@@ -261,6 +279,7 @@ function vendorReturnCostCents(input: {
       receivedValueCents += movementValueCents(m);
     } else if (m.kind === "vendor-return") {
       returnedQuantity += m.quantity;
+      netVendorCreditCents += movementVendorCreditCents(m);
     }
   }
   if (receivedQuantity <= 0) {
@@ -275,7 +294,17 @@ function vendorReturnCostCents(input: {
         `${input.purchaseOrderId} (${returnedQuantity} already returned).`
     );
   }
-  return Math.max(0, Math.round((receivedValueCents * input.quantity) / receivedQuantity));
+  const uncreditedCents = Math.max(0, receivedValueCents - netVendorCreditCents);
+  if (returnedQuantity + input.quantity === receivedQuantity) {
+    // The final return takes whatever receipt value is still
+    // uncredited, absorbing the rounding the earlier partial
+    // returns left behind.
+    return uncreditedCents;
+  }
+  return Math.min(
+    uncreditedCents,
+    Math.max(0, Math.round((receivedValueCents * input.quantity) / receivedQuantity))
+  );
 }
 
 /** Consume stock into production or return unused stock to the
