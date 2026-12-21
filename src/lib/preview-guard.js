@@ -24,7 +24,12 @@ export const PREVIEW_BLOCKED_ERROR =
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 // POST endpoints that only compute a preview and write nothing.
-const READ_ONLY_POST_PATHS = new Set(["/api/csv/preview", "/api/automations/preview"]);
+const READ_ONLY_POST_PATHS = new Set([
+  "/api/csv/preview",
+  "/api/automations/preview",
+  // Editor preview block data: authorized load only, writes nothing.
+  "/api/website/block-data",
+]);
 
 // Public-surface POSTs whose credential is a token or whose actor is
 // a visitor, not the signed-in staff session. The staff pages do not

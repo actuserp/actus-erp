@@ -73,6 +73,7 @@ test("01: read-only computations, identity, and public token surfaces still work
     ["POST", "/api/data-repair", JSON.stringify({ restorePreview: "c1" })],
     ["POST", "/api/csv/preview", "{}"],
     ["POST", "/api/automations/preview", "{}"],
+    ["POST", "/api/website/block-data", "{}"],
     ["POST", "/api/saved-searches", JSON.stringify({ action: "run-report", id: "r1" })],
     ["POST", "/api/auth/logout", "{}"],
     ["POST", "/api/auth/switch", "{}"],
