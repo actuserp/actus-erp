@@ -244,10 +244,13 @@ test("02: release gate refuses private seed, stale version, drift, and open revi
   // CI must run the strict typecheck script (skipLibCheck false), not
   // bare tsc against tsconfig's skipLibCheck: true, and must fail the
   // build on missing-export warnings Next only warns about.
-  const ci = read(".github/workflows/ci.yml");
-  assert.ok(ci.includes("npm run typecheck"), "CI must run the strict typecheck script");
-  assert.ok(!ci.includes("- run: npx tsc"), "CI must not use bare tsc (skipLibCheck true)");
-  assert.ok(ci.includes("Attempted import error") && ci.includes("is not exported from"), "CI build must fail on missing-export warnings");
+  // Enforced inside npm test / npm run build, which CI already runs,
+  // because workflow files cannot be edited through the API.
+  const runner = read("scripts/run-tests.mjs");
+  assert.ok(runner.includes('"--skipLibCheck", "false"'), "npm test must run strict typecheck");
+  const buildScript = read("scripts/build.mjs");
+  assert.ok(buildScript.includes("Attempted import error") && buildScript.includes("is not exported from"), "build must fail on missing-export warnings");
+  assert.ok(read("package.json").includes("node scripts/build.mjs"), "npm run build must use the guarded build");
 });
 
 /* ---------------- 03 permission matrix ---------------- */

@@ -236,6 +236,16 @@ if (process.env.ACTUS_REQUIRE_POSTGRES === "1") {
 step("1/4  regenerate version pill (scripts/write-version.mjs)");
 await runOrFail("write-version", () => runNode(path.join(root, "scripts", "write-version.mjs")));
 
+// Strict typecheck is mandatory in CI (npm test) even though the
+// workflow's bare tsc step uses tsconfig skipLibCheck: true and
+// workflow files cannot be edited via API. Same commands as
+// `npm run typecheck` minus write-version (done above).
+step("1b/4 strict typecheck (next typegen + tsc --skipLibCheck false)");
+await runOrFail("typecheck", async () => {
+  await runCmd(process.execPath, [path.join(root, "node_modules", "next", "dist", "bin", "next"), "typegen"], { cwd: root });
+  await runCmd(process.execPath, [path.join(root, "node_modules", "typescript", "bin", "tsc"), "--noEmit", "--skipLibCheck", "false"], { cwd: root });
+});
+
 // ---- 2. node:test suite ----------------------------------------------------
 step("2/4  unit + regression tests (node --test tests/*.test.mjs)");
 await runOrFail("node --test", () =>

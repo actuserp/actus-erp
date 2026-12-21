@@ -203,6 +203,7 @@ export default function DrivePage() {
   // an upload can never go to the previous tab's drive while the
   // new tab's connections load. In-flight responses are invalidated.
   const switchProvider = useCallback((next: DriveProviderId) => {
+    if (next === provider) return; // same tab: do not invalidate in-flight loads
     loadSeqRef.current += 1;
     connectionsSeqRef.current += 1;
     remoteSeqRef.current += 1;
@@ -214,7 +215,7 @@ export default function DrivePage() {
     setDetail(null);
     setTrashed(false);
     setProvider(next);
-  }, []);
+  }, [provider]);
 
   useEffect(() => {
     void loadConnections();
