@@ -323,17 +323,17 @@ test("scratch database: connect, link, privacy, quota, disconnect", async (t) =>
     // Remote list/download/upload against mocked Google.
     const googleFetch = async (url, init) => {
       const u = String(url);
+      if (u.includes("uploadType=multipart")) {
+        assert.ok(String(init.headers["Content-Type"]).includes("multipart/related"));
+        return jsonResponse({ id: "g-new", name: "Export.pdf", mimeType: "application/pdf", size: "9", headRevisionId: "1", webViewLink: "https://drive.example/g-new" });
+      }
+      if (u.includes("alt=media")) return new Response("pdf-bytes", { status: 200 });
       if (u.includes("/drive/v3/files?")) {
         return jsonResponse({
           files: [
             { id: "g-file-1", name: "Quote.pdf", mimeType: "application/pdf", size: "5000", headRevisionId: "7", webViewLink: "https://drive.example/g-file-1" },
           ],
         });
-      }
-      if (u.includes("alt=media")) return new Response("pdf-bytes", { status: 200 });
-      if (u.includes("uploadType=multipart")) {
-        assert.ok(String(init.headers["Content-Type"]).includes("multipart/related"));
-        return jsonResponse({ id: "g-new", name: "Export.pdf", mimeType: "application/pdf", size: "9", headRevisionId: "1", webViewLink: "https://drive.example/g-new" });
       }
       throw new Error("unexpected fetch " + u);
     };
