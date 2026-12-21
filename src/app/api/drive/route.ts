@@ -265,21 +265,29 @@ export async function POST(request: Request) {
           await deleteFromStorage(storageName);
           return authJson({ error: quotaError }, 413);
         }
-        const file = await createDriveFile(
-          db,
-          entity,
-          {
-            folderId,
-            name,
-            storageName,
-            contentType: contentTypeFor(name),
-            sizeBytes: info.sizeBytes,
-            ownerId: session.userId,
-            ownerName: actor,
-            ...link,
-          },
-          fileId
-        );
+        let file;
+        try {
+          file = await createDriveFile(
+            db,
+            entity,
+            {
+              folderId,
+              name,
+              storageName,
+              contentType: contentTypeFor(name),
+              sizeBytes: info.sizeBytes,
+              ownerId: session.userId,
+              ownerName: actor,
+              ...link,
+            },
+            fileId
+          );
+        } catch (err) {
+          // Transactional quota check can fail after bytes landed;
+          // remove the orphaned object before rethrowing.
+          await deleteFromStorage(storageName).catch(() => undefined);
+          throw err;
+        }
         return authJson({ file });
       }
       case "version-init": {
@@ -319,12 +327,18 @@ export async function POST(request: Request) {
           await deleteFromStorage(storageName);
           return authJson({ error: quotaError }, 413);
         }
-        const updated = await addDriveFileVersion(db, entity, file, {
-          storageName,
-          contentType: contentTypeFor(file.name),
-          sizeBytes: info.sizeBytes,
-          uploadedBy: actor,
-        });
+        let updated;
+        try {
+          updated = await addDriveFileVersion(db, entity, file, {
+            storageName,
+            contentType: contentTypeFor(file.name),
+            sizeBytes: info.sizeBytes,
+            uploadedBy: actor,
+          });
+        } catch (err) {
+          await deleteFromStorage(storageName).catch(() => undefined);
+          throw err;
+        }
         return authJson({ file: updated });
       }
       case "file-detail": {

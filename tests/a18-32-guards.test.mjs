@@ -4,6 +4,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 import { register } from "node:module";
 register("./ts-resolve-hooks.mjs", import.meta.url);
 register("./ts-alias-hooks.mjs", import.meta.url);
@@ -678,5 +682,12 @@ test("31 catalog counts only proven modules; packs are configuration only", () =
   assert.equal(catalog.verticalPackCheck({ templateId: "agency", configKeys: [], foreignIds: ["other-1"] }).ok, false);
   for (const pack of catalog.LOADABLE_CONFIGURATIONS) {
     assert.equal(catalog.verticalPackCheck({ templateId: pack.templateId, configKeys: ["modules"] }).ok, true);
+  }
+});
+
+test("PR65 Drive quota rejection deletes orphaned uploaded objects", () => {
+  for (const rel of ["src/app/api/drive/route.ts", "src/app/api/drive/upload/route.ts"]) {
+    const src = fs.readFileSync(path.join(root, rel), "utf8");
+    assert.equal((src.match(/deleteFromStorage\(storageName\)\.catch/g) || []).length, 2, rel + " cleans new-file and version orphans");
   }
 });
