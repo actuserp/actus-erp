@@ -438,3 +438,10 @@ test("google picker authorizes existing files; folders stay on Actus tab", () =>
   assert.ok(route.includes("conn.provider !== \"google\""), "picker token Google only");
   assert.ok(!route.includes("refreshTokenEnc"), "refresh token never in route");
 });
+
+test("in-flight refresh cannot undo a disconnect", () => {
+  const src = read("src/lib/drive-providers.ts");
+  assert.ok(src.includes("AND state = 'connected' AND refresh_token_enc = ?"), "refresh update conditional");
+  assert.ok(src.includes("if (!updated.changes)"), "discard when disconnect won");
+  assert.ok(src.includes("was disconnected. Connect it again"), "refuse refreshed token");
+});

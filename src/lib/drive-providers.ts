@@ -622,7 +622,7 @@ export async function saveDriveConnection(
 
 async function markConnectionState(db: ActusDb, conn: DriveConnection, state: ConnectionState): Promise<void> {
   await db
-    .prepare("UPDATE drive_connections SET state = ?, updated_at = ? WHERE entity_id = ? AND id = ?")
+    .prepare("UPDATE drive_connections SET state = ?, updated_at = ? WHERE entity_id = ? AND id = ? AND state = 'connected'")
     .run(state, new Date().toISOString(), conn.entityId, conn.id);
 }
 
@@ -662,9 +662,9 @@ export async function connectionAccessToken(
   const run = (async () => {
     try {
       const tokens = await refreshOAuthTokens(conn.provider, refreshToken, fetchImpl);
-      await db
+      const updated = await db
         .prepare(
-          "UPDATE drive_connections SET access_token_enc = ?, refresh_token_enc = ?, access_token_expires_at = ?, state = 'connected', updated_at = ? WHERE entity_id = ? AND id = ?"
+          "UPDATE drive_connections SET access_token_enc = ?, refresh_token_enc = ?, access_token_expires_at = ?, state = 'connected', updated_at = ? WHERE entity_id = ? AND id = ? AND state = 'connected' AND refresh_token_enc = ?"
         )
         .run(
           encryptApiKey(tokens.accessToken),
@@ -672,8 +672,14 @@ export async function connectionAccessToken(
           tokens.expiresAt,
           new Date().toISOString(),
           conn.entityId,
-          conn.id
+          conn.id,
+          conn.refreshTokenEnc
         );
+      if (!updated.changes) {
+        // Disconnect (or a reconnect) won while refresh was in
+        // flight. Discard refreshed credentials; never resurrect.
+        throw new Error(DRIVE_PROVIDERS[conn.provider].label + " was disconnected. Connect it again to use it.");
+      }
       // Keep the caller's copy current: Microsoft rotates refresh
       // tokens, so a second call in the same request must not
       // present the token that was just replaced.
