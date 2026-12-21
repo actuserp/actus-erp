@@ -861,4 +861,11 @@ test("A10 approved leave hours prorate to the week; pending leave does not subtr
   ];
   assert.equal(constraints.approvedLeaveHoursForWeek(rows, "Ada Example", "2026-12-14"), 40);
   assert.equal(constraints.approvedLeaveHoursForWeek(rows, "Ada Example", "2026-12-21"), 0);
+  // Friday 2026-12-18 to Monday 2026-12-21 is two working days:
+  // eight hours in each week, not calendar prorated 12 and 4.
+  const spanning = [
+    { Employee: "Ada Example", Status: "Approved", Start: "2026-12-18", End: "2026-12-21", Days: 2 },
+  ];
+  assert.equal(constraints.approvedLeaveHoursForWeek(spanning, "Ada Example", "2026-12-14"), 8);
+  assert.equal(constraints.approvedLeaveHoursForWeek(spanning, "Ada Example", "2026-12-21"), 8);
 });

@@ -228,6 +228,11 @@ export function reverseMovement(input: {
 }): StockMovement {
   const original = input.movements.find((m) => m.id === input.movementId);
   if (!original) throw new PurchasingError("That movement does not exist.", 404);
+  if (original.kind === "reversal") {
+    throw new PurchasingError(
+      "A reversal cannot itself be reversed. Reverse the original movement it compensates, or record a new movement."
+    );
+  }
   if (input.movements.some((m) => m.kind === "reversal" && m.reversesId === original.id)) {
     throw new PurchasingError("That movement was already reversed.");
   }

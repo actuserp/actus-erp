@@ -67,14 +67,6 @@ if (pathsFile) {
 
 const reports = [gate.evaluateArchiveInventory(paths)];
 
-let versionCommit = null;
-try {
-  versionCommit = JSON.parse(fs.readFileSync(path.join(root, "src/lib/version.json"), "utf8")).commit ?? null;
-} catch {
-  versionCommit = null;
-}
-reports.push(gate.evaluateVersionBinding({ expectedSha: sha, versionCommit }));
-
 const fixtureFile = argValue("--fixture-json");
 if (fixtureFile) {
   const fixture = JSON.parse(fs.readFileSync(fixtureFile, "utf8"));
@@ -89,7 +81,7 @@ if (fixtureFile) {
 const reviewFile = argValue("--review-json");
 if (reviewFile) {
   const review = JSON.parse(fs.readFileSync(reviewFile, "utf8"));
-  reports.push(gate.evaluateReviewState({ headSha: sha, ...review }));
+  reports.push(gate.evaluateReviewState({ ...review, headSha: sha }));
 } else {
   reports.push({
     ok: false,
@@ -113,6 +105,20 @@ if (full) {
     if (run.status !== 0) break;
   }
 }
+
+// Version binding is read only now, after --full commands
+// (typecheck/build) have generated src/lib/version.json through
+// scripts/write-version.mjs; on a fresh checkout the ignored file
+// does not exist before those steps, and an existing file is
+// replaced by them, so an earlier read would judge a stale or
+// missing artifact instead of the release artifact.
+let versionCommit = null;
+try {
+  versionCommit = JSON.parse(fs.readFileSync(path.join(root, "src/lib/version.json"), "utf8")).commit ?? null;
+} catch {
+  versionCommit = null;
+}
+reports.push(gate.evaluateVersionBinding({ expectedSha: sha, versionCommit }));
 
 const combined = gate.combineGateReports([...reports, { ok: commandChecks.every((c) => c.ok), checks: commandChecks }]);
 console.log(JSON.stringify({ sha, inventoryFiles: paths.length, ...combined }, null, 2));

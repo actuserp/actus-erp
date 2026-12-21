@@ -190,6 +190,14 @@ test("02: release gate refuses private seed, stale version, drift, and open revi
     false
   );
   assert.ok(fs.existsSync(path.join(root, "scripts/release-gate.mjs")));
+  const gateScript = read("scripts/release-gate.mjs");
+  // The release SHA stays authoritative over review evidence, and
+  // the generated version binding is read after --full commands.
+  assert.ok(gateScript.includes("evaluateReviewState({ ...review, headSha: sha })"));
+  assert.ok(
+    gateScript.indexOf("evaluateVersionBinding") > gateScript.indexOf('["test", ["test"]]'),
+    "version binding must be evaluated after the full build steps"
+  );
   assert.ok(read("package.json").includes("--skipLibCheck false"), "typecheck must run full library checks");
 });
 

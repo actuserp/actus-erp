@@ -593,8 +593,11 @@ function firstNum(r: Record<string, unknown>, labels: string[]): number {
 
 /** Approved leave hours for one person in the week containing the
  *  given date (or the current week). Eight hours per leave day,
- *  prorated by the calendar overlap with that week. Pending or
- *  denied requests never subtract capacity. */
+ *  allocated by working days (Monday to Friday) inside each week,
+ *  matching how the leave submission route counts Days with
+ *  businessDays: a Friday to Monday request is two days, eight
+ *  hours in each week, never calendar prorated across the weekend.
+ *  Pending or denied requests never subtract capacity. */
 export function approvedLeaveHoursForWeek(
   rows: Record<string, unknown>[], person: string, week = "", today = new Date().toISOString().slice(0, 10),
 ): number {
@@ -613,11 +616,24 @@ export function approvedLeaveHoursForWeek(
     const endRaw = firstStr(r, ["End", "End date"]).slice(0, 10);
     const end = Date.parse((endRaw || firstStr(r, ["Start", "Start date"]).slice(0, 10)) + "T00:00:00Z") + 86400000;
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
-    const overlap = Math.max(0, Math.min(end, weekEnd) - Math.max(start, weekStart));
-    if (!overlap) continue;
+    const workingDays = (from: number, to: number): number => {
+      let count = 0;
+      for (let t = from; t < to; t += 86400000) {
+        const dow = new Date(t).getUTCDay();
+        if (dow >= 1 && dow <= 5) count += 1;
+      }
+      return count;
+    };
+    const overlapDays = workingDays(Math.max(start, weekStart), Math.min(end, weekEnd));
+    if (!overlapDays) continue;
     const days = firstNum(r, ["Days", "Leave days"]);
-    const totalDays = days > 0 ? days : (end - start) / 86400000;
-    hours += totalDays * 8 * (overlap / (end - start));
+    const totalWorkingDays = workingDays(start, end);
+    // Days is the business-day count recorded at submission; scale
+    // it by this week's share of the request's working days. With
+    // no recorded Days, each working day in the week is 8 hours.
+    hours += days > 0 && totalWorkingDays > 0
+      ? days * 8 * (overlapDays / totalWorkingDays)
+      : overlapDays * 8;
   }
   return Math.round(hours * 10) / 10;
 }

@@ -558,6 +558,13 @@ test("PR65 receipt reversal is refused when consumed or returned stock leaves th
   assert.equal(purchasing.stockOnHand(pool, "widget", "main").quantity, 0);
   assert.equal(purchasing.reconcilePurchasing({ po, movements: pool }).receivedQuantity, 0);
   assert.equal(purchasing.reconcilePurchasing({ po: po2, movements: pool }).receivedQuantity, 10);
+
+  // A reversal is never itself a reversal target: reversing the
+  // reversal of a consumption would add stock twice.
+  assert.throws(
+    () => purchasing.reverseMovement({ movements: [...pool, poolReversal], movementId: poolReversal.id, at: "t" }),
+    /A reversal cannot itself be reversed/
+  );
 });
 
 // ---- 28 banking / payroll -------------------------------------------------------
