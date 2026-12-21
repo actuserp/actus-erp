@@ -5316,20 +5316,32 @@ export function initCrmApp(data, session, options) {
         return out;
       }
       /* Invoices and expenses with no job link, in one entity: shown on
-         the reporting pages so nothing is silently dropped. */
+         the reporting pages so nothing is silently dropped. Mirrors
+         computeUnattributed in src/lib/profitability.ts exactly, so
+         the live page and the downloaded CSV agree: duplicate row
+         ids count once, draft/void/cancelled invoices are out, and
+         draft/void/cancelled/rejected expenses are out. */
       function profitUnattributed(entity) {
         entity = entity || state.activeEntity;
         var out = { invoices: { count: 0, amount: 0 }, expenses: { count: 0, amount: 0 } };
         var invDb = seedDb("accounting", "invoices-and-payments");
         var expDb = seedDb("accounting", "expenses-and-receipts");
+        var seenInv = {};
         (invDb ? invDb.rows : []).forEach(function (v) {
+          if (v[0] && seenInv[v[0]]) return;
+          if (v[0]) seenInv[v[0]] = true;
+          if (["draft", "void", "voided", "cancelled", "canceled"].indexOf(String(profitCell("accounting:invoices-and-payments", v, "Status") || "").trim().toLowerCase()) >= 0) return;
           var companyId = profitCompanyId(profitCell("accounting:invoices-and-payments", v, "Company")) || "";
           if (!profitRowInEntity("accounting:invoices-and-payments", v, companyId, entity)) return;
           if (profitJobId(profitCell("accounting:invoices-and-payments", v, "Job"))) return;
           out.invoices.count += 1;
           out.invoices.amount += Number(profitCell("accounting:invoices-and-payments", v, "Amount")) || 0;
         });
+        var seenExp = {};
         (expDb ? expDb.rows : []).forEach(function (e) {
+          if (e[0] && seenExp[e[0]]) return;
+          if (e[0]) seenExp[e[0]] = true;
+          if (["draft", "void", "voided", "cancelled", "canceled", "rejected"].indexOf(String(profitCell("accounting:expenses-and-receipts", e, "Status") || "").trim().toLowerCase()) >= 0) return;
           if (!profitRowVisible("accounting:expenses-and-receipts", e, entity)) return;
           if (profitJobId(profitCell("accounting:expenses-and-receipts", e, "Job"))) return;
           out.expenses.count += 1;

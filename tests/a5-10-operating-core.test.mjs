@@ -890,3 +890,12 @@ test("PR65 wire panel loads for Finance, unrelated refunds ack, failed leave rea
   assert.equal(analysis.capacity.confidence, "low");
   assert.ok(analysis.evidence.sourceFreshness.some((f) => f.source === "leave" && f.state === "error" && f.capsConfidence));
 });
+
+test("PR65 live unattributed profitability mirrors CSV exclusions", () => {
+  const app = fs.readFileSync(path.join(root, "src/app/erp/crm-app.js"), "utf8");
+  const start = app.indexOf("function profitUnattributed");
+  const body = app.slice(start, app.indexOf("function profitMarginText", start));
+  assert.ok(body.includes("seenInv") && body.includes("seenExp"), "duplicate ids count once");
+  assert.ok(body.includes('"draft", "void", "voided", "cancelled", "canceled"'), "invoice exclusions mirror computeUnattributed");
+  assert.ok(body.includes('"canceled", "rejected"'), "expense exclusions include rejected");
+});
