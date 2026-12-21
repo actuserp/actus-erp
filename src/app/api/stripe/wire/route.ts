@@ -1,6 +1,7 @@
 import { getDb } from "@/lib/db";
 import { jsonResponse, localToday } from "@/lib/crm-server";
 import { isResponse, requirePermission } from "@/lib/route-auth";
+import { decidePermission } from "@/lib/permission-matrix";
 import { feeTable } from "@/lib/payment-fees";
 import { maskAccountNumber, readWireSettings, wireSettingsComplete } from "@/lib/wire-settings";
 import {
@@ -75,10 +76,18 @@ async function writeCustom(db: ReturnType<typeof getDb>, dbKey: string, colId: s
 }
 
 export async function GET(request: Request) {
-  // Wire instructions include bank account details: export-level
-  // accounting access (Manager, Finance, Admin, or Owner).
-  const gate = await requirePermission(request, { action: "export", resource: "accounting" });
+  // The wire panel is part of the payment flow, so it uses the
+  // same accounting-write gate as POST (Admin, Owner, Manager, or
+  // Finance): Finance confirms wire receipts and must be able to
+  // load the panel. The full account number stays export-level
+  // detail, so a caller without accounting export (Finance) gets
+  // the masked number and the payment controls, never the full
+  // instructions to send out.
+  const gate = await requirePermission(request, { action: "update", resource: "accounting" });
   if (isResponse(gate)) return gate;
+  const maySeeFullAccount = decidePermission({
+    role: gate.session.role, action: "export", resource: "accounting", entityAllowed: true,
+  }).allowed;
   const invoiceId = new URL(request.url).searchParams.get("invoiceId") || "";
   const db = getDb();
   const settings = await readWireSettings(db);
@@ -89,7 +98,7 @@ export async function GET(request: Request) {
     accountName: settings.accountName,
     routingNumber: settings.routingNumber,
     accountNumberMasked: maskAccountNumber(settings.accountNumber),
-    accountNumber: settings.accountNumber,
+    accountNumber: maySeeFullAccount ? settings.accountNumber : maskAccountNumber(settings.accountNumber),
     stripeBankTransferSteps:
       "Enable Bank Transfers in the Stripe Dashboard (Settings, Billing, Invoices, Bank transfer). Stripe then shows a virtual account on the hosted invoice page and auto-reconciles the payment. Bank Transfers do not work with Payment Links: use Invoicing or Checkout, and Checkout needs a customer attached or Bank Transfers will not show.",
   };

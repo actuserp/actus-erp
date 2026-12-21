@@ -699,7 +699,13 @@ export async function loadConstraintInput(db: ActusDb, entityLabel: string | nul
         // Recorded capacity-row leave wins; approved HR leave for
         // the same week fills in when the row records none. The
         // two are never added together for the same absence.
-        leaveHours: recordedLeave > 0 ? recordedLeave : approvedLeave,
+        // A failed or missing HR leave read is unknown absence,
+        // never zero: null leave hours mark capacity invalid and
+        // low confidence instead of exposing spare hours that
+        // approved leave may already consume.
+        leaveHours: recordedLeave > 0 ? recordedLeave
+          : leave.status.status === "ok" ? approvedLeave
+          : null,
         committedHours: firstNum(r, [
           "Planned commitment hours", "Planned commitments", "Committed hours", "Commitments",
         ]),
@@ -715,7 +721,7 @@ export async function loadConstraintInput(db: ActusDb, entityLabel: string | nul
     stageMeanings,
     experiments,
     override,
-    sourceStatus: [deals, quotes, orders, invoices, tickets, tasks, capacity, jobs].map((s) => s.status),
+    sourceStatus: [deals, quotes, orders, invoices, tickets, tasks, capacity, jobs, leave].map((s) => s.status),
   };
 }
 
@@ -1472,7 +1478,7 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
   const SOURCE_LABELS: Record<string, string> = {
     deals: "Deals", quotes: "Quotes", orders: "Orders", invoices: "Invoices",
     tickets: "Support tickets", tasks: "Tasks", capacity: "Capacity planning",
-    jobs: "Job costing",
+    jobs: "Job costing", leave: "Time off and leave",
   };
   const SOURCE_FIXES: Record<string, string> = {
     deals: "Update the deals in the CRM (or import the current pipeline), then recheck.",
@@ -1483,11 +1489,13 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     tasks: "Update task statuses and due dates, then recheck.",
     capacity: "Enter this week booked and available hours in Capacity planning, then recheck.",
     jobs: "Record recent job revenue and cost in Job costing, then recheck.",
+    leave: "Restore the Time off and leave read, then recheck. Until then approved leave is unknown, not zero.",
   };
   const inputCounts: Record<string, number> = {
     deals: input.deals.length, quotes: input.quotes.length, orders: input.orders.length,
     invoices: input.invoices.length, tickets: input.tickets.length, tasks: input.tasks.length,
     capacity: (input.capacity ?? []).length, jobs: (input.jobs ?? []).length,
+    leave: 0,
   };
   const REQUIRED_SOURCES = ["deals", "quotes", "orders"];
   const FRESH_DAYS = 45;

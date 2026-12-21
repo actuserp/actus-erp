@@ -45,8 +45,11 @@ import { getDb } from "@/lib/db";
 import { getWebhookSecret } from "@/lib/stripe";
 import { jsonResponse } from "@/lib/crm-server";
 import {
+  COL_STRIPE_PAYMENT_ID,
+  PAYMENTS_DB,
   centsToDollars,
   findInvoiceForStripe,
+  findRowByCustom,
   recordStripePayment,
   recordStripeRefund,
   stripeDate,
@@ -218,6 +221,20 @@ export async function POST(request: Request) {
       ? (newestRefund?.refundId ?? event.id)
       : String(obj.id ?? event.id);
     const invoiceId = await findInvoiceForStripe(db, { paymentIntentId });
+    if (!invoiceId) {
+      // No Actus invoice names this payment. If no recorded
+      // payment names it either, the refund belongs to some other
+      // use of the Stripe account: acknowledge it as ignored, the
+      // same as an unmatched Checkout Session, instead of failing
+      // the delivery forever. A refund whose invoice exists but
+      // whose payment is not recorded yet still goes through
+      // recordStripeRefund below and fails, so Stripe retries it
+      // after the payment lands.
+      const recordedPaymentId = await findRowByCustom(db, PAYMENTS_DB, COL_STRIPE_PAYMENT_ID, paymentIntentId);
+      if (!recordedPaymentId) {
+        return jsonResponse({ ok: true, ignored: true, reason: "Refund is not for an Actus invoice or recorded payment." });
+      }
+    }
     const result = await recordStripeRefund(
       {
         invoiceId: invoiceId ?? undefined,

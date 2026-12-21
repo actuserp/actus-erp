@@ -869,3 +869,24 @@ test("A10 approved leave hours prorate to the week; pending leave does not subtr
   assert.equal(constraints.approvedLeaveHoursForWeek(spanning, "Ada Example", "2026-12-14"), 8);
   assert.equal(constraints.approvedLeaveHoursForWeek(spanning, "Ada Example", "2026-12-21"), 8);
 });
+
+test("PR65 wire panel loads for Finance, unrelated refunds ack, failed leave read is unknown", () => {
+  const wire = fs.readFileSync(path.join(root, "src/app/api/stripe/wire/route.ts"), "utf8");
+  // GET uses the POST accounting-write gate (Finance included);
+  // the full account number stays behind accounting export.
+  assert.ok(wire.includes('requirePermission(request, { action: "update", resource: "accounting" })'));
+  assert.ok(wire.includes("maySeeFullAccount ? settings.accountNumber : maskAccountNumber(settings.accountNumber)"));
+  const webhook = fs.readFileSync(path.join(root, "src/app/api/stripe/webhook/route.ts"), "utf8");
+  assert.ok(webhook.includes("Refund is not for an Actus invoice or recorded payment."));
+  const cons = fs.readFileSync(path.join(root, "src/lib/constraints.ts"), "utf8");
+  assert.ok(cons.includes('leave.status.status === "ok" ? approvedLeave'));
+  assert.ok(cons.includes("capacity, jobs, leave].map"));
+  // A reported leave failure caps confidence and is named.
+  const analysis = constraints.analyzeConstraintInput({
+    deals: [], quotes: [], orders: [], invoices: [], tickets: [], tasks: [], jobs: [],
+    capacity: [{ person: "Ada Example", bookedHours: 10, availableHours: 40, leaveHours: null }],
+    sourceStatus: [{ source: "leave", status: "error", count: 0, lastUpdated: "", detail: "Reading leave failed" }],
+  }, "2026-12-16");
+  assert.equal(analysis.capacity.confidence, "low");
+  assert.ok(analysis.evidence.sourceFreshness.some((f) => f.source === "leave" && f.state === "error" && f.capsConfidence));
+});
