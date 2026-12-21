@@ -53,6 +53,7 @@ type ConnectionsState = {
   providers: ProviderInfo[];
   connections: DriveConnection[];
   callbackUri: string;
+  googlePicker?: { apiKey: string; appId: string };
 };
 type RemoteFile = {
   remoteId: string;
@@ -241,6 +242,74 @@ export default function DrivePage() {
     if (!connectionId) return;
     const json = await actConnections({ action: "list-remote", connectionId });
     if (json) setRemoteFiles((json.files as RemoteFile[]) || []);
+  }
+
+  async function pickGoogleFiles() {
+    const picker = connectionsState?.googlePicker;
+    if (!connectionId || !picker?.apiKey || !picker?.appId) {
+      setError("Google Picker is not configured on this install yet. An Admin adds the Picker API key and app ID, then existing Google files can be picked here.");
+      return;
+    }
+    const json = await actConnections({ action: "picker-token", connectionId });
+    const accessToken = json && typeof json.accessToken === "string" ? json.accessToken : "";
+    if (!accessToken) return;
+    const w = window as unknown as {
+      gapi?: { load: (name: string, cb: () => void) => void };
+      google?: { picker: Record<string, unknown> };
+    };
+    const loadScript = () =>
+      new Promise<void>((resolve, reject) => {
+        if (w.gapi) return resolve();
+        const script = document.createElement("script");
+        script.src = "https://apis.google.com/js/api.js";
+        script.onload = () => resolve();
+        script.onerror = () => reject(new Error("picker load failed"));
+        document.head.appendChild(script);
+      });
+    try {
+      await loadScript();
+      await new Promise<void>((resolve) => w.gapi?.load("picker", () => resolve()));
+      const gp = w.google?.picker as unknown as {
+        DocsView: new () => { setIncludeFolders: (v: boolean) => unknown };
+        PickerBuilder: new () => {
+          addView: (v: unknown) => unknown;
+          setOAuthToken: (t: string) => unknown;
+          setDeveloperKey: (k: string) => unknown;
+          setAppId: (id: string) => unknown;
+          enableFeature: (f: unknown) => unknown;
+          setCallback: (cb: (data: { action?: string; docs?: Record<string, unknown>[] }) => void) => unknown;
+          build: () => { setVisible: (v: boolean) => void };
+        };
+        Feature: { MULTISELECT_ENABLED: unknown };
+        Action: { PICKED: string };
+      };
+      const view = new gp.DocsView();
+      view.setIncludeFolders(true);
+      const builder = new gp.PickerBuilder() as unknown as Record<string, (...args: unknown[]) => unknown>;
+      builder.addView(view);
+      builder.setOAuthToken(accessToken);
+      builder.setDeveloperKey(picker.apiKey);
+      builder.setAppId(picker.appId);
+      builder.enableFeature(gp.Feature.MULTISELECT_ENABLED);
+      builder.setCallback((data: { action?: string; docs?: Record<string, unknown>[] }) => {
+        if (data.action !== gp.Action.PICKED || !data.docs?.length) return;
+        setRemoteFiles(
+          data.docs.map((doc) => ({
+            remoteId: String(doc.id || ""),
+            name: String(doc.name || "Google file"),
+            contentType: String(doc.mimeType || ""),
+            sizeBytes: Number(doc.sizeBytes) || 0,
+            webUrl: String(doc.url || ""),
+            isFolder: String(doc.mimeType || "").endsWith(".folder"),
+            canDownload: true,
+          })).filter((f) => f.remoteId)
+        );
+        setNotice("Picked from Google Drive. Link or import each file below.");
+      });
+      (builder.build() as { setVisible: (v: boolean) => void }).setVisible(true);
+    } catch {
+      setError("Google Picker could not load. Check the Picker API key restrictions, then try again.");
+    }
   }
 
   async function uploadOne(file: File, existingFileId?: string) {
@@ -499,6 +568,11 @@ export default function DrivePage() {
                 <button type="button" className="btn" disabled={busy || !connectionId} onClick={() => void listRemote()}>
                   Show files
                 </button>
+                {provider === "google" && connectionsState.canWrite ? (
+                  <button type="button" className="btn" disabled={busy || !connectionId} onClick={() => void pickGoogleFiles()}>
+                    Pick existing Google files
+                  </button>
+                ) : null}
                 {connectionsState.canWrite && connectionId ? (
                   <button
                     type="button"
@@ -680,12 +754,12 @@ export default function DrivePage() {
         ) : null}
 
         {!state ? <p>Loading Drive…</p> : null}
-        {state && state.folders.length === 0 && state.files.length === 0 ? (
+        {state && (provider !== "actus" || state.folders.length === 0) && state.files.length === 0 ? (
           <p>{trashed ? "Trash is empty." : search ? "No files match that search." : provider === "actus" ? "Nothing here yet. Upload the first file." : "No linked files yet. Connect above, show files, then link or import one."}</p>
         ) : null}
 
         <div className="drive-grid">
-          {state?.folders.map((folder) => (
+          {provider === "actus" ? state?.folders.map((folder) => (
             <article key={folder.id} className="drive-card">
               <h3>
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true" style={{ verticalAlign: "-3px", marginRight: 6 }}>
@@ -728,7 +802,7 @@ export default function DrivePage() {
                 ) : null}
               </div>
             </article>
-          ))}
+          )) : null}
           {state?.files.map((file) => (
             <article key={file.id} className="drive-card">
               <h3>{file.name}</h3>

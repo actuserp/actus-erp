@@ -8,8 +8,11 @@ to records. Google Drive and Microsoft OneDrive connect by OAuth, the
 ## What each connection can see
 
 - Google Drive uses the `drive.file` permission. Actus can only touch
-  files it created or files the user picks for Actus. It cannot read
-  the rest of the Drive.
+  files it created or files the user picks for Actus through the
+  Google Picker ("Pick existing Google files"). It cannot read the
+  rest of the Drive. Show files lists the files Actus already has
+  access to; the Picker is how existing documents get authorized,
+  one pick at a time.
 - Microsoft OneDrive uses `Files.ReadWrite.AppFolder`. Actus gets its
   own folder inside OneDrive and nothing else. Microsoft's docs
   disagree on work and school account support for the app folder; a
@@ -52,7 +55,13 @@ app per provider for this install and set the server environment:
 - Google: Google Cloud Console, APIs and Services, enable Google
   Drive API, create an OAuth client (Web application), add the
   redirect URI below, then set `GOOGLE_DRIVE_CLIENT_ID` and
-  `GOOGLE_DRIVE_CLIENT_SECRET`.
+  `GOOGLE_DRIVE_CLIENT_SECRET`. For picking existing files, also
+  enable the Google Picker API, create a browser API key restricted
+  to your Actus origin, and set `NEXT_PUBLIC_GOOGLE_PICKER_API_KEY`
+  plus `NEXT_PUBLIC_GOOGLE_PICKER_APP_ID` (the Google Cloud project
+  number). The Picker runs in the authorized user's browser with a
+  short-lived access token for that connection; refresh tokens never
+  leave the server.
 - Microsoft: Microsoft Entra admin center, App registrations, new
   registration, add a Web redirect URI below, create a client secret,
   then set `MICROSOFT_DRIVE_CLIENT_ID` and
@@ -63,7 +72,9 @@ app per provider for this install and set the server environment:
   not the public one.
 - `ACTUS_AI_KEY` must be set in production: connection tokens are
   encrypted with that key family, stored per connection, never
-  returned by an API, never logged, and excluded from backups.
+  returned by an API (except the short-lived Google Picker access
+  token handed to the authorized user's own browser), never logged,
+  and excluded from backups.
   Connection identity (provider, scope, owner, account label) does
   back up without tokens, so linked files keep their connection;
   after a restore the connection reads as needs reconnecting, and

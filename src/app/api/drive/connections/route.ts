@@ -38,6 +38,7 @@ import {
 import {
   DRIVE_PROVIDERS,
   canUseConnection,
+  connectionAccessToken,
   detectConflict,
   disconnectDriveConnection,
   downloadRemoteFile,
@@ -145,6 +146,10 @@ export async function GET(request: Request) {
         },
       ],
       connections: connections.map(publicConnection),
+      googlePicker: {
+        apiKey: (process.env.NEXT_PUBLIC_GOOGLE_PICKER_API_KEY || "").trim(),
+        appId: (process.env.NEXT_PUBLIC_GOOGLE_PICKER_APP_ID || "").trim(),
+      },
       callbackUri: driveCallbackUri(request),
     });
   } catch (err) {
@@ -262,6 +267,18 @@ export async function POST(request: Request) {
           session.name
         );
         return authJson({ policy });
+      }
+      case "picker-token": {
+        const conn = await usableConnection(entity, session, typeof body.connectionId === "string" ? body.connectionId : "");
+        if (isResponse(conn)) return conn;
+        if (conn.provider !== "google") return authJson({ error: "The file picker is for Google Drive connections." }, 400);
+        if (!(process.env.NEXT_PUBLIC_GOOGLE_PICKER_API_KEY || "").trim() || !(process.env.NEXT_PUBLIC_GOOGLE_PICKER_APP_ID || "").trim()) {
+          return authJson({ error: "Google Picker is not configured on this install yet. An Admin adds the Picker API key and app ID to the server environment." }, 400);
+        }
+        // Short-lived access token only, for the Picker in this
+        // authorized user's browser. Refresh tokens never leave.
+        const accessToken = await connectionAccessToken(db, conn);
+        return authJson({ accessToken, expiresAt: conn.accessTokenExpiresAt });
       }
       case "list-remote": {
         const conn = await usableConnection(entity, session, typeof body.connectionId === "string" ? body.connectionId : "");

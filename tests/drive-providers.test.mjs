@@ -427,3 +427,14 @@ test("duplicate completion cleanup preserves committed storage objects", () => {
     assert.ok(src.includes("isDriveStorageReferenced(db, storageName).catch(() => true)"), rel + " fails closed");
   }
 });
+
+test("google picker authorizes existing files; folders stay on Actus tab", () => {
+  const page = read("src/app/drive/page.tsx");
+  const route = read("src/app/api/drive/connections/route.ts");
+  assert.ok(page.includes("Pick existing Google files"), "picker button");
+  assert.ok(page.includes("apis.google.com/js/api.js"), "picker script");
+  assert.ok(page.includes('provider === "actus" ? state?.folders.map'), "folders gated to Actus tab");
+  assert.ok(route.includes('"picker-token"'), "picker token action");
+  assert.ok(route.includes("conn.provider !== \"google\""), "picker token Google only");
+  assert.ok(!route.includes("refreshTokenEnc"), "refresh token never in route");
+});
