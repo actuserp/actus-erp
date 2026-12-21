@@ -899,3 +899,10 @@ test("PR65 live unattributed profitability mirrors CSV exclusions", () => {
   assert.ok(body.includes('"draft", "void", "voided", "cancelled", "canceled"'), "invoice exclusions mirror computeUnattributed");
   assert.ok(body.includes('"canceled", "rejected"'), "expense exclusions include rejected");
 });
+
+test("PR65 pending-only refund list posts nothing; succeeded refund.updated reconciles", () => {
+  const webhook = fs.readFileSync(path.join(root, "src/app/api/stripe/webhook/route.ts"), "utf8");
+  assert.ok(webhook.includes('"refund.updated"'), "refund.updated handled");
+  assert.ok(webhook.includes("refunds.length > 0 && constituentRefunds.length === 0"));
+  assert.ok(webhook.includes("Charge refunds have not succeeded yet."));
+});

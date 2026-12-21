@@ -176,7 +176,7 @@ export async function POST(request: Request) {
     });
   }
 
-  if (event.type === "charge.refunded" || event.type === "refund.created") {
+  if (event.type === "charge.refunded" || event.type === "refund.created" || event.type === "refund.updated") {
     const obj = event.data.object as unknown as Record<string, unknown>;
     const paymentIntentId =
       typeof obj.payment_intent === "string" ? obj.payment_intent : null;
@@ -216,6 +216,15 @@ export async function POST(request: Request) {
         (a, b) => (a.created ?? 0) - (b.created ?? 0) || String(a.id).localeCompare(String(b.id))
       )
       .map((r) => ({ refundId: String(r.id), amountCents: Number(r.amount) }));
+    if (cumulative && refunds.length > 0 && constituentRefunds.length === 0) {
+      // The charge names its refunds and none has succeeded yet
+      // (pending or requires action). That is known constituent
+      // information, not a missing list, so the cumulative
+      // fallback must not post money that has not moved. The
+      // succeeded refund.updated (or a later charge.refunded)
+      // reconciles it when it lands.
+      return jsonResponse({ ok: true, ignored: true, reason: "Charge refunds have not succeeded yet." });
+    }
     const newestRefund = constituentRefunds[constituentRefunds.length - 1];
     const refundId = cumulative
       ? (newestRefund?.refundId ?? event.id)
