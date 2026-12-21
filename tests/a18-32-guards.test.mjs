@@ -574,7 +574,13 @@ test("PR65 receipt reversal is refused when consumed or returned stock leaves th
   pool = [...pool, second.movement];
   const poolReversal = purchasing.reverseMovement({ movements: pool, movementId: first.movement.id, at: "t" });
   pool = [...pool, poolReversal];
-  assert.equal(purchasing.stockOnHand(pool, "widget", "main").quantity, 0);
+  // The pool carried po-2's 12000 when po-1's 10000 receipt was
+  // reversed out of it, so the exhausting reversal clears zero
+  // units to zero value and records the 2000 surplus instead of
+  // leaving it on the empty shelf.
+  assert.equal(poolReversal.valueCents, 12000);
+  assert.equal(poolReversal.valuationDifferenceCents, -2000);
+  assert.deepEqual(purchasing.stockOnHand(pool, "widget", "main"), { quantity: 0, valueCents: 0 });
   assert.equal(purchasing.reconcilePurchasing({ po, movements: pool }).receivedQuantity, 0);
   assert.equal(purchasing.reconcilePurchasing({ po: po2, movements: pool }).receivedQuantity, 10);
 
@@ -781,6 +787,121 @@ test("27 attributed vendor return preserves PO credit when the pool value differ
     [recPricey.receivedCents, recPricey.vendorCreditCents, recPricey.valuationDifferenceCents,
      recPricey.payableCents, recPricey.balanced],
     [2000, 1000, 473, 1000, true]
+  );
+});
+
+test("27 receipt reversal after weighted-average consumption accounts the shortfall separately", () => {
+  // The reported case: receive 1 at 100 and 1 at 300 on another
+  // PO, consume 1 at the weighted average 200, then reverse the
+  // 300 receipt. The quantity check passes (1 on hand), but
+  // removing the full 300 from a pool carrying 200 left zero
+  // units at negative 100. The reversal removes only the 200
+  // carrying value, the payable still unwinds the whole 300,
+  // and the 100 shortfall is a valuation difference.
+  const poCheap = { id: "po-cheap", itemId: "widget", locationId: "main", quantity: 1, unitCostCents: 100, approved: true };
+  const poDear = { id: "po-dear", itemId: "widget", locationId: "main", quantity: 1, unitCostCents: 300, approved: true };
+  const cheapReceipt = purchasing.receiveStock({ po: poCheap, movements: [], receiptKey: "cheap-1", quantity: 1, at: "t" }).movement;
+  let movements = [cheapReceipt];
+  const dearReceipt = purchasing.receiveStock({ po: poDear, movements, receiptKey: "dear-1", quantity: 1, at: "t" }).movement;
+  movements = [...movements, dearReceipt];
+  const consumed = purchasing.issueStock({
+    movements, kind: "consumption", itemId: "widget", locationId: "main",
+    quantity: 1, reference: "job-mixed-rev", at: "t",
+  });
+  assert.equal(consumed.costCents, 200);
+  assert.deepEqual(consumed.remaining, { quantity: 1, valueCents: 200 });
+  movements = [...movements, consumed.movement];
+  const before = movements;
+
+  const reversal = purchasing.reverseMovement({ movements, movementId: dearReceipt.id, at: "t" });
+  assert.equal(reversal.purchaseOrderId, "po-dear");
+  assert.equal(reversal.valueCents, 200);
+  assert.equal(reversal.unitCostCents, 200);
+  assert.equal(reversal.valuationDifferenceCents, 100);
+  movements = [...movements, reversal];
+  assert.deepEqual(purchasing.stockOnHand(movements, "widget", "main"), { quantity: 0, valueCents: 0 });
+  const recDear = purchasing.reconcilePurchasing({ po: poDear, movements });
+  assert.deepEqual(
+    [recDear.receivedQuantity, recDear.remainingToReceive, recDear.receivedCents,
+     recDear.valuationDifferenceCents, recDear.payableCents,
+     recDear.onHandQuantity, recDear.onHandValueCents, recDear.balanced],
+    [0, 1, 300, 100, 0, 0, 0, true]
+  );
+  // The difference belongs to the reversed receipt's PO only;
+  // the cheap PO's payable is untouched.
+  const recCheap = purchasing.reconcilePurchasing({ po: poCheap, movements });
+  assert.deepEqual([recCheap.valuationDifferenceCents, recCheap.payableCents, recCheap.balanced], [0, 100, true]);
+
+  // Receiving the dear unit again and returning it credits the
+  // 300 once: the reversed receipt's value left the PO's
+  // received total in full, so the 100 difference is not
+  // credited a second time through the return.
+  const dearAgain = purchasing.receiveStock({ po: poDear, movements, receiptKey: "dear-2", quantity: 1, at: "t" });
+  assert.equal(dearAgain.receivedTotal, 1);
+  movements = [...movements, dearAgain.movement];
+  assert.deepEqual(purchasing.stockOnHand(movements, "widget", "main"), { quantity: 1, valueCents: 300 });
+  const returnedAgain = purchasing.issueStock({
+    movements, kind: "vendor-return", itemId: "widget", locationId: "main",
+    quantity: 1, reference: "bill-dear-again", purchaseOrderId: "po-dear", at: "t",
+  });
+  assert.deepEqual(
+    [returnedAgain.costCents, returnedAgain.vendorCreditCents, returnedAgain.valuationDifferenceCents],
+    [300, 300, 0]
+  );
+  movements = [...movements, returnedAgain.movement];
+  assert.deepEqual(purchasing.stockOnHand(movements, "widget", "main"), { quantity: 0, valueCents: 0 });
+  const recDearAgain = purchasing.reconcilePurchasing({ po: poDear, movements });
+  assert.deepEqual(
+    [recDearAgain.valuationDifferenceCents, recDearAgain.payableCents, recDearAgain.balanced],
+    [100, 0, true]
+  );
+
+  // The mirror image: reversing the cheap 100 receipt from the
+  // same pool removes the 200 carrying value, a negative
+  // difference, and zero units still carry exactly zero instead
+  // of the 100 surplus the exact reversal left behind.
+  const mirrorReversal = purchasing.reverseMovement({ movements: before, movementId: cheapReceipt.id, at: "t" });
+  assert.equal(mirrorReversal.valueCents, 200);
+  assert.equal(mirrorReversal.unitCostCents, 200);
+  assert.equal(mirrorReversal.valuationDifferenceCents, -100);
+  const mirrorMovements = [...before, mirrorReversal];
+  assert.deepEqual(purchasing.stockOnHand(mirrorMovements, "widget", "main"), { quantity: 0, valueCents: 0 });
+  const recCheapMirror = purchasing.reconcilePurchasing({ po: poCheap, movements: mirrorMovements });
+  assert.deepEqual(
+    [recCheapMirror.receivedQuantity, recCheapMirror.valuationDifferenceCents,
+     recCheapMirror.payableCents, recCheapMirror.onHandQuantity,
+     recCheapMirror.onHandValueCents, recCheapMirror.balanced],
+    [0, -100, 0, 0, 0, true]
+  );
+  const recDearMirror = purchasing.reconcilePurchasing({ po: poDear, movements: mirrorMovements });
+  assert.deepEqual([recDearMirror.valuationDifferenceCents, recDearMirror.payableCents, recDearMirror.balanced], [0, 300, true]);
+
+  // Partial shortfall: 1 at 1000 plus 9 at 100 carry 1900 over
+  // 10 units. Consuming 8 at the weighted average leaves 2
+  // units carrying 380, so reversing the 1000 receipt cannot
+  // remove 1000 without driving the unit left behind negative.
+  // It removes the 380 on hand, unwinds the full 1000 payable,
+  // and records the 620 difference.
+  const poPricey = { id: "po-pricey", itemId: "gadget", locationId: "main", quantity: 1, unitCostCents: 1000, approved: true };
+  const poBulk = { id: "po-bulk", itemId: "gadget", locationId: "main", quantity: 9, unitCostCents: 100, approved: true };
+  const priceyReceipt = purchasing.receiveStock({ po: poPricey, movements: [], receiptKey: "pricey-1", quantity: 1, at: "t" }).movement;
+  let pool = [priceyReceipt];
+  pool = [...pool, purchasing.receiveStock({ po: poBulk, movements: pool, receiptKey: "bulk-1", quantity: 9, at: "t" }).movement];
+  const used = purchasing.issueStock({
+    movements: pool, kind: "consumption", itemId: "gadget", locationId: "main",
+    quantity: 8, reference: "job-bulk-rev", at: "t",
+  });
+  assert.deepEqual(used.remaining, { quantity: 2, valueCents: 380 });
+  pool = [...pool, used.movement];
+  const partialReversal = purchasing.reverseMovement({ movements: pool, movementId: priceyReceipt.id, at: "t" });
+  assert.equal(partialReversal.valueCents, 380);
+  assert.equal(partialReversal.valuationDifferenceCents, 620);
+  pool = [...pool, partialReversal];
+  assert.deepEqual(purchasing.stockOnHand(pool, "gadget", "main"), { quantity: 1, valueCents: 0 });
+  const recPricey = purchasing.reconcilePurchasing({ po: poPricey, movements: pool });
+  assert.deepEqual(
+    [recPricey.receivedQuantity, recPricey.valuationDifferenceCents, recPricey.payableCents, recPricey.balanced],
+    [0, 620, 0, true]
   );
 });
 

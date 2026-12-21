@@ -17,7 +17,15 @@
 // above the value left after weighted-average consumption), the
 // credit is preserved in full and the difference is recorded
 // separately as a valuation difference, never discarded into
-// the payable. Lots, taxes, and scrap are out of scope here.
+// the payable. Reversing a receipt after weighted-average
+// consumption is the same shape: the payable unwinds the full
+// receipt value, inventory removes only the carrying value the
+// pool holds (an exhausting reversal clears it to exactly zero,
+// a partial one never below zero), and the shortfall or surplus
+// is that same separately recorded valuation difference, so a
+// receipt reversal can never leave zero units carrying a
+// nonzero value or any units carrying a negative one. Lots,
+// taxes, and scrap are out of scope here.
 //
 // Received quantities are scoped to one purchase order: a receipt
 // movement persists the PO it was received against, and only that
@@ -40,8 +48,12 @@ export type StockMovement = {
    * Total carrying value this movement moves, in cents. Set on
    * every movement written now, because a weighted-average issue
    * total need not divide evenly by quantity; unitCostCents is
-   * then the rounded per-unit figure. Absent on legacy movements,
-   * whose value is quantity times unitCostCents.
+   * then the rounded per-unit figure. On the reversal of a
+   * receipt this is the carrying value actually removed from
+   * the pool, which need not equal the original receipt value
+   * after weighted-average consumption; the gap is
+   * valuationDifferenceCents. Absent on legacy movements, whose
+   * value is quantity times unitCostCents.
    */
   valueCents?: number;
   /**
@@ -55,13 +67,22 @@ export type StockMovement = {
    */
   vendorCreditCents?: number;
   /**
-   * Vendor returns only: vendorCreditCents less valueCents, the
-   * valuation difference to account for separately (a credit
-   * above the carrying value removed is positive, below it
-   * negative). Zero when the credit and the carrying value
-   * agree, which is every unattributed return. Copied onto the
-   * reversal of the return, so reversing it unwinds the credit
-   * and the difference, not just the inventory value.
+   * The valuation difference to account for separately: the
+   * amount settled against the payable less the inventory
+   * carrying value (valueCents) the movement removes. On a
+   * vendor return that is vendorCreditCents less valueCents (a
+   * credit above the carrying value removed is positive, below
+   * it negative; zero when they agree, which is every
+   * unattributed return), copied onto the reversal of the
+   * return so reversing it unwinds the credit and the
+   * difference, not just the inventory value. On the reversal
+   * of a receipt it is the original receipt value unwound from
+   * the payable less the carrying value the reversal could
+   * remove from the pool: positive when weighted-average
+   * consumption left the pool carrying less than the receipt
+   * (the shortfall), negative when it left more (the surplus
+   * an exhausting reversal clears to zero), zero when the
+   * reversal removes the receipt value exactly.
    */
   valuationDifferenceCents?: number;
   /** Receipt key, job id, or vendor bill reference, by kind. */
@@ -117,14 +138,26 @@ function movementVendorCreditCents(m: StockMovement): number {
   return m.vendorCreditCents ?? movementValueCents(m);
 }
 
-/** Valuation difference a vendor return carries: credit less
- *  inventory value removed. Derived for movements that record a
- *  credit but no difference; zero for legacy returns. */
+/** Valuation difference a movement carries: amount settled
+ *  against the payable less inventory value removed. Derived
+ *  for movements that record a credit but no difference; zero
+ *  for legacy movements, whose payable amount is their value. */
 function movementValuationDifferenceCents(m: StockMovement): number {
   return (
     m.valuationDifferenceCents ??
     movementVendorCreditCents(m) - movementValueCents(m)
   );
+}
+
+/** Original receipt value a receipt reversal unwinds from the
+ *  payable: the carrying value it removed plus its valuation
+ *  difference. The two differ when weighted-average consumption
+ *  left the pool carrying more or less than the receipt, and
+ *  the payable must still unwind the receipt in full. Equals
+ *  the movement value for a legacy reversal with no difference
+ *  recorded. */
+function receiptReversalValueCents(m: StockMovement): number {
+  return movementValueCents(m) + movementValuationDifferenceCents(m);
 }
 
 function purchaseOrderIdOf(po: PurchaseOrder): string {
@@ -267,7 +300,11 @@ function vendorReturnCostCents(input: {
       if (!original || original.purchaseOrderId !== input.purchaseOrderId) continue;
       if (original.kind === "receipt") {
         receivedQuantity -= m.quantity;
-        receivedValueCents -= movementValueCents(m);
+        // The PO's received value drops by the whole receipt,
+        // not just the carrying value the reversal removed from
+        // the pool, or a later return would credit the
+        // valuation difference a second time.
+        receivedValueCents -= receiptReversalValueCents(m);
       } else if (original.kind === "vendor-return") {
         returnedQuantity -= m.quantity;
         netVendorCreditCents -= movementVendorCreditCents(m);
@@ -445,7 +482,23 @@ export function issueStock(input: {
  * units already consumed into production or returned to the vendor
  * cannot be un-received, and the reversal must not drive stock
  * negative any more than an issue may. The pool is what counts,
- * not the receipt's own PO, because shelf stock is fungible. */
+ * not the receipt's own PO, because shelf stock is fungible.
+ *
+ * Quantity on hand is not the whole check: after weighted-average
+ * consumption the pool can hold the units while carrying less
+ * value than the receipt being reversed (receive 1 at 100 and 1
+ * at 300, consume 1 at the average 200, and the shelf unit
+ * carries 200, not 300), or more (reversing the 100 receipt
+ * instead). Removing the full receipt value then leaves zero
+ * units at negative or positive value. So a receipt reversal
+ * removes only the carrying value the pool holds: an exhausting
+ * reversal takes the whole remaining carrying value, clearing
+ * zero units to exactly zero, and a partial one takes at most
+ * the value on hand, never driving the units left behind
+ * negative. The payable still unwinds the full receipt value;
+ * the shortfall or surplus is recorded on the reversal as
+ * valuationDifferenceCents to account for separately, the same
+ * treatment an attributed vendor return gets. */
 export function reverseMovement(input: {
   movements: StockMovement[];
   movementId: string;
@@ -469,6 +522,33 @@ export function reverseMovement(input: {
           `Some of the received stock has already been consumed or returned, so the receipt cannot be reversed until enough stock is back on hand.`
       );
     }
+    const receiptValueCents = movementValueCents(original);
+    // Carrying value actually removed from the pool. Exhausting
+    // the pool clears its value to exactly zero whatever the
+    // receipt was worth; a partial reversal removes the receipt
+    // value, clamped at the value on hand so the units left
+    // behind cannot carry a negative value.
+    const removedValueCents =
+      original.quantity === onHand.quantity
+        ? onHand.valueCents
+        : Math.min(receiptValueCents, Math.max(onHand.valueCents, 0));
+    return {
+      id: `mov-reversal-${original.id}`,
+      kind: "reversal",
+      itemId: original.itemId,
+      locationId: original.locationId,
+      quantity: original.quantity,
+      unitCostCents: Math.round(removedValueCents / original.quantity),
+      valueCents: removedValueCents,
+      // Full receipt value unwound from the payable less the
+      // carrying value removed: the shortfall (positive) or
+      // surplus (negative) to account for separately.
+      valuationDifferenceCents: receiptValueCents - removedValueCents,
+      reference: original.reference,
+      ...(original.purchaseOrderId ? { purchaseOrderId: original.purchaseOrderId } : {}),
+      reversesId: original.id,
+      at: input.at,
+    };
   }
   return {
     id: `mov-reversal-${original.id}`,
@@ -503,11 +583,16 @@ export function reverseMovement(input: {
  * value vendor returns removed, plus the net of reversals.
  * The payable is this PO's net received value less its net
  * vendor credit, so a reversed receipt or a reversed vendor
- * return moves it back. Vendor credit is the full PO-priced
- * credit, not the carrying value removed: when the two differ
- * (a mixed-cost pool exhausted or clamped), the gap is
- * reported as valuationDifferenceCents, net of reversals, to
- * account for separately instead of leaving it in the payable.
+ * return moves it back, each by its full payable amount: the
+ * PO-priced credit for a return, the whole receipt value for
+ * a receipt reversal, not just the carrying value either
+ * removed from the pool. When that amount and the carrying
+ * value removed differ (a mixed-cost pool exhausted or
+ * clamped, by a return or by a receipt reversal after
+ * weighted-average consumption), the gap is reported as
+ * valuationDifferenceCents, net of reversals, to account for
+ * separately instead of leaving it in the payable or in
+ * inventory value.
  */
 export function reconcilePurchasing(input: {
   po: PurchaseOrder;
@@ -555,10 +640,16 @@ export function reconcilePurchasing(input: {
           : original.purchaseOrderId === purchaseOrderId || !original.purchaseOrderId;
       })
       // A reversed vendor return unwinds its full credit from
-      // the payable, not just the inventory value it removed.
+      // the payable, and a reversed receipt the whole receipt
+      // value, not just the inventory value either removed.
       .reduce(
         (s, m) =>
-          s + (kind === "vendor-return" ? movementVendorCreditCents(m) : movementValueCents(m)),
+          s +
+          (kind === "vendor-return"
+            ? movementVendorCreditCents(m)
+            : kind === "receipt"
+              ? receiptReversalValueCents(m)
+              : movementValueCents(m)),
         0
       );
   const valuationDifferenceCents =
@@ -572,6 +663,17 @@ export function reconcilePurchasing(input: {
         return (
           original?.kind === "vendor-return" &&
           (original.purchaseOrderId === purchaseOrderId || !original.purchaseOrderId)
+        );
+      })
+      .reduce((total, m) => total + movementValuationDifferenceCents(m), 0) +
+    // A receipt reversal's shortfall or surplus belongs to the
+    // receipt's PO, the same attribution as its payable unwind.
+    pool
+      .filter((m) => m.kind === "reversal")
+      .filter((m) => {
+        const original = input.movements.find((o) => o.id === m.reversesId);
+        return (
+          original?.kind === "receipt" && original.purchaseOrderId === purchaseOrderId
         );
       })
       .reduce((total, m) => total + movementValuationDifferenceCents(m), 0);
