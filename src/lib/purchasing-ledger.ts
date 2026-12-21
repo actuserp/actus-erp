@@ -5,8 +5,14 @@
 // consumption to vendor return. Duplicate receipts are blocked by
 // receipt key, unsupported negative stock is blocked, and money is
 // integer cents throughout so inventory, job, and payable totals
-// reconcile to the cent. Valuation is the PO unit cost carried on
-// each movement; lots, taxes, and scrap are out of scope here.
+// reconcile to the cent. Receipts carry the PO unit cost. Issues
+// never take a caller-supplied cost: consumption (and an
+// unattributed vendor return) is valued at the pool's weighted
+// average carrying value, a vendor return attributed to one PO at
+// that PO's receipt cost, and an issue that exhausts the pool
+// clears its carrying value to exactly zero, so zero units can
+// never carry a nonzero (or negative) value. Lots, taxes, and
+// scrap are out of scope here.
 //
 // Received quantities are scoped to one purchase order: a receipt
 // movement persists the PO it was received against, and only that
@@ -25,6 +31,14 @@ export type StockMovement = {
   locationId: string;
   quantity: number;
   unitCostCents: number;
+  /**
+   * Total carrying value this movement moves, in cents. Set on
+   * every movement written now, because a weighted-average issue
+   * total need not divide evenly by quantity; unitCostCents is
+   * then the rounded per-unit figure. Absent on legacy movements,
+   * whose value is quantity times unitCostCents.
+   */
+  valueCents?: number;
   /** Receipt key, job id, or vendor bill reference, by kind. */
   reference: string;
   /**
@@ -64,6 +78,12 @@ function whole(value: number, label: string): number {
     throw new PurchasingError(`${label} must be a positive whole number.`, 400);
   }
   return value;
+}
+
+/** Carrying value a movement moves: its recorded total when it
+ *  has one, else quantity times unit cost (legacy movements). */
+function movementValueCents(m: StockMovement): number {
+  return m.valueCents ?? m.quantity * m.unitCostCents;
 }
 
 function purchaseOrderIdOf(po: PurchaseOrder): string {
@@ -134,6 +154,7 @@ export function receiveStock(input: {
     locationId: input.po.locationId,
     quantity,
     unitCostCents: input.po.unitCostCents,
+    valueCents: quantity * input.po.unitCostCents,
     reference: input.receiptKey,
     purchaseOrderId,
     at: input.at,
@@ -160,22 +181,83 @@ export function stockOnHand(movements: StockMovement[], itemId: string, location
       sign = original?.kind === "receipt" ? -1 : 1;
     }
     quantity += sign * m.quantity;
-    valueCents += sign * m.quantity * m.unitCostCents;
+    valueCents += sign * movementValueCents(m);
   }
   return { quantity, valueCents };
+}
+
+/** Cost of a vendor return attributed to one PO, derived from
+ *  that PO's own receipts in the pool (net of receipt reversals):
+ *  the vendor credits what that PO paid, not the pool average and
+ *  never a caller-supplied figure. Refused when the PO has no
+ *  receipts here to derive from, or when net returns attributed
+ *  to it would exceed what it received. */
+function vendorReturnCostCents(input: {
+  movements: StockMovement[];
+  itemId: string;
+  locationId: string;
+  purchaseOrderId: string;
+  quantity: number;
+}): number {
+  let receivedQuantity = 0;
+  let receivedValueCents = 0;
+  let returnedQuantity = 0;
+  for (const m of input.movements) {
+    if (m.itemId !== input.itemId || m.locationId !== input.locationId) continue;
+    if (m.kind === "reversal") {
+      const original = input.movements.find((o) => o.id === m.reversesId);
+      if (!original || original.purchaseOrderId !== input.purchaseOrderId) continue;
+      if (original.kind === "receipt") {
+        receivedQuantity -= m.quantity;
+        receivedValueCents -= movementValueCents(m);
+      } else if (original.kind === "vendor-return") {
+        returnedQuantity -= m.quantity;
+      }
+    } else if (m.purchaseOrderId !== input.purchaseOrderId) {
+      continue;
+    } else if (m.kind === "receipt") {
+      receivedQuantity += m.quantity;
+      receivedValueCents += movementValueCents(m);
+    } else if (m.kind === "vendor-return") {
+      returnedQuantity += m.quantity;
+    }
+  }
+  if (receivedQuantity <= 0) {
+    throw new PurchasingError(
+      `Cannot value this vendor return: no receipts for purchase order ${input.purchaseOrderId} ` +
+        `at this location to derive its cost from. Attribute it to the PO it was received on, or leave it unattributed.`
+    );
+  }
+  if (returnedQuantity + input.quantity > receivedQuantity) {
+    throw new PurchasingError(
+      `Returning ${input.quantity} would exceed the ${receivedQuantity} received on purchase order ` +
+        `${input.purchaseOrderId} (${returnedQuantity} already returned).`
+    );
+  }
+  return Math.max(0, Math.round((receivedValueCents * input.quantity) / receivedQuantity));
 }
 
 /** Consume stock into production or return unused stock to the
  * vendor. Both refuse to drive a location negative. The pool
  * checked is item and location across every PO; purchaseOrderId
- * only attributes the movement to one PO for reconciliation. */
+ * only attributes the movement to one PO for reconciliation.
+ *
+ * The issue value is always derived here, never taken from the
+ * caller: consumption and unattributed vendor returns move at
+ * the pool's weighted average carrying value, a vendor return
+ * attributed to one PO at that PO's receipt cost, and an issue
+ * that exhausts the pool takes the whole remaining carrying
+ * value so zero units are left valued at exactly zero. A legacy
+ * unitCostCents in the input is ignored, whatever it says. */
 export function issueStock(input: {
   movements: StockMovement[];
   kind: "consumption" | "vendor-return";
   itemId: string;
   locationId: string;
   quantity: number;
-  unitCostCents: number;
+  /** @deprecated Ignored. Issue value is derived from carrying
+   *  value; a caller-supplied cost must not revalue stock. */
+  unitCostCents?: number;
   reference: string;
   purchaseOrderId?: string;
   at: string;
@@ -189,18 +271,48 @@ export function issueStock(input: {
       `Only ${onHand.quantity} on hand at this location; issuing ${quantity} would drive stock negative.`
     );
   }
+  // An attributed vendor return is validated against its PO even
+  // when it exhausts the pool, so an unknown or over-returned PO
+  // is refused rather than credited the whole carrying value.
+  const poReturnCostCents =
+    input.kind === "vendor-return" && purchaseOrderId
+      ? vendorReturnCostCents({
+          movements: input.movements,
+          itemId: input.itemId,
+          locationId: input.locationId,
+          purchaseOrderId,
+          quantity,
+        })
+      : null;
+  let costCents: number;
+  if (quantity === onHand.quantity) {
+    // Exhausting the pool clears its carrying value to zero,
+    // whatever rounding or legacy valuation left in it.
+    costCents = onHand.valueCents;
+  } else if (poReturnCostCents !== null) {
+    costCents = poReturnCostCents;
+    // Units remain after this return, so their carrying value
+    // must not go negative even if this PO cost more than the
+    // pool average the earlier issues left behind.
+    if (onHand.valueCents >= 0) costCents = Math.min(costCents, onHand.valueCents);
+  } else {
+    costCents =
+      onHand.valueCents <= 0
+        ? 0
+        : Math.round((onHand.valueCents * quantity) / onHand.quantity);
+  }
   const movement: StockMovement = {
     id: `mov-${input.kind}-${input.reference}-${input.movements.length + 1}`,
     kind: input.kind,
     itemId: input.itemId,
     locationId: input.locationId,
     quantity,
-    unitCostCents: input.unitCostCents,
+    unitCostCents: Math.round(costCents / quantity),
+    valueCents: costCents,
     reference: input.reference,
     ...(purchaseOrderId ? { purchaseOrderId } : {}),
     at: input.at,
   };
-  const costCents = quantity * input.unitCostCents;
   return {
     movement,
     costCents,
@@ -252,6 +364,7 @@ export function reverseMovement(input: {
     locationId: original.locationId,
     quantity: original.quantity,
     unitCostCents: original.unitCostCents,
+    ...(original.valueCents !== undefined ? { valueCents: original.valueCents } : {}),
     reference: original.reference,
     ...(original.purchaseOrderId ? { purchaseOrderId: original.purchaseOrderId } : {}),
     reversesId: original.id,
@@ -285,7 +398,7 @@ export function reconcilePurchasing(input: {
     (m) => m.purchaseOrderId === purchaseOrderId || !m.purchaseOrderId
   );
   const sum = (rows: StockMovement[], kind: StockMovementKind) =>
-    rows.filter((m) => m.kind === kind).reduce((s, m) => s + m.quantity * m.unitCostCents, 0);
+    rows.filter((m) => m.kind === kind).reduce((s, m) => s + movementValueCents(m), 0);
   const receivedCents = sum(mine, "receipt");
   const receivedQuantity = receivedQuantityForPo(input.movements, purchaseOrderId);
   const productionCostCents = sum(attributedOrLegacy, "consumption");
@@ -296,7 +409,7 @@ export function reconcilePurchasing(input: {
       .filter((m) => m.kind === "reversal")
       .reduce((s, m) => {
         const original = input.movements.find((o) => o.id === m.reversesId);
-        const cents = m.quantity * m.unitCostCents;
+        const cents = movementValueCents(m);
         return s + (original?.kind === "receipt" ? -cents : cents);
       }, 0);
   const reversalCentsFor = (kind: StockMovementKind) =>
@@ -312,7 +425,7 @@ export function reconcilePurchasing(input: {
           ? original.purchaseOrderId === purchaseOrderId
           : original.purchaseOrderId === purchaseOrderId || !original.purchaseOrderId;
       })
-      .reduce((s, m) => s + m.quantity * m.unitCostCents, 0);
+      .reduce((s, m) => s + movementValueCents(m), 0);
   const poolReceivedCents = sum(pool, "receipt");
   const poolProductionCents = sum(pool, "consumption");
   const poolVendorCents = sum(pool, "vendor-return");

@@ -1,7 +1,7 @@
-// Typed wrapper over preview-guard.js, the single classifier shared
+// Typed wrapper over preview-policy.js, the single classifier shared
 // by crm-app.js (plain JS) and the standalone staff pages. See that
 // file for the audit and the allowlist reasoning.
-import * as core from "./preview-guard.js";
+import * as core from "./preview-policy.js";
 
 export const PREVIEW_BLOCKED_ERROR: string = core.PREVIEW_BLOCKED_ERROR;
 export const PREVIEW_STORAGE_KEY: string = core.PREVIEW_STORAGE_KEY;

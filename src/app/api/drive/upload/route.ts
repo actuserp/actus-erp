@@ -3,7 +3,9 @@
 // covers installs where signed URLs are unavailable. Same session,
 // business, visibility, role, size, and quota checks as the signed
 // path. Form fields: file, entity, folderId, linkKind, linkId,
-// linkLabel, and fileId for a new version of an existing file.
+// linkLabel, fileId for a new version of an existing file, and
+// expectedProvider: this route stores in Actus Drive only, so a
+// mismatched expectation (stale provider tab) is refused.
 import crypto from "node:crypto";
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
@@ -24,6 +26,7 @@ import {
   getDriveFolder,
   isDriveStorageReferenced,
 } from "@/lib/drive";
+import { expectedProviderMatches } from "@/lib/drive-providers";
 import { contentTypeFor, deleteFromStorage, uploadToStorage } from "@/lib/uploads";
 
 export const dynamic = "force-dynamic";
@@ -45,6 +48,13 @@ export async function POST(request: Request) {
   }
   if (!driveCanWrite(session.role)) {
     return authJson({ error: "Your role can view and download files, and cannot change them." }, 403);
+  }
+  const expectedProvider = form.get("expectedProvider");
+  if (expectedProvider !== null && !expectedProviderMatches("actus", expectedProvider)) {
+    return authJson(
+      { error: "That upload was aimed at a different drive provider than Actus Drive. Pick the connection again, then upload." },
+      409
+    );
   }
   const upload = form.get("file");
   if (!(upload instanceof File)) return authJson({ error: "Pick a file to upload." }, 400);

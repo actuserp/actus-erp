@@ -423,6 +423,279 @@ test("PR65 partial constituent list leaves shortfall unposted until its own even
   assert.equal(seedRowsOf(db, "accounting:payments").length, count);
 });
 
+// --- Refund double-post: cumulative charge with no itemized ids ----------
+// charge.refunded used to substitute the webhook event id for the
+// missing refund id, post the $25 under evt_..., and then post it
+// again when refund.created arrived under the real re_... id:
+// $50 owed on a $25 refund. The event id is delivery tracking
+// only now; the cumulative total waits as a pending
+// reconciliation until each confirmed refund posts under its
+// own id.
+async function dbWithPaidInvoice() {
+  const db = seedBooks(fakeDb());
+  await stripe.recordStripePayment({
+    invoiceId: "inv1", amountCents: 10000, stripePaymentId: "pi_fixture_1",
+    date: "2026-12-10", eventId: "evt_pay_1",
+  }, db);
+  return db;
+}
+const refundPaymentCells = (db) => seedRowsOf(db, "accounting:payments")
+  .map((r) => JSON.parse(r.cells)).filter((c) => c[5] === "Refund");
+const recordedRefundIds = (db) => (db.tables.custom_values ?? [])
+  .filter((r) => r.col_id === stripe.COL_STRIPE_REFUND_ID)
+  .map((r) => JSON.parse(r.value)).sort();
+const pendingRows = (db) => db.tables.stripe_refund_reconciliations ?? [];
+
+test("charge.refunded with no itemized refunds waits pending; refund.created posts the $25 once", async () => {
+  const db = await dbWithPaidInvoice();
+  const entriesBefore = seedRowsOf(db, "accounting:journal-entries").length;
+
+  // The old shape, event id passed as the refund id, and the new
+  // shape, no refund id at all: neither may post under evt_...
+  const charge = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1", refundId: "evt_charge_no_list",
+    amountCents: 2500, cumulative: true, constituentRefunds: [],
+    date: "2026-12-11", eventId: "evt_charge_no_list",
+  }, db);
+  assert.equal(charge.alreadyRecorded, false);
+  assert.deepEqual(charge.postedRefundIds, []);
+  assert.equal(charge.refundId, "");
+  assert.equal(charge.pendingReconciliationCents, 2500);
+  assert.equal(charge.unreconciledCents, 2500);
+  assert.equal(charge.refundedTotal, 0);
+  assert.equal(charge.amountPaid, 100);
+  assert.equal(charge.amountOwed, 0);
+  assert.equal(refundPaymentCells(db).length, 0);
+  assert.equal(seedRowsOf(db, "accounting:journal-entries").length, entriesBefore);
+  assert.equal(pendingRows(db).length, 1);
+  assert.equal(Number(pendingRows(db)[0].cumulative_cents), 2500);
+
+  // Duplicate delivery of the same event, then the same
+  // cumulative total under a new event id: pending stays $25,
+  // still nothing posted.
+  const duplicate = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1",
+    amountCents: 2500, cumulative: true, constituentRefunds: [],
+    date: "2026-12-11", eventId: "evt_charge_no_list",
+  }, db);
+  assert.equal(duplicate.duplicateEvent, true);
+  assert.equal(duplicate.pendingReconciliationCents, 2500);
+  const replay = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1",
+    amountCents: 2500, cumulative: true, constituentRefunds: [],
+    date: "2026-12-11", eventId: "evt_charge_no_list_2",
+  }, db);
+  assert.equal(replay.alreadyRecorded, true);
+  assert.equal(replay.pendingReconciliationCents, 2500);
+  assert.equal(pendingRows(db).length, 1);
+  assert.equal(refundPaymentCells(db).length, 0);
+
+  // The real refund arrives under its own id: one negative
+  // payment, one reversing journal, $75 paid and $25 owed.
+  const refund = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1", refundId: "re_25",
+    amountCents: 2500, date: "2026-12-11", eventId: "evt_ref_25",
+  }, db);
+  assert.equal(refund.alreadyRecorded, false);
+  assert.deepEqual(refund.postedRefundIds, ["re_25"]);
+  assert.equal(refund.pendingReconciliationCents, 0);
+  assert.equal(refund.refundedTotal, 25);
+  assert.equal(refund.amountPaid, 75);
+  assert.equal(refund.amountOwed, 25);
+  assert.deepEqual(refundPaymentCells(db).map((c) => c[3]), [-25]);
+  assert.deepEqual(recordedRefundIds(db), ["re_25"]);
+  assert.equal(pendingRows(db).length, 0);
+  const refundLines = seedRowsOf(db, "accounting:journal-lines")
+    .map((r) => JSON.parse(r.cells)).filter((c) => c[2] === refund.journalEntryId);
+  assert.equal(refundLines.length, 2);
+  assert.equal(refundLines.reduce((s, c) => s + c[4], 0), 25);
+  assert.equal(refundLines.reduce((s, c) => s + c[5], 0), 25);
+  assert.equal(seedRowsOf(db, "accounting:journal-entries").length, entriesBefore + 1);
+
+  // Replays of either event, in either shape, post nothing more.
+  for (const replayInput of [
+    { refundId: "re_25", amountCents: 2500, eventId: "evt_ref_25" },
+    { refundId: "re_25", amountCents: 2500, eventId: "evt_ref_25_again" },
+    { amountCents: 2500, cumulative: true, constituentRefunds: [], eventId: "evt_charge_no_list_3" },
+  ]) {
+    const again = await stripe.recordStripeRefund({
+      stripePaymentId: "pi_fixture_1", date: "2026-12-11", ...replayInput,
+    }, db);
+    assert.equal(again.alreadyRecorded, true);
+    assert.equal(again.amountPaid, 75);
+    assert.equal(again.amountOwed, 25);
+    assert.equal(again.pendingReconciliationCents, 0);
+  }
+  assert.equal(refundPaymentCells(db).length, 1);
+  assert.equal(seedRowsOf(db, "accounting:journal-entries").length, entriesBefore + 1);
+});
+
+test("refund.created first, then charge.refunded with no list, still posts the $25 once", async () => {
+  const db = await dbWithPaidInvoice();
+  const refund = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1", refundId: "re_25",
+    amountCents: 2500, date: "2026-12-11", eventId: "evt_ref_25",
+  }, db);
+  assert.equal(refund.amountPaid, 75);
+  assert.equal(refund.amountOwed, 25);
+
+  const charge = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1",
+    amountCents: 2500, cumulative: true, constituentRefunds: [],
+    date: "2026-12-11", eventId: "evt_charge_no_list",
+  }, db);
+  assert.equal(charge.alreadyRecorded, true);
+  assert.deepEqual(charge.postedRefundIds, []);
+  assert.equal(charge.pendingReconciliationCents, 0);
+  assert.equal(charge.amountPaid, 75);
+  assert.equal(charge.amountOwed, 25);
+  assert.deepEqual(refundPaymentCells(db).map((c) => c[3]), [-25]);
+  assert.deepEqual(recordedRefundIds(db), ["re_25"]);
+  assert.equal(pendingRows(db).length, 0);
+});
+
+test("incomplete constituent list saves the shortfall pending until its own event", async () => {
+  const db = await dbWithPaidInvoice();
+  // Cumulative $60, list truncated to the newest $35 refund.
+  const charge = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1", refundId: "re_newer",
+    amountCents: 6000, cumulative: true,
+    constituentRefunds: [{ refundId: "re_newer", amountCents: 3500 }],
+    date: "2026-12-12", eventId: "evt_charge_partial",
+  }, db);
+  assert.deepEqual(charge.postedRefundIds, ["re_newer"]);
+  assert.equal(charge.pendingReconciliationCents, 2500);
+  assert.equal(charge.amountPaid, 65);
+  assert.equal(pendingRows(db).length, 1);
+  assert.equal(Number(pendingRows(db)[0].cumulative_cents), 6000);
+
+  const duplicate = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1", refundId: "re_newer",
+    amountCents: 6000, cumulative: true,
+    constituentRefunds: [{ refundId: "re_newer", amountCents: 3500 }],
+    date: "2026-12-12", eventId: "evt_charge_partial",
+  }, db);
+  assert.equal(duplicate.duplicateEvent, true);
+  assert.equal(duplicate.pendingReconciliationCents, 2500);
+  assert.equal(refundPaymentCells(db).length, 1);
+
+  const older = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1", refundId: "re_older",
+    amountCents: 2500, date: "2026-12-12", eventId: "evt_ref_older",
+  }, db);
+  assert.deepEqual(older.postedRefundIds, ["re_older"]);
+  assert.equal(older.pendingReconciliationCents, 0);
+  assert.equal(older.amountPaid, 40);
+  assert.equal(older.amountOwed, 60);
+  assert.equal(pendingRows(db).length, 0);
+  assert.deepEqual(recordedRefundIds(db), ["re_newer", "re_older"]);
+});
+
+test("pending refund posts nothing until it succeeds, then posts once under its own id", async () => {
+  const db = await dbWithPaidInvoice();
+  // Charge event while its only refund is still pending: the
+  // webhook passes no succeeded constituents, so the cumulative
+  // total waits pending and the invoice stays paid in full.
+  const charge = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1",
+    amountCents: 2500, cumulative: true, constituentRefunds: [],
+    date: "2026-12-11", eventId: "evt_charge_pending",
+  }, db);
+  assert.deepEqual(charge.postedRefundIds, []);
+  assert.equal(charge.pendingReconciliationCents, 2500);
+  assert.equal(charge.amountPaid, 100);
+  assert.equal(refundPaymentCells(db).length, 0);
+
+  // refund.updated with status succeeded carries the refund's
+  // own id and amount.
+  const succeeded = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1", refundId: "re_pending",
+    amountCents: 2500, date: "2026-12-12", eventId: "evt_ref_succeeded",
+  }, db);
+  assert.deepEqual(succeeded.postedRefundIds, ["re_pending"]);
+  assert.equal(succeeded.pendingReconciliationCents, 0);
+  assert.equal(succeeded.amountPaid, 75);
+  assert.equal(succeeded.amountOwed, 25);
+  assert.deepEqual(refundPaymentCells(db).map((c) => c[3]), [-25]);
+  assert.equal(pendingRows(db).length, 0);
+
+  // The webhook never posts a non-succeeded refund and never
+  // substitutes the event id for a refund id; a missing or
+  // partial list is completed from Stripe, with the pending
+  // reconciliation as the fallback.
+  const route = fs.readFileSync(
+    path.join(root, "src", "app", "api", "stripe", "webhook", "route.ts"), "utf8");
+  assert.match(route, /obj\.status !== "succeeded"/);
+  assert.match(route, /"refund\.updated"/);
+  assert.doesNotMatch(route, /\?\? event\.id/);
+  assert.doesNotMatch(route, /refundId[^\n]*event\.id/);
+  assert.match(route, /getClient\(db\)/);
+  assert.match(route, /client\.refunds\.list\(\{\s*charge: chargeId/);
+  assert.match(route, /pendingReconciliationCents/);
+});
+
+test("two equal $25 refunds each post once, whichever event arrives first", async () => {
+  // Cumulative $50 with no list first: both refunds wait, then
+  // each posts under its own id. Equal amounts must not dedupe
+  // against each other or against the pending total.
+  const db = await dbWithPaidInvoice();
+  const charge = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1",
+    amountCents: 5000, cumulative: true, constituentRefunds: [],
+    date: "2026-12-11", eventId: "evt_charge_two_equal",
+  }, db);
+  assert.equal(charge.pendingReconciliationCents, 5000);
+  assert.equal(charge.amountPaid, 100);
+
+  const first = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1", refundId: "re_equal_a",
+    amountCents: 2500, date: "2026-12-11", eventId: "evt_ref_a",
+  }, db);
+  assert.equal(first.amountPaid, 75);
+  assert.equal(first.amountOwed, 25);
+  assert.equal(first.pendingReconciliationCents, 2500);
+  assert.equal(pendingRows(db).length, 1);
+
+  const second = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1", refundId: "re_equal_b",
+    amountCents: 2500, date: "2026-12-11", eventId: "evt_ref_b",
+  }, db);
+  assert.equal(second.amountPaid, 50);
+  assert.equal(second.amountOwed, 50);
+  assert.equal(second.pendingReconciliationCents, 0);
+  assert.equal(pendingRows(db).length, 0);
+  assert.deepEqual(refundPaymentCells(db).map((c) => c[3]).sort((a, b) => a - b), [-25, -25]);
+  assert.deepEqual(recordedRefundIds(db), ["re_equal_a", "re_equal_b"]);
+
+  // One refund first, then the cumulative $50 with no list: the
+  // second $25 waits pending instead of posting under the event
+  // id, then posts under its own id.
+  const db2 = await dbWithPaidInvoice();
+  await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1", refundId: "re_equal_a",
+    amountCents: 2500, date: "2026-12-11", eventId: "evt_ref_a",
+  }, db2);
+  const charge2 = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1",
+    amountCents: 5000, cumulative: true, constituentRefunds: [],
+    date: "2026-12-11", eventId: "evt_charge_two_equal",
+  }, db2);
+  assert.deepEqual(charge2.postedRefundIds, []);
+  assert.equal(charge2.pendingReconciliationCents, 2500);
+  assert.equal(charge2.amountPaid, 75);
+  assert.equal(refundPaymentCells(db2).length, 1);
+
+  const second2 = await stripe.recordStripeRefund({
+    stripePaymentId: "pi_fixture_1", refundId: "re_equal_b",
+    amountCents: 2500, date: "2026-12-11", eventId: "evt_ref_b",
+  }, db2);
+  assert.equal(second2.amountPaid, 50);
+  assert.equal(second2.amountOwed, 50);
+  assert.equal(second2.pendingReconciliationCents, 0);
+  assert.deepEqual(refundPaymentCells(db2).map((c) => c[3]).sort((a, b) => a - b), [-25, -25]);
+  assert.deepEqual(recordedRefundIds(db2), ["re_equal_a", "re_equal_b"]);
+});
+
 test("PR65 refund locks the original payment before reading refund state", async () => {
   const db = seedBooks(fakeDb());
   await stripe.recordStripePayment({

@@ -502,6 +502,15 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
     ],
     orderBy: "received_at, event_id",
   },
+  stripe_refund_reconciliations: {
+    cols: [
+      { name: "stripe_payment_id" },
+      { name: "invoice_id", nullable: true },
+      { name: "cumulative_cents", num: true, nullable: true },
+      { name: "updated_at", nullable: true },
+    ],
+    orderBy: "stripe_payment_id",
+  },
   import_history: {
     cols: [
       { name: "id" },

@@ -232,12 +232,43 @@ export function referralStatement(entries: { status: string; cents: number }[]) 
 }
 
 // H08 pilot decision ---------------------------------------------------
-export function pilotDecision(evidence: Record<string, boolean>, costs: { perInstallationCents: number | null }) {
+/** The rehearsal receipts a paid pilot gate must see, however the
+ *  checklist booleans read: isolation and recovery actually run
+ *  across two distinct installations, bound to one release, fresh,
+ *  and untampered (validated with the item 32 receipts below). */
+export type PilotRehearsalEvidence = {
+  receipts: PilotEvidenceReceipt[];
+  releaseDigest: string;
+  installationPair: string;
+  now: string;
+  maxAgeDays?: number;
+};
+export function pilotDecision(
+  evidence: Record<string, boolean>,
+  costs: { perInstallationCents: number | null },
+  rehearsal?: PilotRehearsalEvidence | null
+) {
   const required = ["onboarding", "staffingTransfer", "constraintIntervention", "privateWidget", "teamApproval", "subscriptionCycle", "scopedSupport", "partialOutage", "upgrade", "singleCustomerRestore", "export", "simulatedCancellation", "secondPersonRecovery", "termsReviewed", "privacyReviewed"];
-  const missing = required.filter(k => evidence[k] !== true);
+  const rehearsalMissing: string[] = [];
+  if (!rehearsal) {
+    // Fail closed: asserted booleans alone never open the gate.
+    rehearsalMissing.push("two-installation isolation and recovery rehearsal evidence");
+  } else {
+    const { valid, pairOk } = validPilotReceipts(rehearsal);
+    if (!pairOk) rehearsalMissing.push("rehearsal installation pair must name two distinct installations");
+    for (const kind of ["isolation", "recovery"] as const) {
+      if (!valid.has(kind)) rehearsalMissing.push(`rehearsal evidence: ${kind}`);
+    }
+    const isolation = valid.get("isolation");
+    const recovery = valid.get("recovery");
+    if (isolation && recovery && isolation.artifactHash.toLowerCase() === recovery.artifactHash.toLowerCase()) {
+      rehearsalMissing.push("isolation and recovery rehearsals must be separate artifacts");
+    }
+  }
+  const missing = [...required.filter(k => evidence[k] !== true), ...rehearsalMissing];
   const cost = costs.perInstallationCents;
   const go = missing.length === 0 && cost !== null && Number.isSafeInteger(cost) && cost >= 0;
-  return { decision: go ? "ready for Brendan explicit go/no-go" : "no-go, keep private lab", missing, costPerInstallationCents: costs.perInstallationCents, invitingPayingCustomers: false, note: "May 20 is a decision date. Brendan explicit decision required before inviting paying customers." };
+  return { decision: go ? "ready for Brendan explicit go/no-go" : "no-go, keep private lab", missing, rehearsalMissing, costPerInstallationCents: costs.perInstallationCents, invitingPayingCustomers: false, note: "May 20 is a decision date. Brendan explicit decision required before inviting paying customers." };
 }
 export function syntheticLabSummary() {
   const north = advanceProvisioning(createInstallation({ requestId: "north-lab", ownerEmail: "owner@north.example" }), { actor: "lab" });
@@ -405,6 +436,33 @@ export type PilotEvidenceReceipt = {
 export function pilotEvidenceDigest(r: Omit<PilotEvidenceReceipt, "digest">): string {
   return hash([r.kind, r.releaseDigest, r.installationPair, r.operator, r.artifactHash, r.at].join("|"));
 }
+/** A rehearsal pair must name two distinct installations
+ *  ("north+south"); one installation, the same one twice, or a
+ *  blank side is not two-installation evidence. */
+export function parseInstallationPair(pair: string): [string, string] | null {
+  const parts = pair.split("+").map((p) => p.trim());
+  if (parts.length !== 2 || !parts[0] || !parts[1] || parts[0] === parts[1]) return null;
+  return [parts[0], parts[1]];
+}
+function validPilotReceipts(input: PilotRehearsalEvidence) {
+  const now = Date.parse(input.now);
+  const maxAgeMs = (input.maxAgeDays ?? 30) * 86400000;
+  const pairOk = parseInstallationPair(input.installationPair) !== null;
+  const valid = new Map<string, PilotEvidenceReceipt>();
+  const rejected: string[] = [];
+  for (const r of input.receipts) {
+    const at = Date.parse(r.at);
+    const ok = pairOk && (PILOT_EVIDENCE_KINDS as readonly string[]).includes(r.kind) &&
+      r.releaseDigest === input.releaseDigest &&
+      r.installationPair === input.installationPair &&
+      !!r.operator.trim() && /^[0-9a-f]{16,}$/i.test(r.artifactHash) &&
+      Number.isFinite(at) && Number.isFinite(now) && at <= now && now - at <= maxAgeMs &&
+      r.digest === pilotEvidenceDigest(r);
+    if (ok && !valid.has(r.kind)) valid.set(r.kind, r);
+    else rejected.push(r.kind || "unknown");
+  }
+  return { valid, rejected, pairOk };
+}
 export function pilotEvidenceDecision(input: {
   receipts: PilotEvidenceReceipt[];
   releaseDigest: string;
@@ -417,23 +475,15 @@ export function pilotEvidenceDecision(input: {
   privacyReviewed: boolean;
   termsReviewed: boolean;
 }) {
-  const now = Date.parse(input.now);
-  const maxAgeMs = (input.maxAgeDays ?? 30) * 86400000;
-  const valid = new Map<string, PilotEvidenceReceipt>();
-  const rejected: string[] = [];
-  for (const r of input.receipts) {
-    const at = Date.parse(r.at);
-    const ok = (PILOT_EVIDENCE_KINDS as readonly string[]).includes(r.kind) &&
-      r.releaseDigest === input.releaseDigest &&
-      r.installationPair === input.installationPair &&
-      !!r.operator.trim() && /^[0-9a-f]{16,}$/i.test(r.artifactHash) &&
-      Number.isFinite(at) && Number.isFinite(now) && at <= now && now - at <= maxAgeMs &&
-      r.digest === pilotEvidenceDigest(r);
-    if (ok && !valid.has(r.kind)) valid.set(r.kind, r);
-    else rejected.push(r.kind || "unknown");
-  }
+  const { valid, rejected, pairOk } = validPilotReceipts(input);
   const missing = PILOT_EVIDENCE_KINDS.filter((k) => !valid.has(k));
   const blockers: string[] = [...missing.map((k) => `missing evidence: ${k}`)];
+  if (!pairOk) blockers.push("installation pair must name two distinct installations");
+  const isolation = valid.get("isolation");
+  const recovery = valid.get("recovery");
+  if (isolation && recovery && isolation.artifactHash.toLowerCase() === recovery.artifactHash.toLowerCase()) {
+    blockers.push("isolation and recovery rehearsals must be separate artifacts");
+  }
   if (input.perInstallationCents === null || !Number.isSafeInteger(input.perInstallationCents) || input.perInstallationCents < 0) blockers.push("measured cost missing");
   if (!input.costsRecorded) blockers.push("costs not recorded");
   if (!input.privacyReviewed) blockers.push("privacy not reviewed");

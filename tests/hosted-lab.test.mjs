@@ -106,7 +106,32 @@ test("H08 pilot decision no-go without evidence, never invites automatically", (
   const d = H.pilotDecision({}, { perInstallationCents: null });
   assert.match(d.decision, /no-go/); assert.equal(d.invitingPayingCustomers, false);
   const full = Object.fromEntries(["onboarding","staffingTransfer","constraintIntervention","privateWidget","teamApproval","subscriptionCycle","scopedSupport","partialOutage","upgrade","singleCustomerRestore","export","simulatedCancellation","secondPersonRecovery","termsReviewed","privacyReviewed"].map(k => [k, true]));
-  assert.match(H.pilotDecision(full, { perInstallationCents: 5000 }).decision, /Brendan explicit/);
+  // Asserted booleans alone never open the paid pilot gate: with
+  // no two-installation isolation and recovery rehearsal evidence
+  // the decision stays no-go however complete the checklist is.
+  const noRehearsal = H.pilotDecision(full, { perInstallationCents: 5000 });
+  assert.match(noRehearsal.decision, /no-go/);
+  assert.ok(noRehearsal.missing.some(k => /isolation and recovery rehearsal/.test(k)));
+  const receipt = (kind, artifactHash, over = {}) => {
+    const r = { kind, releaseDigest: "rel-1", installationPair: "north+south", operator: "op-2", artifactHash, at: "2026-12-19T10:00:00Z", ...over };
+    return { ...r, digest: H.pilotEvidenceDigest(r) };
+  };
+  const rehearsal = {
+    receipts: [receipt("isolation", "a".repeat(64)), receipt("recovery", "b".repeat(64))],
+    releaseDigest: "rel-1", installationPair: "north+south", now: "2026-12-20T10:00:00Z",
+  };
+  assert.match(H.pilotDecision(full, { perInstallationCents: 5000 }, rehearsal).decision, /Brendan explicit/);
+  // Missing, stale, tampered, single-installation, or
+  // same-artifact rehearsal evidence each fail closed.
+  assert.match(H.pilotDecision(full, { perInstallationCents: 5000 }, { ...rehearsal, receipts: rehearsal.receipts.slice(0, 1) }).decision, /no-go/);
+  assert.match(H.pilotDecision(full, { perInstallationCents: 5000 }, { ...rehearsal, now: "2027-03-01T10:00:00Z" }).decision, /no-go/);
+  const tampered = rehearsal.receipts.map(r => r.kind === "recovery" ? { ...r, artifactHash: "c".repeat(64) } : r);
+  assert.match(H.pilotDecision(full, { perInstallationCents: 5000 }, { ...rehearsal, receipts: tampered }).decision, /no-go/);
+  const solo = { ...rehearsal, installationPair: "north+north",
+    receipts: [receipt("isolation", "a".repeat(64), { installationPair: "north+north" }), receipt("recovery", "b".repeat(64), { installationPair: "north+north" })] };
+  assert.match(H.pilotDecision(full, { perInstallationCents: 5000 }, solo).decision, /no-go/);
+  const oneArtifact = { ...rehearsal, receipts: [receipt("isolation", "a".repeat(64)), receipt("recovery", "a".repeat(64))] };
+  assert.match(H.pilotDecision(full, { perInstallationCents: 5000 }, oneArtifact).decision, /no-go/);
 });
 
 test("migration, page, backup coverage, projects untouched in seed", () => {

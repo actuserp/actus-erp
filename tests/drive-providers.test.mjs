@@ -454,6 +454,111 @@ test("stale refresh failure cannot invalidate a reconnected connection", () => {
 test("refresh waiters get updated credentials; drive detail reads in preview", () => {
   const src = read("src/lib/drive-providers.ts");
   assert.ok(src.includes("conn.refreshTokenEnc = existing.owner.refreshTokenEnc"), "waiter copy updated");
-  const guard = read("src/lib/preview-guard.js");
+  const guard = read("src/lib/preview-policy.js");
   assert.ok(guard.includes('path === "/api/drive" && action === "file-detail"'), "file-detail allowed in preview");
+});
+
+test("policy read failure fails closed: external paused, Actus Drive stays", async () => {
+  const brokenDb = {
+    prepare: () => ({
+      get: async () => {
+        throw new Error("relation drive_provider_settings does not exist");
+      },
+    }),
+  };
+  const policy = await providers.getDriveProviderPolicy(brokenDb, "e1");
+  assert.deepEqual(policy, { googleEnabled: false, microsoftEnabled: false });
+  assert.deepEqual(providers.allowedProviders(policy), ["actus"]);
+  assert.equal(
+    providers.validateProviderChoice({ provider: "google", scope: "user", policy }).ok,
+    false,
+    "connect refused while policy unreadable"
+  );
+  assert.equal(
+    providers.validateProviderChoice({ provider: "microsoft", scope: "business", role: "Admin", policy }).ok,
+    false
+  );
+  // No policy row yet is different from a read error: defaults apply.
+  const emptyDb = { prepare: () => ({ get: async () => undefined }) };
+  assert.deepEqual(await providers.getDriveProviderPolicy(emptyDb, "e1"), {
+    googleEnabled: true,
+    microsoftEnabled: true,
+  });
+});
+
+test("activity load never retries without the viewer privacy filter", () => {
+  const route = read("src/app/api/drive/route.ts");
+  assert.ok(route.includes("listDriveEvents(db, entity, 30, session.userId)"), "viewer-scoped activity");
+  assert.ok(!route.includes("listDriveEvents(db, entity, 30)"), "no unfiltered retry");
+  assert.ok(route.includes("eventsUnavailable: true"), "unavailable state on error");
+  assert.ok(route.includes("events: []"), "empty activity on error, nothing leaked");
+  const page = read("src/app/drive/page.tsx");
+  assert.ok(page.includes("Drive activity is unavailable right now"), "unavailable state shown");
+});
+
+test("picker token goes to the connection owner only, even business scope", () => {
+  const business = { provider: "google", scope: "business", ownerUserId: "admin-1" };
+  assert.equal(providers.canReceivePickerToken(business, "admin-1"), true, "connecting Admin");
+  assert.equal(providers.canReceivePickerToken(business, "writer-2"), false, "another writer gets no token");
+  assert.equal(providers.canReceivePickerToken(business, "admin-2"), false, "another Admin gets no token");
+  assert.equal(providers.canReceivePickerToken({ provider: "microsoft", ownerUserId: "admin-1" }, "admin-1"), false);
+  assert.equal(providers.canReceivePickerToken(business, ""), false);
+  // Business use through Actus is unchanged; only the raw token is owner-only.
+  assert.equal(
+    providers.canUseConnection(
+      { state: "connected", entityId: "e1", scope: "business", ownerUserId: "admin-1" },
+      { entityId: "e1", userId: "writer-2" }
+    ),
+    true
+  );
+  const route = read("src/app/api/drive/connections/route.ts");
+  const pickerAt = route.indexOf('"picker-token"');
+  const ownerCheckAt = route.indexOf("canReceivePickerToken(conn, session.userId)", pickerAt);
+  const tokenAt = route.indexOf("connectionAccessToken(db, conn)", pickerAt);
+  assert.ok(pickerAt >= 0 && ownerCheckAt > pickerAt, "owner check in picker-token");
+  assert.ok(tokenAt > ownerCheckAt, "owner check runs before any token is fetched");
+});
+
+test("upload expected provider must match the connection, fail closed", () => {
+  assert.equal(providers.expectedProviderMatches("google", "google"), true);
+  assert.equal(providers.expectedProviderMatches("microsoft", "google"), false, "stale tab mismatch");
+  assert.equal(providers.expectedProviderMatches("google", null), false, "missing expectation refused");
+  assert.equal(providers.expectedProviderMatches("google", undefined), false);
+  assert.equal(providers.expectedProviderMatches("actus", "google"), false);
+  const connections = read("src/app/api/drive/connections/route.ts");
+  assert.ok(
+    connections.includes('expectedProviderMatches(conn.provider, form.get("expectedProvider"))'),
+    "external upload verifies expected provider against the connection"
+  );
+  const upload = read("src/app/api/drive/upload/route.ts");
+  assert.ok(upload.includes('expectedProviderMatches("actus", expectedProvider)'), "Actus upload refuses mismatch");
+  const page = read("src/app/drive/page.tsx");
+  assert.ok(page.includes('form.set("expectedProvider", destinationProvider)'), "page sends the tab it showed");
+  assert.ok(page.includes('form.set("expectedProvider", "actus")'), "Actus fallback names its provider");
+});
+
+test("tab switch clears selection, stale responses ignored, upload gated", () => {
+  const page = read("src/app/drive/page.tsx");
+  const switchAt = page.indexOf("const switchProvider");
+  assert.ok(switchAt >= 0, "single tab-switch path");
+  const switchBody = page.slice(switchAt, page.indexOf("}, []);", switchAt));
+  assert.ok(switchBody.includes('setConnectionId("")'), "selection cleared immediately on tab switch");
+  assert.ok(switchBody.includes("remoteSeqRef.current += 1"), "remote responses invalidated");
+  assert.ok(switchBody.includes("loadAbortRef.current?.abort()"), "in-flight load aborted");
+  assert.ok(switchBody.includes("connectionsAbortRef.current?.abort()"), "in-flight connections load aborted");
+  assert.ok(page.includes("onClick={() => switchProvider(item.id)}"), "tabs use the clearing switch");
+  assert.ok(page.includes("seq !== loadSeqRef.current"), "stale file-list response ignored");
+  assert.ok(page.includes("seq !== connectionsSeqRef.current"), "stale connections response ignored");
+  assert.ok(page.includes("seq !== remoteSeqRef.current"), "stale remote/picker response ignored");
+  assert.ok(page.includes("disabled={busy || !uploadReady}"), "upload disabled until destination ready");
+  assert.ok(
+    page.includes("c.id === connectionId && c.provider === provider"),
+    "selected connection must belong to the visible tab"
+  );
+  assert.ok(page.includes("Uploads on this tab go to"), "destination account shown");
+  assert.ok(page.includes("selectedConnection.accountLabel"), "destination account label shown");
+  assert.ok(
+    page.includes("everyone in this business who can") && page.includes("open Drive can see it"),
+    "business-visible warning for import"
+  );
 });

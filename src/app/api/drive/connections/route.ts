@@ -11,7 +11,7 @@
 //   link-remote: link a provider file to Drive (link only, no bytes).
 //   import-remote: copy a provider file into Actus Drive (quota).
 //   export-file: copy an Actus Drive file out to the provider.
-// POST multipart { file, entity, connectionId }
+// POST multipart { file, entity, connectionId, expectedProvider }
 //   upload-remote: upload bytes to the provider and link the result.
 // Every call is session gated, scoped to a business the caller can
 // open, and checked against Drive visibility. Writes need a writing
@@ -37,11 +37,13 @@ import {
 } from "@/lib/drive";
 import {
   DRIVE_PROVIDERS,
+  canReceivePickerToken,
   canUseConnection,
   connectionAccessToken,
   detectConflict,
   disconnectDriveConnection,
   downloadRemoteFile,
+  expectedProviderMatches,
   getDriveConnection,
   getDriveProviderPolicy,
   getRemoteFile,
@@ -272,6 +274,16 @@ export async function POST(request: Request) {
         const conn = await usableConnection(entity, session, typeof body.connectionId === "string" ? body.connectionId : "");
         if (isResponse(conn)) return conn;
         if (conn.provider !== "google") return authJson({ error: "The file picker is for Google Drive connections." }, 400);
+        // The Picker needs a raw access token in the browser, so it
+        // goes to the person who connected this drive only. Other
+        // writers may use a business connection through Actus, and
+        // never receive the connecting Admin's token.
+        if (!canReceivePickerToken(conn, session.userId)) {
+          return authJson(
+            { error: "Only the person who connected this Google Drive can pick files from it. Ask them to pick or link the file, or connect your own Google Drive." },
+            403
+          );
+        }
         if (!(process.env.NEXT_PUBLIC_GOOGLE_PICKER_API_KEY || "").trim() || !(process.env.NEXT_PUBLIC_GOOGLE_PICKER_APP_ID || "").trim()) {
           return authJson({ error: "Google Picker is not configured on this install yet. An Admin adds the Picker API key and app ID to the server environment." }, 400);
         }
@@ -400,6 +412,15 @@ async function uploadRemote(request: Request) {
       typeof form.get("connectionId") === "string" ? (form.get("connectionId") as string) : ""
     );
     if (isResponse(conn)) return conn;
+    // The client names the provider tab the user saw. If the
+    // selected connection belongs to another provider (stale tab
+    // selection), refuse instead of uploading to the wrong drive.
+    if (!expectedProviderMatches(conn.provider, form.get("expectedProvider"))) {
+      return authJson(
+        { error: "That upload was aimed at a different drive provider than the selected connection. Pick the connection again, then upload." },
+        409
+      );
+    }
     const bytes = Buffer.from(await upload.arrayBuffer());
     const remote = await uploadRemoteFile(db, conn, {
       name,

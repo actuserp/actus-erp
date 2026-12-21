@@ -163,6 +163,21 @@ test("32 pilot evidence: tampered, stale, mismatched, or missing receipt blocks"
   assert.equal(H.pilotEvidenceDecision({ ...input, releaseDigest: "rel-2" }).ready, false);
   assert.equal(H.pilotEvidenceDecision({ ...input, ownerApproved: false }).ready, false);
   assert.equal(H.pilotEvidenceDecision({ ...input, perInstallationCents: null }).ready, false);
+  // One installation, or the same one twice, is not a
+  // two-installation rehearsal even with well-formed receipts.
+  for (const pair of ["north", "north+north", "north+", ""]) {
+    const solo = H.PILOT_EVIDENCE_KINDS.map((k) => mk(k, { installationPair: pair }));
+    const d = H.pilotEvidenceDecision({ ...input, receipts: solo, installationPair: pair });
+    assert.equal(d.ready, false, pair);
+    assert.ok(d.blockers.some((b) => /two distinct installations/.test(b)), pair);
+  }
+  // Isolation and recovery pointing at one artifact is one
+  // rehearsal claimed twice, not two rehearsals.
+  const sharedArtifact = receipts.map((r) =>
+    r.kind === "recovery" ? mk("recovery", { artifactHash: sha("isolation") }) : r);
+  const shared = H.pilotEvidenceDecision({ ...input, receipts: sharedArtifact });
+  assert.equal(shared.ready, false);
+  assert.ok(shared.blockers.some((b) => /separate artifacts/.test(b)));
 });
 
 // ---- 18 Drive ----------------------------------------------------------
@@ -568,6 +583,97 @@ test("PR65 receipt reversal is refused when consumed or returned stock leaves th
   assert.throws(
     () => purchasing.reverseMovement({ movements: [...pool, poolReversal], movementId: poolReversal.id, at: "t" }),
     /A reversal cannot itself be reversed/
+  );
+});
+
+test("27 issue value is derived, never caller-supplied; exhausting clears carrying value to zero", () => {
+  // The reported case: receive 1 at $1, issue it with a caller
+  // cost of $2.50. The caller figure is ignored, so zero units
+  // are valued at exactly zero, not negative $1.50.
+  const po = { id: "po-1", itemId: "widget", locationId: "main", quantity: 1, unitCostCents: 100, approved: true };
+  let movements = [purchasing.receiveStock({ po, movements: [], receiptKey: "one", quantity: 1, at: "t" }).movement];
+  const issued = purchasing.issueStock({
+    movements, kind: "consumption", itemId: "widget", locationId: "main",
+    quantity: 1, unitCostCents: 250, reference: "job-one", at: "t",
+  });
+  assert.equal(issued.costCents, 100);
+  assert.equal(issued.movement.unitCostCents, 100);
+  assert.equal(issued.movement.valueCents, 100);
+  assert.deepEqual(issued.remaining, { quantity: 0, valueCents: 0 });
+  movements = [...movements, issued.movement];
+  assert.deepEqual(purchasing.stockOnHand(movements, "widget", "main"), { quantity: 0, valueCents: 0 });
+  const rec = purchasing.reconcilePurchasing({ po, movements });
+  assert.deepEqual([rec.onHandQuantity, rec.onHandValueCents, rec.productionCostCents, rec.balanced], [0, 0, 100, true]);
+
+  // Weighted average with a rounding residual: 3 units carrying
+  // 100 cents. Issuing 1 moves 33, the last 2 clear the other 67,
+  // and production totals the 100 received. No caller cost at all
+  // is fine; it is not an input to valuation.
+  const poA = { id: "po-a", itemId: "gadget", locationId: "main", quantity: 1, unitCostCents: 34, approved: true };
+  const poB = { id: "po-b", itemId: "gadget", locationId: "main", quantity: 2, unitCostCents: 33, approved: true };
+  let pool = [purchasing.receiveStock({ po: poA, movements: [], receiptKey: "a", quantity: 1, at: "t" }).movement];
+  pool = [...pool, purchasing.receiveStock({ po: poB, movements: pool, receiptKey: "b", quantity: 2, at: "t" }).movement];
+  assert.deepEqual(purchasing.stockOnHand(pool, "gadget", "main"), { quantity: 3, valueCents: 100 });
+  const first = purchasing.issueStock({
+    movements: pool, kind: "consumption", itemId: "gadget", locationId: "main",
+    quantity: 1, unitCostCents: 9999, reference: "job-a", at: "t",
+  });
+  assert.equal(first.costCents, 33);
+  assert.deepEqual(first.remaining, { quantity: 2, valueCents: 67 });
+  pool = [...pool, first.movement];
+  const rest = purchasing.issueStock({
+    movements: pool, kind: "consumption", itemId: "gadget", locationId: "main",
+    quantity: 2, reference: "job-b", at: "t",
+  });
+  assert.equal(rest.costCents, 67);
+  assert.deepEqual(rest.remaining, { quantity: 0, valueCents: 0 });
+  pool = [...pool, rest.movement];
+  assert.deepEqual(purchasing.stockOnHand(pool, "gadget", "main"), { quantity: 0, valueCents: 0 });
+  assert.equal(first.costCents + rest.costCents, 100);
+
+  // A vendor return attributed to one PO derives that PO's receipt
+  // cost, not the pool average (1100) and not the caller's 2500.
+  const po1 = { id: "po-1", itemId: "widget", locationId: "main", quantity: 10, unitCostCents: 1000, approved: true };
+  const po2 = { id: "po-2", itemId: "widget", locationId: "main", quantity: 10, unitCostCents: 1200, approved: true };
+  let shelf = [purchasing.receiveStock({ po: po1, movements: [], receiptKey: "s1", quantity: 10, at: "t" }).movement];
+  shelf = [...shelf, purchasing.receiveStock({ po: po2, movements: shelf, receiptKey: "s2", quantity: 10, at: "t" }).movement];
+  const returned = purchasing.issueStock({
+    movements: shelf, kind: "vendor-return", itemId: "widget", locationId: "main",
+    quantity: 1, unitCostCents: 2500, reference: "bill-1", purchaseOrderId: "po-1", at: "t",
+  });
+  assert.equal(returned.costCents, 1000);
+  assert.deepEqual(returned.remaining, { quantity: 19, valueCents: 21000 });
+  // Attributed to a PO with no receipts here, or beyond what that
+  // PO received, the return is refused instead of guessed.
+  assert.throws(
+    () => purchasing.issueStock({
+      movements: shelf, kind: "vendor-return", itemId: "widget", locationId: "main",
+      quantity: 1, reference: "bill-2", purchaseOrderId: "po-unknown", at: "t",
+    }),
+    /no receipts for purchase order po-unknown/
+  );
+  assert.throws(
+    () => purchasing.issueStock({
+      movements: [...shelf, returned.movement], kind: "vendor-return", itemId: "widget", locationId: "main",
+      quantity: 10, reference: "bill-3", purchaseOrderId: "po-1", at: "t",
+    }),
+    /exceed the 10 received on purchase order po-1/
+  );
+  // Even exhausting the whole shelf does not let an unknown PO
+  // take the credit.
+  assert.throws(
+    () => purchasing.issueStock({
+      movements: shelf, kind: "vendor-return", itemId: "widget", locationId: "main",
+      quantity: 20, reference: "bill-4", purchaseOrderId: "po-unknown", at: "t",
+    }),
+    /no receipts for purchase order po-unknown/
+  );
+  // Reversing a derived issue restores its exact recorded total.
+  const reversal = purchasing.reverseMovement({ movements: [...pool], movementId: rest.movement.id, at: "t" });
+  assert.equal(reversal.valueCents, 67);
+  assert.deepEqual(
+    purchasing.stockOnHand([...pool, reversal], "gadget", "main"),
+    { quantity: 2, valueCents: 67 }
   );
 });
 

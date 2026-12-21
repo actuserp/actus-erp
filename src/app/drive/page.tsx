@@ -78,6 +78,7 @@ type DriveState = {
   canWrite: boolean;
   storageConfigured: boolean;
   events: DriveEvent[];
+  eventsUnavailable?: boolean;
 };
 
 const LINK_KINDS = [
@@ -132,11 +133,22 @@ export default function DrivePage() {
   const [remoteFiles, setRemoteFiles] = useState<RemoteFile[]>([]);
   const [connectScope, setConnectScope] = useState<"user" | "business">("user");
   const [exportConnectionId, setExportConnectionId] = useState("");
+  // Request sequence guards: a response from a previous provider
+  // tab (or connection) must never overwrite the current one.
+  const loadSeqRef = useRef(0);
+  const connectionsSeqRef = useRef(0);
+  const remoteSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const connectionsAbortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const versionInputRef = useRef<HTMLInputElement>(null);
   const { confirm, confirmModal } = useConfirm();
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     const params = new URLSearchParams();
     const entity = currentEntity();
     if (entity) params.set("entity", entity);
@@ -144,8 +156,15 @@ export default function DrivePage() {
     if (search.trim()) params.set("search", search.trim());
     if (trashed) params.set("trashed", "1");
     params.set("provider", provider);
-    const res = await guardedFetch("/api/drive?" + params.toString());
+    let res: Response;
+    try {
+      res = await guardedFetch("/api/drive?" + params.toString(), { signal: controller.signal });
+    } catch {
+      return; // Aborted by a newer load (tab switch); ignore.
+    }
+    if (seq !== loadSeqRef.current) return; // Stale tab response.
     const body = (await res.json().catch(() => null)) as (DriveState & { error?: string }) | null;
+    if (seq !== loadSeqRef.current) return;
     if (!res.ok || !body || body.error) {
       setError(body?.error || "Drive could not load. Try again in a moment.");
       return;
@@ -155,19 +174,47 @@ export default function DrivePage() {
   }, [folderId, search, trashed, provider]);
 
   const loadConnections = useCallback(async () => {
+    const seq = ++connectionsSeqRef.current;
+    connectionsAbortRef.current?.abort();
+    const controller = new AbortController();
+    connectionsAbortRef.current = controller;
+    const forProvider = provider;
     const params = new URLSearchParams();
     const entity = currentEntity();
     if (entity) params.set("entity", entity);
-    const res = await guardedFetch("/api/drive/connections?" + params.toString());
+    let res: Response;
+    try {
+      res = await guardedFetch("/api/drive/connections?" + params.toString(), { signal: controller.signal });
+    } catch {
+      return; // Aborted by a newer load (tab switch); ignore.
+    }
+    if (seq !== connectionsSeqRef.current) return; // Stale tab response.
     const body = (await res.json().catch(() => null)) as (ConnectionsState & { error?: string }) | null;
-    if (!res.ok || !body || body.error) return;
+    if (seq !== connectionsSeqRef.current || !res.ok || !body || body.error) return;
     setConnectionsState(body);
     setConnectionId((current) => {
-      if (current && body.connections.some((c) => c.id === current && c.provider === provider && c.state === "connected")) return current;
-      const first = body.connections.find((c) => c.provider === provider && c.state === "connected");
+      if (current && body.connections.some((c) => c.id === current && c.provider === forProvider && c.state === "connected")) return current;
+      const first = body.connections.find((c) => c.provider === forProvider && c.state === "connected");
       return first ? first.id : "";
     });
   }, [provider]);
+
+  // Switching tabs clears the selected connection immediately, so
+  // an upload can never go to the previous tab's drive while the
+  // new tab's connections load. In-flight responses are invalidated.
+  const switchProvider = useCallback((next: DriveProviderId) => {
+    loadSeqRef.current += 1;
+    connectionsSeqRef.current += 1;
+    remoteSeqRef.current += 1;
+    loadAbortRef.current?.abort();
+    connectionsAbortRef.current?.abort();
+    setConnectionId("");
+    setExportConnectionId("");
+    setRemoteFiles([]);
+    setDetail(null);
+    setTrashed(false);
+    setProvider(next);
+  }, []);
 
   useEffect(() => {
     void loadConnections();
@@ -177,7 +224,7 @@ export default function DrivePage() {
     try {
       const params = new URLSearchParams(window.location.search);
       const wanted = params.get("provider");
-      if (wanted === "google" || wanted === "microsoft" || wanted === "actus") setProvider(wanted);
+      if (wanted === "google" || wanted === "microsoft" || wanted === "actus") switchProvider(wanted);
       const connected = params.get("connected");
       const driveError = params.get("driveError");
       if (connected) setNotice(connected + " connected. Pick the connection below to see its files.");
@@ -185,6 +232,8 @@ export default function DrivePage() {
     } catch {
       // Plain Drive load.
     }
+    // Runs once on mount; switchProvider is stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -240,7 +289,10 @@ export default function DrivePage() {
 
   async function listRemote() {
     if (!connectionId) return;
-    const json = await actConnections({ action: "list-remote", connectionId });
+    const seq = ++remoteSeqRef.current;
+    const forConnectionId = connectionId;
+    const json = await actConnections({ action: "list-remote", connectionId: forConnectionId });
+    if (seq !== remoteSeqRef.current) return; // Tab or connection changed meanwhile.
     if (json) setRemoteFiles((json.files as RemoteFile[]) || []);
   }
 
@@ -250,7 +302,9 @@ export default function DrivePage() {
       setError("Google Picker is not configured on this install yet. An Admin adds the Picker API key and app ID, then existing Google files can be picked here.");
       return;
     }
+    const seq = remoteSeqRef.current;
     const json = await actConnections({ action: "picker-token", connectionId });
+    if (seq !== remoteSeqRef.current) return; // Tab or connection changed meanwhile.
     const accessToken = json && typeof json.accessToken === "string" ? json.accessToken : "";
     if (!accessToken) return;
     const w = window as unknown as {
@@ -292,6 +346,7 @@ export default function DrivePage() {
       builder.setAppId(picker.appId);
       builder.enableFeature(gp.Feature.MULTISELECT_ENABLED);
       builder.setCallback((data: { action?: string; docs?: Record<string, unknown>[] }) => {
+        if (seq !== remoteSeqRef.current) return; // Picked for a tab no longer shown.
         if (data.action !== gp.Action.PICKED || !data.docs?.length) return;
         setRemoteFiles(
           data.docs.map((doc) => ({
@@ -312,20 +367,39 @@ export default function DrivePage() {
     }
   }
 
+  const selectedConnection =
+    provider === "actus"
+      ? null
+      : connectionsState?.connections.find(
+          (c) => c.id === connectionId && c.provider === provider && c.state === "connected"
+        ) ?? null;
+  // Upload stays disabled until the visible tab, the loaded file
+  // list, and (for external providers) the selected connection all
+  // agree on the destination.
+  const uploadReady =
+    Boolean(state) && state?.provider === provider && (provider === "actus" || Boolean(selectedConnection));
+
   async function uploadOne(file: File, existingFileId?: string) {
     if (!state) return;
+    if (!existingFileId && !uploadReady) {
+      setError("Wait for this tab to finish loading and pick its connection, then upload.");
+      return;
+    }
     if (provider !== "actus" && !existingFileId) {
-      if (!connectionId) {
-        setError("Connect and pick a drive connection first, then upload.");
+      if (!selectedConnection || !uploadReady) {
+        setError("Connect and pick a drive connection for this tab first, then upload.");
         return;
       }
+      const destinationProvider = provider;
+      const destinationConnectionId = selectedConnection.id;
       setBusy(true);
       setError("");
       try {
         const form = new FormData();
         form.set("file", file);
         form.set("entity", state.entity);
-        form.set("connectionId", connectionId);
+        form.set("connectionId", destinationConnectionId);
+        form.set("expectedProvider", destinationProvider);
         const res = await guardedFetch("/api/drive/connections", { method: "POST", body: form });
         const json = (await res.json().catch(() => null)) as { error?: string } | null;
         if (!res.ok || json?.error) {
@@ -382,6 +456,7 @@ export default function DrivePage() {
         const form = new FormData();
         form.set("file", file);
         form.set("entity", state.entity);
+        form.set("expectedProvider", "actus");
         if (existingFileId) form.set("fileId", existingFileId);
         else form.set("folderId", folderId);
         const res = await guardedFetch("/api/drive/upload", { method: "POST", body: form });
@@ -493,12 +568,7 @@ export default function DrivePage() {
               role="tab"
               aria-selected={provider === item.id}
               className={"btn" + (provider === item.id ? " btn-primary" : "")}
-              onClick={() => {
-                setProvider(item.id);
-                setDetail(null);
-                setRemoteFiles([]);
-                setTrashed(false);
-              }}
+              onClick={() => switchProvider(item.id)}
             >
               {item.label}
             </button>
@@ -554,7 +624,7 @@ export default function DrivePage() {
               <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
                 <label>
                   Connection{" "}
-                  <select value={connectionId} onChange={(e) => { setConnectionId(e.target.value); setRemoteFiles([]); }}>
+                  <select value={connectionId} onChange={(e) => { remoteSeqRef.current += 1; setConnectionId(e.target.value); setRemoteFiles([]); }}>
                     <option value="">Pick a connection</option>
                     {connectionsState.connections
                       .filter((c) => c.provider === provider)
@@ -598,6 +668,20 @@ export default function DrivePage() {
               </div>
             ) : (
               <p>No connection yet for this provider.</p>
+            )}
+            {selectedConnection ? (
+              <p className="drive-notice">
+                Uploads on this tab go to {selectedConnection.providerLabel} ·{" "}
+                {selectedConnection.accountLabel || selectedConnection.ownerName} (
+                {selectedConnection.scope === "business" ? "business drive, shared in this business" : "my drive, private to " + selectedConnection.ownerName}
+                ). Import copy is different: it puts a copy in Actus Drive, where everyone in this business who can
+                open Drive can see it.
+              </p>
+            ) : (
+              <p className="drive-notice">
+                Pick a connected {provider === "google" ? "Google Drive" : "Microsoft OneDrive"} connection above
+                before uploading. Upload stays off until the destination account is shown here.
+              </p>
             )}
             {remoteFiles.length ? (
               <ul>
@@ -706,7 +790,13 @@ export default function DrivePage() {
                 New folder
               </button>
               ) : null}
-              <button type="button" className="btn btn-primary" disabled={busy} onClick={() => fileInputRef.current?.click()}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy || !uploadReady}
+                title={uploadReady ? undefined : "Pick this tab's connected drive first"}
+                onClick={() => fileInputRef.current?.click()}
+              >
                 Upload files
               </button>
               <input
@@ -907,6 +997,7 @@ export default function DrivePage() {
                   type="button"
                   className="btn"
                   disabled={busy}
+                  title="Import puts a copy in Actus Drive, where everyone in this business who can open Drive can see it."
                   onClick={async () => {
                     if (
                       await actConnections({
@@ -932,7 +1023,7 @@ export default function DrivePage() {
                         .filter((c) => c.state === "connected")
                         .map((c) => (
                           <option key={c.id} value={c.id}>
-                            {c.providerLabel} · {c.scope === "business" ? "Business" : c.ownerName}
+                            {c.providerLabel} · {c.accountLabel || c.ownerName} · {c.scope === "business" ? "Business" : "My drive"}
                           </option>
                         ))}
                     </select>
@@ -1170,7 +1261,12 @@ export default function DrivePage() {
           </section>
         ) : null}
 
-        {state?.events.length ? (
+        {state?.eventsUnavailable ? (
+          <section className="drive-events">
+            <h2>Recent Drive activity</h2>
+            <p>Drive activity is unavailable right now. Files above are unaffected; try again in a moment.</p>
+          </section>
+        ) : state?.events.length ? (
           <section className="drive-events">
             <h2>Recent Drive activity</h2>
             <ul>
