@@ -111,9 +111,15 @@ export async function GET(request: Request) {
         search: search || undefined,
         provider,
         viewerUserId: session.userId,
-      }).catch(() => listDriveFiles(db, entity, { folderId, trashed, search: search || undefined })),
+      }).catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        if (!/relation .* does not exist|column .* does not exist|no such table/i.test(message)) throw err;
+        return provider && provider !== "actus"
+          ? []
+          : listDriveFiles(db, entity, { folderId, trashed, search: search || undefined });
+      }),
       driveUsageBytes(db, entity),
-      listDriveEvents(db, entity, 30),
+      listDriveEvents(db, entity, 30, session.userId).catch(() => listDriveEvents(db, entity, 30)),
       folderId && !trashed ? driveFolderPath(db, entity, folderId) : Promise.resolve([]),
     ]);
     const visibleFolders = trashed || search ? folders : folders.filter((f) => f.parentId === folderId);

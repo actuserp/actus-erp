@@ -152,7 +152,11 @@ test("migration 0044 is additive and tokens stay out of backups", () => {
   assert.ok(migration.includes("CREATE TABLE IF NOT EXISTS drive_connections"));
   assert.ok(migration.includes("CREATE TABLE IF NOT EXISTS drive_oauth_attempts"));
   assert.ok(migration.includes("ALTER TABLE drive_files ADD COLUMN IF NOT EXISTS provider"));
-  assert.ok(!BACKUP_TABLES.drive_connections, "connections never back up");
+  assert.ok(BACKUP_TABLES.drive_connections, "connection identity backs up");
+  assert.ok(
+    !BACKUP_TABLES.drive_connections.cols.some((c) => /token/.test(c.name)),
+    "connection tokens never back up"
+  );
   assert.ok(!BACKUP_TABLES.drive_oauth_attempts, "attempts never back up");
   assert.ok(BACKUP_TABLES.drive_provider_settings, "policy backs up");
   const providerCol = BACKUP_TABLES.drive_files.cols.find((c) => c.name === "provider");
@@ -166,6 +170,7 @@ test("pre-0044 backup rows restore as Actus Drive files", () => {
     void spec;
   }
   delete tables.drive_provider_settings;
+  delete tables.drive_connections;
   tables.drive_files = [
     {
       id: "dfile-1", entity_id: "Entity 8", folder_id: "", name: "a.pdf", storage_name: "drive-dfile-1-v1-abc123.pdf",
@@ -177,6 +182,7 @@ test("pre-0044 backup rows restore as Actus Drive files", () => {
   assert.equal(result.ok, true, JSON.stringify(result.errors ?? []));
   assert.equal(tables.drive_files[0].provider, "actus");
   assert.deepEqual(tables.drive_provider_settings, []);
+  assert.deepEqual(tables.drive_connections, []);
 });
 
 test("routes and page wiring: shell, guards, no token responses", () => {
@@ -232,6 +238,8 @@ test("scratch database: connect, link, privacy, quota, disconnect", async (t) =>
   process.env.DATABASE_URL = scratch.url;
   const dbMod = await import("../src/lib/db.ts");
   const db = dbMod.getDb();
+  const { seedDatabase } = await import("../src/lib/seed.ts");
+  await seedDatabase(db);
   try {
     const entity = "Entity 8";
     // Attempt lifecycle: start, consume once, replay finds nothing.
@@ -353,6 +361,50 @@ test("scratch database: connect, link, privacy, quota, disconnect", async (t) =>
     assert.equal(after.accessTokenEnc, "");
     assert.equal(after.refreshTokenEnc, "");
     assert.ok(await drive.getDriveFile(db, entity, linked.id, "u1"), "link record stays as history");
+
+    // Activity privacy: private linked file events stay private.
+    const ownerEvents = await drive.listDriveEvents(db, entity, 50, "u1");
+    assert.ok(ownerEvents.some((e) => e.fileId === linked.id), "owner sees linked activity");
+    const otherEvents = await drive.listDriveEvents(db, entity, 50, "u2");
+    assert.ok(!otherEvents.some((e) => e.fileId === linked.id), "other users do not see private activity");
+    assert.ok(!otherEvents.some((e) => e.detail.includes("Quote.pdf")), "private filename does not leak");
+
+    // OneDrive upload always uses a rename-conflict upload session.
+    const msConn = await providers.saveDriveConnection(db, {
+      entityId: entity,
+      provider: "microsoft",
+      scope: "user",
+      ownerUserId: "u1",
+      ownerName: "Owner One",
+      accountLabel: "owner@example.com",
+      tokens: {
+        accessToken: "ms-access",
+        refreshToken: "ms-refresh",
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        scope: "Files.ReadWrite.AppFolder offline_access",
+      },
+    });
+    let sessionBody = "";
+    const msFetch = async (url, init) => {
+      const u = String(url);
+      if (u.includes("createUploadSession")) {
+        sessionBody = String(init.body);
+        return jsonResponse({ uploadUrl: "https://upload.example/session-1" });
+      }
+      if (u === "https://upload.example/session-1") {
+        assert.ok(String(init.headers["Content-Range"]).startsWith("bytes 0-"));
+        return jsonResponse({ id: "m-new", name: "Export (2).pdf", size: 9, cTag: "c1", file: { mimeType: "application/pdf" }, webUrl: "https://onedrive.example/m-new" });
+      }
+      throw new Error("unexpected fetch " + u);
+    };
+    const msUploaded = await providers.uploadRemoteFile(
+      db,
+      msConn,
+      { name: "Export.pdf", contentType: "application/pdf", bytes: Buffer.from("pdf-bytes") },
+      msFetch
+    );
+    assert.ok(sessionBody.includes("conflictBehavior") && sessionBody.includes("rename"), sessionBody);
+    assert.equal(msUploaded.name, "Export (2).pdf", "provider rename result is kept");
 
     // Policy round trip.
     await providers.setDriveProviderPolicy(db, entity, { googleEnabled: false, microsoftEnabled: true }, "Admin");

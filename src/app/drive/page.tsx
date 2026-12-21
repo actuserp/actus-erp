@@ -162,7 +162,7 @@ export default function DrivePage() {
     if (!res.ok || !body || body.error) return;
     setConnectionsState(body);
     setConnectionId((current) => {
-      if (current && body.connections.some((c) => c.id === current && c.state === "connected")) return current;
+      if (current && body.connections.some((c) => c.id === current && c.provider === provider && c.state === "connected")) return current;
       const first = body.connections.find((c) => c.provider === provider && c.state === "connected");
       return first ? first.id : "";
     });

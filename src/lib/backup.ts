@@ -13,10 +13,11 @@
 //   that are backed up, on export and again on restore, so an old
 //   backup cannot replant plaintext (audit Batch 1).
 // - meta: the seeded marker and internal counters stay with the install.
-// - drive_connections, drive_oauth_attempts: encrypted OAuth tokens
-//   and short-lived connect attempts (migration 0044). Linked file
-//   records and the provider policy back up; users reconnect after a
-//   restore.
+// - drive_oauth_attempts: short-lived connect attempts (migration
+//   0044). Drive connection identity backs up without tokens, so
+//   linked files keep their connection and reconnecting restores
+//   access under the same connection id; the tokens themselves
+//   never leave the install.
 // - social_connections, simplefin_connections: encrypted credentials
 //   tied to this install's key; restoring them elsewhere would not
 //   work, and a backup file is not a safe place for them.
@@ -597,8 +598,21 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
     ],
     orderBy: "entity_id, name, id",
   },
-  // Drive provider policy (migration 0044). The connections and
-  // their tokens never back up; the Admin on/off choice does.
+  // Drive connections (migration 0044): identity metadata only.
+  // Token columns are deliberately absent from this spec, so a
+  // backup can never carry them. Restored rows read as
+  // needs_reauth (scrubBackupSecrets) until the owner reconnects,
+  // which reuses the same connection id and revives linked files.
+  drive_connections: {
+    cols: [
+      { name: "id" }, { name: "entity_id" }, { name: "provider" }, { name: "scope" },
+      { name: "owner_user_id" }, { name: "owner_name" }, { name: "account_label" },
+      { name: "state" }, { name: "sync_mode" }, { name: "root_folder_remote_id" },
+      { name: "created_at" }, { name: "updated_at" },
+    ],
+    orderBy: "entity_id, provider, scope, owner_user_id",
+  },
+  // Drive provider policy (migration 0044).
   drive_provider_settings: {
     cols: [
       { name: "entity_id" }, { name: "google_enabled", num: true },
@@ -1082,6 +1096,14 @@ export function scrubBackupSecrets(tables: Record<string, Record<string, unknown
     row.token = null;
     row.token_hash = null;
   }
+  for (const row of tables.drive_connections ?? []) {
+    // Identity only: a restored connection has no tokens, so it
+    // must not claim to be connected.
+    if (row.state === "connected" || row.state === "connecting") row.state = "needs_reauth";
+    delete row.access_token_enc;
+    delete row.refresh_token_enc;
+    delete row.access_token_expires_at;
+  }
   for (const row of tables.payroll_originator_settings ?? []) {
     row.routing_number = "";
   }
@@ -1169,7 +1191,7 @@ export function validateBackup(data: unknown): { ok: true; data: BackupData } | 
         // Migration 0043 (Actus Drive) likewise.
         "drive_folders", "drive_files", "drive_file_versions", "drive_shares", "drive_events",
         // Migration 0044 (Drive providers) likewise.
-        "drive_provider_settings",
+        "drive_connections", "drive_provider_settings",
       ].includes(name)) {
         tables[name] = [];
         continue;

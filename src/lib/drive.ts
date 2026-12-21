@@ -206,10 +206,29 @@ export async function logDriveEvent(
   }
 }
 
-export async function listDriveEvents(db: ActusDb, entityId: string, limit = 50): Promise<DriveEvent[]> {
+export async function listDriveEvents(
+  db: ActusDb,
+  entityId: string,
+  limit = 50,
+  viewerUserId?: string
+): Promise<DriveEvent[]> {
+  // File events follow file visibility: a private user-connection
+  // file's name and activity stay private to its owner. Events for
+  // purged files (no file row left to check) stay hidden rather
+  // than leaking a name; folder and provider events have no file.
+  const viewerClause =
+    viewerUserId === undefined
+      ? ""
+      : " AND (file_id = '' OR file_id IN (SELECT id FROM drive_files WHERE entity_id = ? AND " +
+        "(COALESCE(NULLIF(provider, ''), 'actus') = 'actus' OR connection_id IN " +
+        "(SELECT id FROM drive_connections WHERE entity_id = ? AND (scope = 'business' OR owner_user_id = ?)))))";
+  const params: (string | number)[] =
+    viewerUserId === undefined
+      ? [entityId, Math.min(200, Math.max(1, limit))]
+      : [entityId, entityId, entityId, viewerUserId, Math.min(200, Math.max(1, limit))];
   const rows = (await db
-    .prepare("SELECT * FROM drive_events WHERE entity_id = ? ORDER BY created_at DESC LIMIT ?")
-    .all(entityId, Math.min(200, Math.max(1, limit)))) as Record<string, unknown>[];
+    .prepare(`SELECT * FROM drive_events WHERE entity_id = ?${viewerClause} ORDER BY created_at DESC LIMIT ?`)
+    .all(...params)) as Record<string, unknown>[];
   return rows.map((row) => ({
     id: text(row.id),
     fileId: text(row.file_id),
@@ -538,15 +557,24 @@ export async function createExternalDriveFile(
   };
   await db
     .prepare(
-      "INSERT INTO drive_files (id, entity_id, folder_id, name, storage_name, provider, connection_id, remote_id, remote_version, remote_modified_at, web_url, content_type, size_bytes, owner_id, owner_name, link_kind, link_id, link_label, current_version, created_at, updated_at, trashed_at) VALUES (?, ?, '', ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, '')"
+      "INSERT INTO drive_files (id, entity_id, folder_id, name, storage_name, provider, connection_id, remote_id, remote_version, remote_modified_at, web_url, content_type, size_bytes, owner_id, owner_name, link_kind, link_id, link_label, current_version, created_at, updated_at, trashed_at) VALUES (?, ?, '', ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, '') ON CONFLICT (entity_id, connection_id, remote_id) WHERE remote_id <> '' DO NOTHING"
     )
     .run(
       file.id, entityId, file.name, file.provider, file.connectionId, file.remoteId, file.remoteVersion,
       file.remoteModifiedAt, file.webUrl, file.contentType, file.sizeBytes, file.ownerId, file.ownerName,
       file.linkKind, file.linkId, file.linkLabel, now, now
     );
+  const stored = await getDriveFile(db, entityId, file.id);
+  if (!stored) {
+    // A concurrent link won the unique index; return that record.
+    const winner = (await db
+      .prepare("SELECT * FROM drive_files WHERE entity_id = ? AND connection_id = ? AND remote_id = ?")
+      .get(entityId, input.connectionId, input.remoteId)) as Record<string, unknown> | undefined;
+    if (winner) return fileFromRow(winner);
+    throw new Error("That file could not be linked. Try again.");
+  }
   await logDriveEvent(db, entityId, file.id, "linked-" + file.provider, file.ownerName, file.name);
-  return file;
+  return stored;
 }
 
 /** Add a new version to an existing file; older versions stay. */

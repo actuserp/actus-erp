@@ -64,8 +64,10 @@ app per provider for this install and set the server environment:
 - `ACTUS_AI_KEY` must be set in production: connection tokens are
   encrypted with that key family, stored per connection, never
   returned by an API, never logged, and excluded from backups.
-  Restoring a backup therefore never restores provider tokens; users
-  reconnect after a restore.
+  Connection identity (provider, scope, owner, account label) does
+  back up without tokens, so linked files keep their connection;
+  after a restore the connection reads as needs reconnecting, and
+  reconnecting revives the same connection and its linked files.
 
 Self-deploy users register their own provider apps, or use Actus
 Drive only. A hosted deploy uses the operator's registered apps;

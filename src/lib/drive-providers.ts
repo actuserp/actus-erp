@@ -31,7 +31,7 @@ import crypto from "node:crypto";
 import type { ActusDb } from "./db";
 import { decryptApiKey, encryptApiKey } from "./ai-crypto";
 import { READ_ONLY_ROLES } from "./write-guards";
-import { logDriveEvent, type DriveProviderId } from "./drive";
+import { DRIVE_MAX_FILE_BYTES, logDriveEvent, type DriveProviderId } from "./drive";
 
 export type ExternalProviderId = Exclude<DriveProviderId, "actus">;
 export type ConnectionScope = "user" | "business";
@@ -238,6 +238,11 @@ export type RemoteDriveFile = {
   canDownload: boolean;
 };
 
+function safeWebUrl(value: unknown): string {
+  const url = String(value ?? "");
+  return /^https:\/\//i.test(url) ? url : "";
+}
+
 export function normalizeGoogleFile(g: Record<string, unknown>, connectionId: string): RemoteDriveFile {
   const mime = String(g.mimeType ?? "");
   const caps = (g.capabilities ?? {}) as Record<string, unknown>;
@@ -250,7 +255,7 @@ export function normalizeGoogleFile(g: Record<string, unknown>, connectionId: st
     sizeBytes: Number(g.size) || 0,
     remoteVersion: String(g.headRevisionId ?? g.version ?? g.md5Checksum ?? ""),
     remoteModifiedAt: String(g.modifiedTime ?? ""),
-    webUrl: String(g.webViewLink ?? ""),
+    webUrl: safeWebUrl(g.webViewLink),
     isFolder: mime === "application/vnd.google-apps.folder",
     canDownload: caps.canDownload !== false,
   };
@@ -267,7 +272,7 @@ export function normalizeMicrosoftFile(m: Record<string, unknown>, connectionId:
     sizeBytes: Number(m.size) || 0,
     remoteVersion: String(m.cTag ?? m.eTag ?? ""),
     remoteModifiedAt: String(m.lastModifiedDateTime ?? ""),
-    webUrl: String(m.webUrl ?? ""),
+    webUrl: safeWebUrl(m.webUrl),
     isFolder: Boolean(m.folder),
     canDownload: Boolean(m.file),
   };
@@ -669,6 +674,13 @@ export async function connectionAccessToken(
           conn.entityId,
           conn.id
         );
+      // Keep the caller's copy current: Microsoft rotates refresh
+      // tokens, so a second call in the same request must not
+      // present the token that was just replaced.
+      conn.accessTokenEnc = encryptApiKey(tokens.accessToken);
+      conn.refreshTokenEnc = encryptApiKey(tokens.refreshToken);
+      conn.accessTokenExpiresAt = tokens.expiresAt;
+      conn.state = "connected";
       return tokens.accessToken;
     } catch (err) {
       await markConnectionState(db, conn, "needs_reauth").catch(() => undefined);
@@ -885,7 +897,26 @@ export async function downloadRemoteFile(
   if (!res.ok) {
     throw new Error(DRIVE_PROVIDERS[conn.provider].label + " download failed (" + res.status + ").");
   }
-  const bytes = Buffer.from(await res.arrayBuffer());
+  const declared = Number(res.headers.get("content-length")) || 0;
+  if (declared > DRIVE_MAX_FILE_BYTES) {
+    throw new Error("That file is over the 100 MB Actus Drive limit.");
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  if (res.body) {
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > DRIVE_MAX_FILE_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error("That file is over the 100 MB Actus Drive limit.");
+      }
+      chunks.push(Buffer.from(value));
+    }
+  }
+  const bytes = Buffer.concat(chunks);
   return { bytes, contentType: res.headers.get("content-type") || contentType, name };
 }
 
@@ -951,36 +982,20 @@ export async function uploadRemoteFile(
     if (!put.ok || !created) throw new Error("Google Drive upload failed (" + put.status + ").");
     return normalizeGoogleFile(created, conn.id);
   }
-  // OneDrive app folder. Unique name first: simple PUT overwrites.
-  const existing = await listRemoteFiles(db, conn, fetchImpl).catch(() => [] as RemoteDriveFile[]);
-  const taken = new Set(existing.map((f) => f.name.toLowerCase()));
-  let unique = name;
-  if (taken.has(unique.toLowerCase())) {
-    const dot = name.lastIndexOf(".");
-    const stem = dot > 0 ? name.slice(0, dot) : name;
-    const ext = dot > 0 ? name.slice(dot) : "";
-    for (let n = 2; taken.has(unique.toLowerCase()); n++) unique = stem + " (" + n + ")" + ext;
-  }
-  const putUrl =
-    "https://graph.microsoft.com/v1.0/me/drive/special/approot:/" + encodeURIComponent(unique) + ":/content";
-  if (input.bytes.length <= 4 * 1024 * 1024) {
-    const created = await providerJson(conn.provider, putUrl, accessToken, fetchImpl, {
-      method: "PUT",
-      headers: { "Content-Type": input.contentType || "application/octet-stream" },
-      body: new Uint8Array(input.bytes),
-    });
-    return normalizeMicrosoftFile(created, conn.id);
-  }
-  // Upload session with 320 KiB-multiple chunks for larger files.
+  // OneDrive app folder. Every upload goes through an upload
+  // session with conflictBehavior rename, so the provider itself
+  // renames on a name clash atomically. A list-then-PUT check
+  // cannot promise that: listing can fail or race, and simple PUT
+  // replaces same-name contents.
   const session = await providerJson(
     conn.provider,
-    "https://graph.microsoft.com/v1.0/me/drive/special/approot:/" + encodeURIComponent(unique) + ":/createUploadSession",
+    "https://graph.microsoft.com/v1.0/me/drive/special/approot:/" + encodeURIComponent(name) + ":/createUploadSession",
     accessToken,
     fetchImpl,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ item: { "@microsoft.graph.conflictBehavior": "rename", name: unique } }),
+      body: JSON.stringify({ item: { "@microsoft.graph.conflictBehavior": "rename", name } }),
     }
   );
   const uploadUrl = typeof session.uploadUrl === "string" ? session.uploadUrl : "";
