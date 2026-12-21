@@ -914,3 +914,18 @@ test("PR65 duplicate refund totals take the business posting lock first", () => 
   const finishAt = refundFn.indexOf("const finish = async");
   assert.ok(lockAt >= 0 && finishAt > lockAt, "business lock precedes every finish() duplicate path");
 });
+
+test("PR65 conflicting capacity rows stay ambiguous in queue ranking", () => {
+  const analysis = constraints.analyzeConstraintInput({
+    ...constraints.EMPTY_INPUT,
+    workQueue: queueWithTwoSteps(),
+    workQueueUsers: [{ id: "u1", name: "Uma Example", role: "Staff" }],
+    capacity: [
+      { person: "Uma Example", bookedHours: 10, availableHours: 40, week: "2026-12-14" },
+      { person: "Uma Example", bookedHours: 10, availableHours: 8, week: "2026-12-14" },
+    ],
+  }, "2026-12-16");
+  assert.ok(analysis.constraintRanking.candidates.length > 0);
+  assert.ok(analysis.constraintRanking.candidates.every((c) => c.loadRatio === null));
+  assert.ok(analysis.constraintRanking.candidates.every((c) => c.capacityConfidence === "low"));
+});

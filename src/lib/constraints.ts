@@ -1141,6 +1141,7 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
   // cancelled orders never are.
   const capacityConfidenceReasons: string[] = [];
   const capacityByPersonWeek = new Map<string, CapacityRow>();
+  const conflictingCapacityRows: CapacityRow[] = [];
   for (const row of input.capacity ?? []) {
     if (!(row.availableHours > 0 || row.bookedHours > 0)) continue;
     const key = row.person.trim().toLowerCase() + "|" + (row.week ?? "").slice(0, 10);
@@ -1150,6 +1151,7 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
       prior.availableHours === row.availableHours &&
       (prior.leaveHours ?? 0) === (row.leaveHours ?? 0) &&
       (prior.committedHours ?? 0) === (row.committedHours ?? 0);
+    if (!same) conflictingCapacityRows.push(row);
     capacityConfidenceReasons.push(same
       ? `A duplicate capacity row for ${row.person} was counted once.`
       : `Conflicting capacity rows for ${row.person} in the same week: the first row was used and the rest ignored. Fix the duplicate to trust this capacity.`);
@@ -1781,7 +1783,10 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
       stale: staleForRanking,
       asOf,
       users: input.workQueueUsers ?? [],
-      capacity: capacityRows,
+      // Conflicting duplicates stay visible to ranking so its
+      // ambiguity check rejects that person's budget instead of
+      // trusting the collapsed first row.
+      capacity: [...capacityRows, ...conflictingCapacityRows],
     });
   } else {
     const legacyCandidates: ConstraintCandidate[] = processes
