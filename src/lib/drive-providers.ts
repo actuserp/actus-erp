@@ -622,8 +622,8 @@ export async function saveDriveConnection(
 
 async function markConnectionState(db: ActusDb, conn: DriveConnection, state: ConnectionState): Promise<void> {
   await db
-    .prepare("UPDATE drive_connections SET state = ?, updated_at = ? WHERE entity_id = ? AND id = ? AND state = 'connected'")
-    .run(state, new Date().toISOString(), conn.entityId, conn.id);
+    .prepare("UPDATE drive_connections SET state = ?, updated_at = ? WHERE entity_id = ? AND id = ? AND state = 'connected' AND refresh_token_enc = ?")
+    .run(state, new Date().toISOString(), conn.entityId, conn.id, conn.refreshTokenEnc);
 }
 
 // One in-flight refresh per connection per process: Microsoft

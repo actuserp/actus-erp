@@ -445,3 +445,8 @@ test("in-flight refresh cannot undo a disconnect", () => {
   assert.ok(src.includes("if (!updated.changes)"), "discard when disconnect won");
   assert.ok(src.includes("was disconnected. Connect it again"), "refuse refreshed token");
 });
+
+test("stale refresh failure cannot invalidate a reconnected connection", () => {
+  const src = read("src/lib/drive-providers.ts");
+  assert.ok(src.includes("AND state = 'connected' AND refresh_token_enc = ?"), "state marking conditional on credential version");
+});
