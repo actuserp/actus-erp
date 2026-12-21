@@ -356,3 +356,55 @@ export function upgradePriorBackupFixture(data: unknown):
   if (!checked.ok) return checked;
   return { ok: true, data: checked.data, preservedRows: backupCounts(checked.data).totalRows };
 }
+
+// A-plan 19 guards (Dec 20, 2026): a flat allowlisted release package
+// a second operator can verify before installing. Private seed data,
+// environment files, dependencies, and build output never ship.
+
+export const RELEASE_PACKAGE_FORBIDDEN = [
+  /(^|\/)seed-data-private(\/|$)/,
+  /(^|\/)\.env($|\.)/,
+  /(^|\/)node_modules(\/|$)/,
+  /(^|\/)\.next(\/|$)/,
+  /(^|\/)\.git(\/|$)/,
+  /\.(pem|key|p12)$/i,
+] as const;
+
+export function verifyReleasePackage(entries: { path: string; size: number; sha256: string }[]) {
+  const errors: string[] = [];
+  const paths = entries.map((e) => e.path.replace(/\\/g, "/").replace(/^\.\//, ""));
+  if (entries.length === 0) errors.push("package is empty");
+  if (new Set(paths).size !== paths.length) errors.push("duplicate paths in package");
+  for (const [i, entry] of entries.entries()) {
+    const p = paths[i];
+    if (!p || p.startsWith("/") || p.split("/").includes("..")) errors.push(`unsafe path: ${entry.path}`);
+    if (RELEASE_PACKAGE_FORBIDDEN.some((re) => re.test(p)) && !p.endsWith(".env.example")) {
+      errors.push(`forbidden path in release package: ${p}`);
+    }
+    if (!Number.isSafeInteger(entry.size) || entry.size < 0) errors.push(`bad size: ${p}`);
+    if (!/^[0-9a-f]{64}$/i.test(entry.sha256)) errors.push(`bad checksum: ${p}`);
+  }
+  for (const required of ["package.json", "package-lock.json", "src/lib/version.json"]) {
+    if (!paths.includes(required)) errors.push(`missing required file: ${required}`);
+  }
+  const digest = createHash("sha256")
+    .update(entries.map((e, i) => `${paths[i]}|${e.size}|${e.sha256.toLowerCase()}`).sort().join("\n"))
+    .digest("hex");
+  return { ok: errors.length === 0, errors, digest, files: entries.length, privateSeedPaths: paths.filter((p) => p.includes("seed-data-private")).length };
+}
+
+/** A fresh self-hosted install starts blank; samples are opt-in and
+ * no platform endpoint is required for local use. */
+export function firstInstallDecision(input: {
+  sampleDataOptIn: boolean; platformEndpoint?: string; ownerCreated: boolean;
+}) {
+  return {
+    startsBlank: !input.sampleDataOptIn,
+    sampleDataLoaded: input.sampleDataOptIn === true,
+    platformRequired: false,
+    readyForOwnerSetup: !input.ownerCreated,
+    diagnostic: input.platformEndpoint
+      ? "platform endpoint configured by the operator, local use does not depend on it"
+      : "no platform dependency",
+  };
+}

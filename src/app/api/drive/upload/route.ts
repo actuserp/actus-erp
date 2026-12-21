@@ -22,8 +22,9 @@ import {
   driveUsageBytes,
   getDriveFile,
   getDriveFolder,
+  isDriveStorageReferenced,
 } from "@/lib/drive";
-import { contentTypeFor, uploadToStorage } from "@/lib/uploads";
+import { contentTypeFor, deleteFromStorage, uploadToStorage } from "@/lib/uploads";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -63,16 +64,22 @@ export async function POST(request: Request) {
     const bytes = Buffer.from(await upload.arrayBuffer());
     const existingId = typeof form.get("fileId") === "string" ? (form.get("fileId") as string) : "";
     if (existingId) {
-      const existing = await getDriveFile(db, entity, existingId);
+      const existing = await getDriveFile(db, entity, existingId, session.userId);
       if (!existing || existing.trashedAt) return authJson({ error: "File not found in this business." }, 404);
       const storageName = driveStorageName(existing.id, existing.currentVersion + 1, existing.name);
       await uploadToStorage(storageName, bytes, contentTypeFor(existing.name));
-      const file = await addDriveFileVersion(db, entity, existing, {
-        storageName,
-        contentType: contentTypeFor(existing.name),
-        sizeBytes: upload.size,
-        uploadedBy: session.name,
-      });
+      let file;
+      try {
+        file = await addDriveFileVersion(db, entity, existing, {
+          storageName,
+          contentType: contentTypeFor(existing.name),
+          sizeBytes: upload.size,
+          uploadedBy: session.name,
+        });
+      } catch (err) {
+        if (!(await isDriveStorageReferenced(db, storageName).catch(() => true))) await deleteFromStorage(storageName).catch(() => undefined);
+        throw err;
+      }
       return authJson({ file });
     }
     const folderId = typeof form.get("folderId") === "string" ? (form.get("folderId") as string) : "";
@@ -88,23 +95,29 @@ export async function POST(request: Request) {
     const fileId = "dfile-" + crypto.randomBytes(8).toString("hex");
     const storageName = driveStorageName(fileId, 1, name);
     await uploadToStorage(storageName, bytes, contentTypeFor(name));
-    const file = await createDriveFile(
-      db,
-      entity,
-      {
-        folderId,
-        name,
-        storageName,
-        contentType: contentTypeFor(name),
-        sizeBytes: upload.size,
-        ownerId: session.userId,
-        ownerName: session.name,
-        linkKind,
-        linkId,
-        linkLabel,
-      },
-      fileId
-    );
+    let file;
+    try {
+      file = await createDriveFile(
+        db,
+        entity,
+        {
+          folderId,
+          name,
+          storageName,
+          contentType: contentTypeFor(name),
+          sizeBytes: upload.size,
+          ownerId: session.userId,
+          ownerName: session.name,
+          linkKind,
+          linkId,
+          linkLabel,
+        },
+        fileId
+      );
+    } catch (err) {
+      if (!(await isDriveStorageReferenced(db, storageName).catch(() => true))) await deleteFromStorage(storageName).catch(() => undefined);
+      throw err;
+    }
     return authJson({ file });
   } catch (err) {
     return authJson({ error: driveTableError(err) }, 500);

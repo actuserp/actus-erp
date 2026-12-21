@@ -422,7 +422,7 @@ export async function processOutbox(
         linkedTitle: title,
         workflowId: trigger.workflow_id,
         triggerId: trigger.id,
-        idempotencyKey: "outbox:" + delivery.id,
+        idempotencyKey: deliveryEffectKey(delivery.id),
       }, opts.actor ?? { id: "", name: "Event outbox", role: "" }, now);
       await finishDelivery(db, delivery, { status: "delivered", runId: str(run.id) }, now);
       await auditDelivery(db, delivery.entity, delivery.id, "delivered", "outbox",
@@ -450,27 +450,54 @@ export async function processOutbox(
   return results;
 }
 
+/** A09 effect key: the one external effect a delivery may cause
+ *  (starting its run) is keyed by the delivery itself, persisted
+ *  on the run before dispatch finishes. A worker that dies after
+ *  starting the run and retries the same delivery replays this
+ *  key and gets the same run back, never a second effect. */
+export function deliveryEffectKey(deliveryId: string): string {
+  return "outbox:" + deliveryId;
+}
+
 /** Manual rerun: a separate delivery for the same trigger and
- *  source event. The automatic delivery keeps its own outcome. */
+ *  source event. The automatic delivery keeps its own outcome.
+ *  With a request key, the rerun is idempotent: a double click or
+ *  a retried request returns the same delivery instead of
+ *  queueing a second run. A new request key is a new rerun. */
 export async function rerunDelivery(
-  db: ActusDb, entity: string, deliveryId: string, actor: string, at: string = nowIso()
+  db: ActusDb, entity: string, deliveryId: string, actor: string,
+  at: string = nowIso(), requestKey = "",
 ): Promise<OutboxDelivery> {
   return inTransaction(db, async (tx) => {
     const row = (await tx.prepare("SELECT * FROM event_deliveries WHERE id=? AND entity=?")
       .get(deliveryId, entity)) as Record<string, unknown> | undefined;
     if (!row) throw new Error("That delivery does not belong to this business.");
     const original = deliveryFromRow(row);
-    const id = newId("del");
+    const key = String(requestKey ?? "").trim();
+    const digest = key
+      ? crypto.createHash("sha256")
+          .update([entity, original.id, key].join("\u0000")).digest("hex").slice(0, 32)
+      : "";
+    const id = digest ? "del-rerun-" + digest : newId("del");
+    const originKey = digest ? "manual:" + digest : "manual:" + id;
+    const before = digest
+      ? (await tx.prepare("SELECT * FROM event_deliveries WHERE id=? AND entity=?")
+          .get(id, entity)) as Record<string, unknown> | undefined
+      : undefined;
+    if (before) return deliveryFromRow(before);
     await tx.prepare(
       `INSERT INTO event_deliveries (id,entity,trigger_id,workflow_id,source_event_id,origin,origin_key,rerun_of,status,attempts,next_attempt_at,created_at,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`
     ).run(
       id, entity, original.triggerId, original.workflowId, original.sourceEventId,
-      "manual", "manual:" + id, original.id, "pending", 0, at, at, at
+      "manual", originKey, original.id, "pending", 0, at, at, at
     );
-    await auditDelivery(tx, entity, id, "manual-rerun", actor,
-      `Manual rerun of delivery ${original.id} (${original.status}).`, at);
-    const fresh = (await tx.prepare("SELECT * FROM event_deliveries WHERE id=?").get(id)) as Record<string, unknown>;
+    const fresh = (await tx.prepare("SELECT * FROM event_deliveries WHERE id=?").get(id)) as Record<string, unknown> | undefined;
+    if (!fresh) throw new Error("The manual rerun could not be queued. Try again.");
+    if (String(fresh.created_at ?? "") === at && String(fresh.updated_at ?? "") === at) {
+      await auditDelivery(tx, entity, id, "manual-rerun", actor,
+        `Manual rerun of delivery ${original.id} (${original.status}).`, at);
+    }
     return deliveryFromRow(fresh);
   });
 }
@@ -650,3 +677,64 @@ export async function scanOverdueInvoices(
 }
 
 export type { TriggerEventType };
+
+// A-plan 30 guards (Dec 20, 2026): delivery receipts, opt-outs, and
+// unknown-outcome reconciliation. External sends stay disabled by
+// default; each connector is labeled by demonstrated capability.
+
+export type DeliveryReceipt = {
+  destinationKey: string;
+  providerReceiptId: string;
+  status: "accepted" | "delivered" | "failed" | "unknown";
+  at: string;
+};
+
+/** One receipt per intended destination. A retry after a timeout
+ * that the provider already accepted returns the first receipt
+ * instead of sending again; an unknown outcome queues for
+ * reconciliation rather than a blind resend. */
+export function deliveryReceiptDecision(input: {
+  receipts: DeliveryReceipt[];
+  destinationKey: string;
+  optedOut: boolean;
+  connectionRevoked?: boolean;
+  tokenExpiresAt?: string;
+  now: string;
+  externalSendsEnabled?: boolean;
+}) {
+  if (input.externalSendsEnabled !== true) {
+    return { send: false, reason: "external sends are disabled by default", duplicate: false, reconcile: false };
+  }
+  if (input.optedOut) return { send: false, reason: "recipient opted out", duplicate: false, reconcile: false };
+  if (input.connectionRevoked) return { send: false, reason: "connection revoked", duplicate: false, reconcile: false };
+  if (input.tokenExpiresAt) {
+    const expiry = Date.parse(input.tokenExpiresAt);
+    const now = Date.parse(input.now);
+    if (!Number.isFinite(expiry) || !Number.isFinite(now) || now >= expiry) {
+      return { send: false, reason: "connection token expired", duplicate: false, reconcile: false };
+    }
+  }
+  const prior = input.receipts.find((r) => r.destinationKey === input.destinationKey);
+  if (prior && (prior.status === "accepted" || prior.status === "delivered")) {
+    return { send: false, reason: "already accepted by the provider", duplicate: true, reconcile: false, receipt: prior };
+  }
+  if (prior && prior.status === "unknown") {
+    return { send: false, reason: "delivery outcome unknown, reconcile before resending", duplicate: false, reconcile: true, receipt: prior };
+  }
+  return { send: true, reason: "no prior receipt for this destination", duplicate: false, reconcile: false };
+}
+
+/** Failed-job context for the recovery view: identifiers and error
+ * class only, never message bodies, tokens, or addresses. */
+export function redactDeliveryContext(input: { destination: string; error: string; provider?: string }) {
+  const errorClass = /timeout/i.test(input.error) ? "timeout"
+    : /rate|429/i.test(input.error) ? "rate-limited"
+    : /auth|401|403|token/i.test(input.error) ? "auth"
+    : "provider-error";
+  return {
+    destinationFingerprint: crypto.createHash("sha256").update(input.destination).digest("hex").slice(0, 12),
+    provider: input.provider ?? "unknown",
+    errorClass,
+    bodyIncluded: false,
+  };
+}

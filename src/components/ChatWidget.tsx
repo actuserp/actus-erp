@@ -14,6 +14,7 @@
 // only, read-only, and it says it does not know when the ERP data
 // does not cover the question.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 type WidgetKey = {
   id: string;
@@ -57,7 +58,7 @@ export default function ChatWidget() {
   const loadConfig = useCallback(async () => {
     try {
       const entity = currentEntity();
-      const res = await fetch("/api/ai/widget-config" + (entity ? "?entity=" + encodeURIComponent(entity) : ""));
+      const res = await guardedFetch("/api/ai/widget-config" + (entity ? "?entity=" + encodeURIComponent(entity) : ""));
       if (!res.ok) return;
       const body = (await res.json().catch(() => null)) as WidgetConfig | null;
       if (!body) return;
@@ -103,7 +104,7 @@ export default function ChatWidget() {
     const history = lines.slice(-10);
     setLines((current) => [...current, { role: "user", content: message }]);
     try {
-      const res = await fetch("/api/ai/chat", {
+      const res = await guardedFetch("/api/ai/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

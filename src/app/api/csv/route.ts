@@ -81,6 +81,7 @@ async function profitReportCsv(db: ReturnType<typeof getDb>, dbKey: string, enti
       money(j.totalCost),
       money(j.profit),
       j.margin == null ? "" : (j.margin * 100).toFixed(1),
+      j.costCoverage === "complete" ? "Complete" : "Incomplete: " + j.costCoverageNotes.join(" "),
     ]);
     const tot = jobs.reduce(
       (a, j) => ({ revenue: a.revenue + j.revenue, cost: a.cost + j.totalCost, profit: a.profit + j.profit }),
@@ -97,6 +98,7 @@ async function profitReportCsv(db: ReturnType<typeof getDb>, dbKey: string, enti
       money(tot.cost),
       money(tot.profit),
       tot.revenue > 0 ? ((tot.profit / tot.revenue) * 100).toFixed(1) : "",
+      jobs.some((j) => j.costCoverage !== "complete") ? "Incomplete: see job rows" : "Complete",
     ]);
     const unattributed = computeUnattributed({
       invoices: await seedTableRows(db, "accounting:invoices-and-payments", locationGrants),
@@ -116,8 +118,9 @@ async function profitReportCsv(db: ReturnType<typeof getDb>, dbKey: string, enti
       money(unattributed.expenses.amount),
       "",
       "",
+      "",
     ]);
-    return toCsv(["Job", "Company", "Status", "Revenue", "Time hours", "Time cost", "Expenses", "Total cost", "Profit", "Margin %"], rows);
+    return toCsv(["Job", "Company", "Status", "Revenue", "Time hours", "Time cost", "Expenses", "Total cost", "Profit", "Margin %", "Cost coverage"], rows);
   }
   const clients = computeClientProfit({
     jobs,
@@ -147,7 +150,7 @@ async function profitReportCsv(db: ReturnType<typeof getDb>, dbKey: string, enti
     money(tot.profit),
     tot.revenue > 0 ? ((tot.profit / tot.revenue) * 100).toFixed(1) : "",
   ]);
-  return toCsv(["Client", "Jobs", "Revenue", "Cost", "Profit", "Margin %"], rows);
+  return toCsv(["Client", "Jobs", "Revenue", "Cost", "Profit", "Margin %", "Cost coverage"], rows);
 }
 
 async function seedTableRows(

@@ -21,6 +21,7 @@
 
 import { Suspense, useCallback, useEffect, useState } from "react";
 import StandaloneShell from "@/components/StandaloneShell";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 type BackupCounts = {
   databases: number;
@@ -85,7 +86,7 @@ function BackupInner() {
   // truth for the date shown below (Batch 5). Every download records a
   // row there, so this line and the table always agree.
   const fetchLatest = useCallback(() => {
-    fetch("/api/backup/latest")
+    guardedFetch("/api/backup/latest")
       .then((res) => (res.ok ? res.json() : null))
       .then((body) => {
         if (body && typeof body === "object") {
@@ -144,7 +145,7 @@ function BackupInner() {
         setError("The two passphrases do not match.");
         return;
       }
-      const res = await fetch("/api/backup", {
+      const res = await guardedFetch("/api/backup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ passphrase: pass }),
@@ -193,7 +194,7 @@ function BackupInner() {
     setError("");
     setNotice("");
     try {
-      const res = await fetch("/api/backup/restore", {
+      const res = await guardedFetch("/api/backup/restore", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(restoreBody({ preview: true })),
@@ -228,7 +229,7 @@ function BackupInner() {
     setError("");
     setNotice("");
     try {
-      const res = await fetch("/api/backup/restore", {
+      const res = await guardedFetch("/api/backup/restore", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(restoreBody({ acknowledgeLoss: true })),

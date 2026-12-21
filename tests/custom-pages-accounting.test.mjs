@@ -115,7 +115,7 @@ function loadCustomPages(seedData, activeEntity, entities) {
     "ICONS", "$", "document", "seedDb",
     // Column headers (Dec 11, 2026): schemaFor applies the stored column
     // order, and seedVisibleRows only searches columns the user can see.
-    "COLUMN_ORDERS", "COLUMN_ACCESS", "currentUserRole",
+    "COLUMN_ORDERS", "COLUMN_ACCESS", "currentUserRole", "previewFetch",
     src
   );
   const fns = factory(
@@ -143,7 +143,10 @@ function loadCustomPages(seedData, activeEntity, entities) {
     () => pageInner,
     { querySelectorAll: () => [] },
     seedDb,
-    {}, {}, () => ""
+    {}, {}, () => "",
+    // A01: period-close panel loads through previewFetch; the
+    // fixture is not previewing, so it behaves as fetch.
+    (...args) => fetch(...args)
   );
   return {
     ...fns, state, pageInner, calls,

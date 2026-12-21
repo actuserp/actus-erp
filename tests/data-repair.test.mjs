@@ -282,7 +282,7 @@ test("source: roles members and the pipeline snapshot are computed live from the
 test("source: the payroll page detects the bad data and offers the repair", () => {
   assert.ok(clientJs.includes("function payrollRepairIssues"), "no payroll issue detection");
   assert.ok(clientJs.includes('id="payRepairBtn"'), "no Repair data button");
-  assert.ok(clientJs.includes('fetch("/api/data-repair"'), "the button does not call /api/data-repair");
+  assert.ok(clientJs.includes('previewFetch("/api/data-repair"'), "the button does not call /api/data-repair");
   assert.ok(clientJs.includes('currentUserRole(currentUserName()) === "Admin"'), "the repair button is not admin-gated");
 });
 
@@ -305,7 +305,7 @@ test("source: every backup download is recorded, and /backup shows the real late
   assert.ok(latestSrc.includes("latestBackup(db)"), "the latest route does not read latestBackup");
   const pageSrc = fs.readFileSync(path.join(root, "src", "app", "backup", "page.tsx"), "utf8");
   assert.ok(pageSrc.includes("Last backup:"), "the page shows no last backup");
-  assert.ok(pageSrc.includes('fetch("/api/backup/latest")'), "the page does not fetch the latest backup");
+  assert.ok(pageSrc.includes('guardedFetch("/api/backup/latest")'), "the page does not fetch the latest backup");
   assert.ok(pageSrc.includes("fetchLatest();"), "the page does not re-fetch after a download");
 });
 

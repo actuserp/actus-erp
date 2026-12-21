@@ -3,6 +3,7 @@
 "use client";
 
 import { useState } from "react";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 export function AdminSearch() {
   const [q, setQ] = useState("");
@@ -10,7 +11,7 @@ export function AdminSearch() {
   const run = async (value: string) => {
     setQ(value);
     if (value.trim().length < 2) { setHits([]); return; }
-    const res = await fetch(`/api/website/search?q=${encodeURIComponent(value)}&scope=admin`);
+    const res = await guardedFetch(`/api/website/search?q=${encodeURIComponent(value)}&scope=admin`);
     const data = (await res.json()) as { hits?: typeof hits };
     setHits(data.hits ?? []);
   };
@@ -29,7 +30,7 @@ export function AdminTables({ kind, rows }: { kind: "pages" | "posts"; rows: Rec
   const refresh = () => window.location.reload();
   const bulk = async (action: string) => {
     if (!selected.length) return;
-    const res = await fetch("/api/website/content", {
+    const res = await guardedFetch("/api/website/content", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kind, ids: selected, action }),
     });
@@ -38,13 +39,13 @@ export function AdminTables({ kind, rows }: { kind: "pages" | "posts"; rows: Rec
     else setNotice(data.error ?? "Bulk action failed");
   };
   const one = async (id: string, path: string, method = "POST") => {
-    const res = await fetch(`/api/website/content/${kind}/${id}${path}`, { method });
+    const res = await guardedFetch(`/api/website/content/${kind}/${id}${path}`, { method });
     const data = (await res.json()) as { ok?: boolean; error?: string; id?: string };
     if (data.ok) { setNotice(path === "/duplicate" ? `Copy created: ${data.id}` : "Done."); refresh(); }
     else setNotice(data.error ?? "Action failed");
   };
   const preview = async (row: Record<string, string>) => {
-    const res = await fetch("/api/website/preview", {
+    const res = await guardedFetch("/api/website/preview", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kind, id: row.id }),
     });

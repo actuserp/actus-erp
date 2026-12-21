@@ -10,6 +10,7 @@ import { useMemo, useState } from "react";
 import { sanitizeHtml } from "@/lib/website/sanitize";
 import { embedFor } from "@/lib/website/embeds";
 import type { WebsiteBlock } from "@/lib/website/types";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: staff media edits blocked in preview; public forms allowlisted
 
 // ---- Feature 7: image optimization (next/image: built-in optimization,
 // WebP where supported, lazy loading by default) ----
@@ -213,7 +214,7 @@ export function SearchBox() {
   const run = async (value: string) => {
     setQ(value);
     if (value.trim().length < 2) { setHits([]); return; }
-    const res = await fetch(`/api/website/search?q=${encodeURIComponent(value)}&scope=public`);
+    const res = await guardedFetch(`/api/website/search?q=${encodeURIComponent(value)}&scope=public`);
     const data = (await res.json()) as { hits?: { id: string; title: string; url: string; kind: string }[] };
     setHits(data.hits ?? []);
   };
@@ -234,7 +235,7 @@ export function InternalLinkPicker({ onPick }: { onPick: (url: string, label: st
   const run = async (value: string) => {
     setQ(value);
     if (value.trim().length < 2) { setHits([]); return; }
-    const res = await fetch(`/api/website/search?q=${encodeURIComponent(value)}&scope=admin`);
+    const res = await guardedFetch(`/api/website/search?q=${encodeURIComponent(value)}&scope=admin`);
     const data = (await res.json()) as { hits?: { id: string; title: string; url: string; kind: string }[] };
     setHits(data.hits ?? []);
   };
@@ -261,7 +262,7 @@ export function FormBlock({ form }: { form: { id: string; name: string; type: st
     e.preventDefault();
     setError(null);
     const fd = new FormData(e.currentTarget);
-    const res = await fetch(`/api/website/forms/${form.id}/submit`, { method: "POST", body: fd });
+    const res = await guardedFetch(`/api/website/forms/${form.id}/submit`, { method: "POST", body: fd });
     const data = (await res.json()) as { ok?: boolean; error?: string; missing?: string[]; dealId?: string };
     if (!res.ok || !data.ok) { setError(data.missing ? `Missing: ${data.missing.join(", ")}` : data.error ?? "Submission failed"); return; }
     setDone(`Thanks, your ${form.type.toLowerCase()} was received. Reference ${data.dealId ?? ""}.`);
@@ -302,7 +303,7 @@ export function NewsletterBlock() {
   const [error, setError] = useState<string | null>(null);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch("/api/website/newsletter", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }) });
+    const res = await guardedFetch("/api/website/newsletter", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }) });
     const data = (await res.json()) as { ok?: boolean; error?: string };
     if (!res.ok || !data.ok) { setError(data.error ?? "Signup failed"); return; }
     setDone(true);
@@ -327,7 +328,7 @@ export function MediaLibrary({ initial }: { initial: { folders: string[]; rows: 
   const saveAlts = async () => {
     const updates = Object.entries(alts).map(([id, alt]) => ({ id, alt }));
     if (!updates.length) return;
-    const res = await fetch("/api/website/media", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ updates }) });
+    const res = await guardedFetch("/api/website/media", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ updates }) });
     const data = (await res.json()) as { ok?: boolean; done?: number };
     if (data.ok) {
       setRows(rows.map((r) => (alts[r.id] !== undefined ? { ...r, alt: alts[r.id] } : r)));

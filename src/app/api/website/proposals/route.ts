@@ -76,7 +76,14 @@ export async function POST(request: Request) {
         businessName: name,
         verdict: analysis.verdict,
         bottleneckStage: analysis.bottleneck?.stage,
-        capacityBookedPct: analysis.capacity?.utilization != null ? analysis.capacity.utilization * 100 : undefined,
+        // Overloaded zero net capacity has no percentage; pass the
+        // 100 floor so spare-capacity actions are never proposed
+        // into a week with no net hours left.
+        capacityBookedPct: analysis.capacity?.overloaded
+          ? 100
+          : analysis.capacity?.utilization != null
+            ? analysis.capacity.utilization * 100
+            : undefined,
         signalIds: analysis.signals.map((s) => s.id),
         actor,
       });

@@ -167,6 +167,141 @@ test("capacity: a full week blocks the add-more-leads prescription", () => {
   assert.ok(!a.prescriptions.some((p) => p.title === "Put more into marketing"));
 });
 
+test("capacity: leave and commitments exhausting net capacity keep the overload signal", () => {
+  // Ada has 30 booked hours but leave plus planned commitments
+  // consume all 40 available hours, so net capacity is zero and
+  // utilization has no denominator. That must read as over
+  // capacity everywhere downstream, never as 0 percent booked.
+  const a = analyzeConstraintInput(
+    {
+      ...EMPTY_INPUT,
+      deals: [1, 2, 3, 4].map(() => ({ stage: "Qualified", value: 6000, next: "2026-12-20" })),
+      orders: [
+        { status: "Confirmed", due: "2026-12-20", total: 8000, hours: 30 },
+        { status: "Delivered", due: "2026-12-01", total: 9000 },
+      ],
+      capacity: [
+        { person: "Ada", bookedHours: 30, availableHours: 40, leaveHours: 25, committedHours: 15 },
+        { person: "Ben", bookedHours: 0, availableHours: 40, leaveHours: 40 },
+      ],
+    },
+    AS_OF
+  );
+  assert.equal(a.capacity.netAvailableHours, 0);
+  assert.equal(a.capacity.utilization, null);
+  assert.equal(a.capacity.overloaded, true);
+  assert.equal(a.capacity.outstandingBookedHours, 30);
+  assert.equal(a.capacity.spareHours, 0);
+  assert.match(a.capacity.detail, /over capacity: 30 booked hours have no net capacity/);
+  assert.doesNotMatch(a.capacity.detail, /0% booked/);
+  // The overloaded person sorts first and carries the load
+  // explicitly; Ben, with nothing booked, is not overloaded.
+  assert.equal(a.capacity.people[0].person, "Ada");
+  assert.equal(a.capacity.people[0].overloaded, true);
+  assert.equal(a.capacity.people[0].outstandingBookedHours, 30);
+  assert.equal(a.capacity.people[0].utilization, null);
+  assert.equal(a.capacity.people[1].overloaded, false);
+  assert.equal(a.capacity.people[1].outstandingBookedHours, 0);
+
+  const full = a.signals.find((s) => s.id === "capacity-full");
+  assert.ok(full, "zero net capacity with booked load is a capacity-full signal");
+  assert.equal(full.weight, 3);
+  assert.match(full.detail, /30 booked hours remain against 0 net available hours/);
+  assert.match(full.detail, /Ada with 30 booked hours and no net capacity/);
+  assert.doesNotMatch(full.detail, /0%/);
+  assert.ok(!a.signals.some((s) => s.id === "idle-capacity"), "overloaded is never idle capacity");
+  assert.equal(a.verdict, "supply");
+  assert.equal(a.bottleneck?.stage, "fulfilment");
+
+  const fulfilment = a.funnel.find((f) => f.stage === "fulfilment");
+  assert.match(fulfilment.measured, /30 booked hours against 0 net available hours \(over capacity\)/);
+  assert.match(fulfilment.detail, /no net capacity left/);
+  assert.equal(fulfilment.health, "weak");
+});
+
+test("capacity: exhausted net capacity blocks add-more-leads advice on demand and mixed verdicts", () => {
+  const demand = analyzeConstraintInput(
+    {
+      ...EMPTY_INPUT,
+      deals: [{ stage: "New lead", value: 4000, next: "2026-12-20" }],
+      quotes: [
+        { status: "Declined", total: 4000 },
+        { status: "Declined", total: 5000 },
+        { status: "Accepted", total: 3000 },
+      ],
+      orders: [{ status: "Delivered", due: "2026-12-01", total: 9000 }],
+      capacity: [{ person: "Ada", bookedHours: 30, availableHours: 40, leaveHours: 40 }],
+    },
+    AS_OF
+  );
+  assert.equal(demand.capacity.overloaded, true);
+  assert.equal(demand.verdict, "demand");
+  const check = demand.prescriptions.find((p) => p.title === "Check booked hours before adding leads");
+  assert.ok(check, "tight capacity prescription fires on zero net capacity");
+  assert.match(check.detail, /30 booked hours remain against 0 net available hours/);
+  assert.doesNotMatch(check.detail, /0%/);
+  assert.ok(!demand.prescriptions.some((p) => p.title === "Put more into marketing"));
+
+  const mixed = analyzeConstraintInput(
+    {
+      ...EMPTY_INPUT,
+      deals: [{ stage: "New lead", value: 4000, next: "2026-12-20" }],
+      capacity: [
+        { person: "Ada", bookedHours: 20, availableHours: 40, leaveHours: 40 },
+        { person: "Ben", bookedHours: 10, availableHours: 40, committedHours: 40 },
+      ],
+    },
+    AS_OF
+  );
+  assert.equal(mixed.capacity.overloaded, true);
+  assert.equal(mixed.capacity.outstandingBookedHours, 30);
+  assert.equal(mixed.verdict, "mixed");
+  const hold = mixed.prescriptions.find((p) => p.title === "Do not buy more leads into a full week");
+  assert.ok(hold, "mixed verdict keeps the full-week prescription");
+  assert.match(hold.detail, /30 booked hours remain against 0 net available hours/);
+  assert.doesNotMatch(hold.detail, /0%/);
+});
+
+test("capacity: zero net capacity with nothing booked is not an overload, and a fullest overloaded person is named", () => {
+  const empty = analyzeConstraintInput(
+    {
+      ...EMPTY_INPUT,
+      orders: [{ status: "Delivered", due: "2026-12-01", total: 9000 }],
+      capacity: [{ person: "Ada", bookedHours: 0, availableHours: 40, leaveHours: 40 }],
+    },
+    AS_OF
+  );
+  assert.equal(empty.capacity.utilization, null);
+  assert.equal(empty.capacity.overloaded, false);
+  assert.equal(empty.capacity.outstandingBookedHours, 0);
+  assert.match(empty.capacity.detail, /no net capacity and nothing booked/);
+  assert.doesNotMatch(empty.capacity.detail, /0% booked/);
+  assert.ok(!empty.signals.some((s) => s.id === "capacity-full"));
+
+  // Aggregate net capacity is positive here, but the fullest
+  // person is overloaded on her own row and must not read as 0%.
+  const mixedRows = analyzeConstraintInput(
+    {
+      ...EMPTY_INPUT,
+      deals: [1, 2, 3, 4].map(() => ({ stage: "Qualified", value: 6000, next: "2026-12-20" })),
+      orders: [{ status: "Confirmed", due: "2026-12-20", total: 8000, hours: 30 }],
+      capacity: [
+        { person: "Ada", bookedHours: 10, availableHours: 40, leaveHours: 40 },
+        { person: "Ben", bookedHours: 30, availableHours: 40 },
+      ],
+    },
+    AS_OF
+  );
+  assert.equal(mixedRows.capacity.utilization, 1);
+  assert.equal(mixedRows.capacity.overloaded, false);
+  assert.equal(mixedRows.capacity.people[0].person, "Ada");
+  assert.equal(mixedRows.capacity.people[0].overloaded, true);
+  const full = mixedRows.signals.find((s) => s.id === "capacity-full");
+  assert.ok(full);
+  assert.match(full.detail, /Ada with 10 booked hours and no net capacity/);
+  assert.doesNotMatch(full.detail, /Ada at 0%/);
+});
+
 // --- Evidence quality ----------------------------------------------------------
 
 test("a failed required source withholds the verdict", () => {
@@ -412,7 +547,7 @@ test("source: constraint sits at the top of My Day and the page asks six questio
   const crm = fs.readFileSync(path.join(root, "src", "app", "erp", "crm-app.js"), "utf8");
   const myDay = crm.slice(crm.indexOf("function renderMyDay()"));
   assert.ok(myDay.indexOf("myDayConstraint") < myDay.indexOf('myDaySection("Overdue"'), "constraint card is above the task lists");
-  assert.ok(crm.includes('fetch("/api/constraints?entity="'), "My Day reads the constraint analysis");
+  assert.ok(crm.includes('previewFetch("/api/constraints?entity="'), "My Day reads the constraint analysis");
   const page = fs.readFileSync(path.join(root, "src", "app", "constraints", "page.tsx"), "utf8");
   for (const q of ["What is limiting growth?", "What is the evidence?", "Which process?", "How much profit is unlocked?", "Who owns it?", "What did the intervention do?"]) {
     assert.ok(page.includes(q), q);

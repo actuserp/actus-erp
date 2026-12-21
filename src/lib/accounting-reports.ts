@@ -368,20 +368,36 @@ export function computeAccountingReports(input: {
     (!inLocations || inLocations.has(locationKey(entity, name || NO_LOCATION)));
 
   // Entry location: the entry's own Location cell wins, then the
-  // source document that posted it, then No location.
-  const derivedLocation = new Map<string, string>();
-  const derive = (entryId: string | undefined, name: string) => {
-    if (entryId && name && !derivedLocation.has(entryId)) derivedLocation.set(entryId, name);
-  };
-  for (const inv of input.invoices) derive(inv.journalEntry, inv.location);
-  for (const exp of input.expenses) derive(exp.journalEntry, exp.location);
-  for (const bill of input.bills) derive(bill.journalEntry, bill.location);
-  const invoiceLocation = new Map(input.invoices.map((i) => [i.id, i.location]));
-  for (const pay of input.payments) derive(pay.journalEntry, invoiceLocation.get(pay.invoiceId) || "");
-  const billLocation = new Map(input.bills.map((b) => [b.id, b.location]));
-  for (const bp of input.billPayments) derive(bp.journalEntry, billLocation.get(bp.billId) || "");
-
+  // source document that posted it, then No location. A06: the
+  // source document must belong to the same business as the entry.
+  // Record ids repeat across businesses, so a same-id invoice in
+  // another business must never lend its location to this entry
+  // and move it into (or out of) a location filter.
   const entryById = new Map(input.entries.map((e) => [e.id, e]));
+  const derivedLocation = new Map<string, string>();
+  const derive = (entryId: string | undefined, entity: string, name: string) => {
+    if (!entryId || !name || derivedLocation.has(entryId)) return;
+    const entry = entryById.get(entryId);
+    if (!entry) return;
+    if (normalizeEntityTag(entry.entity) !== normalizeEntityTag(entity)) return;
+    derivedLocation.set(entryId, name);
+  };
+  for (const inv of input.invoices) derive(inv.journalEntry, inv.entity, inv.location);
+  for (const exp of input.expenses) derive(exp.journalEntry, exp.entity, exp.location);
+  for (const bill of input.bills) derive(bill.journalEntry, bill.entity, bill.location);
+  const invoiceByEntityId = new Map(
+    input.invoices.map((i) => [normalizeEntityTag(i.entity) + "::" + i.id, i.location]));
+  for (const pay of input.payments) {
+    derive(pay.journalEntry, pay.entity,
+      invoiceByEntityId.get(normalizeEntityTag(pay.entity) + "::" + pay.invoiceId) || "");
+  }
+  const billByEntityId = new Map(
+    input.bills.map((b) => [normalizeEntityTag(b.entity) + "::" + b.id, b.location]));
+  for (const bp of input.billPayments) {
+    derive(bp.journalEntry, bp.entity,
+      billByEntityId.get(normalizeEntityTag(bp.entity) + "::" + bp.billId) || "");
+  }
+
   const entryLocationName = (e: ReportEntry): string =>
     (e.location || "").trim() || derivedLocation.get(e.id) || NO_LOCATION;
   const accountById = new Map(input.coa.map((a) => [a.id, a]));
@@ -463,11 +479,19 @@ export function computeAccountingReports(input: {
   }
   const cash = { operatingIn: 0, operatingOut: 0, financingIn: 0, financingOut: 0, otherIn: 0, otherOut: 0, net: 0 };
 
+  let mismatchedLines = 0;
   for (const l of input.lines) {
     const entry = entryById.get(l.entry);
     const account = accountById.get(l.account);
     if (!entry || !account) continue;
-    const entity = normalizeEntityTag(entry.entity || account.entity);
+    // A line whose account belongs to another business is a broken
+    // link, not this business's activity. Counting it here would
+    // leak the other business into this report and unbalance both.
+    if (normalizeEntityTag(entry.entity) !== normalizeEntityTag(account.entity)) {
+      mismatchedLines += 1;
+      continue;
+    }
+    const entity = normalizeEntityTag(entry.entity);
     const name = entryLocationName(entry);
     if (!locationInScope(entity, name)) continue;
     const date = DATE_RE.test(entry.date) ? entry.date : "";
@@ -607,9 +631,17 @@ export function computeAccountingReports(input: {
 
   // AP aging as of the end date. Bill payments are authoritative
   // when any exist, the same rule as accounting.apAging.
+  // Bill payments count only against a bill in the same business,
+  // and they are authoritative per business: payments recorded in
+  // another business do not switch this business's AP aging from
+  // the bill's own owed amount to a recomputed one.
   const paidByBill = new Map<string, number>();
-  for (const p of input.billPayments) paidByBill.set(p.billId, (paidByBill.get(p.billId) || 0) + num(p.amount));
-  const paymentsAuthoritative = input.billPayments.length > 0;
+  const billPaymentEntities = new Set<string>();
+  for (const p of input.billPayments) {
+    const key = normalizeEntityTag(p.entity) + "::" + p.billId;
+    paidByBill.set(key, (paidByBill.get(key) || 0) + num(p.amount));
+    billPaymentEntities.add(normalizeEntityTag(p.entity));
+  }
   const apTotals = [0, 0, 0, 0, 0];
   let apGrand = 0;
   let apCount = 0;
@@ -621,8 +653,8 @@ export function computeAccountingReports(input: {
   for (const bill of input.bills) {
     if (!locationInScope(bill.entity, bill.location || NO_LOCATION)) continue;
     if (DATE_RE.test(bill.date) && bill.date > to) continue;
-    const owed = paymentsAuthoritative
-      ? Math.max(0, num(bill.amount) - (paidByBill.get(bill.id) || 0))
+    const owed = billPaymentEntities.has(normalizeEntityTag(bill.entity))
+      ? Math.max(0, num(bill.amount) - (paidByBill.get(normalizeEntityTag(bill.entity) + "::" + bill.id) || 0))
       : Math.max(0, num(bill.owed));
     if (!(owed > 0)) continue;
     const dueMs = parseMs(bill.dueDate);
@@ -671,6 +703,9 @@ export function computeAccountingReports(input: {
   }
   if (scope.locationKeys) {
     notes.push("Only the picked locations are included. Activity with no location is left out unless No location is picked.");
+  }
+  if (mismatchedLines > 0) {
+    notes.push(`${mismatchedLines} journal line${mismatchedLines === 1 ? "" : "s"} point at an account in a different business and were left out. Review those entries before relying on this report.`);
   }
 
   return {

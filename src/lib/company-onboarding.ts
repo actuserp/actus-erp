@@ -1589,3 +1589,66 @@ export async function createFirstMap(
   }
   return { mapId, title };
 }
+
+// A-plan 20 guards (Dec 20, 2026): resumable owner activation and
+// single-use least-privilege invitations as pure decisions.
+
+export type OwnerActivationStep = { id: string; label: string; done: boolean; optional: boolean };
+export function ownerActivationChecklist(input: {
+  draft: OnboardingDraft;
+  ownerCreated: boolean;
+  currencySet?: boolean;
+  chartReady?: boolean;
+  workingHoursSet?: boolean;
+  rolesReady?: boolean;
+  firstWorkflowDone?: boolean;
+  firstInvoiceExported?: boolean;
+}) {
+  const d = input.draft;
+  const steps: OwnerActivationStep[] = [
+    { id: "owner", label: "First owner", done: input.ownerCreated, optional: false },
+    { id: "business", label: "Business", done: d.businessApplied && !!d.businessName.trim(), optional: false },
+    { id: "currency", label: "Currency", done: input.currencySet === true, optional: false },
+    { id: "chart", label: "Chart of accounts", done: input.chartReady === true, optional: false },
+    { id: "hours", label: "Working hours", done: input.workingHoursSet === true, optional: true },
+    { id: "roles", label: "Roles", done: input.rolesReady === true, optional: false },
+    { id: "modules", label: "Optional modules", done: d.presetApplied || d.modulesOff.length > 0, optional: true },
+    { id: "start", label: "Sample or clean start", done: d.startApplied, optional: false },
+    { id: "workflow", label: "First workflow completed", done: input.firstWorkflowDone === true, optional: false },
+    { id: "invoice", label: "First invoice exported", done: input.firstInvoiceExported === true, optional: true },
+  ];
+  const required = steps.filter((s) => !s.optional);
+  const doneRequired = required.filter((s) => s.done).length;
+  return {
+    steps,
+    nextStep: steps.find((s) => !s.done && !s.optional)?.id ?? null,
+    progressPct: required.length ? Math.round((doneRequired / required.length) * 100) : 100,
+    activated: doneRequired === required.length,
+    sampleSeparateFromReal: d.startChoice !== "demo" || d.removeDemos,
+    resumable: true,
+  };
+}
+
+/** Invitation acceptance: right person, right business, before the
+ * exact expiry, exactly once. A replay returns the first result. */
+export function inviteAcceptanceDecision(input: {
+  invite: { email: string; entity: string; role: string; expiresAt: string; acceptedAt: string; revokedAt?: string };
+  acceptingEmail: string;
+  entity: string;
+  now: string;
+}) {
+  const now = Date.parse(input.now);
+  const expiry = Date.parse(input.invite.expiresAt);
+  if (input.invite.revokedAt) return { ok: false, reason: "invitation revoked", duplicate: false };
+  if (input.invite.acceptedAt) {
+    const same = input.acceptingEmail.trim().toLowerCase() === input.invite.email.trim().toLowerCase() && input.entity === input.invite.entity;
+    return same
+      ? { ok: true, reason: "already accepted", duplicate: true, role: input.invite.role }
+      : { ok: false, reason: "invitation already used", duplicate: false };
+  }
+  if (!Number.isFinite(now) || !Number.isFinite(expiry) || now >= expiry) return { ok: false, reason: "invitation expired", duplicate: false };
+  if (input.acceptingEmail.trim().toLowerCase() !== input.invite.email.trim().toLowerCase()) return { ok: false, reason: "invitation is for a different person", duplicate: false };
+  if (input.entity !== input.invite.entity) return { ok: false, reason: "invitation is for a different business", duplicate: false };
+  if (/admin/i.test(input.invite.role)) return { ok: false, reason: "invitations never grant Admin by default", duplicate: false };
+  return { ok: true, reason: "accepted", duplicate: false, role: input.invite.role };
+}

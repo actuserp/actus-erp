@@ -11,11 +11,12 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import { CptAdmin } from "@/components/website/CptAdmin";
 import { HeaderFooterEditor } from "@/components/website/HeaderFooterEditor";
 import StandaloneShell from "@/components/StandaloneShell";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 type Json = Record<string, unknown>;
 
 async function api(path: string, init?: RequestInit): Promise<Json> {
-  const res = await fetch(path, { method: "GET", ...init, headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) } });
+  const res = await guardedFetch(path, { method: "GET", ...init, headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) } });
   return res.json() as Promise<Json>;
 }
 

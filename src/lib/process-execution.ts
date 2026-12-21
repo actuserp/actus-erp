@@ -48,6 +48,10 @@ export type ProcessStep = {
   backupUserId?: string; backupName?: string;
   executionMode?: ExecutionMode;
   queue?: string; backupRole?: string; responseMinutes?: number;
+  /** A09 retry/timeout contract, frozen with the version. A retry
+   *  limit caps automatic retries of a failed effect; a timeout
+   *  caps how long one attempt may run before it counts failed. */
+  retryLimit?: number; timeoutMinutes?: number;
   /** Business role (job) that owns this step, by stable
    *  business_roles id (R01). Separate from the login permission
    *  role: holding the job grants no data permissions. The legacy
@@ -271,7 +275,10 @@ export function graphHash(graph: ProcessGraph): string {
  * executable step reachable from Start with a path onward to End.
  * A disconnected Start and End fails here, before any run exists.
  */
-export function validateGraph(graph: ProcessGraph): string[] {
+export function validateGraph(
+  graph: ProcessGraph,
+  options: { legacyPublished?: boolean } = {},
+): string[] {
   const errors: string[] = [];
   const nodes = graph.nodes ?? [];
   const edges = graph.edges ?? [];
@@ -356,6 +363,110 @@ export function validateGraph(graph: ProcessGraph): string[] {
         errors.push(`"${n.title}" cannot be reached from Start. Connect it into the path or remove it before publishing.`);
       } else if (n.kind !== "end" && !canFinish.has(n.id)) {
         errors.push(`"${n.title}" has no path to End, so a run reaching it could never finish.`);
+      }
+    }
+  }
+  // A09 publish contract. These checks run at publish; a version
+  // published before they existed still starts runs
+  // (legacyPublished), because stranding open work helps nobody,
+  // and republishing applies the contract.
+  if (!options.legacyPublished) {
+    for (const n of nodes) {
+      if (n.kind !== "gateway-if") continue;
+      const out = outgoing.get(n.id) ?? [];
+      const labels = new Set<string>();
+      for (const e of out) {
+        const label = String(e.label ?? "").trim();
+        if (!label) {
+          errors.push(`Decision "${n.title}" has a branch with no label. Name each branch so the person choosing can tell them apart.`);
+        } else if (labels.has(label.toLowerCase())) {
+          errors.push(`Decision "${n.title}" reuses the branch label "${label}". Each branch needs its own label.`);
+        }
+        labels.add(label.toLowerCase());
+      }
+      const shares = out.map((e) => e.share);
+      if (shares.some((share) => share !== undefined && share !== null)) {
+        if (shares.some((share) => share === undefined || share === null)) {
+          errors.push(`Decision "${n.title}" gives some branches a share and not others. Give every branch a share, or none.`);
+        } else if (shares.some((share) => !Number.isFinite(Number(share)) || Number(share) < 0 || Number(share) > 100)) {
+          errors.push(`Decision "${n.title}" has a branch share outside 0 to 100 percent.`);
+        } else if (Math.abs(shares.reduce<number>((sum, share) => sum + Number(share), 0) - 100) > 0.01) {
+          errors.push(`Decision "${n.title}" branch shares must add to 100 percent.`);
+        }
+      }
+    }
+    const numericFields = [
+      "minutesPerRun", "reworkMinutesPerRun", "waitMinutesPerRun", "hourlyRate",
+      "timesPerMonth", "toolCostPerMonth", "responseMinutes", "timeoutMinutes",
+    ] as const;
+    for (const step of steps) {
+      for (const field of numericFields) {
+        const value = step[field];
+        if (value !== undefined && value !== null &&
+            (!Number.isFinite(Number(value)) || Number(value) < 0)) {
+          errors.push(`Step "${step.title}" has an invalid ${field}. Use zero or a positive number.`);
+        }
+      }
+      if (step.retryLimit !== undefined && step.retryLimit !== null &&
+          (!Number.isInteger(step.retryLimit) || step.retryLimit < 0 || step.retryLimit > 10)) {
+        errors.push(`Step "${step.title}" retry limit must be a whole number from 0 to 10.`);
+      }
+      if (step.timeoutMinutes !== undefined && step.timeoutMinutes !== null &&
+          Number(step.timeoutMinutes) <= 0) {
+        errors.push(`Step "${step.title}" timeout must be more than zero minutes.`);
+      }
+      const hasBackup = !!String(step.backupRole ?? "").trim() ||
+        !!String(step.backupUserId ?? "").trim() ||
+        !!String(step.backupName ?? "").trim() ||
+        !!String(step.backupBusinessRoleId ?? "").trim();
+      const response = Number(step.responseMinutes ?? 0);
+      if (hasBackup && !(response > 0)) {
+        errors.push(`Step "${step.title}" names a backup with no response time, so escalation could never fire. Set a response time or remove the backup.`);
+      }
+      if (response > 0 && !hasBackup) {
+        errors.push(`Step "${step.title}" has a response time with no backup, so an unclaimed step has nowhere to escalate. Name a backup person or role.`);
+      }
+      if (/\b(approve|approval|sign[ -]?off)\b/i.test(step.title) &&
+          !String(step.assigneeUserId ?? "").trim() &&
+          !String(step.assigneeName ?? "").trim() &&
+          !String(step.queue ?? "").trim() &&
+          !String(step.role ?? "").trim() &&
+          !String(step.businessRoleId ?? "").trim()) {
+        errors.push(`Approval step "${step.title}" names no approver. Assign a person, queue, or role before publishing.`);
+      }
+    }
+    // Loops need a decision with a way out. A cycle with no
+    // decision node can only repeat; a decision whose branches all
+    // stay inside the cycle is the same trap with labels.
+    const reachFrom = (id: string) => {
+      const seen = new Set<string>();
+      const queue = (outgoing.get(id) ?? []).map((e) => e.to);
+      while (queue.length) {
+        const next = queue.shift() as string;
+        if (seen.has(next)) continue;
+        seen.add(next);
+        for (const e of outgoing.get(next) ?? []) queue.push(e.to);
+      }
+      return seen;
+    };
+    const reportedCycles = new Set<string>();
+    for (const n of nodes) {
+      if (n.kind === "start" || n.kind === "end") continue;
+      const reach = reachFrom(n.id);
+      if (!reach.has(n.id)) continue;
+      const cycle = nodes.filter((m) =>
+        m.id === n.id || (reach.has(m.id) && reachFrom(m.id).has(n.id)));
+      const key = cycle.map((m) => m.id).sort().join(",");
+      if (reportedCycles.has(key)) continue;
+      reportedCycles.add(key);
+      const cycleIds = new Set(cycle.map((m) => m.id));
+      const decisions = cycle.filter((m) => m.kind === "gateway-if");
+      const hasExit = decisions.some((m) =>
+        (outgoing.get(m.id) ?? []).some((e) => !cycleIds.has(e.to)));
+      if (!decisions.length) {
+        errors.push(`The loop through "${n.title}" has no decision, so a run could repeat it forever. Add a decision with a branch that leaves the loop.`);
+      } else if (!hasExit) {
+        errors.push(`The loop through "${n.title}" has no branch leaving it. Give its decision a way out of the loop.`);
       }
     }
   }
@@ -856,7 +967,7 @@ export async function startRun(
   if (input.phase && version.phase !== input.phase) {
     throw new Error("Publish the Current state design, then start the run from it.");
   }
-  const graphErrors = validateGraph(version.graph);
+  const graphErrors = validateGraph(version.graph, { legacyPublished: true });
   if (graphErrors.length) {
     throw new Error("The published design cannot run: " + graphErrors.join(" "));
   }

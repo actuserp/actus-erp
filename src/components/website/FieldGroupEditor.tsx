@@ -17,6 +17,7 @@
 
 import { useState } from "react";
 import { FIELD_TYPES, type FieldDef, type FieldGroup } from "@/lib/website/types";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 const EMPTY_FIELD: FieldDef = { colId: "", type: "text", label: "", help: "", required: false };
 
@@ -37,7 +38,7 @@ export function FieldGroupEditor(props: {
   async function save() {
     setStatus("Saving…");
     try {
-      const res = await fetch("/api/website/field-groups", {
+      const res = await guardedFetch("/api/website/field-groups", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: props.group?.id, name, postTypeId, fields }),

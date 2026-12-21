@@ -138,7 +138,13 @@ export async function POST(request: Request) {
           : targetMetric === "demand score"
             ? before.scores.demand
             : targetMetric === "booked hours percent"
-              ? Math.round((before.capacity.utilization ?? 0) * 100)
+              ? // Zero net capacity with booked load outstanding has
+                // no percentage; 100 is the floor, and the retained
+                // baseline detail carries the explicit overload so
+                // it never reads as 0 percent booked.
+                before.capacity.overloaded
+                ? 100
+                : Math.round((before.capacity.utilization ?? 0) * 100)
               : targetMetric === "open deals"
                 ? before.coverage.deals
                 : number(body, "baselineValue");
@@ -158,6 +164,8 @@ export async function POST(request: Request) {
             scores: before.scores,
             bottleneck: before.bottleneck?.stage ?? null,
             capacityUtilization: before.capacity.utilization,
+            capacityOverloaded: before.capacity.overloaded,
+            capacityOutstandingBookedHours: before.capacity.outstandingBookedHours,
             coverage: before.coverage,
             measuredAt: before.measuredAt,
           }),

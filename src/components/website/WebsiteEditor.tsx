@@ -28,6 +28,7 @@ import { WebsiteDataProvider, type WebsiteBlockData } from "./block-components";
 import { diffPuckData } from "@/lib/website/builder";
 import PostSeoPanel from "./PostSeoPanel";
 import { createEmptyPage, extractPuckSeoText, makeBlock, parsePuckBody, stringifyPuckBody, syncTemplateBindingFields, validatePuckData, type PuckData, type PuckSeoText } from "@/lib/website/puck-data";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 export type WebsiteVersion = {
   id: string;
@@ -61,7 +62,7 @@ function puckTitle(data: PuckData): string {
 }
 
 async function savePageCell(pageId: string, seedIdx: number, value: string): Promise<void> {
-  const res = await fetch("/api/seed-rows/cell", {
+  const res = await guardedFetch("/api/seed-rows/cell", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ dbKey: "website:pages", rowId: pageId, seedIdx, value }),
@@ -82,7 +83,7 @@ async function savePageBody(pageId: string, data: PuckData): Promise<void> {
 }
 
 async function savePageStatus(pageId: string, status: string): Promise<void> {
-  const res = await fetch("/api/seed-rows/cell", {
+  const res = await guardedFetch("/api/seed-rows/cell", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ dbKey: "website:pages", rowId: pageId, seedIdx: STATUS_SEED_IDX, value: status }),
@@ -91,7 +92,7 @@ async function savePageStatus(pageId: string, status: string): Promise<void> {
 }
 
 async function createVersion(pageId: string, source: string, data: PuckData): Promise<WebsiteVersion> {
-  const res = await fetch("/api/website/versions", {
+  const res = await guardedFetch("/api/website/versions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ pageId, source, body: stringifyPuckBody(data) }),
@@ -139,7 +140,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
 
   useEffect(() => {
     let live = true;
-    fetch("/api/website/block-data", {
+    guardedFetch("/api/website/block-data", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ data: initialData }),
@@ -149,7 +150,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
         if (live && json?.blockData) setBlockData(json.blockData as WebsiteBlockData);
       })
       .catch(() => undefined);
-    fetch("/api/website/proposals")
+    guardedFetch("/api/website/proposals")
       .then((r) => (r.ok ? r.json() : null))
       .then((json) => {
         if (live && Array.isArray(json?.proposals)) setProposals(json.proposals);
@@ -213,7 +214,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
   const handleDelete = useCallback(async () => {
     if (!(await confirm({ title: `Delete website page "${title}"?`, body: "This removes the page and cannot be undone.", confirmLabel: "Delete page", danger: true }))) return;
     try {
-      const res = await fetch("/api/seed-rows/delete", {
+      const res = await guardedFetch("/api/seed-rows/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ dbKey: "website:pages", rowId: props.pageId }),
@@ -234,7 +235,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
       // Save the draft and version first, then publish through the
       // guarded route so slug and body checks always run.
       await handleSave();
-      const res = await fetch("/api/website/publish", {
+      const res = await guardedFetch("/api/website/publish", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ dbKey: "website:pages", id: props.pageId, action: "publish" }),
@@ -254,7 +255,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
     async (action: string, extra: Record<string, unknown> = {}) => {
       setSaveNote("Working on proposals...");
       try {
-        const res = await fetch("/api/website/proposals", {
+        const res = await guardedFetch("/api/website/proposals", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action, ...extra }),
@@ -288,7 +289,7 @@ export default function WebsiteEditor(props: WebsiteEditorProps) {
     setAiBusy(true);
     setAiNote(aiMode === "generate" ? "Generating page…" : "Refining page…");
     try {
-      const res = await fetch("/api/website/ai", {
+      const res = await guardedFetch("/api/website/ai", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(

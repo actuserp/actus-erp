@@ -154,7 +154,13 @@ export type ConstraintOrder = { status: string; due: string; total: number; hour
 export type ConstraintInvoice = { status: string; due: string; owed: number };
 export type ConstraintTicket = { status: string; priority: string; due: string };
 export type ConstraintTask = { status: string; due: string; title?: string; assignee?: string; hours?: number };
-export type CapacityRow = { person: string; team?: string; bookedHours: number; availableHours: number; week?: string };
+export type CapacityRow = {
+  person: string; team?: string; bookedHours: number; availableHours: number; week?: string;
+  /** A10 approved leave and planned commitments for the week.
+   *  Absent means none recorded; null means unknown. */
+  leaveHours?: number | null;
+  committedHours?: number | null;
+};
 export type JobMargin = { revenue: number; cost: number; margin: number; hours?: number };
 
 export type SourceStatus = {
@@ -338,12 +344,30 @@ export type ConstraintAnalysis = {
   capacity: {
     bookedHours: number;
     availableHours: number;
+    leaveHours: number;
+    plannedCommitmentHours: number;
+    netAvailableHours: number;
     spareHours: number;
+    // Null only when net capacity is zero, where a booked share has
+    // no denominator. That case is carried explicitly below instead
+    // of reading as 0 percent: overloaded is true when booked hours
+    // remain against zero net capacity (leave or planned commitments
+    // consumed everything), and outstandingBookedHours is that load.
     utilization: number | null;
+    overloaded: boolean;
+    outstandingBookedHours: number;
     committedOrders: number;
     committedValue: number;
     committedHours: number | null;
-    people: { person: string; team: string; bookedHours: number; availableHours: number; utilization: number | null }[];
+    people: {
+      person: string; team: string; bookedHours: number; availableHours: number;
+      leaveHours: number; plannedCommitmentHours: number; netAvailableHours: number;
+      utilization: number | null;
+      overloaded: boolean;
+      outstandingBookedHours: number;
+    }[];
+    confidence: "high" | "medium" | "low";
+    confidenceReasons: string[];
     status: "ok" | "missing";
     detail: string;
   };
@@ -567,8 +591,55 @@ function firstNum(r: Record<string, unknown>, labels: string[]): number {
   return 0;
 }
 
+/** Approved leave hours for one person in the week containing the
+ *  given date (or the current week). Eight hours per leave day,
+ *  allocated by working days (Monday to Friday) inside each week,
+ *  matching how the leave submission route counts Days with
+ *  businessDays: a Friday to Monday request is two days, eight
+ *  hours in each week, never calendar prorated across the weekend.
+ *  Pending or denied requests never subtract capacity. */
+export function approvedLeaveHoursForWeek(
+  rows: Record<string, unknown>[], person: string, week = "", today = new Date().toISOString().slice(0, 10),
+): number {
+  const anchor = /^\d{4}-\d{2}-\d{2}/.test(week) ? week.slice(0, 10) : today;
+  const monday = new Date(anchor + "T00:00:00Z");
+  if (!Number.isFinite(monday.getTime())) return 0;
+  monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
+  const weekStart = monday.getTime();
+  const weekEnd = weekStart + 7 * 86400000;
+  let hours = 0;
+  for (const r of rows) {
+    const employee = firstStr(r, ["Employee", "Person", "Name"]);
+    if (employee.trim().toLowerCase() !== person.trim().toLowerCase()) continue;
+    if (!/^(approved|confirmed)$/i.test(firstStr(r, ["Status"]).trim())) continue;
+    const start = Date.parse(firstStr(r, ["Start", "Start date"]).slice(0, 10) + "T00:00:00Z");
+    const endRaw = firstStr(r, ["End", "End date"]).slice(0, 10);
+    const end = Date.parse((endRaw || firstStr(r, ["Start", "Start date"]).slice(0, 10)) + "T00:00:00Z") + 86400000;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    const workingDays = (from: number, to: number): number => {
+      let count = 0;
+      for (let t = from; t < to; t += 86400000) {
+        const dow = new Date(t).getUTCDay();
+        if (dow >= 1 && dow <= 5) count += 1;
+      }
+      return count;
+    };
+    const overlapDays = workingDays(Math.max(start, weekStart), Math.min(end, weekEnd));
+    if (!overlapDays) continue;
+    const days = firstNum(r, ["Days", "Leave days"]);
+    const totalWorkingDays = workingDays(start, end);
+    // Days is the business-day count recorded at submission; scale
+    // it by this week's share of the request's working days. With
+    // no recorded Days, each working day in the week is 8 hours.
+    hours += days > 0 && totalWorkingDays > 0
+      ? days * 8 * (overlapDays / totalWorkingDays)
+      : overlapDays * 8;
+  }
+  return Math.round(hours * 10) / 10;
+}
+
 export async function loadConstraintInput(db: ActusDb, entityLabel: string | null = null): Promise<ConstraintInput> {
-  const [deals, quotes, orders, invoices, tickets, tasks, capacity, jobs] = await Promise.all([
+  const [deals, quotes, orders, invoices, tickets, tasks, capacity, jobs, leave] = await Promise.all([
     rowsByLabel(db, "deals", "crm:deals", entityLabel),
     rowsByLabel(db, "quotes", "sales:quotes-and-proposals", entityLabel),
     rowsByLabel(db, "orders", "sales:sales-orders", entityLabel),
@@ -577,6 +648,7 @@ export async function loadConstraintInput(db: ActusDb, entityLabel: string | nul
     rowsByLabel(db, "tasks", "projects:tasks", entityLabel),
     rowsByLabel(db, "capacity", "reporting:capacity-planning", entityLabel),
     rowsByLabel(db, "jobs", "reporting:job-costing-and-profitability", entityLabel),
+    rowsByLabel(db, "leave", "hr:time-off-and-leave", entityLabel),
   ]);
   const entity = entityLabel ?? "";
   const [stageMeanings, experiments, override] = await Promise.all([
@@ -614,13 +686,32 @@ export async function loadConstraintInput(db: ActusDb, entityLabel: string | nul
       assignee: firstStr(r, ["Assigned to", "Owner"]),
       hours: firstNum(r, ["Queued hours", "Estimated hours", "Hours"]),
     })),
-    capacity: capacity.rows.map((r) => ({
-      person: firstStr(r, ["Person", "Employee", "Name"]),
-      team: firstStr(r, ["Team", "Department"]),
-      bookedHours: firstNum(r, ["Booked hours", "Booked"]),
-      availableHours: firstNum(r, ["Available hours", "Available", "Capacity"]),
-      week: firstStr(r, ["Week", "Week of"]),
-    })),
+    capacity: capacity.rows.map((r) => {
+      const person = firstStr(r, ["Person", "Employee", "Name"]);
+      const week = firstStr(r, ["Week", "Week of"]);
+      const recordedLeave = firstNum(r, ["Leave hours", "Time off hours", "Leave", "Time off"]);
+      const approvedLeave = approvedLeaveHoursForWeek(leave.rows, person, week);
+      return {
+        person,
+        team: firstStr(r, ["Team", "Department"]),
+        bookedHours: firstNum(r, ["Booked hours", "Booked"]),
+        availableHours: firstNum(r, ["Available hours", "Available", "Capacity"]),
+        // Recorded capacity-row leave wins; approved HR leave for
+        // the same week fills in when the row records none. The
+        // two are never added together for the same absence.
+        // A failed or missing HR leave read is unknown absence,
+        // never zero: null leave hours mark capacity invalid and
+        // low confidence instead of exposing spare hours that
+        // approved leave may already consume.
+        leaveHours: recordedLeave > 0 ? recordedLeave
+          : leave.status.status === "ok" ? approvedLeave
+          : null,
+        committedHours: firstNum(r, [
+          "Planned commitment hours", "Planned commitments", "Committed hours", "Commitments",
+        ]),
+        week,
+      };
+    }),
     jobs: jobs.rows.map((r) => ({
       revenue: firstNum(r, ["Sold for", "Revenue", "Amount"]),
       cost: num(r["Cost"]),
@@ -630,7 +721,7 @@ export async function loadConstraintInput(db: ActusDb, entityLabel: string | nul
     stageMeanings,
     experiments,
     override,
-    sourceStatus: [deals, quotes, orders, invoices, tickets, tasks, capacity, jobs].map((s) => s.status),
+    sourceStatus: [deals, quotes, orders, invoices, tickets, tasks, capacity, jobs, leave].map((s) => s.status),
   };
 }
 
@@ -1042,36 +1133,118 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
   const openTasks = pick(input.tasks, taskMeaning, ["open", "committed"]);
   const overdueTasks = openTasks.filter((t) => isPast(t.due, asOf));
 
-  // Capacity: booked against available (ID 24). Committed orders are
-  // load even when due in the future; cancelled orders never are.
-  const capacityRows = (input.capacity ?? []).filter((c) => c.availableHours > 0 || c.bookedHours > 0);
-  const bookedHours = capacityRows.reduce((s, c) => s + c.bookedHours, 0);
-  const availableHours = capacityRows.reduce((s, c) => s + c.availableHours, 0);
-  const utilization = availableHours > 0 ? bookedHours / availableHours : null;
+  // Capacity: booked against net available (ID 24, A10). Leave and
+  // planned commitments subtract before utilization is judged, a
+  // duplicated person/week row counts once, and conflicting or
+  // unknown capacity lowers confidence instead of doubling hours.
+  // Committed orders are load even when due in the future;
+  // cancelled orders never are.
+  const capacityConfidenceReasons: string[] = [];
+  const capacityByPersonWeek = new Map<string, CapacityRow>();
+  const conflictingCapacityRows: CapacityRow[] = [];
+  for (const row of input.capacity ?? []) {
+    if (!(row.availableHours > 0 || row.bookedHours > 0)) continue;
+    const key = row.person.trim().toLowerCase() + "|" + (row.week ?? "").slice(0, 10);
+    const prior = capacityByPersonWeek.get(key);
+    if (!prior) { capacityByPersonWeek.set(key, row); continue; }
+    const same = prior.bookedHours === row.bookedHours &&
+      prior.availableHours === row.availableHours &&
+      (prior.leaveHours ?? 0) === (row.leaveHours ?? 0) &&
+      (prior.committedHours ?? 0) === (row.committedHours ?? 0);
+    if (!same) conflictingCapacityRows.push(row);
+    capacityConfidenceReasons.push(same
+      ? `A duplicate capacity row for ${row.person} was counted once.`
+      : `Conflicting capacity rows for ${row.person} in the same week: the first row was used and the rest ignored. Fix the duplicate to trust this capacity.`);
+  }
+  const capacityRows = [...capacityByPersonWeek.values()];
+  const invalidCapacity = capacityRows.some((c) =>
+    !Number.isFinite(c.bookedHours) || c.bookedHours < 0 ||
+    !Number.isFinite(c.availableHours) || c.availableHours < 0 ||
+    c.leaveHours === null || c.committedHours === null ||
+    (c.leaveHours !== undefined && (!Number.isFinite(c.leaveHours) || c.leaveHours < 0)) ||
+    (c.committedHours !== undefined && (!Number.isFinite(c.committedHours) || c.committedHours < 0)));
+  if (invalidCapacity) {
+    capacityConfidenceReasons.push("At least one capacity row has unknown or invalid leave or commitment hours, so net capacity is understated or unknown for that person.");
+  }
+  const netOf = (c: CapacityRow) => Math.max(0,
+    c.availableHours - Math.max(0, c.leaveHours ?? 0) - Math.max(0, c.committedHours ?? 0));
+  const bookedHours = capacityRows.reduce((sum, c) => sum + Math.max(0, c.bookedHours || 0), 0);
+  const availableHours = capacityRows.reduce((sum, c) => sum + Math.max(0, c.availableHours || 0), 0);
+  const leaveHours = capacityRows.reduce((sum, c) => sum + Math.max(0, c.leaveHours ?? 0), 0);
+  const plannedCommitmentHours = capacityRows.reduce((sum, c) => sum + Math.max(0, c.committedHours ?? 0), 0);
+  const netAvailableHours = capacityRows.reduce((sum, c) => sum + netOf(c), 0);
+  const utilization = netAvailableHours > 0 ? bookedHours / netAvailableHours : null;
+  // Zero net capacity with booked hours still standing is the most
+  // overloaded state there is, not an unknown one: leave or planned
+  // commitments consumed every available hour and the booked load
+  // has nowhere to go. Utilization stays null (no denominator), so
+  // the overload is named explicitly and every downstream reader
+  // (capacity-full signal, tight check, prescriptions, detail,
+  // funnel) keys off it instead of falling through a null check
+  // and reporting 0 percent booked.
+  const capacityOverloaded = capacityRows.length > 0 && netAvailableHours === 0 && bookedHours > 0;
+  const outstandingBookedHours = capacityOverloaded ? bookedHours : 0;
+  const capacityFull = capacityOverloaded || (utilization !== null && utilization >= 0.85);
+  const capacityLoadPhrase = capacityOverloaded
+    ? `${round1(outstandingBookedHours)} booked hours remain against 0 net available hours, so the week is over capacity with no net hours to absorb that load`
+    : `${Math.round((utilization ?? 0) * 100)}% of available hours are booked`;
   const committedHoursKnown = committedOrders.some((o) => (o.hours ?? 0) > 0);
-  const committedHours = committedHoursKnown ? committedOrders.reduce((s, o) => s + (o.hours ?? 0), 0) : null;
-  const committedValue = committedOrders.reduce((s, o) => s + o.total, 0);
+  const committedHours = committedHoursKnown ? committedOrders.reduce((sum, o) => sum + (o.hours ?? 0), 0) : null;
+  const committedValue = committedOrders.reduce((sum, o) => sum + o.total, 0);
+  if (leaveHours > 0) capacityConfidenceReasons.push(`${round1(leaveHours)} leave hours were subtracted from available capacity.`);
+  if (plannedCommitmentHours > 0) capacityConfidenceReasons.push(`${round1(plannedCommitmentHours)} planned commitment hours were subtracted from available capacity.`);
+  const capacityConfidence: "high" | "medium" | "low" =
+    capacityRows.length === 0 || invalidCapacity ? "low"
+    : capacityConfidenceReasons.some((r) => /Conflicting|duplicate/.test(r)) ? "medium"
+    : "high";
   const capacity = {
     bookedHours: round1(bookedHours),
     availableHours: round1(availableHours),
-    spareHours: round1(Math.max(0, availableHours - bookedHours)),
+    leaveHours: round1(leaveHours),
+    plannedCommitmentHours: round1(plannedCommitmentHours),
+    netAvailableHours: round1(netAvailableHours),
+    spareHours: round1(Math.max(0, netAvailableHours - bookedHours)),
     utilization: utilization === null ? null : round1(utilization * 100) / 100,
+    overloaded: capacityOverloaded,
+    outstandingBookedHours: round1(outstandingBookedHours),
     committedOrders: committedOrders.length,
     committedValue,
     committedHours: committedHours === null ? null : round1(committedHours),
     people: capacityRows
-      .map((c) => ({
-        person: c.person,
-        team: c.team ?? "",
-        bookedHours: c.bookedHours,
-        availableHours: c.availableHours,
-        utilization: c.availableHours > 0 ? round1((c.bookedHours / c.availableHours) * 100) / 100 : null,
-      }))
-      .sort((a, b) => (b.utilization ?? 0) - (a.utilization ?? 0)),
+      .map((c) => {
+        const net = netOf(c);
+        const personOverloaded = net === 0 && c.bookedHours > 0;
+        return {
+          person: c.person,
+          team: c.team ?? "",
+          bookedHours: c.bookedHours,
+          availableHours: c.availableHours,
+          leaveHours: Math.max(0, c.leaveHours ?? 0),
+          plannedCommitmentHours: Math.max(0, c.committedHours ?? 0),
+          netAvailableHours: round1(net),
+          utilization: net > 0 ? round1((c.bookedHours / net) * 100) / 100 : null,
+          overloaded: personOverloaded,
+          outstandingBookedHours: personOverloaded ? round1(c.bookedHours) : 0,
+        };
+      })
+      // An overloaded person (booked hours, zero net capacity) is
+      // the fullest there is and sorts first; a null utilization
+      // with nothing booked sorts last, never as 0 percent full in
+      // the middle of the list.
+      .sort((a, b) => {
+        const rank = (p: typeof a) =>
+          p.overloaded ? Number.POSITIVE_INFINITY : p.utilization ?? -1;
+        const byRank = rank(b) - rank(a);
+        return byRank !== 0 && Number.isFinite(byRank)
+          ? byRank
+          : b.outstandingBookedHours - a.outstandingBookedHours;
+      }),
+    confidence: capacityConfidence,
+    confidenceReasons: capacityConfidenceReasons,
     status: (capacityRows.length > 0 ? "ok" : "missing") as "ok" | "missing",
     detail:
       capacityRows.length > 0
-        ? `${round1(bookedHours)} booked hours against ${round1(availableHours)} available hours (${Math.round((utilization ?? 0) * 100)}% booked), plus ${committedOrders.length} committed order${committedOrders.length === 1 ? "" : "s"} worth ${money(committedValue)} in load.`
+        ? `${round1(bookedHours)} booked hours against ${round1(netAvailableHours)} net available hours (${capacityOverloaded ? `over capacity: ${round1(outstandingBookedHours)} booked hours have no net capacity to absorb them` : utilization === null ? "no net capacity and nothing booked, so there is no booked share to report" : `${Math.round(utilization * 100)}% booked`})${leaveHours > 0 || plannedCommitmentHours > 0 ? `, after subtracting ${round1(leaveHours)} leave hours and ${round1(plannedCommitmentHours)} planned commitment hours from ${round1(availableHours)} available hours` : ""}, plus ${committedOrders.length} committed order${committedOrders.length === 1 ? "" : "s"} worth ${money(committedValue)} in load.`
         : `No booked and available hours recorded yet. Committed load so far: ${committedOrders.length} order${committedOrders.length === 1 ? "" : "s"} worth ${money(committedValue)}${committedHours !== null ? ` and ${round1(committedHours)} booked hours on those orders` : ""}. Add booked and available hours in Capacity planning so load is judged in hours, not order counts.`,
   };
 
@@ -1163,13 +1336,16 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
       materialityScale(value) * countScale(awaitingParts.length)
     );
   }
-  if (utilization !== null && utilization >= 0.85) {
+  if (capacityFull) {
+    const fullest = capacity.people[0];
     addSignal(
       "capacity-full",
       "Booked hours fill the week",
       "supply",
-      `${round1(bookedHours)} of ${round1(availableHours)} available hours are booked (${Math.round(utilization * 100)}%). The fullest person is ${capacity.people[0]?.person ?? "the team"} at ${Math.round((capacity.people[0]?.utilization ?? 0) * 100)}%. More leads land on a full week.`,
-      utilization >= 0.95 ? 3 : 2,
+      capacityOverloaded
+        ? `${round1(bookedHours)} booked hours remain against 0 net available hours${leaveHours > 0 || plannedCommitmentHours > 0 ? ` after subtracting ${round1(leaveHours)} leave hours and ${round1(plannedCommitmentHours)} planned commitment hours from ${round1(availableHours)} available hours` : ""}. The fullest person is ${fullest?.person ?? "the team"}${fullest?.overloaded ? ` with ${round1(fullest.outstandingBookedHours)} booked hours and no net capacity` : fullest && fullest.utilization !== null ? ` at ${Math.round(fullest.utilization * 100)}%` : ""}. More leads land on a week with no net capacity left.`
+        : `${round1(bookedHours)} of ${round1(availableHours)} available hours are booked (${Math.round((utilization ?? 0) * 100)}%). The fullest person is ${fullest?.person ?? "the team"}${fullest?.overloaded ? ` with ${round1(fullest.outstandingBookedHours)} booked hours and no net capacity` : ` at ${Math.round((fullest?.utilization ?? 0) * 100)}%`}. More leads land on a full week.`,
+      capacityOverloaded || (utilization !== null && utilization >= 0.95) ? 3 : 2,
       capacityRows.length,
       committedValue,
       countScale(capacityRows.length)
@@ -1263,7 +1439,9 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
   // Idle capacity needs finished work behind it and no committed load
   // in front of it. A lone future Confirmed order is load, and a
   // cancelled order is neither load nor proof of spare capacity.
-  const spareKnown = utilization === null || utilization < 0.7;
+  // A null utilization with outstanding booked load is over
+  // capacity, never spare capacity.
+  const spareKnown = !capacityOverloaded && (utilization === null || utilization < 0.7);
   if (completedOrders.length > 0 && openOrders.length === 0 && spareKnown) {
     const value = completedOrders.reduce((s, o) => s + o.total, 0);
     addSignal(
@@ -1302,7 +1480,7 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
   const SOURCE_LABELS: Record<string, string> = {
     deals: "Deals", quotes: "Quotes", orders: "Orders", invoices: "Invoices",
     tickets: "Support tickets", tasks: "Tasks", capacity: "Capacity planning",
-    jobs: "Job costing",
+    jobs: "Job costing", leave: "Time off and leave",
   };
   const SOURCE_FIXES: Record<string, string> = {
     deals: "Update the deals in the CRM (or import the current pipeline), then recheck.",
@@ -1313,11 +1491,13 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     tasks: "Update task statuses and due dates, then recheck.",
     capacity: "Enter this week booked and available hours in Capacity planning, then recheck.",
     jobs: "Record recent job revenue and cost in Job costing, then recheck.",
+    leave: "Restore the Time off and leave read, then recheck. Until then approved leave is unknown, not zero.",
   };
   const inputCounts: Record<string, number> = {
     deals: input.deals.length, quotes: input.quotes.length, orders: input.orders.length,
     invoices: input.invoices.length, tickets: input.tickets.length, tasks: input.tasks.length,
     capacity: (input.capacity ?? []).length, jobs: (input.jobs ?? []).length,
+    leave: 0,
   };
   const REQUIRED_SOURCES = ["deals", "quotes", "orders"];
   const FRESH_DAYS = 45;
@@ -1408,7 +1588,7 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
   if (requiredFailed.length > 0) {
     verdict = "insufficient";
     verdictReason = `The verdict is withheld because a required feed failed: ${requiredFailed.map((s) => s.source).join(", ")}. A failed read is not zero activity, so no side earns the call until that source reads cleanly.`;
-  } else if (sampleSize < 3 || topScore < 1.5 || (materialAmount > 0 && materialAmount < 100 && utilization === null)) {
+  } else if (sampleSize < 3 || topScore < 1.5 || (materialAmount > 0 && materialAmount < 100 && utilization === null && !capacityOverloaded)) {
     verdict = "insufficient";
     verdictReason =
       sampleSize === 0
@@ -1435,6 +1615,11 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     confidenceReasons.push(f.detail + (f.capsConfidence ? ` Fix: ${f.fix}` : ""));
   }
   if (unmappedCount > 0) confidenceReasons.push(`${unmappedCount} records are in unmapped stages and do not count yet.`);
+  confidenceReasons.push(...capacityConfidenceReasons);
+  const jobsMissingCost = (input.jobs ?? []).filter((j) => j.revenue > 0 && !(j.cost > 0)).length;
+  if (jobsMissingCost > 0) {
+    confidenceReasons.push(`${jobsMissingCost} job${jobsMissingCost === 1 ? " has" : "s have"} revenue with no recorded cost, so no dollar upside is modeled from job margin.`);
+  }
   let confidence: ConstraintAnalysis["confidence"];
   if (verdict === "insufficient") {
     confidence = "low";
@@ -1449,6 +1634,12 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
   }
   if (unmappedShare >= 0.34 && confidence === "high") confidence = "medium";
   if (confidenceCap === "medium" && confidence === "high") confidence = "medium";
+  // A confirmed-empty capacity feed is known coverage, not a cap;
+  // ambiguous, duplicated, or invalid capacity is.
+  if (confidence === "high" &&
+      (invalidCapacity || capacityConfidence === "medium" || jobsMissingCost > 0)) {
+    confidence = "medium";
+  }
 
   // --- Funnel stages ---------------------------------------------------------
   const funnel: FunnelStage[] = [
@@ -1481,21 +1672,23 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     {
       stage: "fulfilment",
       label: "Fulfilment",
-      measured: `${completedOrders.length} orders completed, ${committedOrders.length} committed (${money(committedValue)}), ${overdueOrders.length} overdue, ${awaitingParts.length} waiting on parts${utilization !== null ? `, ${Math.round(utilization * 100)}% of hours booked` : ""}`,
+      measured: `${completedOrders.length} orders completed, ${committedOrders.length} committed (${money(committedValue)}), ${overdueOrders.length} overdue, ${awaitingParts.length} waiting on parts${capacityOverloaded ? `, ${round1(outstandingBookedHours)} booked hours against 0 net available hours (over capacity)` : utilization !== null ? `, ${Math.round(utilization * 100)}% of hours booked` : ""}`,
       detail:
         input.orders.length === 0 && capacityRows.length === 0
           ? "No orders or booked hours recorded yet, so fulfilment cannot be judged."
           : overdueOrders.length > 0
             ? "Orders are missing their delivery dates."
-            : utilization !== null && utilization >= 0.85
-              ? "Booked hours fill the week, so new work queues behind current work."
-              : awaitingParts.length > 0
-                ? "Orders are waiting on parts before they can move."
-                : "Orders are moving on time.",
+            : capacityOverloaded
+              ? "Booked hours remain with no net capacity left, so new work queues behind current work."
+              : capacityFull
+                ? "Booked hours fill the week, so new work queues behind current work."
+                : awaitingParts.length > 0
+                  ? "Orders are waiting on parts before they can move."
+                  : "Orders are moving on time.",
       health:
         input.orders.length === 0 && capacityRows.length === 0
           ? "unknown"
-          : overdueOrders.length > 0 || awaitingParts.length > 0 || (utilization !== null && utilization >= 0.85)
+          : overdueOrders.length > 0 || awaitingParts.length > 0 || capacityFull
             ? "weak"
             : "good",
     },
@@ -1590,7 +1783,10 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
       stale: staleForRanking,
       asOf,
       users: input.workQueueUsers ?? [],
-      capacity: capacityRows,
+      // Conflicting duplicates stay visible to ranking so its
+      // ambiguity check rejects that person's budget instead of
+      // trusting the collapsed first row.
+      capacity: [...capacityRows, ...conflictingCapacityRows],
     });
   } else {
     const legacyCandidates: ConstraintCandidate[] = processes
@@ -1700,16 +1896,16 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
   const jobs = (input.jobs ?? []).filter((j) => j.revenue > 0);
   const assumptions: string[] = [];
   let contributionPerJob: number | null = null;
-  if (jobs.length > 0) {
-    contributionPerJob = jobs.reduce((s, j) => s + j.margin, 0) / jobs.length;
-    assumptions.push(`Contribution per job is the average recorded job margin across ${jobs.length} jobs.`);
-  } else if (completedOrders.length + committedOrders.length > 0) {
-    const orderRows = [...completedOrders, ...committedOrders];
-    contributionPerJob = (orderRows.reduce((s, o) => s + o.total, 0) / orderRows.length) * 0.35;
-    assumptions.push("No job margins recorded, so contribution per job assumes 35% of the average order value. Record job costs to replace the assumption.");
-  } else if (openDeals.length > 0) {
-    contributionPerJob = (openDeals.reduce((s, d) => s + d.value, 0) / openDeals.length) * 0.35;
-    assumptions.push("Contribution per job assumes 35% of the average open deal value until job margins are recorded.");
+  // A10: dollar upside needs recorded cost. Revenue with no cost,
+  // order value, and deal value never invent a margin percentage.
+  const costedJobs = jobs.filter((j) => j.cost > 0 && Number.isFinite(j.margin));
+  if (costedJobs.length > 0 && costedJobs.length === jobs.length) {
+    contributionPerJob = costedJobs.reduce((s, j) => s + j.margin, 0) / costedJobs.length;
+    assumptions.push(`Contribution per job is the average recorded job margin across ${costedJobs.length} jobs with recorded cost.`);
+  } else if (jobs.length > 0) {
+    assumptions.push("Some jobs record revenue with no cost, so contribution per job is withheld until job costs are recorded. No dollar upside is modeled from incomplete cost.");
+  } else {
+    assumptions.push("No job margins with recorded cost yet, so contribution per job is withheld. Order and deal values alone do not prove margin.");
   }
   let avgHoursPerJob: number | null = null;
   if (committedHours !== null && committedOrders.length > 0 && committedHours > 0) {
@@ -1747,7 +1943,7 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
         id: "supply", label, amount: null, incrementalJobs: 0, contributionPerJob: null,
         addedHours: options.extraCapacityHours ?? null, demandCeilingJobs: round1(supplyDemandCeiling),
         changeCost, cappedBy: "missing margin data",
-        detail: `${label}. No modeled amount yet: record job revenue and cost, or orders with values, so contribution per job is real instead of guessed. Demand ceiling from pipeline and backlog: about ${round1(supplyDemandCeiling)} jobs. change cost entered: ${money(changeCost)}.`,
+        detail: `${label}. No modeled amount yet: record job revenue and cost so contribution per job is real instead of guessed. Demand ceiling from pipeline and backlog: about ${round1(supplyDemandCeiling)} jobs. change cost entered: ${money(changeCost)}.`,
         assumptions,
       };
     }
@@ -1762,10 +1958,18 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
       };
     }
     const extraHours = Math.max(0, options.extraCapacityHours);
-    const hoursPerJob = avgHoursPerJob ?? 20;
-    const scenarioAssumptions = avgHoursPerJob === null
-      ? [...assumptions, "Hours per job assume 20 until booked hours per order are recorded."]
-      : assumptions;
+    if (avgHoursPerJob === null) {
+      return {
+        id: "supply", label, amount: null, incrementalJobs: 0,
+        contributionPerJob: Math.round(contributionPerJob),
+        addedHours: round1(extraHours), demandCeilingJobs: round1(supplyDemandCeiling),
+        changeCost, cappedBy: "missing hours per job",
+        detail: `${label}. No modeled amount yet: hours per job are not recorded, so added hours cannot be turned into jobs. Record booked hours per order or job hours, then recheck. Demand ceiling from pipeline and backlog: about ${round1(supplyDemandCeiling)} jobs.`,
+        assumptions,
+      };
+    }
+    const hoursPerJob = avgHoursPerJob;
+    const scenarioAssumptions = assumptions;
     const capacityJobs = extraHours / hoursPerJob;
     const incrementalJobs = Math.min(capacityJobs, supplyDemandCeiling);
     const amount = Math.round(incrementalJobs * contributionPerJob - changeCost);
@@ -1787,13 +1991,22 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
         id: "demand", label, amount: null, incrementalJobs: 0, contributionPerJob: null,
         addedHours: null, demandCeilingJobs: round1(wantedJobs),
         changeCost, cappedBy: "missing margin data",
-        detail: `${label}. No modeled amount yet: record job revenue and cost, or orders with values, so contribution per job is real instead of guessed. Demand ceiling to the target: about ${round1(wantedJobs)} jobs. change cost entered: ${money(changeCost)}.`,
+        detail: `${label}. No modeled amount yet: record job revenue and cost so contribution per job is real instead of guessed. Demand ceiling to the target: about ${round1(wantedJobs)} jobs. change cost entered: ${money(changeCost)}.`,
         assumptions,
       };
     }
-    const spareHours = availableHours > 0 ? Math.max(0, availableHours - bookedHours) : null;
-    const spareJobs =
-      avgHoursPerJob !== null && spareHours !== null ? spareHours / avgHoursPerJob : wantedJobs;
+    const spareHours = capacityRows.length > 0 ? Math.max(0, netAvailableHours - bookedHours) : null;
+    if (avgHoursPerJob === null || spareHours === null) {
+      return {
+        id: "demand", label, amount: null, incrementalJobs: 0,
+        contributionPerJob: Math.round(contributionPerJob),
+        addedHours: null, demandCeilingJobs: round1(wantedJobs),
+        changeCost, cappedBy: avgHoursPerJob === null ? "missing hours per job" : "missing capacity",
+        detail: `${label}. No modeled amount yet: ${avgHoursPerJob === null ? "hours per job are not recorded" : "net capacity after leave and planned commitments is not recorded"}, so spare capacity cannot be turned into jobs. Record those hours, then recheck. Demand ceiling to the target: about ${round1(wantedJobs)} jobs.`,
+        assumptions,
+      };
+    }
+    const spareJobs = spareHours / avgHoursPerJob;
     const incrementalJobs = Math.min(wantedJobs, spareJobs);
     const amount = Math.round(incrementalJobs * contributionPerJob - changeCost);
     const cappedBy = incrementalJobs < wantedJobs ? "spare capacity" : "demand target";
@@ -1803,7 +2016,7 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
       contributionPerJob: Math.round(contributionPerJob),
       addedHours, demandCeilingJobs: round1(wantedJobs),
       changeCost, cappedBy,
-      detail: `${label} (modeled, not a forecast). Reaching the target of ${targetWins} wins adds about ${round1(incrementalJobs)} completed jobs at ${money(contributionPerJob)} contribution each. Demand ceiling to the target: about ${round1(wantedJobs)} jobs, capped by ${cappedBy === "spare capacity" ? "spare booked capacity" : "the demand target"}. Hours those jobs need: ${addedHours === null ? "unknown until hours per job are recorded" : `${addedHours} hours`}${spareHours !== null ? ` against ${round1(spareHours)} spare booked hours` : ""}. Less change cost of ${money(changeCost)}. Modeled profit: ${money(amount)}. This sizes the target; it does not claim any marketing change will produce those wins.`,
+      detail: `${label} (modeled, not a forecast). Reaching the target of ${targetWins} wins adds about ${round1(incrementalJobs)} completed jobs at ${money(contributionPerJob)} contribution each. Demand ceiling to the target: about ${round1(wantedJobs)} jobs, capped by ${cappedBy === "spare capacity" ? "spare booked capacity" : "the demand target"}. Hours those jobs need: ${addedHours === null ? "unknown until hours per job are recorded" : `${addedHours} hours`}${spareHours !== null ? ` against ${round1(spareHours)} spare net hours` : ""}. Less change cost of ${money(changeCost)}. Modeled profit: ${money(amount)}. This sizes the target; it does not claim any marketing change will produce those wins.`,
       assumptions,
     };
   }
@@ -1844,7 +2057,10 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
 
   // --- Prescriptions -----------------------------------------------------------
   const prescriptions: ConstraintPrescription[] = [];
-  const capacityTight = utilization !== null && utilization >= 0.85;
+  // Zero net capacity with booked load outstanding is tighter than
+  // any percentage: it must block add-more-leads advice the same
+  // way a 95 percent week does.
+  const capacityTight = capacityFull;
   if (verdict === "supply") {
     if (bottleneck?.stage === "collection") {
       prescriptions.push({
@@ -1891,7 +2107,7 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     if (capacityTight) {
       prescriptions.push({
         title: "Check booked hours before adding leads",
-        detail: `${Math.round((utilization ?? 0) * 100)}% of available hours are already booked. New leads would queue behind current work, so free or add capacity first, then market.`,
+        detail: `${capacityOverloaded ? capacityLoadPhrase : `${Math.round((utilization ?? 0) * 100)}% of available hours are already booked`}. New leads would queue behind current work, so free or add capacity first, then market.`,
         side: "demand",
       });
     }
@@ -1932,7 +2148,7 @@ export function analyzeConstraintInput(input: ConstraintInput, asOf: string = lo
     if (capacityTight) {
       prescriptions.push({
         title: "Do not buy more leads into a full week",
-        detail: `${Math.round((utilization ?? 0) * 100)}% of available hours are booked. Capacity work comes before marketing while the evidence is mixed.`,
+        detail: `${capacityLoadPhrase.charAt(0).toUpperCase() + capacityLoadPhrase.slice(1)}. Capacity work comes before marketing while the evidence is mixed.`,
         side: "supply",
       });
     }

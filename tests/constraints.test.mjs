@@ -354,7 +354,7 @@ test("source: the Constraint finder tab in the dashboards section opens /constra
 
 test("source: the chat panel talks to the AI section seam, POST /api/ai/chat", () => {
   const src = fs.readFileSync(path.join(root, "src", "app", "constraints", "page.tsx"), "utf8");
-  assert.ok(src.includes('fetch("/api/ai/chat"'), "the chat panel does not call /api/ai/chat");
+  assert.ok(src.includes('guardedFetch("/api/ai/chat"'), "the chat panel does not call /api/ai/chat");
   assert.ok(src.includes("does not know"), "the panel never says the chatbot says it does not know");
   assert.ok(!src.includes("Goldratt"), "user-facing copy names Goldratt");
   assert.ok(!src.includes("The Goal"), "user-facing copy names The Goal");

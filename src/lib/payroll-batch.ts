@@ -249,3 +249,36 @@ export function quarantineBatch(batch: PayrollBatch, actorKey: string, now = new
     audit: [...batch.audit, { at: now.toISOString(), actorKey, action: "quarantined export; download links revoked" }],
   };
 }
+
+// A-plan 28 guards (Dec 20, 2026): journal reconciliation and a
+// masked-export proof. Filing and settlement stay with the owner,
+// accountant, or payroll provider.
+
+/** Approved hours, export total, and journal debit must agree to
+ * the cent before a batch is called reconciled. */
+export function payrollJournalReconcile(input: {
+  batch: PayrollBatch;
+  journalDebitCents: number;
+  exportTotalCents: number;
+}) {
+  const differences: string[] = [];
+  if (input.journalDebitCents !== input.batch.grossCents) {
+    differences.push(`journal debit ${input.journalDebitCents} does not match batch gross ${input.batch.grossCents}`);
+  }
+  if (input.exportTotalCents !== input.batch.grossCents) {
+    differences.push(`export total ${input.exportTotalCents} does not match batch gross ${input.batch.grossCents}`);
+  }
+  const lineTotal = input.batch.lines.reduce((s, l) => s + l.grossCents, 0);
+  if (lineTotal !== input.batch.grossCents) differences.push("batch lines do not add to the batch gross");
+  return { reconciled: differences.length === 0, differences, grossCents: input.batch.grossCents };
+}
+
+/** A payroll export is safe to share only when no full account
+ * number appears anywhere in it. */
+export function payrollExportMaskingCheck(csv: string, accountNumbers: string[]) {
+  const leaked = accountNumbers.filter((n) => {
+    const digits = n.replace(/\D/g, "");
+    return digits.length > 4 && csv.replace(/\D/g, "").includes(digits);
+  });
+  return { ok: leaked.length === 0, leakedCount: leaked.length };
+}

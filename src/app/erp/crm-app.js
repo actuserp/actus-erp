@@ -26,6 +26,7 @@ import {
   cptShowInSidebar, cptSubKey, customTabVisibleInSidebar, isHiddenWebsiteTab,
   parseCptSettings, pinVisibleInGroup,
 } from "../../lib/nav-rules.js";
+import { previewMutationDecision } from "../../lib/preview-guard.js";
 
 export function initCrmApp(data, session, options) {
       "use strict";
@@ -75,7 +76,7 @@ export function initCrmApp(data, session, options) {
       var STANDALONE_VISIBLE = { drive: true, ai: true, usage: true, backup: true, audit: true, health: true, constraints: true };
       var CONSTRAINTS_VISIBLE = true;
       try {
-        fetch("/api/visibility?items=drive,ai,usage,backup,audit,health,constraints")
+        previewFetch("/api/visibility?items=drive,ai,usage,backup,audit,health,constraints")
           .then(function (res) { return res.json().catch(function () { return {}; }); })
           .then(function (json) {
             if (!json || typeof json.items !== "object" || !json.items) return;
@@ -162,11 +163,39 @@ export function initCrmApp(data, session, options) {
       /* ---- Persistence: every mutation below writes through to the local
          SQLite database through these calls. The in-memory state stays the
          source of truth for rendering, exactly as in the mockup. ---- */
+      /* VIEW AS (A01): every direct fetch in this file goes through
+         previewFetch, not just apiCall. The shared classifier in
+         src/lib/preview-guard.js defaults to deny: a mutating request
+         in preview never leaves the browser unless it is a named
+         read-only computation, an identity change, or the active
+         business view state. This closes the handoff-accept P2
+         (businessRolesPost used a direct fetch) and the same hole in
+         uploads, Stripe, brand kit, CSV import, Doctor repair,
+         website publish, social publish, process runs, and every
+         other direct POST/PUT/PATCH/DELETE below. */
+      function previewFetch(url, init) {
+        var decision = previewMutationDecision({
+          method: init && init.method,
+          url: String(url),
+          body: init && init.body
+        });
+        if (decision.blocked && isPreviewing()) {
+          editBlockedToast();
+          return Promise.resolve(new Response(JSON.stringify({
+            ok: false,
+            error: "You are previewing as " + previewUserName() + ". Exit the preview to make changes.",
+            previewBlocked: true
+          }), { status: 403, headers: { "Content-Type": "application/json" } }));
+        }
+        return fetch(url, init);
+      }
       function apiCall(path, body) {
         /* VIEW AS (f73): a preview never writes. This is the backstop
            for any save path a page forgot to disable; the visible
            controls are disabled first (canEditDb is false in preview). */
-        if (isPreviewing()) { editBlockedToast(); return Promise.resolve({}); }
+        if (isPreviewing() && previewMutationDecision({ method: "POST", url: path, body: body }).blocked) {
+          editBlockedToast(); return Promise.resolve({ ok: false, previewBlocked: true });
+        }
         /* Audit actor (Dec 12, 2026): every mutation carries the
            signed-in user's name, so audit entries read "By: Brendan
            Steele" while he is signed in. Calls that set their own
@@ -176,7 +205,7 @@ export function initCrmApp(data, session, options) {
         if (body && typeof body === "object" && !Array.isArray(body) && body.actor == null) {
           try { body.actor = currentUserName(); } catch (e) { /* no user known yet */ }
         }
-        return fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+        return previewFetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
           .then(function (res) {
             return res.json().catch(function () { return {}; }).then(function (json) {
               if (res.ok) { noteAuditEntry(json); return json; }
@@ -246,17 +275,17 @@ export function initCrmApp(data, session, options) {
         simplefinConnect: function (token) { return apiCall("/api/simplefin/connect", { token: token }); },
         simplefinSync: function (force) { return apiCall("/api/simplefin/sync", { force: !!force }); },
         simplefinDisconnect: function () { return apiCall("/api/simplefin/disconnect", {}); },
-        simplefinStatus: function () { return fetch("/api/simplefin/status").then(function (r) { return r.json(); }); },
+        simplefinStatus: function () { return previewFetch("/api/simplefin/status").then(function (r) { return r.json(); }); },
         /* PLAID BANK FEED (Dec 10, 2026): keys and tokens stay encrypted
            on the server and are never returned; these calls only carry
            status, balances, and the short-lived link_token. */
-        plaidKeyStatus: function () { return fetch("/api/plaid/key-status").then(function (r) { return r.json(); }); },
+        plaidKeyStatus: function () { return previewFetch("/api/plaid/key-status").then(function (r) { return r.json(); }); },
         plaidSettingsSave: function (clientId, secret) { return apiCall("/api/plaid/settings", { clientId: clientId, secret: secret, entity: state.activeEntity }); },
-        plaidSettingsRemove: function () { return fetch("/api/plaid/settings?entity=" + encodeURIComponent(state.activeEntity), { method: "DELETE" }).then(function (r) { return r.json(); }); },
+        plaidSettingsRemove: function () { return previewFetch("/api/plaid/settings?entity=" + encodeURIComponent(state.activeEntity), { method: "DELETE" }).then(function (r) { return r.json(); }); },
         plaidLinkToken: function (update) { return apiCall("/api/plaid/link-token", { update: !!update, entity: state.activeEntity }); },
         plaidExchange: function (publicToken, institutionId, institutionName) { return apiCall("/api/plaid/exchange", { public_token: publicToken, institution_id: institutionId, institution_name: institutionName, entity: state.activeEntity }); },
         plaidSync: function () { return apiCall("/api/plaid/sync", { entity: state.activeEntity }); },
-        plaidStatus: function () { return fetch("/api/plaid/status?entity=" + encodeURIComponent(state.activeEntity)).then(function (r) { return r.json(); }); },
+        plaidStatus: function () { return previewFetch("/api/plaid/status?entity=" + encodeURIComponent(state.activeEntity)).then(function (r) { return r.json(); }); },
         plaidDisconnect: function () { return apiCall("/api/plaid/disconnect", { entity: state.activeEntity }); },
         bankFeedRuleDelete: function (id) { return apiCall("/api/bank-feed/rules", { action: "delete", id: id }); },
         updateColumn: function (dbKey, colId, patch) { return apiCall("/api/columns/update", withActor(Object.assign({ dbKey: dbKey, colId: colId }, patch))); },
@@ -268,14 +297,14 @@ export function initCrmApp(data, session, options) {
            rules once per app load. The tick uses a raw fetch on purpose:
            a tick that fails is not a save failure, so it must not toast. */
         runAutomation: function (ruleId, target) { return apiCall("/api/automations/run", Object.assign({ ruleId: ruleId }, target || {})); },
-        tickAutomations: function () { return fetch("/api/automations/tick", { method: "POST" }).then(function (res) { return res.json().catch(function () { return {}; }); }).catch(function () { return {}; }); }
+        tickAutomations: function () { return previewFetch("/api/automations/tick", { method: "POST" }).then(function (res) { return res.json().catch(function () { return {}; }); }).catch(function () { return {}; }); }
       };
       /* Refresh one seeded table from the server, in the shape
          loadState returns it, so rows the automation engine just
          created (a task, a notification, a drafted invoice) appear
          without reloading the whole app. */
       function refreshSeedDb(dbKey) {
-        return fetch("/api/seed-rows?dbKey=" + encodeURIComponent(dbKey) + "&asUser=" + encodeURIComponent(effectiveUserName())).then(function (res) {
+        return previewFetch("/api/seed-rows?dbKey=" + encodeURIComponent(dbKey) + "&asUser=" + encodeURIComponent(effectiveUserName())).then(function (res) {
           return res.json().then(function (json) {
             if (json && json.ok && SEED[dbKey]) { SEED[dbKey].cols = json.cols; SEED[dbKey].rows = json.rows; }
             return json;
@@ -952,7 +981,7 @@ export function initCrmApp(data, session, options) {
             var fd = new FormData();
             fd.append("file", file); fd.append("entity", state.activeEntity);
             toast("Uploading " + file.name + "…");
-            fetch("/api/uploads", { method: "POST", body: fd }).then(function (res) { return res.json(); }).then(function (json) {
+            previewFetch("/api/uploads", { method: "POST", body: fd }).then(function (res) { return res.json(); }).then(function (json) {
               if (!json || !json.ok || !json.url) { toast("Upload failed."); return; }
               saveSeedFileValue(sd, dbKey, row, el, json.url);
             }).catch(function () { toast("Upload failed."); });
@@ -1673,7 +1702,7 @@ export function initCrmApp(data, session, options) {
         var body = { action: action, reportId: row[0] };
         if (stage) body.stage = stage;
         toast(action === "submit" ? "Submitting expense report…" : action === "approve" ? "Recording approval…" : "Rejecting expense report…");
-        fetch("/api/expenses", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+        previewFetch("/api/expenses", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
           .then(function (res) { return res.json().then(function (json) { return { res: res, json: json }; }); })
           .then(function (out) {
             if (!out.res.ok || !out.json || !out.json.ok) { toast((out.json && out.json.error) || "Expense action failed."); return; }
@@ -1766,7 +1795,7 @@ export function initCrmApp(data, session, options) {
       }
       function leaveAction(action, row) {
         toast(action === "submit" ? "Submitting leave request…" : action === "approve" ? "Recording approval…" : "Rejecting leave request…");
-        fetch("/api/leave", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: action, requestId: row[0] }) })
+        previewFetch("/api/leave", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: action, requestId: row[0] }) })
           .then(function (res) { return res.json().then(function (json) { return { res: res, json: json }; }); })
           .then(function (out) {
             if (!out.res.ok || !out.json || !out.json.ok) { toast((out.json && out.json.error) || "Leave action failed."); return; }
@@ -1864,7 +1893,7 @@ export function initCrmApp(data, session, options) {
         if (missing.length) { toast("Pick a rating for: " + missing.join(", ") + "."); return; }
         if (!overall) { toast("Pick an overall rating."); return; }
         toast("Completing review…");
-        fetch("/api/reviews", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "complete", reviewId: row[0], ratings: ratings, overallRating: overall, summary: summary }) })
+        previewFetch("/api/reviews", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "complete", reviewId: row[0], ratings: ratings, overallRating: overall, summary: summary }) })
           .then(function (res) { return res.json().then(function (json) { return { res: res, json: json }; }); })
           .then(function (out) {
             if (!out.res.ok || !out.json || !out.json.ok) { toast((out.json && out.json.error) || "Review completion failed."); return; }
@@ -1914,7 +1943,7 @@ export function initCrmApp(data, session, options) {
       var q2cStripeStatus = null;
       function fetchStripeStatus() {
         if (q2cStripeStatus) return Promise.resolve(q2cStripeStatus);
-        return fetch("/api/stripe/status").then(function (res) {
+        return previewFetch("/api/stripe/status").then(function (res) {
           return res.json().catch(function () { return null; });
         }).then(function (json) {
           if (json && json.ok) { q2cStripeStatus = json; return json; }
@@ -2027,7 +2056,7 @@ export function initCrmApp(data, session, options) {
         if (!box) return;
         var owedIdx = q2cColIdx(Q2C_INVOICES, "Amount owed");
         var owed = owedIdx >= 0 ? Number(row[owedIdx + 1] || 0) : 0;
-        fetch("/api/stripe/wire?invoiceId=" + encodeURIComponent(row[0])).then(function (res) { return res.json(); }).then(function (json) {
+        previewFetch("/api/stripe/wire?invoiceId=" + encodeURIComponent(row[0])).then(function (res) { return res.json(); }).then(function (json) {
           if (!json || !json.ok) { box.innerHTML = '<p class="result-note">Wire options could not be loaded.</p>'; return; }
           var h = '<h4>Pay by wire</h4>';
           if (json.fees && json.fees.length) {
@@ -2064,7 +2093,7 @@ export function initCrmApp(data, session, options) {
         });
       }
       function q2cWireAction(row, action) {
-        fetch("/api/stripe/wire", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ invoiceId: row[0], action: action, method: "manual-wire" }) })
+        previewFetch("/api/stripe/wire", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ invoiceId: row[0], action: action, method: "manual-wire" }) })
           .then(function (res) { return res.json().then(function (json) { return { res: res, json: json }; }); })
           .then(function (out) {
             if (!out.res.ok) { toast((out.json && out.json.error) || "Wire action failed."); return; }
@@ -2076,7 +2105,7 @@ export function initCrmApp(data, session, options) {
       function q2cCollectByStripeWire(row) {
         var customerId = window.prompt("Stripe customer id for this invoice (cus_...). Bank Transfers only show on a Checkout page with a customer attached.", "");
         if (!customerId) { toast("A Stripe customer id is needed for a Stripe wire. Collect by card instead, or add the customer id and try again."); return; }
-        fetch("/api/stripe/checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ invoiceId: row[0], method: "bank_transfer", customerId: customerId.trim() }) })
+        previewFetch("/api/stripe/checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ invoiceId: row[0], method: "bank_transfer", customerId: customerId.trim() }) })
           .then(function (res) { return res.json().then(function (json) { return { res: res, json: json }; }); })
           .then(function (out) {
             if (!out.res.ok) { toast((out.json && out.json.error) || "Stripe wire Checkout could not be started."); return; }
@@ -2109,7 +2138,7 @@ export function initCrmApp(data, session, options) {
             modeNote + '<p class="m-sub" style="margin:8px 0 0">Stripe Checkout opens in a new tab. The invoice stays unpaid until Stripe confirms the payment; this step only creates the payment page.</p>',
             "Open Stripe Checkout", function () {
               closeModal();
-              fetch("/api/stripe/checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ invoiceId: invId }) })
+              previewFetch("/api/stripe/checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ invoiceId: invId }) })
                 .then(function (res) { return res.json().then(function (json) { return { res: res, json: json }; }); })
                 .then(function (out) {
                   if (!out.res.ok) {
@@ -2169,7 +2198,7 @@ export function initCrmApp(data, session, options) {
         });
       }
       function esignPost(path, payload) {
-        return fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })
+        return previewFetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })
           .then(function (r) { return r.json(); });
       }
       function esignRefreshPanel(row, freshLink) {
@@ -2180,7 +2209,7 @@ export function initCrmApp(data, session, options) {
         var entity = esignEntity(row);
         var qs = "?seedRowId=" + encodeURIComponent(rowId) + "&entity=" + encodeURIComponent(entity) +
           "&asUser=" + encodeURIComponent(esignActor());
-        fetch("/api/esign/envelope" + qs).then(function (res) { return res.json(); }).then(function (json) {
+        previewFetch("/api/esign/envelope" + qs).then(function (res) { return res.json(); }).then(function (json) {
           if (!json || !json.ok || !json.envelope) {
             box.innerHTML = '<p class="result-note">No signing draft yet for this document in ' + esc(entityDisplayName(entity)) + '. Upload the PDF, name the recipient, and save a draft. Sending comes next and makes the signing link.</p>' +
               '<p><label class="acct-label">PDF <input type="file" id="esignFile" accept=".pdf,application/pdf" aria-label="PDF to sign"></label></p>' +
@@ -2201,7 +2230,7 @@ export function initCrmApp(data, session, options) {
               var expiryDays = $("esignExpiry") ? Number($("esignExpiry").value) : 14;
               var fd = new FormData();
               fd.append("file", f); fd.append("entity", state.activeEntity);
-              fetch("/api/uploads", { method: "POST", body: fd }).then(function (r) { return r.json(); }).then(function (up) {
+              previewFetch("/api/uploads", { method: "POST", body: fd }).then(function (r) { return r.json(); }).then(function (up) {
                 if (!up || !up.ok || !up.url) { toast((up && up.error) || "Could not upload that PDF."); return null; }
                 var fileName = String(up.url).replace(/^\/api\/uploads\//, "");
                 var companyId = String(row[2] || "").replace(/^@co:/, "");
@@ -2234,7 +2263,7 @@ export function initCrmApp(data, session, options) {
           var env = json.envelope;
           var auditUrl = "/api/esign/audit?id=" + encodeURIComponent(env.id) +
             "&entity=" + encodeURIComponent(entity) + "&asUser=" + encodeURIComponent(esignActor());
-          fetch(auditUrl).then(function (r) { return r.json(); }).then(function (ajson) {
+          previewFetch(auditUrl).then(function (r) { return r.json(); }).then(function (ajson) {
             var audit = (ajson && ajson.audit) || [];
             var auditRows = audit.map(function (a) { return "<tr><td>" + esc(String(a.createdAt || "").slice(0, 10)) + "</td><td>" + esc(a.event) + "</td><td>" + esc(a.actor) + "</td><td>" + esc(a.detail || "") + "</td></tr>"; }).join("");
             var statusLine = '<p>Status: <strong>' + esc(env.status) + '</strong>' +
@@ -2349,7 +2378,7 @@ export function initCrmApp(data, session, options) {
         if (!host) return;
         var entity = state.activeEntity;
         var qs = "?entity=" + encodeURIComponent(entity) + "&asUser=" + encodeURIComponent(esignActor());
-        fetch("/api/esign/reminders" + qs).then(function (r) { return r.json(); }).then(function (json) {
+        previewFetch("/api/esign/reminders" + qs).then(function (r) { return r.json(); }).then(function (json) {
           if (!json || !json.ok) {
             host.innerHTML = '<p class="result-note">Reminders could not be loaded.</p>';
             return;
@@ -2563,7 +2592,7 @@ export function initCrmApp(data, session, options) {
       function stVerifyPayment(invoiceRow) {
         var invId = invoiceRow[0];
         toast("Checking Stripe for this invoice…");
-        fetch("/api/stripe/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ invoiceId: invId }) })
+        previewFetch("/api/stripe/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ invoiceId: invId }) })
           .then(function (res) { return res.json().then(function (json) { return { status: res.status, json: json }; }); })
           .then(function (r) {
             var json = r.json || {};
@@ -3037,7 +3066,7 @@ export function initCrmApp(data, session, options) {
          exactly as the manual Collect payment flow does. */
       function recurChargeViaStripe(invoiceRow) {
         var invId = invoiceRow[0];
-        return fetch("/api/stripe/checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ invoiceId: invId }) })
+        return previewFetch("/api/stripe/checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ invoiceId: invId }) })
           .then(function (res) { return res.json().then(function (json) { return { res: res, json: json }; }); })
           .then(function (out) {
             if (!out.res.ok) {
@@ -3417,7 +3446,7 @@ export function initCrmApp(data, session, options) {
          worked in, so a fresh browser or cleared storage does not
          reset Demo back to the session default. */
       if (!bootEntityApplied && !window.localStorage.getItem("actus-entity-choice")) {
-        fetch("/api/entity/active?asUser=" + encodeURIComponent(AUTH_SESSION && AUTH_SESSION.name ? AUTH_SESSION.name : "")).then(function (r) { return r.ok ? r.json() : null; }).then(function (res) {
+        previewFetch("/api/entity/active?asUser=" + encodeURIComponent(AUTH_SESSION && AUTH_SESSION.name ? AUTH_SESSION.name : "")).then(function (r) { return r.ok ? r.json() : null; }).then(function (res) {
           var ent = res && res.entity;
           if (ent && ent !== state.activeEntity && entityList().some(function (e) { return e.tag === ent; }) && canAccessEntity(ent)) {
             state.activeEntity = ent;
@@ -3790,6 +3819,9 @@ export function initCrmApp(data, session, options) {
             ENTITY_MENU_OPEN = "";
             var picked = el.getAttribute("data-entity-pick");
             hideToast();
+            closeModal(); /* A01: dialogs belong to the business they opened in */
+            BUSINESS_ROLES_UI.preview = null;
+            BUSINESS_ROLES_UI.draft = null;
             state.activeEntity = picked;
             try { window.localStorage.setItem("actus-entity-choice", picked); } catch (e3) { /* private mode */ }
             apiCall("/api/entity/active", withActor({ entity: picked })).catch(function () { /* local choice still saved */ });
@@ -4122,7 +4154,7 @@ export function initCrmApp(data, session, options) {
           "&from=" + encodeURIComponent(ui.from) + "&to=" + encodeURIComponent(ui.to);
         if (ui.entities) q += "&entities=" + encodeURIComponent(ui.entities.join(","));
         if (ui.locations) q += "&locations=" + encodeURIComponent(ui.locations.join("|"));
-        fetch(q).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, json: j }; }); })
+        previewFetch(q).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, json: j }; }); })
           .then(function (res) {
             ui.loading = false;
             if (!res.ok || !res.json || !res.json.ok) {
@@ -4329,7 +4361,7 @@ export function initCrmApp(data, session, options) {
       }
       function saveAcctReportLayout() {
         var ui = ACCT_REPORTS_UI;
-        fetch("/api/accounting/reports", {
+        previewFetch("/api/accounting/reports", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "save-layout", entity: state.activeEntity, layout: ui.layout })
@@ -4438,7 +4470,7 @@ export function initCrmApp(data, session, options) {
         if (addLoc) addLoc.addEventListener("click", function () {
           var name = ($("acctLocationName") || {}).value || "";
           var entity = ($("acctLocationEntity") || {}).value || state.activeEntity;
-          fetch("/api/accounting/reports", {
+          previewFetch("/api/accounting/reports", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ action: "create-location", entity: entity, name: name })
@@ -4453,7 +4485,7 @@ export function initCrmApp(data, session, options) {
           var entity = ($("acctGrantEntity") || {}).value || state.activeEntity;
           var names = String(($("acctGrantNames") || {}).value || "").split(",")
             .map(function (s) { return s.trim(); }).filter(Boolean);
-          fetch("/api/accounting/reports", {
+          previewFetch("/api/accounting/reports", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ action: "set-location-grants", entity: entity, user: user, locationNames: names })
@@ -4547,7 +4579,7 @@ export function initCrmApp(data, session, options) {
         if (ui.loading || (ui.entity === state.activeEntity && (ui.data || ui.error))) return;
         ui.loading = true;
         ui.entity = state.activeEntity;
-        fetch("/api/brand-kit?entity=" + encodeURIComponent(state.activeEntity))
+        previewFetch("/api/brand-kit?entity=" + encodeURIComponent(state.activeEntity))
           .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, json: j }; }); })
           .then(function (res) {
             ui.loading = false;
@@ -4738,7 +4770,7 @@ export function initCrmApp(data, session, options) {
             ui.saving = true;
             var saveBtn = $("bkSave");
             if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = "Saving"; }
-            fetch("/api/brand-kit", {
+            previewFetch("/api/brand-kit", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ entity: state.activeEntity, kit: draft })
@@ -4782,7 +4814,7 @@ export function initCrmApp(data, session, options) {
         if (ui.loading || (ui.entity === state.activeEntity && (ui.data || ui.error))) return;
         ui.loading = true;
         ui.entity = state.activeEntity;
-        fetch("/api/business-roles?entity=" + encodeURIComponent(state.activeEntity))
+        previewFetch("/api/business-roles?entity=" + encodeURIComponent(state.activeEntity))
           .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, json: j }; }); })
           .then(function (res) {
             ui.loading = false;
@@ -4799,8 +4831,14 @@ export function initCrmApp(data, session, options) {
           });
       }
       function businessRolesPost(body, done) {
+        /* A01 boundary check: departure-preview is a read-only
+           computation; every other business-roles action writes and
+           is refused in preview here, at the shared boundary, even
+           if a caller forgot to disable its control. previewFetch
+           is the second backstop behind this. */
+        if (isPreviewing() && body.action !== "departure-preview") { editBlockedToast(); return; }
         body.entity = state.activeEntity;
-        fetch("/api/business-roles", {
+        previewFetch("/api/business-roles", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body)
         }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, json: j }; }); })
@@ -4915,17 +4953,28 @@ export function initCrmApp(data, session, options) {
           box.className = "card";
           box.innerHTML = "<h2>Waiting for your acceptance</h2>" + handoffs.map(function (item, i) {
             return "<p>" + esc(item.subject) + " · " + esc(item.runId) +
-              ' <button class="btn" data-accept-handoff="' + i + '">Accept handoff</button></p>';
+              ' <button class="btn" data-accept-handoff="' + i + '"' + (isPreviewing() ? " disabled" : "") + '>Accept handoff</button>' +
+              (isPreviewing() ? ' <span class="result-note">Exit the preview to accept.</span>' : "") + "</p>";
           }).join("");
           $("pageInner").prepend(box);
           var business = state.activeEntity;
           box.querySelectorAll("[data-accept-handoff]").forEach(function (btn) {
             btn.onclick = function () {
+              /* A01: check preview at click, capture the identity and
+                 business the dialog was opened under, and recheck
+                 both in the SOP callback and at accept time. A
+                 preview or entity change between click and
+                 confirmation cancels the acceptance with zero POSTs. */
+              if (isPreviewing()) { editBlockedToast(); return; }
               if (business !== state.activeEntity) return;
+              var openedAs = currentUserName();
               var item = handoffs[Number(btn.dataset.acceptHandoff)];
               var acknowledge = !!(item.sopId && item.sopVersion);
+              function staleHandoffDialog() {
+                return business !== state.activeEntity || isPreviewing() || currentUserName() !== openedAs;
+              }
               function acceptHandoff() {
-                if (business !== state.activeEntity) return;
+                if (staleHandoffDialog()) { closeModal(); editBlockedToast(); return; }
                 businessRolesPost({action:"accept-transfer",transferId:item.id,sopAcknowledged:acknowledge,sopId:item.sopId,sopVersion:item.sopVersion}, function () {
                   toast("Handoff accepted.");
                   if (business === state.activeEntity && state.sub === "business-roles") businessRolesReload();
@@ -4935,6 +4984,7 @@ export function initCrmApp(data, session, options) {
               openModal("Accept this handoff?", "Confirm you have reviewed the required SOP.",
                 '<p class="m-sub">SOP ' + esc(String(item.sopId)) + ' version ' + esc(String(item.sopVersion)) + '</p>',
                 "Reviewed and accept", function () {
+                  if (staleHandoffDialog()) { closeModal(); editBlockedToast(); return; }
                   closeModal();
                   acceptHandoff();
                 });
@@ -5003,7 +5053,7 @@ export function initCrmApp(data, session, options) {
         });
         Array.prototype.forEach.call(document.querySelectorAll("[data-role-draft]"), function (el) {
           el.addEventListener("click", function () {
-            fetch("/api/business-roles?entity=" + encodeURIComponent(state.activeEntity) +
+            previewFetch("/api/business-roles?entity=" + encodeURIComponent(state.activeEntity) +
               "&view=job-description&roleId=" + encodeURIComponent(el.getAttribute("data-role-draft")))
               .then(function (r) { return r.json(); })
               .then(function (j) {
@@ -5137,24 +5187,60 @@ export function initCrmApp(data, session, options) {
         var expDb = seedDb("accounting", "expenses-and-receipts");
         var invDb = seedDb("accounting", "invoices-and-payments");
         if (!jobsDb) return [];
+        /* A07, mirrored with src/lib/profitability.ts: stable row
+           ids dedupe so an approved or imported row never counts
+           twice, draft/void documents stay out of revenue and cost,
+           and a default cost rate marks coverage incomplete. */
+        var seen = {}, dupByJob = {}, notesByJob = {};
+        function firstCopy(kind, row, jobId) {
+          var key = kind + ":" + String(row[0] || "");
+          if (!row[0]) return true;
+          if (seen[key]) {
+            if (jobId) dupByJob[jobId] = (dupByJob[jobId] || 0) + 1;
+            return false;
+          }
+          seen[key] = true;
+          return true;
+        }
+        function note(jobId, text) {
+          if (!jobId) return;
+          notesByJob[jobId] = notesByJob[jobId] || {};
+          notesByJob[jobId][text] = true;
+        }
+        function excluded(status) {
+          return ["draft", "void", "voided", "cancelled", "canceled", "rejected"]
+            .indexOf(String(status || "").trim().toLowerCase()) >= 0;
+        }
+        function rateKnown(person) {
+          var users = seedDb("users", "users");
+          if (!users) return false;
+          for (var i = 0; i < users.rows.length; i++) {
+            if (String(users.rows[i][1] || "") === String(person || "")) {
+              var rate = Number(profitCell("users:users", users.rows[i], "Cost rate"));
+              return Number.isFinite(rate) && rate > 0;
+            }
+          }
+          return false;
+        }
         var timeByJob = {};
         (timeDb ? timeDb.rows : []).forEach(function (t) {
           var jobId = profitJobId(profitCell("projects:time-tracking", t, "Job"));
-          if (!jobId) return;
+          if (!jobId || !firstCopy("time", t, jobId)) return;
           var hours = Number(profitCell("projects:time-tracking", t, "Hours")) || 0;
           var person = String(profitCell("projects:time-tracking", t, "Person") || "");
           var rate = profitRateFor(person);
-          /* Time and cost tracking (feature f26): the entry's date and
-             notes ride along with the person, role, hours, and rate, so
-             the job panel can show the breakdown line by line. Older
-             rows with no Date or Notes cell read as blank. */
+          if (!rateKnown(person)) note(jobId, "No cost rate recorded for " + (person || "an unnamed person") + ", so the $" + PROFIT_DEFAULT_RATE + " default rate was used.");
           (timeByJob[jobId] = timeByJob[jobId] || []).push({ id: t[0], person: person, role: profitRoleFor(person), date: String(profitCell("projects:time-tracking", t, "Date") || ""), notes: String(profitCell("projects:time-tracking", t, "Notes") || ""), hours: hours, rate: rate, cost: hours * rate });
         });
         var expByJob = {};
         (expDb ? expDb.rows : []).forEach(function (e) {
           if (!profitRowVisible("accounting:expenses-and-receipts", e, entity)) return;
           var jobId = profitJobId(profitCell("accounting:expenses-and-receipts", e, "Job"));
-          if (!jobId) return;
+          if (!jobId || !firstCopy("expense", e, jobId)) return;
+          if (excluded(profitCell("accounting:expenses-and-receipts", e, "Status"))) {
+            note(jobId, "A draft, void, or rejected expense was left out of job cost.");
+            return;
+          }
           (expByJob[jobId] = expByJob[jobId] || []).push({ id: e[0], title: String(profitCell("accounting:expenses-and-receipts", e, "Expense") || ""), amount: Number(profitCell("accounting:expenses-and-receipts", e, "Amount")) || 0 });
         });
         var invByJob = {};
@@ -5162,11 +5248,18 @@ export function initCrmApp(data, session, options) {
           var companyId = profitCompanyId(profitCell("accounting:invoices-and-payments", v, "Company"));
           if (!profitRowInEntity("accounting:invoices-and-payments", v, companyId, entity)) return;
           var jobId = profitJobId(profitCell("accounting:invoices-and-payments", v, "Job"));
-          if (!jobId) return;
+          if (!jobId || !firstCopy("invoice", v, jobId)) return;
+          if (excluded(profitCell("accounting:invoices-and-payments", v, "Status"))) {
+            note(jobId, "A draft or void invoice was left out of job revenue.");
+            return;
+          }
           (invByJob[jobId] = invByJob[jobId] || []).push({ id: v[0], title: String(profitCell("accounting:invoices-and-payments", v, "Invoice") || ""), amount: Number(profitCell("accounting:invoices-and-payments", v, "Amount")) || 0, status: String(profitCell("accounting:invoices-and-payments", v, "Status") || "") });
         });
         var out = [];
+        var seenJobs = {};
         jobsDb.rows.forEach(function (j) {
+          if (j[0] && seenJobs[j[0]]) return;
+          if (j[0]) seenJobs[j[0]] = true;
           var companyId = profitCompanyId(profitCell("projects:jobs", j, "Company")) || "";
           if (!profitRowInEntity("projects:jobs", j, companyId, entity)) return;
           var time = timeByJob[j[0]] || [];
@@ -5178,7 +5271,10 @@ export function initCrmApp(data, session, options) {
           var expenseCost = expenses.reduce(function (s, l) { return s + l.amount; }, 0);
           var totalCost = timeCost + expenseCost;
           var profit = revenue - totalCost;
-          out.push({ id: j[0], title: String(profitCell("projects:jobs", j, "Job") || ""), companyId: companyId, companyName: profitCompanyName(companyId), status: String(profitCell("projects:jobs", j, "Status") || ""), revenue: revenue, timeHours: timeHours, timeCost: timeCost, expenseCost: expenseCost, totalCost: totalCost, profit: profit, margin: revenue > 0 ? profit / revenue : null, invoices: invoices, time: time, expenses: expenses });
+          var notes = Object.keys(notesByJob[j[0]] || {});
+          var dups = dupByJob[j[0]] || 0;
+          if (dups) notes.push(dups + " duplicate row" + (dups === 1 ? " was" : "s were") + " ignored so nothing counted twice.");
+          out.push({ id: j[0], title: String(profitCell("projects:jobs", j, "Job") || ""), companyId: companyId, companyName: profitCompanyName(companyId), status: String(profitCell("projects:jobs", j, "Status") || ""), revenue: revenue, timeHours: timeHours, timeCost: timeCost, expenseCost: expenseCost, totalCost: totalCost, profit: profit, margin: revenue > 0 ? profit / revenue : null, costCoverage: notes.length ? "incomplete" : "complete", costCoverageNotes: notes, duplicateRowsIgnored: dups, invoices: invoices, time: time, expenses: expenses });
         });
         out.sort(function (a, b) { return b.profit - a.profit; });
         return out;
@@ -5192,7 +5288,11 @@ export function initCrmApp(data, session, options) {
         var invDb = seedDb("accounting", "invoices-and-payments");
         var jobs = profitJobs(entity);
         var revenueByCompany = {};
+        var seenClientInvoices = {};
         (invDb ? invDb.rows : []).forEach(function (v) {
+          if (v[0] && seenClientInvoices[v[0]]) return;
+          if (v[0]) seenClientInvoices[v[0]] = true;
+          if (["draft", "void", "voided", "cancelled", "canceled"].indexOf(String(profitCell("accounting:invoices-and-payments", v, "Status") || "").trim().toLowerCase()) >= 0) return;
           var companyId = profitCompanyId(profitCell("accounting:invoices-and-payments", v, "Company")) || cellText(profitCell("accounting:invoices-and-payments", v, "Company")) || "";
           if (!companyId || !profitRowInEntity("accounting:invoices-and-payments", v, profitCompanyId(profitCell("accounting:invoices-and-payments", v, "Company")), entity)) return;
           revenueByCompany[companyId] = (revenueByCompany[companyId] || 0) + (Number(profitCell("accounting:invoices-and-payments", v, "Amount")) || 0);
@@ -5216,20 +5316,32 @@ export function initCrmApp(data, session, options) {
         return out;
       }
       /* Invoices and expenses with no job link, in one entity: shown on
-         the reporting pages so nothing is silently dropped. */
+         the reporting pages so nothing is silently dropped. Mirrors
+         computeUnattributed in src/lib/profitability.ts exactly, so
+         the live page and the downloaded CSV agree: duplicate row
+         ids count once, draft/void/cancelled invoices are out, and
+         draft/void/cancelled/rejected expenses are out. */
       function profitUnattributed(entity) {
         entity = entity || state.activeEntity;
         var out = { invoices: { count: 0, amount: 0 }, expenses: { count: 0, amount: 0 } };
         var invDb = seedDb("accounting", "invoices-and-payments");
         var expDb = seedDb("accounting", "expenses-and-receipts");
+        var seenInv = {};
         (invDb ? invDb.rows : []).forEach(function (v) {
+          if (v[0] && seenInv[v[0]]) return;
+          if (v[0]) seenInv[v[0]] = true;
+          if (["draft", "void", "voided", "cancelled", "canceled"].indexOf(String(profitCell("accounting:invoices-and-payments", v, "Status") || "").trim().toLowerCase()) >= 0) return;
           var companyId = profitCompanyId(profitCell("accounting:invoices-and-payments", v, "Company")) || "";
           if (!profitRowInEntity("accounting:invoices-and-payments", v, companyId, entity)) return;
           if (profitJobId(profitCell("accounting:invoices-and-payments", v, "Job"))) return;
           out.invoices.count += 1;
           out.invoices.amount += Number(profitCell("accounting:invoices-and-payments", v, "Amount")) || 0;
         });
+        var seenExp = {};
         (expDb ? expDb.rows : []).forEach(function (e) {
+          if (e[0] && seenExp[e[0]]) return;
+          if (e[0]) seenExp[e[0]] = true;
+          if (["draft", "void", "voided", "cancelled", "canceled", "rejected"].indexOf(String(profitCell("accounting:expenses-and-receipts", e, "Status") || "").trim().toLowerCase()) >= 0) return;
           if (!profitRowVisible("accounting:expenses-and-receipts", e, entity)) return;
           if (profitJobId(profitCell("accounting:expenses-and-receipts", e, "Job"))) return;
           out.expenses.count += 1;
@@ -5662,6 +5774,12 @@ export function initCrmApp(data, session, options) {
       }
       function clearPreviewSilent() { try { window.localStorage.removeItem(PREVIEW_KEY); } catch (e) { /* private mode */ } }
       function setPreviewUser(name) {
+        /* A01: a dialog opened under the old identity must not
+           confirm under the new one. Cancel it and drop any
+           business-roles preview/draft computed for the old view. */
+        closeModal();
+        BUSINESS_ROLES_UI.preview = null;
+        BUSINESS_ROLES_UI.draft = null;
         try { if (name) window.localStorage.setItem(PREVIEW_KEY, name); else window.localStorage.removeItem(PREVIEW_KEY); } catch (e) { /* private mode */ }
         if (name) {
           var acc = entityAccessFor(name);
@@ -5679,7 +5797,7 @@ export function initCrmApp(data, session, options) {
          remains the real protection for the local build; this preview
          is about the flow, not a security boundary. */
       function authPost(path, body) {
-        return fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+        return previewFetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
           .then(function (res) { return res.json().catch(function () { return {}; }).then(function (json) { return { ok: res.ok, status: res.status, json: json }; }); });
       }
       function signOut() {
@@ -12034,7 +12152,7 @@ export function initCrmApp(data, session, options) {
            one pin. Without a house-number match the first result still
            wins, and the coordinates are never jittered. */
         var houseNo = (String(addr).match(/^\s*(\d+)/) || [])[1] || null;
-        return fetch("https://nominatim.openstreetmap.org/search?format=json&limit=5&addressdetails=1&q=" + encodeURIComponent(addr))
+        return previewFetch("https://nominatim.openstreetmap.org/search?format=json&limit=5&addressdetails=1&q=" + encodeURIComponent(addr))
           .then(function (res) { return res.json(); })
           .then(function (json) {
             var list = (json && json.slice) ? json : [];
@@ -12392,13 +12510,13 @@ export function initCrmApp(data, session, options) {
         var statusEl = document.querySelector("[data-mt-status]");
         if (statusEl) statusEl.textContent = "Transcribing “" + cellText(row[1]) + "”…";
         toast("Transcribing…");
-        fetch(audio).then(function (res) {
+        previewFetch(audio).then(function (res) {
           if (!res.ok) throw new Error("Could not read the audio file.");
           return res.blob();
         }).then(function (blob) {
           var fd = new FormData();
           fd.append("file", blob, "meeting.webm");
-          return fetch("/api/transcription?entity=" + encodeURIComponent(state.activeEntity), {
+          return previewFetch("/api/transcription?entity=" + encodeURIComponent(state.activeEntity), {
             method: "POST",
             body: fd
           });
@@ -12426,7 +12544,7 @@ export function initCrmApp(data, session, options) {
         var fd = new FormData();
         fd.append("file", blob, (title || "meeting") + ".webm"); fd.append("entity", state.activeEntity);
         toast("Uploading recording…");
-        fetch("/api/uploads", { method: "POST", body: fd }).then(function (res) { return res.json(); }).then(function (json) {
+        previewFetch("/api/uploads", { method: "POST", body: fd }).then(function (res) { return res.json(); }).then(function (json) {
           if (!json || !json.ok || !json.url) { toast("Upload failed."); return; }
           var id = q2cNextRowId(MT_DB, "mt");
           var cells = [id, title || ("Meeting on " + TODAY), TODAY, "", "", "", "Recorded", "", "", json.url];
@@ -12536,7 +12654,7 @@ export function initCrmApp(data, session, options) {
       function bindSocialHeader() {
         var listEl = document.querySelector("[data-social-connections]");
         if (listEl) {
-          fetch("/api/social/connections").then(function (res) { return res.json().catch(function () { return null; }); }).then(function (json) {
+          previewFetch("/api/social/connections").then(function (res) { return res.json().catch(function () { return null; }); }).then(function (json) {
             var items = (json && json.connections) || [];
             if (!items.length) { listEl.innerHTML = '<p class="result-note">No accounts connected yet.</p>'; return; }
             listEl.innerHTML = '<ul class="social-conn-list">' + items.map(function (c) {
@@ -12571,7 +12689,7 @@ export function initCrmApp(data, session, options) {
           if (nameEl) nameEl.textContent = "Uploading…";
           var fd = new FormData();
           fd.append("file", file); fd.append("entity", state.activeEntity);
-          fetch("/api/uploads", { method: "POST", body: fd }).then(function (res) { return res.json(); }).then(function (json) {
+          previewFetch("/api/uploads", { method: "POST", body: fd }).then(function (res) { return res.json(); }).then(function (json) {
             if (!json || !json.ok || !json.url) { if (nameEl) nameEl.textContent = "Upload failed."; toast("Image upload failed."); return; }
             SOCIAL_DRAFT.uploadedUrl = json.url;
             renderPage();
@@ -13038,8 +13156,8 @@ export function initCrmApp(data, session, options) {
           if (!k && !secretStatus("groq").saved) { toast("Enter a Groq API key first."); return; }
           $("tsNote").textContent = "Testing key…";
           var testFetch = k
-            ? fetch("https://api.groq.com/openai/v1/models", { headers: { Authorization: "Bearer " + k } })
-            : fetch("/api/transcription?test=1&entity=" + encodeURIComponent(state.activeEntity), { method: "POST" });
+            ? previewFetch("https://api.groq.com/openai/v1/models", { headers: { Authorization: "Bearer " + k } })
+            : previewFetch("/api/transcription?test=1&entity=" + encodeURIComponent(state.activeEntity), { method: "POST" });
           testFetch
             .then(function (res) { return res.json().then(function (j) { return { ok: res.ok, j: j }; }); })
             .then(function (r) {
@@ -13054,7 +13172,7 @@ export function initCrmApp(data, session, options) {
           var url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + info.file;
           var note = $("tsNote");
           note.textContent = "Downloading the " + m + " model (" + info.size + ")…";
-          fetch(url).then(function (res) {
+          previewFetch(url).then(function (res) {
             if (!res.ok) throw new Error("Download failed (" + res.status + ").");
             var total = Number(res.headers.get("content-length") || 0);
             var loaded = 0;
@@ -13279,7 +13397,7 @@ export function initCrmApp(data, session, options) {
           '<p><button type="button" class="btn" data-goto-sub="website:ai-change-log">View the AI change log</button> <span class="result-note">Every change an outside AI made to the website, with when and what.</span></p></section>' +
           '</div>';
         function loadTokens() {
-          fetch("/api/website/tokens").then(function (res) { return res.json(); }).then(function (data) {
+          previewFetch("/api/website/tokens").then(function (res) { return res.json(); }).then(function (data) {
             var list = $("mcpTokList");
             if (!list) return;
             var tokens = (data && data.tokens) || [];
@@ -13294,7 +13412,7 @@ export function initCrmApp(data, session, options) {
             }).join("");
             Array.prototype.forEach.call(list.querySelectorAll("[data-mcp-revoke]"), function (btn) {
               btn.addEventListener("click", function () {
-                fetch("/api/website/tokens/" + encodeURIComponent(btn.getAttribute("data-mcp-revoke")), { method: "DELETE" })
+                previewFetch("/api/website/tokens/" + encodeURIComponent(btn.getAttribute("data-mcp-revoke")), { method: "DELETE" })
                   .then(function (res) { return res.json(); })
                   .then(function (d) {
                     if (d && d.error) { toast(d.error); return; }
@@ -13315,7 +13433,7 @@ export function initCrmApp(data, session, options) {
           Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-mcp-scope]"), function (box) {
             if (box.checked) chosen.push(box.getAttribute("data-mcp-scope"));
           });
-          fetch("/api/website/tokens", {
+          previewFetch("/api/website/tokens", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ name: name, scopes: chosen, canPublish: $("mcpTokPublish").checked, entity: state.activeEntity })
@@ -14186,7 +14304,7 @@ export function initCrmApp(data, session, options) {
         var rb = $("acctRepairBtn");
         if (rb) rb.addEventListener("click", function () {
           rb.disabled = true;
-          fetch("/api/accounting/repair", { method: "POST" }).then(function (res) { return res.json(); }).then(function (json) {
+          previewFetch("/api/accounting/repair", { method: "POST" }).then(function (res) { return res.json(); }).then(function (json) {
             var msg = [];
             if (json && json.repaired) msg.push("Repaired " + json.repaired + " missing journal entries.");
             if (json && json.entriesRehomed) msg.push("Re-homed " + json.entriesRehomed + " journal entries to " + (json.homeEntity || "the Demo entity") + ".");
@@ -14499,7 +14617,7 @@ export function initCrmApp(data, session, options) {
         if (!list || typeof fetch !== "function" || !list.addEventListener && !list.innerHTML) return;
         function load() {
           if (!list || typeof fetch !== "function") return;
-          fetch("/api/accounting/period-close?entity=" + encodeURIComponent(state.activeEntity))
+          previewFetch("/api/accounting/period-close?entity=" + encodeURIComponent(state.activeEntity))
             .then(function (r) { return r.json(); })
             .then(function (j) {
               var closes = (j && j.closes) || [];
@@ -17260,7 +17378,7 @@ export function initCrmApp(data, session, options) {
         var sel = $("homePreference");
         if (!sel) return;
         sel.addEventListener("change", function () {
-          fetch("/api/work-queue", {
+          previewFetch("/api/work-queue", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ entity: state.activeEntity, action: "set-home", home: sel.value }),
           }).then(function (r) { return r.json(); }).then(function (res) {
@@ -17277,7 +17395,7 @@ export function initCrmApp(data, session, options) {
       function loadMyDayQueue() {
         var box = $("myDayQueue");
         if (!box) return;
-        fetch("/api/work-queue?entity=" + encodeURIComponent(state.activeEntity || ""))
+        previewFetch("/api/work-queue?entity=" + encodeURIComponent(state.activeEntity || ""))
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (data) {
             if (data && data.entity !== state.activeEntity) return;
@@ -17367,7 +17485,7 @@ export function initCrmApp(data, session, options) {
         bindHomePreference();
         loadMyDayQueue();
         if (CONSTRAINTS_VISIBLE) {
-          fetch("/api/constraints?entity=" + encodeURIComponent(state.activeEntity || ""))
+          previewFetch("/api/constraints?entity=" + encodeURIComponent(state.activeEntity || ""))
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (a) {
               var box = $("myDayConstraint");
@@ -17429,7 +17547,7 @@ export function initCrmApp(data, session, options) {
          download when the server actually answered with the file, and
          show a toast instead of navigating anywhere when it did not. */
       function downloadFile(url, fallbackName) {
-        return fetch(url)
+        return previewFetch(url)
           .then(function (res) {
             if (!res.ok) throw new Error("Export failed (" + res.status + ").");
             var disp = res.headers.get("Content-Disposition") || "";
@@ -17499,7 +17617,7 @@ export function initCrmApp(data, session, options) {
           });
           var pv = $("impPreview");
           if (pv) pv.innerHTML = "<p class=\"result-note\">Checking the file…</p>";
-          fetch("/api/csv/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dbKey: $("impDb").value, csv: impState.text, mapping: mapping }) })
+          previewFetch("/api/csv/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dbKey: $("impDb").value, csv: impState.text, mapping: mapping }) })
             .then(function (res) { return res.json().then(function (json) { return { res: res, json: json }; }); })
             .then(function (got) {
               var json = got.json;
@@ -17533,7 +17651,7 @@ export function initCrmApp(data, session, options) {
               var confirmBtn = $("impConfirm");
               if (confirmBtn) confirmBtn.addEventListener("click", function () {
                 confirmBtn.disabled = true;
-                fetch("/api/csv", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dbKey: $("impDb").value, csv: impState.text, mapping: mapping }) })
+                previewFetch("/api/csv", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dbKey: $("impDb").value, csv: impState.text, mapping: mapping }) })
                   .then(function (res) { return res.json(); })
                   .then(function (done) {
                     if (done && done.ok) {
@@ -18065,7 +18183,7 @@ export function initCrmApp(data, session, options) {
           var status = statusSel && statusSel.value === "Demo" ? "Demo" : "Active";
           if (!name) { if (note) note.textContent = "Enter a business name first."; return; }
           aeBtn.disabled = true;
-          fetch("/api/onboarding", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "create-entity", legalName: name, status: status }) })
+          previewFetch("/api/onboarding", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "create-entity", legalName: name, status: status }) })
             .then(function (res) { return res.json().catch(function () { return {}; }).then(function (json) { return { ok: res.ok, json: json }; }); })
             .then(function (out) {
               aeBtn.disabled = false;
@@ -18171,7 +18289,7 @@ export function initCrmApp(data, session, options) {
           if (btn) { btn.disabled = true; btn.textContent = "Checking…"; }
           if (statusEl) statusEl.textContent = "";
           if (errorEl) { errorEl.style.display = "none"; errorEl.textContent = ""; }
-          fetch("/api/health")
+          previewFetch("/api/health")
             .then(function (res) { return res.json().catch(function () { return {}; }).then(function (body) { return { ok: res.ok, status: res.status, body: body }; }); })
             .then(function (out) {
               if (btn) { btn.disabled = false; btn.textContent = "Recheck"; }
@@ -18233,7 +18351,7 @@ export function initCrmApp(data, session, options) {
             var btn = $("settingsRemoveDemosBtn");
             var note = $("settingsRemoveDemosNote");
             if (btn) btn.disabled = true;
-            fetch("/api/onboarding", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "remove-demos" }) })
+            previewFetch("/api/onboarding", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "remove-demos" }) })
               .then(function (res) { return res.json().catch(function () { return {}; }).then(function (json) { return { ok: res.ok, json: json }; }); })
               .then(function (out) {
                 if (!out.ok || !out.json || out.json.error) {
@@ -18311,7 +18429,7 @@ export function initCrmApp(data, session, options) {
          route and show it in a modal, instead of a toast that goes
          nowhere. */
       function openMcpDoc() {
-        fetch("/api/docs?file=mcp.md").then(function (res) { return res.json(); }).then(function (json) {
+        previewFetch("/api/docs?file=mcp.md").then(function (res) { return res.json(); }).then(function (json) {
           if (!json || !json.ok) { toast("Could not open the MCP connection note."); return; }
           openModal("MCP connection note", "docs/mcp.md", '<div class="doc-body">' + mdToHtml(json.markdown) + "</div>", "Close", function () { closeModal(); });
           var card = document.querySelector(".modal-card"); if (card) card.classList.add("doc-modal");
@@ -18969,7 +19087,7 @@ export function initCrmApp(data, session, options) {
       function bindPayrollGatePanel() {
         var status = $("pgStatus");
         if (!status) return;
-        fetch("/api/payroll/originator?entity=" + encodeURIComponent(state.activeEntity))
+        previewFetch("/api/payroll/originator?entity=" + encodeURIComponent(state.activeEntity))
           .then(function (r) { return r.json(); })
           .then(function (j) {
             if (!j || j.error) { status.innerHTML = '<p class="result-note">' + esc((j && j.error) || "Bank gate status could not load. Admin only.") + "</p>"; return; }
@@ -19097,16 +19215,20 @@ export function initCrmApp(data, session, options) {
              every item in the in-app modal, run with the preview
              token so nothing unpreviewed can apply. */
           prb.disabled = true;
-          fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preview: true }) })
+          previewFetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preview: true }) })
             .then(function (res) { return res.json(); })
             .then(function (preview) {
               prb.disabled = false;
               if (!preview || !preview.items || !preview.items.length) { toast("Nothing to repair."); return; }
-              openModal("Run doctor repair for these " + preview.items.length + " item(s)?",
-                "Exactly these previewed items will run.",
+              if (!preview.backupGate || !preview.backupGate.satisfied) {
+                toast((preview.backupGate && preview.backupGate.reason) || "Download a fresh backup first, then preview the repair again.");
+                return;
+              }
+              openModal("Run doctor repair " + (preview.previewHash || "") + " for these " + preview.items.length + " item(s)?",
+                "Exactly these previewed items will run under preview " + (preview.previewHash || "(unnamed)") + ". " + preview.backupGate.reason + " Confirming also confirms that backup.",
                 "<ul>" + preview.items.map(function (i) { return "<li>" + esc(i) + "</li>"; }).join("") + "</ul>",
                 "Run repair", function () {
-                  fetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preview: false, previewToken: preview.previewToken }) })
+                  previewFetch("/api/data-repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preview: false, previewToken: preview.previewToken, previewHash: preview.previewHash, backupConfirmed: true }) })
                     .then(function (res) { return res.json(); })
                     .then(function (json) {
                       toast(json && json.summary ? json.summary : (json && json.error) || "Nothing to repair.");
@@ -19434,7 +19556,7 @@ export function initCrmApp(data, session, options) {
       }
       function wbPublish(sd, dbKey, row, action) {
         if (isPreviewing()) { editBlockedToast(); return; }
-        fetch("/api/website/publish", {
+        previewFetch("/api/website/publish", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ dbKey: dbKey, id: row[0], action: action })
@@ -21427,7 +21549,7 @@ export function initCrmApp(data, session, options) {
         return CH.channels.filter(function (c) { return c.id === CH.activeId; })[0] || null;
       }
       function chFetch(path) {
-        return fetch(path).then(function (res) {
+        return previewFetch(path).then(function (res) {
           return res.json().catch(function () { return {}; }).then(function (json) {
             if (!res.ok) throw new Error((json && json.error) || "Could not load channels.");
             return json;
@@ -22409,7 +22531,7 @@ export function initCrmApp(data, session, options) {
         var entity = state.activeEntity;
         if (INV.loading && INV.entity === entity) return Promise.resolve();
         INV.loading = true;
-        return fetch("/api/invites?entity=" + encodeURIComponent(entity))
+        return previewFetch("/api/invites?entity=" + encodeURIComponent(entity))
           .then(function (res) {
             return res.json().catch(function () { return {}; }).then(function (json) {
               if (!res.ok) throw new Error((json && json.error) || "Could not load invites.");
@@ -22805,7 +22927,7 @@ export function initCrmApp(data, session, options) {
           renderProcessTreesPage();
         });
         bindHomePreference();
-        fetch("/api/work-queue?entity=" + encodeURIComponent(state.activeEntity || ""))
+        previewFetch("/api/work-queue?entity=" + encodeURIComponent(state.activeEntity || ""))
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (data) {
             if (data && data.entity !== state.activeEntity) return;
@@ -22870,7 +22992,7 @@ export function initCrmApp(data, session, options) {
             row[statusIdx + 1] = "Publishing";
             api.saveSeedCell(dbKey, rowId, statusIdx, "Publishing");
             renderPage();
-            fetch("/api/social/publish/" + encodeURIComponent(rowId), { method: "POST" }).then(function (res) {
+            previewFetch("/api/social/publish/" + encodeURIComponent(rowId), { method: "POST" }).then(function (res) {
               return res.json().catch(function () { return null; }).then(function (json) { return { ok: res.ok, json: json }; });
             }).then(function (out) {
               refreshSeedDb(dbKey).then(function () { renderPage(); });
@@ -23188,7 +23310,7 @@ export function initCrmApp(data, session, options) {
             var fd = new FormData();
             fd.append("file", file); fd.append("entity", state.activeEntity);
             toast("Uploading " + file.name + "…");
-            fetch("/api/uploads", { method: "POST", body: fd }).then(function (res) { return res.json(); }).then(function (json) {
+            previewFetch("/api/uploads", { method: "POST", body: fd }).then(function (res) { return res.json(); }).then(function (json) {
               if (!json || !json.ok || !json.url) { toast("Upload failed."); return; }
               r[el.getAttribute("data-file-custom")] = json.url;
               api.saveCrmRecords([{ db: d.id, rec: r }]);
@@ -25153,7 +25275,7 @@ export function initCrmApp(data, session, options) {
           renderProcessTreesPage();
         });
         bindHomePreference();
-        fetch("/api/work-queue?entity=" + encodeURIComponent(state.activeEntity || ""))
+        previewFetch("/api/work-queue?entity=" + encodeURIComponent(state.activeEntity || ""))
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (data) {
             if (data && data.entity !== state.activeEntity) return;
@@ -25711,10 +25833,10 @@ export function initCrmApp(data, session, options) {
         websiteEditorLoadingId = id;
         $("pageInner").innerHTML = '<div class="placeholder-box"><h2>Loading editor…</h2></div>';
         Promise.all([
-          fetch("/api/seed-rows?dbKey=" + encodeURIComponent("website:pages")).then(function (r) { return r.json(); }),
-          fetch("/api/seed-rows?dbKey=" + encodeURIComponent("website:page-versions")).then(function (r) { return r.json(); }),
-          fetch("/api/seed-rows?dbKey=" + encodeURIComponent("hr:job-postings")).then(function (r) { return r.json(); }),
-          fetch("/api/seed-rows?dbKey=" + encodeURIComponent("website:sites")).then(function (r) { return r.json(); })
+          previewFetch("/api/seed-rows?dbKey=" + encodeURIComponent("website:pages")).then(function (r) { return r.json(); }),
+          previewFetch("/api/seed-rows?dbKey=" + encodeURIComponent("website:page-versions")).then(function (r) { return r.json(); }),
+          previewFetch("/api/seed-rows?dbKey=" + encodeURIComponent("hr:job-postings")).then(function (r) { return r.json(); }),
+          previewFetch("/api/seed-rows?dbKey=" + encodeURIComponent("website:sites")).then(function (r) { return r.json(); })
         ]).then(function (results) {
           websiteEditorLoadingId = null;
           if (state.websitePageId !== id) return; /* navigated away while loading */
@@ -25934,13 +26056,13 @@ export function initCrmApp(data, session, options) {
           "<div id=\"mapRunsList\"><p class=\"result-note\">Loading versions and runs...</p></div></section>";
       }
       function mapRunApi(body) {
-        return fetch("/api/process-runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ entity: state.activeEntity }, body)) })
+        return previewFetch("/api/process-runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ entity: state.activeEntity }, body)) })
           .then(function (r) { return r.json(); });
       }
       function loadMapRuns() {
         var el = $("mapRunsList");
         if (!el || !MB.map) return;
-        fetch("/api/process-runs?entity=" + encodeURIComponent(state.activeEntity) + "&mapId=" + encodeURIComponent(MB.map.id))
+        previewFetch("/api/process-runs?entity=" + encodeURIComponent(state.activeEntity) + "&mapId=" + encodeURIComponent(MB.map.id))
           .then(function (r) { return r.json(); })
           .then(function (data) {
             if (!$("mapRunsList")) return;
@@ -27577,7 +27699,7 @@ export function initCrmApp(data, session, options) {
           "job-completed": "Source is the jobs database. Leave blank for any job, or paste a job id.",
           manual: "Manual runs start from the builder canvas.",
         };
-        fetch(url).then(function (r) { return r.json(); }).then(function (data) {
+        previewFetch(url).then(function (r) { return r.json(); }).then(function (data) {
           var el = $("wfTriggerSection");
           if (!el || state.workflowId !== wfId) return;
           var trig = data.trigger || null;
@@ -27793,7 +27915,7 @@ export function initCrmApp(data, session, options) {
          tree by default; a saved choice wins. An explicit hash or
          deep link always wins over the preference. */
       if (!EXTERNAL_PAGE && !bootHadHash) {
-        fetch("/api/work-queue?entity=" + encodeURIComponent(state.activeEntity || ""))
+        previewFetch("/api/work-queue?entity=" + encodeURIComponent(state.activeEntity || ""))
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (data) {
             if (data && data.entity !== state.activeEntity) return;

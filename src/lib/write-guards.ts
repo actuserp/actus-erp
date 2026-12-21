@@ -8,7 +8,7 @@
 
 import type { ActusDb } from "./db";
 import { CompanyAccessError, normalizeEntityTag, rowEntityTag, seedRowVisible } from "./company-access";
-import { assertPeriodOpen, lockPeriodBusiness } from "./period-close";
+import { assertIsoDate, assertPeriodOpen, isIsoDate, lockPeriodBusiness } from "./period-close";
 import { secretCellSpec } from "./integration-secrets";
 
 /**
@@ -156,9 +156,17 @@ export async function guardSeedRowWrite(
       if (cells) businesses.add(normalizeEntityTag(cells[4]));
     }
     for (const entity of [...businesses].sort()) await lockPeriodBusiness(db, entity);
-    for (const cells of [before, after]) {
-      if (!cells) continue;
-      await assertPeriodOpen(db, normalizeEntityTag(cells[4]), String(cells[2] ?? ""));
+    // The incoming date must be a real ISO date, so a malformed
+    // date cannot slip past the lock. A legacy stored date that is
+    // already malformed does not trap the fix: only its period is
+    // checked when it parses, and the corrected row is checked in
+    // full.
+    if (before && isIsoDate(String(before[2] ?? ""))) {
+      await assertPeriodOpen(db, normalizeEntityTag(before[4]), String(before[2] ?? ""));
+    }
+    if (after) {
+      assertIsoDate(String(after[2] ?? ""), "Journal entry date");
+      await assertPeriodOpen(db, normalizeEntityTag(after[4]), String(after[2] ?? ""));
     }
   }
   if (dbKey === "accounting:journal-lines") {
@@ -174,7 +182,7 @@ export async function guardSeedRowWrite(
     }
     for (const entry of entries) {
       if (entities && !entities.includes(entry.entity)) throw new CompanyAccessError();
-      await assertPeriodOpen(db, entry.entity, entry.date);
+      if (isIsoDate(entry.date)) await assertPeriodOpen(db, entry.entity, entry.date);
     }
   }
 }

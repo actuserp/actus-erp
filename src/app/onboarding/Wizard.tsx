@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import type { OnboardingDraft, OnboardingState } from "@/lib/company-onboarding";
+import { guardedFetch } from "@/lib/preview-guard"; // A01: preview never writes
 
 export type WizardInitial = {
   status: OnboardingState & { firstRun: boolean };
@@ -32,7 +33,7 @@ const STEP_TITLES = [
 ];
 
 async function post(action: string, body: Record<string, unknown> = {}): Promise<{ ok?: boolean; error?: string; status?: OnboardingState; redirect?: string; [k: string]: unknown }> {
-  const res = await fetch("/api/onboarding", {
+  const res = await guardedFetch("/api/onboarding", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ action, ...body }),
@@ -146,7 +147,7 @@ export default function Wizard({ initial }: { initial: WizardInitial }) {
   }
 
   async function refresh() {
-    const res = await fetch("/api/onboarding");
+    const res = await guardedFetch("/api/onboarding");
     const json = (await res.json()) as WizardInitial & { status: OnboardingState & { firstRun: boolean } };
     setData({
       status: json.status,

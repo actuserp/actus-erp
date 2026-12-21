@@ -6,10 +6,14 @@ import { getDb } from "@/lib/db";
 import { decryptToken, encryptToken } from "@/lib/social-crypto";
 import { jsonResponse } from "@/lib/crm-server";
 import { isoInSeconds, newConnectionId } from "../../_shared";
+import { isResponse, requirePermission } from "@/lib/route-auth";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
+  // A03 matrix: selecting a Page stores a credential (Admin/Owner).
+  const gate = await requirePermission(request, { action: "admin", resource: "integrations" });
+  if (isResponse(gate)) return gate;
   const body = (await request.json()) as { connectionId?: string; pageId?: string };
   if (typeof body.connectionId !== "string" || typeof body.pageId !== "string") {
     return jsonResponse({ error: "connectionId and pageId are required" }, 400);
