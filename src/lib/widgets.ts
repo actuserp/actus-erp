@@ -1693,7 +1693,25 @@ export async function updateWidget(
   // A legacy row found by resolved identity is managed by its
   // stored owner key; exact rows keep the strict check.
   const callerOwnerEmail = ownerEmail;
-  if (row.scope === "user" && !options.installId) ownerEmail = row.owner_email;
+  if (row.scope === "user" && row.owner_email !== ownerEmail) {
+    // Legacy install, claimed owner: the stored owner key is a
+    // display name, but the slug was claimed under this caller's
+    // email (or the name resolves uniquely to it). That caller
+    // manages the install; anyone else still fails the check.
+    const roster = await rosterEmailResolver(db);
+    let claimed = roster.resolve(row.owner_email) === ownerEmail.trim().toLowerCase();
+    if (!claimed) {
+      try {
+        const owners = (await db.prepare(
+          "SELECT personal_owner FROM widget_packages WHERE slug = ? AND owner_entity = ?"
+        ).all(row.slug, row.owner_entity || entity)) as { personal_owner?: string }[];
+        claimed = owners.some((r) =>
+          (r.personal_owner || "").trim().toLowerCase() === ownerEmail.trim().toLowerCase() &&
+          ownerEmail.trim() !== "");
+      } catch { claimed = false; }
+    }
+    if (claimed) ownerEmail = row.owner_email;
+  }
   assertCanManageInstall(row, ownerEmail, options.canManageBusiness);
   const current = rowToInstall(row);
   const library = await listWidgetLibrary(db, entity, row.scope === "user" ? [row.owner_email, callerOwnerEmail] : "");

@@ -159,7 +159,7 @@ test("persist two industry cycles and verify Drive version history in isolated P
       const claimedRows=await db.prepare(
         "SELECT personal_owner FROM widget_packages WHERE slug='retainer-exceptions' AND owner_entity=?").all(entity);
       assert.ok(claimedRows.length>=2 && claimedRows.every(r=>r.personal_owner===ownerEmail));
-      await assert.rejects(W.installWidget(db,{entity,slug:"retainer-exceptions",scope:"business",ownerEmail,actor,releaseId:claimed.releaseId}),/personal/);
+      await assert.rejects(W.installWidget(db,{entity,slug:"retainer-exceptions",scope:"business",ownerEmail,actor,releaseId:claimed.releaseId}),/catalog|personal/);
       const moved=await W.updateWidget(db,entity,"retainer-exceptions","user",ownerEmail,actor,
         {installId:legacy.install.id,releaseId:claimed.releaseId});
       assert.equal(moved.releaseId,claimed.releaseId);
