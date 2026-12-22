@@ -30,6 +30,14 @@ seed["users:entities"].rows = session.entities.map((id,i)=>["e"+i,id,i?"South Wo
 seed["users:entity-access"].rows = [["a",session.name,"Entity 1, Entity 2","Entity 1"]];
 seed["purchasing:purchase-orders"].rows = [["po1","PO-482","","100","Ordered","2026-12-29","Entity 1"]];
 const base = {dbs,seed,modules:json("modules"),subpages:json("subpages"),icons:json("icons"),crmRel:json("crm-rel"),owners:[session.name],stages:json("stages"),stageColors:json("stage-colors"),maps:{}};
+seed["workflows:workflows"].rows = [["flow1","Quote to cash","Manual",0,"Active","","","Entity 1"]];
+seed["workflows:process-maps"].rows = [
+  ["map1","Quote to cash",16,"","","Entity 1"], ["map2","Independent map",0,"","","Entity 1"]
+];
+base.customValues = {"workflows:workflows": {map: {flow1:"map1"}}};
+dbs.deals.records = ["Won","Lost"].map((stage,i)=>({
+  id:"fixture-"+i,name:"Fixture "+stage,stage,value:100,entity:"Entity 1",next:"2026-12-10"
+}));
 const browser = await chromium.launch({executablePath:process.env.ACTUS_CHROME,headless:true});
 const files = {
   "/src/app/erp/crm-app.js":"src/app/erp/crm-app.js",
@@ -50,6 +58,10 @@ try {
   const page=await browser.newPage();
   page.setDefaultTimeout(5000);
   const errors=[];
+  const mapWrites=[];
+  page.on("request",request=>{
+    if(new URL(request.url()).pathname==="/api/maps" && request.method()!=="GET") mapWrites.push(request.method());
+  });
   page.on("pageerror",e=>{errors.push(e.message);console.error(e.stack?.slice(0,380))});
   await page.route("**/*",async route=>{
     const url=new URL(route.request().url());
@@ -66,6 +78,55 @@ try {
     await page.goto("http://fixture.invalid"+route+"?shell="+key+"&role="+role+(key==="erp"?"#/purchasing/purchase-orders":""));
     await page.waitForFunction(()=>window.fixtureReady);
   };
+  await page.setViewportSize({width:390,height:844});
+  await visit("/erp","erp");
+  await page.locator("#menuBtn").click();
+  await page.locator('#moduleNav [data-module="crm"]').click();
+  assert.ok(await page.locator("#subBack:focus").count());
+  for (const key of ["Shift+Tab","Tab"]) {
+    await page.keyboard.press(key);
+    assert.ok(await page.locator("#subSidebar :focus").count(),key);
+  }
+  await page.screenshot({animations:"disabled",path:path.join(out,"fixture-drawer.png")});
+  await page.keyboard.press("Escape");
+  assert.ok(await page.locator("#menuBtn:focus").count());
+  await page.setViewportSize({width:1440,height:960});
+  await page.locator('#moduleNav [data-module="crm"]').click();
+  await page.locator("#groupFilter").selectOption("Won");
+  for (const name of ["Board","Calendar","Table"]) {
+    await page.getByRole("button",{name,exact:true}).click();
+    assert.equal(await page.locator("#groupFilter").inputValue(),"Won");
+    assert.ok(await page.locator("#clearGroupFilter").isVisible());
+    if (name==="Board") {
+      assert.ok(await page.getByText("Fixture Won",{exact:true}).isVisible());
+      assert.equal(await page.getByText("Fixture Lost",{exact:true}).count(),0);
+      await page.screenshot({path:path.join(out,"fixture-filter.png")});
+    }
+  }
+  await page.locator("#clearGroupFilter").click();
+  assert.equal(await page.locator("#groupFilter").inputValue(),"all");
+  assert.ok(await page.getByText("Fixture Lost",{exact:true}).isVisible());
+  // Exercise the editor route in the shell without loading the external editor.
+  await page.goto("http://fixture.invalid/erp?shell=erp#/website/editor/fixture-page");
+  await page.locator("#app.editor-open").waitFor();
+  await page.locator('#subSidebar [data-sub="website:website-editor"]').waitFor();
+  await page.locator(".main").evaluate(el=>Promise.all(el.getAnimations().map(a=>a.finished)));
+  assert.ok(await page.locator("#subSidebar").isVisible());
+  const bounds=await page.locator("#subSidebar").boundingBox();
+  assert.ok((await page.locator(".main").boundingBox()).x>=bounds.x+bounds.width-1);
+  await page.goto("http://fixture.invalid/erp?shell=erp#/workflows/process-maps");
+  await page.locator(".ptree-root").waitFor();
+  assert.match(await page.locator(".ptree-root").innerText(),/2 branches.*1 linked workflow/);
+  await page.screenshot({animations:"disabled",path:path.join(out,"fixture-tree.png")});
+  await page.locator('[data-sub="workflows:workflows"]').click();
+  await page.locator("#wfOpenCanvas").click();
+  await page.locator("#mapPlaceStepsBtn").waitFor();
+  await page.reload();
+  await page.locator("#mapPlaceStepsBtn").waitFor();
+  await page.screenshot({animations:"disabled",path:path.join(out,"fixture-canvas.png")});
+  await page.locator("#mapPlaceStepsBtn").click();
+  assert.match(await page.locator(".map-dirty").innerText(),/Unsaved/);
+  assert.deepEqual(mapWrites,[]);
   for(const viewport of [1440,390]){
     await page.setViewportSize({width:viewport,height:960});
     await visit("/erp","erp");

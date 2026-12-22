@@ -37,7 +37,7 @@ export default function ErpShell({ appRef, versionLabel }: { appRef?: RefObject<
 
         <div className="main">
           <div className="topbar">
-            <button className="menu-btn" id="menuBtn" type="button" aria-label="Open navigation">
+            <button className="menu-btn" id="menuBtn" type="button" aria-controls="sidebar subSidebar" aria-expanded="false" aria-label="Open navigation">
               <svg
                 width="18"
                 height="18"

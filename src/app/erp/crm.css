@@ -246,13 +246,6 @@
           flex-basis: 20px;
           width: 20px;
         }
-        /* Website editor open: the second sidebar is redundant (the
-           editor bar has a back link to Pages) and costs 250px the
-           Puck frame needs, so hide it and shrink the page padding.
-           Same specificity as the sub-open rules above, and after
-           them, so editor-open wins while the editor is open. */
-        .app.editor-open .main { margin-left: 60px; }
-        .app.editor-open .subsidebar { display: none !important; }
         .app.editor-open .page { padding: 16px 20px 40px; }
         /* Collapsed rail: icons only. The foot stays visible (its items
            are .side-item buttons, so their labels hide the same way);
@@ -1003,7 +996,8 @@
           box-shadow: var(--shadow);
           animation: sideIn 0.2s ease;
         }
-        .subsidebar.open .sub-back { display: inline-flex; }
+        .subsidebar.open .sub-back { display: inline-flex; flex: none; margin-bottom: 4px; }
+        .subsidebar.open .sub-title { flex: none; }
         .side-scrim {
           display: block; position: fixed; inset: 0; z-index: 44;
           background: rgba(20, 19, 15, 0.32); opacity: 0; pointer-events: none; transition: opacity 0.18s ease;
