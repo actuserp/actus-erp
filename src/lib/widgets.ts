@@ -1033,7 +1033,7 @@ export async function invalidateSupplierWatch(db: ActusDb, entity: string, insta
 
 type PackageRow = {
   slug: string; version: string; manifest: string; signature: string; status: string;
-  personal_owner?: string; created_by: string; created_at: string; tier?: string; source_url?: string;
+  personal_owner?: string; audience?: string; created_by: string; created_at: string; tier?: string; source_url?: string;
   owner_entity?: string; review_note?: string; checks_json?: string;
   screenshots_json?: string; release_id?: string; checksum?: string;
 };
@@ -1046,7 +1046,7 @@ type InstallRow = {
 
 const PACKAGE_COLS =
   "slug, version, manifest, signature, status, created_by, created_at, tier, source_url, " +
-  "owner_entity, review_note, checks_json, screenshots_json, release_id, checksum, personal_owner";
+  "owner_entity, review_note, checks_json, screenshots_json, release_id, checksum, personal_owner, audience";
 const INSTALL_COLS =
   "id, entity, slug, version, scope, owner_email, enabled, tab_id, installed_by, " +
   "installed_at, updated_at, tier, owner_entity, release_id, checksum";
@@ -1274,7 +1274,15 @@ export async function listWidgetLibrary(db: ActusDb, entity = "", personalOwner:
     let legacy: { personalOwner: string; unclaimedPersonal: boolean } | undefined;
     if (storedOwner) {
       if (!callerMatches(storedOwner)) continue;
-    } else if (rowTier(r) === "private" && r.owner_entity) {
+    } else if (r.audience === "personal") {
+      // Claimed personal audience with no stored owner email:
+      // fail closed until the owner claims it by saving again.
+      const e = legacyFor(evidence.bySlug, r.owner_entity || "", r.slug);
+      const seen = e && ([...wantedKeys].some((k) => e.owners.has(k)) ||
+        [...wantedEmails].some((email) => e.resolved.has(email)));
+      if (!seen) continue;
+      legacy = { personalOwner: "", unclaimedPersonal: true };
+    } else if (r.audience !== "business" && rowTier(r) === "private" && r.owner_entity) {
       const e = legacyFor(evidence.bySlug, r.owner_entity, r.slug);
       if (e) {
         if (e.resolved.size === 1 && !e.unresolved) {
@@ -1710,7 +1718,25 @@ export async function updateWidget(
   // A legacy row found by resolved identity is managed by its
   // stored owner key; exact rows keep the strict check.
   const callerOwnerEmail = ownerEmail;
-  if (row.scope === "user" && !options.installId) ownerEmail = row.owner_email;
+  if (row.scope === "user" && row.owner_email !== ownerEmail) {
+    // Legacy install, claimed owner: the stored owner key is a
+    // display name, but the slug was claimed under this caller's
+    // email (or the name resolves uniquely to it). That caller
+    // manages the install; anyone else still fails the check.
+    const roster = await rosterEmailResolver(db);
+    let claimed = roster.resolve(row.owner_email) === ownerEmail.trim().toLowerCase();
+    if (!claimed) {
+      try {
+        const owners = (await db.prepare(
+          "SELECT personal_owner FROM widget_packages WHERE slug = ? AND owner_entity = ?"
+        ).all(row.slug, row.owner_entity || entity)) as { personal_owner?: string }[];
+        claimed = owners.some((r) =>
+          (r.personal_owner || "").trim().toLowerCase() === ownerEmail.trim().toLowerCase() &&
+          ownerEmail.trim() !== "");
+      } catch { claimed = false; }
+    }
+    if (claimed) ownerEmail = row.owner_email;
+  }
   assertCanManageInstall(row, ownerEmail, options.canManageBusiness);
   const current = rowToInstall(row);
   const library = await listWidgetLibrary(db, entity, row.scope === "user" ? [row.owner_email, callerOwnerEmail] : "");
@@ -1874,13 +1900,20 @@ export async function submitWidgetPackage(
       const evidence = await legacyPersonalEvidence(tx);
       const e = legacyFor(evidence.bySlug, ownerEntity, manifest.slug);
       const stored = (await tx.prepare(
-        "SELECT personal_owner FROM widget_packages WHERE slug = ? AND owner_entity = ?"
-      ).all(manifest.slug, ownerEntity)) as { personal_owner?: string }[];
+        "SELECT personal_owner, audience FROM widget_packages WHERE slug = ? AND owner_entity = ?"
+      ).all(manifest.slug, ownerEntity)) as { personal_owner?: string; audience?: string }[];
       const storedOwners = new Set(stored.map((r) => (r.personal_owner || "").trim().toLowerCase()).filter(Boolean));
+      const audiences = new Set(stored.map((r) => (r.audience || "").trim()).filter(Boolean));
+      if (audiences.has("business") && personalOwner) {
+        throw new Error("That widget slug belongs to a business release. Pick another name for a personal widget.");
+      }
+      if (audiences.has("personal") && !personalOwner) {
+        throw new Error("That widget slug belongs to a personal owner. Pick another name.");
+      }
       if (storedOwners.size > 0 && !(personalOwner && storedOwners.size === 1 && storedOwners.has(personalOwner))) {
         throw new Error("That widget slug belongs to a personal owner. Pick another name.");
       }
-      if (e && storedOwners.size === 0) {
+      if (e && storedOwners.size === 0 && audiences.size === 0) {
         const resolvedOwner = e.resolved.size === 1 && !e.unresolved ? [...e.resolved][0] : "";
         claimLegacy = Boolean(personalOwner) && (resolvedOwner === personalOwner ||
           (!e.ambiguous && e.resolved.size <= 1 && e.owners.has(actor.trim().toLowerCase())));
@@ -1899,7 +1932,7 @@ export async function submitWidgetPackage(
       if (identical && (tier === "private" || prior.created_by === actor)) {
         if (claimLegacy) {
           await tx.prepare(
-            "UPDATE widget_packages SET personal_owner = ? WHERE slug = ? AND owner_entity = ? AND personal_owner = ''"
+            "UPDATE widget_packages SET personal_owner = ?, audience = 'personal' WHERE slug = ? AND owner_entity = ? AND personal_owner = ''"
           ).run(personalOwner, manifest.slug, ownerEntity);
           return { ...priorPkg, personal: true, personalOwner, unclaimedPersonal: false };
         }
@@ -1921,14 +1954,15 @@ export async function submitWidgetPackage(
     }
     await tx.prepare(
       "INSERT INTO widget_packages (slug, version, manifest, signature, status, created_by, created_at, " +
-        "tier, source_url, owner_entity, checks_json, screenshots_json, release_id, checksum, personal_owner) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        "tier, source_url, owner_entity, checks_json, screenshots_json, release_id, checksum, personal_owner, audience) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).run(manifest.slug, manifest.version, JSON.stringify(manifest), signature, status, actor, now,
       tier, sourceUrl, ownerEntity, JSON.stringify(checks), JSON.stringify(screenshots),
-      releaseId, checksum, personalOwner);
+      releaseId, checksum, personalOwner,
+      tier === "private" ? (personalOwner ? "personal" : "business") : "");
     if (claimLegacy) {
       await tx.prepare(
-        "UPDATE widget_packages SET personal_owner = ? WHERE slug = ? AND owner_entity = ? AND personal_owner = ''"
+        "UPDATE widget_packages SET personal_owner = ?, audience = 'personal' WHERE slug = ? AND owner_entity = ? AND personal_owner = ''"
       ).run(personalOwner, manifest.slug, ownerEntity);
     }
     return {

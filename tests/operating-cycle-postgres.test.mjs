@@ -151,6 +151,8 @@ test("persist two industry cycles and verify Drive version history in isolated P
       const {retainerExceptionsManifest}=await import("../src/lib/widget-apps.ts");
       await W.submitWidgetPackage(db,retainerExceptionsManifest(actor),actor,{...opts,personalOwner:""});
       const legacy=await W.installWidget(db,{entity,slug:"retainer-exceptions",scope:"user",ownerEmail:"Legacy Owner",actor});
+      // Simulate a pre-0048 row: no personal owner, no audience.
+      await db.prepare("UPDATE widget_packages SET personal_owner='', audience='' WHERE slug='retainer-exceptions' AND owner_entity=?").run(entity);
       const action={entity,installId:legacy.install.id,ownerEmail,permission:"tasks:create"};
       await assert.rejects(W.authorizeWidgetBridge(db,action),/another user/);
       const access=await W.authorizeWidgetBridge(db,{...action,ownerKeys:["Legacy Owner"]});
@@ -173,7 +175,7 @@ test("persist two industry cycles and verify Drive version history in isolated P
       const claimedRows=await db.prepare(
         "SELECT personal_owner FROM widget_packages WHERE slug='retainer-exceptions' AND owner_entity=?").all(entity);
       assert.ok(claimedRows.length>=2 && claimedRows.every(r=>r.personal_owner===ownerEmail));
-      await assert.rejects(W.installWidget(db,{entity,slug:"retainer-exceptions",scope:"business",ownerEmail,actor,releaseId:claimed.releaseId}),/personal/);
+      await assert.rejects(W.installWidget(db,{entity,slug:"retainer-exceptions",scope:"business",ownerEmail,actor,releaseId:claimed.releaseId}),/catalog|personal/);
       const moved=await W.updateWidget(db,entity,"retainer-exceptions","user",ownerEmail,actor,
         {installId:legacy.install.id,releaseId:claimed.releaseId});
       assert.equal(moved.releaseId,claimed.releaseId);
