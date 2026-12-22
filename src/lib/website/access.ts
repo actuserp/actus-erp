@@ -33,6 +33,9 @@ import {
   type WebsiteScope,
 } from "../website";
 import { listSeedRows, getSeedRow, type SeedRow } from "./store";
+import { entityTag } from "./ownership";
+
+export { entityTag } from "./ownership";
 
 export const EDITOR_ROLES = ["Admin", "Manager", "Staff"] as const;
 export const PUBLISH_ROLES = ["Admin", "Manager"] as const;
@@ -56,11 +59,6 @@ export type SiteRecord = {
   domain: string;
   status: string;
 };
-
-/** Blank Entity cells read as the default business, everywhere. */
-export function entityTag(value: unknown): string {
-  return String(value ?? "").trim() || "Entity 1";
-}
 
 export function rowEntity(row: { get: (label: string) => string }): string {
   return entityTag(row.get("Entity"));

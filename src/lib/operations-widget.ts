@@ -1,5 +1,6 @@
 import type { ActusDb } from "./db";
 import { isPublicContent, PUBLIC_SLUG, publicationSlug as slugOf } from "./website/publication";
+import { entityTag } from "./website/ownership";
 import { parsePuckBody } from "./website/puck-data";
 import { listSeedRows } from "./website/store";
 import { composePersonalWidget } from "./personal-widget";
@@ -63,10 +64,15 @@ function day(s:string) {
 export async function operationsSeries(db:ActusDb, entity:string, source:string, role:string, now=new Date()):Promise<Point[]> {
   const key=reportKey(source);
   if (!entity.trim() || role!=="Admin" || !key) throw Error("Administrator access required for operational reports.");
-  const rows=async (table:string)=>{
+  const rows=async (table:string,website=false)=>{
     const data=await listSeedRows(db,table);
     if(!data.cols.includes("Entity")) throw Error("Missing business ownership column.");
-    return data.rows.filter(r=>r.get("Entity")===entity);
+    // Website rows with a blank Entity cell belong to the default
+    // business (entityTag), exactly as publishing treats them, so
+    // the report covers the same records instead of dropping them.
+    return data.rows.filter(r=>website
+      ? entityTag(r.get("Entity"))===entityTag(entity)
+      : r.get("Entity")===entity);
   };
   if(key==="ops:handoffs") {
     const pending=await db.prepare("SELECT status,accept_by FROM process_run_transfers WHERE entity=? AND status IN ('pending-acceptance','escalated')")
@@ -100,9 +106,9 @@ export async function operationsSeries(db:ActusDb, entity:string, source:string,
     return Object.entries(counts).map(([label,value])=>({label,value}));
   }
   if(key==="ops:website"){
-    const sites=await rows("website:sites");
+    const sites=await rows("website:sites",true);
     const output:Point[]=[];
-    const pages=await rows("website:pages"),posts=await rows("website:posts");
+    const pages=await rows("website:pages",true),posts=await rows("website:posts",true);
     const all=[...pages,...posts].filter(r=>isPublicContent({status:r.get("Status"),publishAt:r.get("Publish at"),unpublishAt:r.get("Unpublish at")},now));
     const siteId=(ref:string)=>{
       const matches=sites.filter(s=>s.id===ref || s.get("Site")===ref);
