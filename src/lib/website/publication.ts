@@ -8,6 +8,11 @@
  * publish at start of day, unpublish at end of day, so a page set to
  * unpublish on a date stays live through that date.
  */
+export function publicationSlug(value:string) {
+  return value.replace(/^\/+/,"");
+}
+export const PUBLIC_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)*$/;
+
 export function isPublicContent(
   item: { status: string; publishAt?: string; unpublishAt?: string },
   now = new Date()

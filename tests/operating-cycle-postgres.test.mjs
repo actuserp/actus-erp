@@ -185,6 +185,7 @@ test("persist two industry cycles and verify Drive version history in isolated P
     const design=compileDesign({name:"Receiving review",reports:["ops:suppliers","ops:lead","ops:jobs"],fields:["Notes","Follow up:date"]});
     const valid=validateManifest(design);
     assert.ok(valid.ok,JSON.stringify(valid.errors));
+    assert.equal(valid.manifest.parentKey,"purchasing");
     assert.equal(valid.manifest.blocks[0].source,"ops:suppliers/85");
     assert.throws(()=>compileDesign({name:"Unauthorized",reports:["other"]}));
     assert.throws(()=>compileDesign({name:"Score",reports:["ops:suppliers"],threshold:101}));
@@ -244,13 +245,17 @@ test("persist two industry cycles and verify Drive version history in isolated P
     await put("website:posts",["ins-post","About","about","","","Published","","","",body,"","","","","","Inspect",entity]);
     assert.equal((await read("ops:website"))[1].value,2);
     assert.equal((await read("ops:website"))[3].value,0);
+    for(const [id,slug] of ["About/"," bad","FOO","trailing/","/valid/path"].entries()){
+      await put("website:pages",["ins-slug-"+id,"Slug",slug,"Draft",body,"","","","ins-site","","","","","",entity]);
+    }
+    assert.equal((await read("ops:website"))[1].value,6);
     const {escalateDueHandoffs}=await import("../src/lib/business-roles.ts");
     assert.deepEqual(await escalateDueHandoffs(db),{escalated:0,failed:0});
     const {restoreBackup,exportBackup}=await import("../src/lib/backup.ts");
     const backup=await exportBackup(db);
     assert.equal(backup.tables.notification_outbox.find(r=>r.id==="5").payload_json,"null");
     await assert.rejects(restoreBackup(db,backup,true),/blank target/);
-    assert.equal((await read("ops:website"))[1].value,2);
+    assert.equal((await read("ops:website"))[1].value,6);
   });
   const accounts = "accounting:chart-of-accounts";
   const chart = (await rows(accounts)).filter(r=>r[5]==="Entity 1");
@@ -287,6 +292,12 @@ test("persist two industry cycles and verify Drive version history in isolated P
     await db.prepare("UPDATE seed_rows SET cells=? WHERE id=? AND db_key=?").run(JSON.stringify(order),order[0],"sales:sales-orders");
     const posted=await pay(db);
     assert.equal(await progress("Settled"),1);
+    const expected=order[7];
+    order[7]=expected+1;
+    await db.prepare("UPDATE seed_rows SET cells=? WHERE id=? AND db_key=?").run(JSON.stringify(order),order[0],"sales:sales-orders");
+    assert.equal(await progress("Review totals"),1);
+    order[7]=expected;
+    await db.prepare("UPDATE seed_rows SET cells=? WHERE id=? AND db_key=?").run(JSON.stringify(order),order[0],"sales:sales-orders");
     assert.equal(posted.amountOwed,0);
     assert.equal((await pay(db)).alreadyRecorded,true);
     assert.equal((await payments()).length,1);

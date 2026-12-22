@@ -1,5 +1,5 @@
 import type { ActusDb } from "./db";
-import { isPublicContent } from "./website/publication";
+import { isPublicContent, PUBLIC_SLUG, publicationSlug as slugOf } from "./website/publication";
 import { parsePuckBody } from "./website/puck-data";
 import { listSeedRows } from "./website/store";
 import { composePersonalWidget } from "./personal-widget";
@@ -31,7 +31,8 @@ export function compileDesign(spec:unknown) {
   const form=composePersonalWidget(name,fields.length?fields.join("\n"):"Note");
   const charts=sources.map(s=>({type:"chart",title:reports[s as keyof typeof reports],
     source:s==="ops:suppliers"?s+"/"+threshold:s}));
-  return {...form,description:"Private workspace for "+name,permissions:["network:none",
+  return {...form,parentKey:sources.some(s=>s==="ops:suppliers" || s==="ops:lead")?"purchasing":sources.length?"reporting":form.parentKey,
+    description:"Private workspace for "+name,permissions:["network:none",
     ...(charts.length?["records:read-counts"]:[]),...(fields.length?["data:read-own","data:write-own"]:[])],
     blocks:[...charts,...(fields.length?form.blocks:[])]};
 }
@@ -61,14 +62,24 @@ export async function operationsSeries(db:ActusDb, entity:string, source:string,
   }
   if(key==="ops:sales"){
     const quotes=await rows("sales:quotes-and-proposals"), orders=await rows("sales:sales-orders"), invoices=await rows("accounting:invoices-and-payments");
-    const counts={"Create order":0,"Fulfill order":0,"Invoice":0,"Collect":0,"Settled":0};
+    const counts={"Create order":0,"Fulfill order":0,"Invoice":0,"Collect":0,"Review totals":0,"Settled":0};
+    const amount=(raw:string)=>raw.trim()?Math.round(Number(raw)*100):NaN;
     for(const q of quotes.filter(q=>q.get("Status")==="Accepted")){
       const linked=orders.filter(o=>o.get("Quote")==="@sb:sales:quotes-and-proposals:"+q.id);
       if(!linked.length){counts["Create order"]++;continue;}
       if(linked.some(o=>!["Delivered","Completed","Fulfilled","Invoiced"].includes(o.get("Status")))){counts["Fulfill order"]++;continue;}
       const groups=linked.map(o=>invoices.filter(i=>i.get("Sales order")==="@sb:sales:sales-orders:"+o.id));
       if(groups.some(g=>!g.length)){counts.Invoice++;continue;}
-      if(groups.flat().some(i=>i.get("Status")!=="Paid" || !i.get("Amount owed").trim() || Number(i.get("Amount owed"))!==0))counts.Collect++;
+      const reconciles=linked.every((order,n)=>{
+        const total=amount(order.get("Total"));
+        const billed=groups[n].map(i=>amount(i.get("Amount")));
+        return Number.isSafeInteger(total) && total>0 && billed.every(v=>Number.isSafeInteger(v) && v>0) &&
+          billed.reduce((a,b)=>a+b,0)===total;
+      });
+      if(!reconciles || linked.reduce((v,o)=>v+amount(o.get("Total")),0)!==amount(q.get("Total"))){
+        counts["Review totals"]++;continue;
+      }
+      if(groups.flat().some(i=>i.get("Status")!=="Paid" || amount(i.get("Amount paid"))!==amount(i.get("Amount")) || !i.get("Amount owed").trim() || Number(i.get("Amount owed"))!==0))counts.Collect++;
       else counts.Settled++;
     }
     return Object.entries(counts).map(([label,value])=>({label,value}));
@@ -82,13 +93,13 @@ export async function operationsSeries(db:ActusDb, entity:string, source:string,
       const matches=sites.filter(s=>s.id===ref || s.get("Site")===ref);
       return matches.length===1?matches[0].id:null;
     };
-    const slugOf=(slug:string)=>slug.trim().replace(/^\/+|\/+$/g,"").toLowerCase();
+
     for(const type of ["pages","posts"]){
       const content=type==="pages"?pages:posts;
       const drafts=content.filter(r=>r.get("Status")==="Draft");
       const flagged=drafts.filter(r=>{
         const site=siteId(r.get("Site")),slug=slugOf(r.get("Slug"));
-        return !site || !/^[a-z0-9]+(?:[-/][a-z0-9]+)*$/.test(slug) || !parsePuckBody(r.get("Body")) ||
+        return !site || !PUBLIC_SLUG.test(slug) || !parsePuckBody(r.get("Body")) ||
           all.some(x=>x!==r && (!x.get("Site").trim() || siteId(x.get("Site"))===site) && slugOf(x.get("Slug"))===slug);
       });
       output.push({label:"Draft "+type,value:drafts.length},{label:"Check "+type,value:flagged.length});

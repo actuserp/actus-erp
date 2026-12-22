@@ -93,6 +93,7 @@ export default function WidgetsPage() {
   const [draftErrors, setDraftErrors] = useState<string[]>([]);
   const [draftChecks, setDraftChecks] = useState<{ id: string; label: string; ok: boolean; detail: string }[]>([]);
   const [placement, setPlacement] = useState<"main" | "subtab">("subtab");
+  const [placementParents,setPlacementParents]=useState<string[]>(["crm","sales","workflows","projects","reporting","accounting","purchasing","website"]);
   const [draftParent, setDraftParent] = useState("workflows");
   const [previewManifest, setPreviewManifest] = useState<Manifest | null>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
@@ -110,6 +111,7 @@ export default function WidgetsPage() {
     setEntityName(json.entityName ?? "");
     setLibrary(json.library ?? []);
     setInstalls(json.installs ?? []);
+    if(Array.isArray(json.placementParents))setPlacementParents(json.placementParents);
     setWatchRoles(json.watchRoles??null);
     setCanManage(json.canManage === true);
   }, []);
@@ -747,8 +749,8 @@ export default function WidgetsPage() {
                 Under{" "}
                 <select aria-label="Subtab parent" value={draftParent}
                   onChange={(e) => setDraftParent(e.target.value)}>
-                  {["crm", "sales", "workflows", "projects", "reporting", "databases", "accounting", "marketing", "website"].map((m) => (
-                    <option key={m} value={m}>{m}</option>
+                  {placementParents.map((m) => (
+                    <option key={m} value={m}>{m.charAt(0).toUpperCase()+m.slice(1)}</option>
                   ))}
                 </select>
               </label>

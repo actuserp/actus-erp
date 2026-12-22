@@ -29,7 +29,7 @@ const PUBLISHABLE: Record<string, { statusIdx: number; slugIdx: number; bodyIdx:
   [WEBSITE_DBS.posts]: { statusIdx: 5, slugIdx: 2, bodyIdx: 9 },
 };
 
-const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)*$/;
+import { publicationSlug, PUBLIC_SLUG as SLUG_RE } from "@/lib/website/publication";
 
 export async function POST(request: Request) {
   // Publish/unpublish flips a page or post live, so it needs a token with
@@ -57,7 +57,7 @@ export async function POST(request: Request) {
   } catch (err) {
     return websiteErrorResponse(err);
   }
-  const slug = row.get("Slug").replace(/^\/+/, "");
+  const slug = publicationSlug(row.get("Slug"));
 
   if (body.action === "publish") {
     if (!slug || !SLUG_RE.test(slug)) {
@@ -78,7 +78,7 @@ export async function POST(request: Request) {
         if (o.id === body.id && otherKey === body.dbKey) continue;
         if (entityTag(o.get("Entity")) !== entityTag(row.get("Entity"))) continue;
         if (site && !rowBelongsToSite({ site: o.get("Site"), entity: o.get("Entity") }, site)) continue;
-        if (o.get("Slug").replace(/^\/+/, "") === slug &&
+        if (publicationSlug(o.get("Slug")) === slug &&
             isPublicContent({ status: o.get("Status"), publishAt: o.get("Publish at"), unpublishAt: o.get("Unpublish at") })) {
           return jsonResponse({ error: `slug "${slug}" is already live on another published ${otherKey === WEBSITE_DBS.pages ? "page" : "post"}` }, 409);
         }

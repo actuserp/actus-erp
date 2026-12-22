@@ -157,6 +157,7 @@ export async function GET(request: Request) {
     const installs = await listWidgetInstalls(db, entity, callerIdentityKeys(caller, { nameUnique }));
     const draft = await loadWidgetDraft(db, { entity, userKey: personalUserKey(session) }).catch(() => null);
     return authJson({
+      placementParents:BUILTIN_PARENTS,
       watchRoles:session.role==="Admin"?(await listBusinessRoles(db,entity,false)).map(({id,name})=>({id,name})):null,
       myLibrary: groupMyLibrary({
         entity,
