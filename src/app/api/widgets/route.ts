@@ -149,9 +149,9 @@ export async function GET(request: Request) {
   try {
     const names = await businessNames(db);
     await backfillWidgetTabStamps(db, entity);
-    const library = await listWidgetLibrary(db, entity, session.email);
     const caller = callerFromSession(session);
     const nameUnique = await isDisplayNameUnique(db, caller.name);
+    const library = await listWidgetLibrary(db, entity, callerIdentityKeys(caller, { nameUnique }));
     const installs = await listWidgetInstalls(db, entity, callerIdentityKeys(caller, { nameUnique }));
     const draft = await loadWidgetDraft(db, { entity, userKey: personalUserKey(session) }).catch(() => null);
     return authJson({

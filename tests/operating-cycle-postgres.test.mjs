@@ -145,6 +145,25 @@ test("persist two industry cycles and verify Drive version history in isolated P
         manifest:access.pkg.manifest,actionId:"follow-up-task"};
       assert.equal(authorizeWidgetAction({...task,role:"Manager"}).allowed,true);
       assert.equal(authorizeWidgetAction({...task,role:"Viewer"}).allowed,false);
+      // Legacy personal slug (personal_owner ''): hidden from the
+      // business and other users, business install and adoption
+      // refused, and the legacy-name owner saving a new version
+      // claims the slug and can update the legacy install to it.
+      assert.equal((await W.listWidgetLibrary(db,entity,"")).some(p=>p.manifest.slug==="retainer-exceptions"),false);
+      assert.equal((await W.listWidgetLibrary(db,entity,"other@example.test")).some(p=>p.manifest.slug==="retainer-exceptions"),false);
+      await assert.rejects(W.installWidget(db,{entity,slug:"retainer-exceptions",scope:"business",ownerEmail,actor}));
+      await assert.rejects(W.submitWidgetPackage(db,{...retainerExceptionsManifest(actor),version:"9.9.9"},actor,
+        {tier:"private",status:"private",ownerEntity:entity,personalOwner:""}),/legacy personal owner/);
+      const claimed=await W.submitWidgetPackage(db,{...retainerExceptionsManifest("Legacy Owner"),version:"1.0.1"},
+        "Legacy Owner",{tier:"private",status:"private",ownerEntity:entity,personalOwner:ownerEmail});
+      const claimedRows=await db.prepare(
+        "SELECT personal_owner FROM widget_packages WHERE slug='retainer-exceptions' AND owner_entity=?").all(entity);
+      assert.ok(claimedRows.length>=2 && claimedRows.every(r=>r.personal_owner===ownerEmail));
+      await assert.rejects(W.installWidget(db,{entity,slug:"retainer-exceptions",scope:"business",ownerEmail,actor,releaseId:claimed.releaseId}),/personal/);
+      const moved=await W.updateWidget(db,entity,"retainer-exceptions","user",ownerEmail,actor,
+        {installId:legacy.install.id,releaseId:claimed.releaseId});
+      assert.equal(moved.releaseId,claimed.releaseId);
+      assert.equal(moved.ownerEmail,"Legacy Owner");
       const second=await W.submitWidgetPackage(db,{...manifest,version:"1.0.1",parentKey:"crm"},actor,opts);
       for (const releaseId of [second.releaseId,first.releaseId]) {
         const updated=await W.updateWidget(db,entity,slug,"user",ownerEmail,actor,{installId:install.id,releaseId});

@@ -43,11 +43,29 @@ function cronAuthorized(request: Request): boolean {
 async function runTick(request: Request) {
   if (!cronAuthorized(request)) return jsonResponse({ error: "unauthorized" }, 401);
   const db = getDb();
-  const results = await tickAutomations(db);
+  // Each job is isolated: a refund-recovery failure must not lose
+  // the automation results, and an automation failure must not
+  // block refund recovery. Failures return in the summary with
+  // ok:false instead of throwing the whole tick away.
+  const errors: { automations?: string; refunds?: string } = {};
+  let results: Awaited<ReturnType<typeof tickAutomations>> = [];
+  try {
+    results = await tickAutomations(db);
+  } catch (error) {
+    errors.automations = error instanceof Error ? error.message : String(error);
+    console.warn("Automation tick failed", errors.automations);
+  }
   const effects = results.flatMap((r) => r.effects);
-  const refunds = await retryPendingRefunds(db);
+  let refunds: Awaited<ReturnType<typeof retryPendingRefunds>> =
+    { attempted: 0, recovered: 0, deferred: 1 };
+  try {
+    refunds = await retryPendingRefunds(db);
+    if (refunds.error) errors.refunds = refunds.error;
+  } catch (error) {
+    errors.refunds = error instanceof Error ? error.message : String(error);
+  }
   if (refunds.deferred) console.warn("Refund reconciliation requires follow-up", refunds);
-  return jsonResponse({ ok: true, results, effects, refunds });
+  return jsonResponse({ ok: Object.keys(errors).length === 0, results, effects, refunds, errors });
 }
 
 export async function GET(request: Request) {
