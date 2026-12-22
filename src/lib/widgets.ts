@@ -1966,12 +1966,26 @@ export async function adoptTeamWidget(db: ActusDb, input: {
     if (pkg.unclaimedPersonal) {
       throw new Error("That legacy personal widget has no resolved owner yet. Its owner must claim it by saving a new personal version before team adoption.");
     }
+    let personalDataOwner = ownerEmail;
     if (pkg.personal) {
       if (!input.releaseId || !ownerEmail.trim()) throw new Error("Select your exact personal release.");
+      // A legacy personal install may be stored under a display
+      // name or profile id that the roster uniquely resolves to
+      // this manager's email. Resolve that install first and
+      // authorize against its exact row and stored owner key;
+      // an exact-email lookup alone would miss it. Ambiguous
+      // legacy names resolve to nothing and stay refused.
+      const legacyInstall = await findLegacyUserInstallRow(tx, entity, input.slug, ownerEmail);
       const source = await authorizeWidgetBridge(tx, {
         entity, ownerEmail, slug: input.slug, scope: "user", releaseId: input.releaseId,
+        ...(legacyInstall
+          ? { installId: legacyInstall.id, ownerKeys: [legacyInstall.owner_email] }
+          : {}),
       });
       if (!source.pkg.personal) throw new Error("Select a personal release.");
+      // Personal data is keyed by the stored owner key, which for
+      // a legacy install is the display name, not the email.
+      personalDataOwner = source.install.ownerEmail || ownerEmail;
       const key = createHash("sha256").update(source.pkg.releaseId).digest("hex").slice(0,32);
       pkg = await submitWidgetPackage(tx, {...source.pkg.manifest, slug: "team-" + key}, actor,
         {tier:"private", ownerEntity:entity, status:"private"});
@@ -1987,7 +2001,7 @@ export async function adoptTeamWidget(db: ActusDb, input: {
     });
     let migrated = 0;
     if (plan.migratePersonal) {
-      const personal = await getWidgetData(tx,entity,input.slug,"user",ownerEmail);
+      const personal = await getWidgetData(tx,entity,input.slug,"user",personalDataOwner);
       for (const [key,value] of Object.entries(personal)) {
         await setWidgetData(tx,entity,slug,"business","",key,value);
         migrated++;

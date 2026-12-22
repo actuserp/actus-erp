@@ -175,6 +175,19 @@ test("persist two industry cycles and verify Drive version history in isolated P
         {installId:legacy.install.id,releaseId:claimed.releaseId});
       assert.equal(moved.releaseId,claimed.releaseId);
       assert.equal(moved.ownerEmail,"Legacy Owner");
+      // Team adoption of that legacy-name install: the roster
+      // uniquely resolves "Legacy Owner" to the signed-in
+      // manager's email, so adoption succeeds and reviewed
+      // migration copies data stored under the legacy name.
+      await put("users:users",["legacy-owner","Legacy Owner","Manager","","Active",0,ownerEmail]);
+      await W.setWidgetData(db,entity,"retainer-exceptions","user","Legacy Owner","entries",[{units:3}]);
+      const adoptLegacy={entity,slug:"retainer-exceptions",ownerEmail,actor,releaseId:claimed.releaseId,
+        actorRole:"Manager",managerAuthorized:true,migratePersonalData:true,migrationReviewed:true};
+      await assert.rejects(W.adoptTeamWidget(db,{...adoptLegacy,ownerEmail:"other@example.test"}));
+      const adopted=await W.adoptTeamWidget(db,adoptLegacy);
+      assert.notEqual(adopted.install.slug,"retainer-exceptions");
+      assert.equal(adopted.migratedKeys,1);
+      assert.deepEqual((await W.getWidgetData(db,entity,adopted.install.slug,"business","")).entries,[{units:3}]);
       const second=await W.submitWidgetPackage(db,{...manifest,version:"1.0.1",parentKey:"crm"},actor,opts);
       for (const releaseId of [second.releaseId,first.releaseId]) {
         const updated=await W.updateWidget(db,entity,slug,"user",ownerEmail,actor,{installId:install.id,releaseId});
