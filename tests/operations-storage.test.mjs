@@ -1,0 +1,25 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {register} from "node:module";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+register("./ts-resolve-hooks.mjs",import.meta.url);
+register("./ts-alias-hooks.mjs",import.meta.url);
+const {verifyStorage}=await import("../scripts/verify-storage.mjs");
+const {backupManifestDigest}=await import("../src/lib/hosted-lab.ts");
+test("storage rehearsal checks nested restored bytes against a separately pinned inventory",async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"actus-proof-"));
+  fs.mkdirSync(path.join(root,"drive"));
+  const file=path.join(root,"drive","file");
+  t.after(()=>{fs.unlinkSync(file);fs.rmdirSync(path.dirname(file));fs.rmdirSync(root);});
+  fs.writeFileSync(file,"abc");
+  const list=[{name:"drive/file",size:3,sha256:createHash("sha256").update("abc").digest("hex")}];
+  const digest=backupManifestDigest(list);
+  assert.equal((await verifyStorage(root,list,digest,list)).verified,true);
+  await assert.rejects(verifyStorage(root,list,"bad",list));
+  await assert.rejects(verifyStorage(root,list,digest,[{name:"missing"}]));
+  fs.writeFileSync(file,"xyz");
+  await assert.rejects(verifyStorage(root,list,digest,list),/bytes/);
+});

@@ -84,6 +84,8 @@ export default function WidgetsPage() {
   const [githubUrl, setGithubUrl] = useState("");
   const [privateUrl, setPrivateUrl] = useState("");
   const [reviewNote, setReviewNote] = useState("");
+  const [selectedReports,setReports]=useState<string[]>([]);
+  const [threshold,setThreshold]=useState(85);
   const [formTitle, setFormTitle] = useState("");
   const [formFields, setFormFields] = useState("");
   const [draftText, setDraftText] = useState("");
@@ -225,7 +227,7 @@ export default function WidgetsPage() {
         });
       } else if (d.type === "record-counts") {
         const json = await post({ action: "record-counts", ...base, source: d.source });
-        reply({ type: "record-counts", index: d.index, series: json?.series ?? [] });
+        reply({ type: "record-counts", index: d.index, series: json?.series ?? [{label:"Report unavailable",value:0}] });
       }
     }
     window.addEventListener("message", onMessage);
@@ -257,7 +259,7 @@ export default function WidgetsPage() {
       if (d.type === "data-get") reply({ type: "data-get", data: { entries: [{ title: "Sample entry" }] } });
       else if (d.type === "data-set") reply({ type: "data-set", ok: true });
       else if (d.type === "record-create") reply({ type: "record-create", ok: true, recordId: "sample-deal" });
-      else if (d.type === "record-counts") reply({ type: "record-counts", index: d.index, series: [{ label: "New lead", value: 3 }, { label: "Proposal", value: 2 }] });
+      else if (d.type === "record-counts") reply({ type: "record-counts", index: d.index, series: String(d.source).startsWith("ops:") ? [{label:"Sample A",value:80},{label:"Sample B",value:96}] : [{ label: "New lead", value: 3 }, { label: "Proposal", value: 2 }] });
       else if (d.type === "calculate") reply({ type: "calculate", index: d.index, value: 0 });
       else if ((d.type === "follow-up-task" || d.type === "approval-list") && previewManifest?.blocks.some(b=>b.appKind === "follow-up-queue")) {
         reply({type:d.type,index:d.index,ok:true,data:{followUps:[{id:"sample",title:"Sample claim",idleDays:4}],total:1,page:1,pageSize:50,totalPages:1,hasPrev:false,hasNext:false,canCreateTask:true,message:"Sample data. Nothing here is saved."}});
@@ -298,6 +300,32 @@ export default function WidgetsPage() {
     setDraftChecks(json.checks ?? []);
     setDraftText(JSON.stringify(json.manifest, null, 2));
     return json.manifest as Manifest;
+  }
+
+  async function design(provider:boolean){
+    if(busy || draftText.trim())return;
+    setBusy(true);
+    try {
+      let design:unknown={name:formTitle,fields:formFields.split("\n").map(s=>s.trim()).filter(Boolean),reports:selectedReports,threshold};
+      if(provider){
+        const res=await guardedFetch("/api/ai/chat",{method:"POST",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({source:"widget-design",entity,message:prompt})});
+        const answer=await res.json();
+        if(!res.ok)throw Error(answer.error||"AI design unavailable.");
+        design=answer.design;
+      }
+      const json=await post({action:"design-widget",design});
+      if(json){
+        setDraftText(JSON.stringify(json.manifest,null,2));
+        setDraftParent(json.manifest.parentKey);
+        setPreviewManifest(json.manifest);
+        setDraftChecks(json.checks??[]);
+        setDraftErrors([]);
+        setMessage("Review the proposed reports, fields and permissions. Preview uses sample data.");
+        document.getElementById("design-review")?.scrollIntoView();
+      }
+    } catch(e){setMessage(e instanceof Error?e.message:"Could not prepare the draft.");}
+    finally{setBusy(false);}
   }
 
   async function install(pkg: Pkg, scope: "business" | "user") {
@@ -574,7 +602,15 @@ export default function WidgetsPage() {
             <textarea value={formFields} rows={5} placeholder={"Supplier\nOriginal item\nSubstitute\nDue:date\nUnits:number"}
               style={{width:"100%",maxWidth:480}} onChange={e=>setFormFields(e.target.value)}/>
           </label>
-          <button disabled={busy || !formTitle.trim() || !formFields.trim() || !!draftText.trim()} onClick={()=>{
+          <details style={{marginBottom:16}}>
+            <summary style={{cursor:"pointer",fontWeight:600}}>Add live reports · Admin access</summary>
+            {Object.entries({"ops:suppliers":"Supplier performance","ops:lead":"Delivery lead time","ops:sales":"Accepted quotes to cash","ops:jobs":"Project materials","ops:handoffs":"Unclaimed process steps","ops:website":"Website draft checks"}).map(([id,label])=>
+              <label key={id} style={{display:"block",paddingTop:8}}><input type="checkbox" checked={selectedReports.includes(id)}
+                onChange={e=>setReports(e.target.checked?[...selectedReports,id]:selectedReports.filter(x=>x!==id))}/> {label}</label>)}
+            {selectedReports.includes("ops:suppliers") && <p>Completed orders count equally. Each score averages on-time delivery, defect-free units and correct units. Flag scores below <input aria-label="Review threshold" type="number" min={1} max={100} value={threshold} style={{width:70}} onChange={e=>setThreshold(Number(e.target.value))}/>% on opening.</p>}
+            <button className="btn btn-primary" disabled={busy || !selectedReports.length || !formTitle.trim() || !!draftText.trim()} onClick={()=>void design(false)}>Preview dashboard</button>
+          </details>
+          <button disabled={busy || selectedReports.length>0 || !formTitle.trim() || !formFields.trim() || !!draftText.trim()} onClick={()=>{
             try {
               const draft = composePersonalWidget(formTitle,formFields);
               setDraftText(JSON.stringify(draft,null,2));
@@ -614,9 +650,11 @@ export default function WidgetsPage() {
               setPrompt("");
             }
           }}>Create my widget draft</button>
+          <p>For a custom combination of reports and fields, send only your instructions to this business’s configured AI provider. This uses one AI request. Leave confidential details out.</p>
+          <button className="btn btn-primary" disabled={busy || !entity || !prompt.trim() || !!draftText.trim()} onClick={()=>void design(true)}>Design with connected AI</button>
         </section>
 
-        <h2>Your private draft</h2>
+        <h2 id="design-review">Your private draft</h2>
         <section style={card}>
           <p>
             This is the draft the AI made, or one your own AI tool built. Check it,

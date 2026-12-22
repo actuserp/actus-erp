@@ -3,13 +3,14 @@ import { receiveStock, issueStock, reverseMovement, reconcilePurchasing, Purchas
   type PurchaseOrder, type StockMovement } from "./purchasing-ledger";
 
 type Operation = {
+  projectId?:string; defects?:number; incorrect?:number; orderedOn?:string;
   requestId: string; poId: string; itemId: string; locationId: string;
   ordered: number; quantity: number; kind: StockMovement["kind"]; reference: string;
 };
 type Entry = { input: Operation; po: PurchaseOrder; movement: StockMovement };
 
 async function catalog(db: ActusDb, entity: string, key: string) {
-  const table = "purchasing:" + key;
+  const table = key==="projects"?"projects:projects":"purchasing:" + key;
   const schema = await db.prepare("SELECT cols FROM seed_dbs WHERE key=?").get<{cols:string}>(table);
   if (!schema) return [];
   const labels = (JSON.parse(schema.cols) as string[][]).map(c => c[0]);
@@ -26,6 +27,7 @@ async function catalog(db: ActusDb, entity: string, key: string) {
 export async function purchaseStock(db: ActusDb, entity: string, actor: string, op?: Operation) {
   return db.withTransaction(async tx => {
     await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get("stock:"+entity);
+    const projects = await catalog(tx,entity,"projects");
     const orders = await catalog(tx, entity, "purchase-orders");
     const items = await catalog(tx, entity, "products-and-stock");
     const locations = await catalog(tx, entity, "locations");
@@ -36,7 +38,22 @@ export async function purchaseStock(db: ActusDb, entity: string, actor: string, 
     const terms = new Map(entries.map(e => [e.po.id,e.po]));
     if (op) {
       const {poId, itemId, locationId, ordered, quantity, kind, requestId, reference} = op;
-      const input = {poId, itemId, locationId, ordered, quantity, kind, requestId, reference};
+      const input:Operation = {poId, itemId, locationId, ordered, quantity, kind, requestId, reference};
+      if (kind==="consumption" && op.projectId) input.projectId=op.projectId;
+      if (kind==="receipt") {
+        for(const k of ["defects","incorrect"] as const){
+          const count=op[k];
+          if(count===undefined)continue;
+          if(!Number.isSafeInteger(count)||count<0||count>quantity)throw new PurchasingError("Inspection counts must be whole units within the receipt.",400);
+          input[k]=count;
+        }
+        if(op.orderedOn){
+          const d=new Date(op.orderedOn);
+          if(typeof op.orderedOn!=="string" || !Number.isFinite(+d) || d.toISOString().slice(0,10)!==op.orderedOn || +d>Date.now())
+            throw new PurchasingError("Use an order date on or before today.",400);
+          input.orderedOn=op.orderedOn;
+        }
+      }
       if (!actor || typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{8,80}$/.test(requestId) ||
           typeof reference !== "string" || !reference.trim() || reference.length > 180 ||
           !Number.isSafeInteger(ordered) || ordered <= 0 || !Number.isSafeInteger(quantity) || quantity <= 0)
@@ -44,6 +61,7 @@ export async function purchaseStock(db: ActusDb, entity: string, actor: string, 
       const prior = entries.find(e => e.input.requestId === requestId);
       if (prior && JSON.stringify(prior.input) !== JSON.stringify(input)) throw new PurchasingError("Retry does not match the original request.",409);
       if (!prior) {
+        if(input.projectId && !projects.some(p=>p.id===input.projectId))throw new PurchasingError("Select a project from this business.",400);
         const order = orders.find(o=>o.id === poId);
         if (!order || !items.some(i=>i.id===itemId) || !locations.some(l=>l.id===locationId))
           throw new PurchasingError("Choose an order, product and location in this business.",400);
@@ -80,6 +98,6 @@ export async function purchaseStock(db: ActusDb, entity: string, actor: string, 
         terms.set(poId,po);
       }
     }
-    return {orders,items,locations,entries,balances:[...terms.values()].map(po=>({po,...reconcilePurchasing({po,movements})}))};
+    return {orders,items,locations,projects,entries,balances:[...terms.values()].map(po=>({po,...reconcilePurchasing({po,movements})}))};
   });
 }

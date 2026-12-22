@@ -1269,6 +1269,18 @@ export async function acceptTransfer(
  *  occupants, or the legacy backup queue, in that order. Managers
  *  are notified when there is no backup at all, which is a gap to
  *  fix, not a silent stall. */
+export async function escalateDueHandoffs(db: ActusDb, at=nowIso()) {
+  const entities=await db.prepare("SELECT DISTINCT entity FROM process_run_transfers WHERE status='pending-acceptance' AND accept_by<>'' AND accept_by<?")
+    .all<{entity:string}>(at);
+  let escalated=0,failed=0;
+  for(const {entity} of entities){
+    try { escalated+=(await escalateUnclaimedTransfers(db,entity,at)).escalated.length; }
+    catch { failed++; }
+  }
+  if(failed)console.warn("Handoff escalation needs attention",{failed});
+  return {escalated,failed};
+}
+
 export async function escalateUnclaimedTransfers(db: ActusDb, entity: string, at = nowIso()) {
   const rows = (await db.prepare("SELECT * FROM process_run_transfers WHERE entity=?")
     .all(entity)) as Record<string, unknown>[];
@@ -1280,7 +1292,8 @@ export async function escalateUnclaimedTransfers(db: ActusDb, entity: string, at
       await lockRun(tx, entity, transfer.runId);
       const fresh = (await tx.prepare("SELECT * FROM process_run_transfers WHERE id=? AND entity=?")
         .all(transfer.id, entity)) as Record<string, unknown>[];
-      if (!fresh.length || String(fresh[0].status) !== "pending-acceptance") return null;
+      if (!fresh.length || String(fresh[0].status) !== "pending-acceptance" ||
+          !fresh[0].accept_by || String(fresh[0].accept_by)>=at) return null;
       const detail = await getRun(tx, entity, transfer.runId);
       if (!detail || detail.visitKey !== transfer.visitKey) return null;
       const backups = (await backupRecipientIds(tx, entity, detail.currentStep, at))

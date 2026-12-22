@@ -21,6 +21,7 @@
 // unrelated frame changes nothing (audit F21). Business-scope
 // changes need Admin or Manager; a user-scope install only touches
 // that user's own tab and data.
+import { compileDesign, operationsSeries, reportKey } from "@/lib/operations-widget";
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
 import { resolveConstraintEntity } from "@/lib/constraints";
@@ -211,6 +212,7 @@ export async function POST(request: Request) {
     return authJson({ error: "Send a JSON body with an action." }, 400);
   }
   const entity = resolveConstraintEntity(session, typeof body.entity === "string" ? body.entity : null);
+  if(body.entity && body.entity!==entity)return authJson({error:"Choose an accessible business."},403);
   const action = String(body.action ?? "");
   const slug = String(body.slug ?? "");
   const scope = body.scope === "user" ? "user" : "business";
@@ -330,6 +332,13 @@ export async function POST(request: Request) {
           session.name
         );
         return authJson({ ok: true, ...result });
+      }
+      case "design-widget": {
+        const checked=validateManifest(compileDesign(body.design));
+        if(!checked.ok)return authJson({error:checked.errors.join(" ")},400);
+        if(session.role!=="Admin" && checked.manifest.blocks.some(b=>b.source && reportKey(b.source)))
+          return authJson({error:"Operational dashboards currently require an Admin."},403);
+        return authJson({ok:true,manifest:checked.manifest,checks:runWidgetSecurityChecks(checked.manifest)});
       }
       case "ai-draft": {
         // G3: the AI builder drafts a private manifest for the
@@ -777,6 +786,12 @@ export async function POST(request: Request) {
         // declared source, and only when the caller may see the
         // adapter's owner and stage columns.
         const source = String(body.source ?? "");
+        if(reportKey(source)){
+          if(session.role!=="Admin" || !pkg.manifest.blocks.some(b=>b.type==="chart" && b.source===source))
+            return authJson({error:"This report requires an admin and a declared source."},403);
+          const series=await operationsSeries(db,entity,source,session.role);
+          return authJson({ok:true,series});
+        }
         const rules = (await listColumnAccess(db))[source] || {};
         if (!canViewColumn(rules["entity"], caller) || !canViewColumn(rules["stage"], caller)) {
           return authJson({ error: "You do not have access to the pipeline columns this widget counts." }, 403);

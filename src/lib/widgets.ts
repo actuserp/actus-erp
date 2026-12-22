@@ -39,6 +39,7 @@ import warrantyPackage from "../../examples/warranty-inspections/widget.json" wi
 //   package from a prompt, a person reviews the manifest and its
 //   permissions, and only an approved package enters the library.
 
+import { reportKey } from "./operations-widget";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { ActusDb } from "./db";
 import { logAuditEvent } from "./audit";
@@ -288,7 +289,7 @@ export function validateManifest(input: unknown): { ok: true; manifest: WidgetMa
       });
       if (b.source !== undefined) {
         block.source = String(b.source).slice(0, 80);
-        if (!(block.source in WIDGET_COUNT_SOURCES)) {
+        if (!Object.hasOwn(WIDGET_COUNT_SOURCES,block.source) && !reportKey(block.source)) {
           errors.push(
             `Chart source "${block.source}" is not an authorized count source. ` +
               `Available: ${Object.keys(WIDGET_COUNT_SOURCES).join(", ")}.`
@@ -1956,7 +1957,7 @@ export async function widgetRecordCounts(
   if (!declared) {
     throw new Error("That count source is not declared in this widget's signed manifest.");
   }
-  const adapter = WIDGET_COUNT_SOURCES[input.source as WidgetCountSource];
+  const adapter = Object.hasOwn(WIDGET_COUNT_SOURCES,input.source) ? WIDGET_COUNT_SOURCES[input.source as WidgetCountSource] : null;
   if (!adapter) throw new Error("That count source is not an authorized adapter.");
   const rows = (await db
     .prepare(`SELECT data FROM ${adapter.table} WHERE db = ?`)
