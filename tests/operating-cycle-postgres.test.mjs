@@ -40,6 +40,15 @@ test("persist two industry cycles and verify Drive version history in isolated P
   });
   const db = getDb();
   const {seedDatabase} = await import("../src/lib/seed.ts");
+  await t.test("rehearsal accepts a fresh migration and refuses a changed default",async()=>{
+    const {exportBackup,restoreBackup}=await import("../src/lib/backup.ts");
+    const blank=await exportBackup(db);
+    await db.prepare("UPDATE accounting_locations SET notes=? WHERE id=?").run("Retain this","loc-entity-1-remote");
+    await assert.rejects(restoreBackup(db,structuredClone(blank),true),/blank target/);
+    assert.equal((await db.prepare("SELECT notes FROM accounting_locations WHERE id=?").get("loc-entity-1-remote")).notes,"Retain this");
+    await db.prepare("UPDATE accounting_locations SET notes='' WHERE id=?").run("loc-entity-1-remote");
+    await restoreBackup(db,blank,true);
+  });
   await seedDatabase(db);
   await t.test("pending handoffs skip bad outbox data and batch current visits", async () => {
     const { pendingHandoffs } = await import("../src/lib/business-roles.ts");
@@ -190,6 +199,29 @@ test("persist two industry cycles and verify Drive version history in isolated P
       reference:kind,requestId:crypto.randomUUID(),...extra});
     await assert.rejects(move("receipt",10,{defects:11}));
     const receipt=await move("receipt",10,{defects:1,incorrect:2,orderedOn:new Date().toISOString().slice(0,10)});
+    const {setSupplierWatch,queueSupplierReviews}=await import("../src/lib/supplier-watch.ts");
+    const widgets=await import("../src/lib/widgets.ts");
+    const pkg=await widgets.submitWidgetPackage(db,design,"tester",{ownerEntity:entity,status:"private",tier:"private"});
+    const team=await widgets.installWidget(db,{entity,slug:design.slug,scope:"business",ownerEmail:"",actor:"tester",releaseId:pkg.releaseId});
+    const target={entity,installId:team.install.id,releaseId:pkg.releaseId};
+    const actor={userId:"actor",role:"Admin"};
+    await db.prepare("INSERT INTO business_roles(id,name,entity) VALUES ('buy','Purchasing',?)").run(entity);
+    for(const kind of ["primary","backup"]){
+      await put("users:users",[kind+"69",kind+" tester","Staff","","Active"]);
+      await put("users:entity-access",[kind+"-access",kind+" tester",entity,entity]);
+      await db.prepare("INSERT INTO role_assignments(id,entity,business_role_id,user_id,kind,effective_from) VALUES (?,?,'buy',?,?,'2025-01-01')").run(kind+"-role",entity,kind+"69",kind);
+    }
+    await assert.rejects(setSupplierWatch(db,target,"buy",{...actor,role:"Viewer"}));
+    await setSupplierWatch(db,target,"buy",actor);
+    const check=()=>queueSupplierReviews(db,"2026-12-19T12:00:00.000Z");
+    assert.deepEqual(await check(),{queued:1,failed:0,uncovered:0});
+    assert.equal((await check()).queued,0);
+    await db.prepare("UPDATE role_assignments SET effective_to='2026-12-19' WHERE id='primary-role'").run();
+    assert.equal((await check()).queued,1);
+    const notices=await db.prepare("SELECT recipient_user_id FROM notification_outbox WHERE entity=? ORDER BY recipient_user_id").all(entity);
+    assert.deepEqual(notices.map(r=>r.recipient_user_id),["backup69","primary69"]);
+    await setSupplierWatch(db,target,"",actor);
+    assert.equal((await queueSupplierReviews(db,"2026-12-20T12:00:00.000Z")).queued,0);
     const scores=await read("ops:suppliers/85");
     assert.equal(scores[0].value,56.7);
     assert.match(scores[0].label,/Review/);
@@ -206,13 +238,19 @@ test("persist two industry cycles and verify Drive version history in isolated P
     await put("website:pages",["ins-page","Welcome","welcome","Draft","","","","","ins-site","","","","","",entity]);
     assert.equal((await read("ops:website"))[1].value,1);
     assert.equal((await read("ops:website","Admin","Elsewhere"))[1].value,0);
+    const body=JSON.stringify({root:{props:{}},content:[]});
+    await put("website:pages",["ins-page2","About","about","Draft",body,"","","","ins-site","","","","","",entity]);
+    assert.equal((await read("ops:website"))[1].value,1);
+    await put("website:posts",["ins-post","About","about","","","Published","","","",body,"","","","","","Inspect",entity]);
+    assert.equal((await read("ops:website"))[1].value,2);
+    assert.equal((await read("ops:website"))[3].value,0);
     const {escalateDueHandoffs}=await import("../src/lib/business-roles.ts");
     assert.deepEqual(await escalateDueHandoffs(db),{escalated:0,failed:0});
     const {restoreBackup,exportBackup}=await import("../src/lib/backup.ts");
     const backup=await exportBackup(db);
     assert.equal(backup.tables.notification_outbox.find(r=>r.id==="5").payload_json,"null");
     await assert.rejects(restoreBackup(db,backup,true),/blank target/);
-    assert.equal((await read("ops:website"))[1].value,1);
+    assert.equal((await read("ops:website"))[1].value,2);
   });
   const accounts = "accounting:chart-of-accounts";
   const chart = (await rows(accounts)).filter(r=>r[5]==="Entity 1");
@@ -245,6 +283,8 @@ test("persist two industry cycles and verify Drive version history in isolated P
     order[9]="Delivered";
     await db.prepare("UPDATE seed_rows SET cells=? WHERE id=? AND db_key=?").run(JSON.stringify(order),order[0],"sales:sales-orders");
     assert.equal(await progress("Collect"),1);
+    order[9]="Invoiced";
+    await db.prepare("UPDATE seed_rows SET cells=? WHERE id=? AND db_key=?").run(JSON.stringify(order),order[0],"sales:sales-orders");
     const posted=await pay(db);
     assert.equal(await progress("Settled"),1);
     assert.equal(posted.amountOwed,0);

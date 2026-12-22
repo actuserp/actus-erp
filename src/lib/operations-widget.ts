@@ -1,4 +1,6 @@
 import type { ActusDb } from "./db";
+import { isPublicContent } from "./website/publication";
+import { parsePuckBody } from "./website/puck-data";
 import { listSeedRows } from "./website/store";
 import { composePersonalWidget } from "./personal-widget";
 
@@ -6,7 +8,7 @@ export const reports = {
   "ops:suppliers":"Supplier score (%) · on-time completion, quality and accuracy",
   "ops:lead":"Average lead time (days) · completed orders with an order date",
   "ops:sales":"Accepted quotes · next action",
-  "ops:jobs":"Material cost by project (USD) · net of reversals",
+  "ops:jobs":"Project material cost · allocated consumption after reversals",
   "ops:handoffs":"Process transfers awaiting acceptance",
   "ops:website":"Website drafts · publication checks",
 } as const;
@@ -15,7 +17,7 @@ export function isReport(source:string):source is keyof typeof reports {
 }
 
 // The model selects typed blocks, never SQL, HTML, secrets or permissions.
-export const designPrompt = `Return only a JSON object with name (2-60 ASCII letters, digits or spaces), fields (array of up to 16 strings such as Supplier, Units:number or Due:date), reports (array of supported keys), threshold (integer 1-100, default 85 for supplier score). Available read-only reports: ${JSON.stringify(reports)}. Use both supplier reports for supplier performance. Forms save personal entries only. No automatic emails, writes to ERP tables or executable code. If a requested feature cannot be expressed, respond with {"unsupported":"explain limitation"}. No markdown.`;
+export const designPrompt = `Return only a JSON object with name (2-60 ASCII letters, digits or spaces), fields (array of up to 16 strings such as Supplier, Units:number or Due:date), reports (array of supported keys), threshold (integer 1-100, default 85 for supplier score). Available read-only reports: ${JSON.stringify(reports)}. Use both supplier reports for supplier performance. Forms save personal entries only. Supplier threshold notices are available only after creating a team copy and explicitly selecting a role. Never choose a recipient. No automatic emails, writes to ERP tables or executable code. If a requested feature cannot be expressed, respond with {"unsupported":"explain limitation"}. No markdown.`;
 export function compileDesign(spec:unknown) {
   if (!spec || typeof spec!=="object") throw Error("Expected a widget design.");
   const {name,fields=[],reports:sources=[],threshold=85,unsupported}=spec as Record<string,unknown>;
@@ -37,7 +39,7 @@ export function reportKey(source:string) {
   const key=source.replace(/^ops:suppliers\/(100|[1-9]\d?)$/,"ops:suppliers");
   return isReport(key)?key:null;
 }
-type Point={label:string;value:number};
+type Point={label:string;value:number;review?:boolean};
 function day(s:string) {
   const ms=Date.parse(s+"T00:00:00Z");
   return Number.isFinite(ms) && new Date(ms).toISOString().slice(0,10)===s ? ms/86400000 : NaN;
@@ -63,7 +65,7 @@ export async function operationsSeries(db:ActusDb, entity:string, source:string,
     for(const q of quotes.filter(q=>q.get("Status")==="Accepted")){
       const linked=orders.filter(o=>o.get("Quote")==="@sb:sales:quotes-and-proposals:"+q.id);
       if(!linked.length){counts["Create order"]++;continue;}
-      if(linked.some(o=>!["Delivered","Completed","Fulfilled"].includes(o.get("Status")))){counts["Fulfill order"]++;continue;}
+      if(linked.some(o=>!["Delivered","Completed","Fulfilled","Invoiced"].includes(o.get("Status")))){counts["Fulfill order"]++;continue;}
       const groups=linked.map(o=>invoices.filter(i=>i.get("Sales order")==="@sb:sales:sales-orders:"+o.id));
       if(groups.some(g=>!g.length)){counts.Invoice++;continue;}
       if(groups.flat().some(i=>i.get("Status")!=="Paid" || !i.get("Amount owed").trim() || Number(i.get("Amount owed"))!==0))counts.Collect++;
@@ -74,13 +76,20 @@ export async function operationsSeries(db:ActusDb, entity:string, source:string,
   if(key==="ops:website"){
     const sites=await rows("website:sites");
     const output:Point[]=[];
+    const pages=await rows("website:pages"),posts=await rows("website:posts");
+    const all=[...pages,...posts].filter(r=>isPublicContent({status:r.get("Status"),publishAt:r.get("Publish at"),unpublishAt:r.get("Unpublish at")},now));
+    const siteId=(ref:string)=>{
+      const matches=sites.filter(s=>s.id===ref || s.get("Site")===ref);
+      return matches.length===1?matches[0].id:null;
+    };
+    const slugOf=(slug:string)=>slug.trim().replace(/^\/+|\/+$/g,"").toLowerCase();
     for(const type of ["pages","posts"]){
-      const content=await rows("website:"+type);
+      const content=type==="pages"?pages:posts;
       const drafts=content.filter(r=>r.get("Status")==="Draft");
       const flagged=drafts.filter(r=>{
-        const site=r.get("Site"),slug=r.get("Slug").trim().toLowerCase();
-        return !slug || !r.get("Body").trim() || sites.filter(s=>s.id===site || s.get("Site")===site).length!==1 ||
-          content.some(x=>x.id!==r.id && x.get("Site")===site && x.get("Slug").trim().toLowerCase()===slug);
+        const site=siteId(r.get("Site")),slug=slugOf(r.get("Slug"));
+        return !site || !/^[a-z0-9]+(?:[-/][a-z0-9]+)*$/.test(slug) || !parsePuckBody(r.get("Body")) ||
+          all.some(x=>x!==r && (!x.get("Site").trim() || siteId(x.get("Site"))===site) && slugOf(x.get("Slug"))===slug);
       });
       output.push({label:"Draft "+type,value:drafts.length},{label:"Check "+type,value:flagged.length});
     }
@@ -119,7 +128,7 @@ export async function operationsSeries(db:ActusDb, entity:string, source:string,
     const values=key==="ops:lead"?leads:scores;
     const value=Math.round(values.reduce((a,b)=>a+b,0)/values.length*10)/10;
     const label=supplier.get("Supplier");
-    if(values.length)points.push({label:(key==="ops:suppliers" && value<threshold?"Review · ":"")+label+" ("+values.length+")",value});
+    if(values.length)points.push({review:key==="ops:suppliers" && value<threshold,label:(key==="ops:suppliers" && value<threshold?"Review · ":"")+label+" ("+values.length+")",value});
     if(key==="ops:suppliers" && incomplete)points.push({label:label+" · unscored orders",value:incomplete});
   }
   return points;

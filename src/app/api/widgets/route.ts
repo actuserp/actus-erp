@@ -21,6 +21,7 @@
 // unrelated frame changes nothing (audit F21). Business-scope
 // changes need Admin or Manager; a user-scope install only touches
 // that user's own tab and data.
+import { setSupplierWatch } from "@/lib/supplier-watch";
 import { compileDesign, operationsSeries, reportKey } from "@/lib/operations-widget";
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
@@ -156,6 +157,7 @@ export async function GET(request: Request) {
     const installs = await listWidgetInstalls(db, entity, callerIdentityKeys(caller, { nameUnique }));
     const draft = await loadWidgetDraft(db, { entity, userKey: personalUserKey(session) }).catch(() => null);
     return authJson({
+      watchRoles:session.role==="Admin"?(await listBusinessRoles(db,entity,false)).map(({id,name})=>({id,name})):null,
       myLibrary: groupMyLibrary({
         entity,
         userKey: ownerEmailForLibrary(session),
@@ -332,6 +334,12 @@ export async function POST(request: Request) {
           session.name
         );
         return authJson({ ok: true, ...result });
+      }
+      case "supplier-watch":{
+        if(session.role!=="Admin")return authJson({error:"Admin required."},403);
+        if(typeof body.roleId!=="string")return authJson({error:"Select a role."},400);
+        await setSupplierWatch(db,{entity,installId,releaseId},body.roleId,session);
+        return authJson({ok:true});
       }
       case "design-widget": {
         const checked=validateManifest(compileDesign(body.design));

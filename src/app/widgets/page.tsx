@@ -72,6 +72,7 @@ export default function WidgetsPage() {
   const [entityName, setEntityName] = useState("");
   const [library, setLibrary] = useState<Pkg[]>([]);
   const [installs, setInstalls] = useState<Install[]>([]);
+  const [watchRoles,setWatchRoles]=useState<{id:string;name:string}[]|null>(null);
   const [canManage, setCanManage] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -109,6 +110,7 @@ export default function WidgetsPage() {
     setEntityName(json.entityName ?? "");
     setLibrary(json.library ?? []);
     setInstalls(json.installs ?? []);
+    setWatchRoles(json.watchRoles??null);
     setCanManage(json.canManage === true);
   }, []);
 
@@ -184,12 +186,13 @@ export default function WidgetsPage() {
   // every call names the exact install and release; the API
   // enforces permissions against that signed release.
   useEffect(() => {
+    let current=true;
     async function onMessage(ev: MessageEvent) {
       if (!frameRef.current || ev.source !== frameRef.current.contentWindow) return;
       const d = ev.data as Record<string, unknown> | null;
       if (!d || d.widget !== true || !openPkg || !openInstall) return;
       const reply = (payload: Record<string, unknown>) =>
-        frameRef.current?.contentWindow?.postMessage(
+        current && frameRef.current?.contentWindow===ev.source && frameRef.current?.contentWindow?.postMessage(
           { widgetReply: true, req: d.req, ...payload }, "*");
       const base = {
         slug: openInstall.slug, scope: openInstall.scope,
@@ -231,7 +234,7 @@ export default function WidgetsPage() {
       }
     }
     window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
+    return () => { current=false; window.removeEventListener("message", onMessage); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openPkg?.releaseId, openInstall?.id, entity]);
 
@@ -322,7 +325,7 @@ export default function WidgetsPage() {
         setDraftChecks(json.checks??[]);
         setDraftErrors([]);
         setMessage("Review the proposed reports, fields and permissions. Preview uses sample data.");
-        document.getElementById("design-review")?.scrollIntoView();
+        requestAnimationFrame(()=>document.getElementById("widget-preview")?.scrollIntoView({block:"start"}));
       }
     } catch(e){setMessage(e instanceof Error?e.message:"Could not prepare the draft.");}
     finally{setBusy(false);}
@@ -369,7 +372,7 @@ export default function WidgetsPage() {
   if (embed) {
     if (openPkg && openInstall && openInstall.enabled) {
       return (
-        <iframe ref={frameRef} title={openPkg.manifest.name} sandbox="allow-scripts"
+        <iframe key={entity+":"+openInstall.id+":"+openPkg.releaseId} ref={frameRef} title={openPkg.manifest.name} sandbox="allow-scripts"
           srcDoc={widgetDocument(openPkg.manifest)}
           style={{ width: "100%", height: "calc(100vh - 8px)", border: 0, background: "#fff" }} />
       );
@@ -545,7 +548,7 @@ export default function WidgetsPage() {
         {previewManifest && (
           <section id="widget-preview" style={{ ...card, marginTop: "1.5rem" }}>
             <h2 style={{ marginTop: 0 }}>Preview: {previewManifest.name}</h2>
-            <p style={{ color: "#6b7280", fontSize: "0.9rem" }}>Sample data only. Nothing here is saved, and adding the widget is a separate step on its card above.</p>
+            <p style={{ color: "#6b7280", fontSize: "0.9rem" }}>Sample data only. Review the draft before saving it to your library.</p>
             <iframe
               ref={previewRef}
               title={"Preview: " + previewManifest.name}
@@ -553,6 +556,7 @@ export default function WidgetsPage() {
               srcDoc={widgetDocument(previewManifest)}
               style={{ width: "100%", height: 460, border: "1px solid #e5e7eb", borderRadius: 12, background: "#fff" }}
             />
+            {draftText && <button className="btn" onClick={()=>document.getElementById("design-review")?.scrollIntoView()}>Review draft and permissions</button>}
           </section>
         )}
 
@@ -580,7 +584,25 @@ export default function WidgetsPage() {
         {openPkg && openInstall && openInstall.enabled && (
           <section style={{ ...card, marginTop: "1.5rem" }}>
             <h2 style={{ marginTop: 0 }}>{openPkg.manifest.name}</h2>
+            {watchRoles && openInstall.scope==="business" && openPkg.manifest.blocks.some(b=>b.source?.startsWith("ops:suppliers")) &&
+              <form key={openInstall.releaseId} onSubmit={async ev=>{
+                ev.preventDefault();
+                const roleId=new FormData(ev.currentTarget).get("role");
+                const result=await post({action:"supplier-watch",installId:openInstall.id,releaseId:openInstall.releaseId,roleId});
+                if(result)setMessage(roleId?"Supplier reviews enabled for this release.":"Supplier reviews stopped.");
+              }}>
+                <p>Queue one daily notice for low scores to the current role holder or their backup. Choose the role again after a release change.</p>
+                <select name="role" required aria-label="Purchasing responsibility" defaultValue="">
+                  <option value="" disabled>Select a business role</option>
+                  {watchRoles.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}
+                </select>
+                <button type="submit" disabled={busy}>Enable notices</button>
+                <button type="button" disabled={busy} onClick={async()=>{
+                  if(await post({action:"supplier-watch",installId:openInstall.id,releaseId:openInstall.releaseId,roleId:""}))setMessage("Supplier reviews stopped.");
+                }}>Stop notices</button>
+              </form>}
             <iframe
+              key={entity+":"+openInstall.id+":"+openPkg.releaseId}
               ref={frameRef}
               title={openPkg.manifest.name}
               sandbox="allow-scripts"

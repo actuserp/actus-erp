@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import { retryPendingRefunds } from "@/lib/refund-recovery";
+import { queueSupplierReviews } from "@/lib/supplier-watch";
 import { escalateDueHandoffs } from "@/lib/business-roles";
 import { tickAutomations } from "@/lib/automation";
 
@@ -47,9 +48,10 @@ async function runTick(request: Request) {
   const results = await tickAutomations(db);
   const effects = results.flatMap((r) => r.effects);
   const handoffs = await escalateDueHandoffs(db);
+  const supplierReviews=await queueSupplierReviews(db);
   const refunds = await retryPendingRefunds(db);
   if (refunds.deferred) console.warn("Refund reconciliation requires follow-up", refunds);
-  return jsonResponse({ ok: true, results, effects, refunds, handoffs });
+  return jsonResponse({ ok: true, results, effects, refunds, handoffs, supplierReviews });
 }
 
 export async function GET(request: Request) {

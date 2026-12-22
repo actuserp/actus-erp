@@ -1565,6 +1565,17 @@ export function restoreWarnings(current: BackupCounts, backup: BackupCounts): st
  * not mention. The route validates first too; this is the second line
  * of defence for any other caller.
  */
+// Exact rows installed by migrations 0005, 0035 and 0036. A renamed
+// location, customized brand or additional column must block replacement.
+function migrationDefault(table:string,row:Record<string,unknown>){
+  if(table==="hidden_cols")return Object.keys(row).length===2 && row.db_key==="users:audit-trail" && row.col_id==="c4";
+  if(row.entity!=="Entity 1" || row.created_at!=="" || row.updated_at!=="")return false;
+  if(table==="accounting_locations")return Object.keys(row).length===7 && row.status==="Active" && row.notes==="" &&
+    ((row.id==="loc-entity-1-fort-mill" && row.name==="Fort Mill") || (row.id==="loc-entity-1-remote" && row.name==="Remote"));
+  return table==="brand_kits" && Object.keys(row).length===5 && row.updated_by==="" && typeof row.data_json==="string" &&
+    createHash("sha256").update(row.data_json).digest("hex")==="901e5503945eadfad92e68f0ca999e10f00fc837a39b1955f541fd56cc9451ec";
+}
+
 export async function restoreBackup(db: ActusDb, data: BackupData, blankOnly = false): Promise<void> {
   const checked = validateBackup(data);
   if (!checked.ok) {
@@ -1582,7 +1593,8 @@ export async function restoreBackup(db: ActusDb, data: BackupData, blankOnly = f
       // the operator's initial blank check and the first replacement write.
       await db.exec("LOCK TABLE "+entries.map(([name])=>name).join(", ")+" IN SHARE ROW EXCLUSIVE MODE");
       for(const [table] of entries){
-        if(await db.prepare("SELECT 1 FROM "+table+" LIMIT 1").get())
+        const rows=await db.prepare("SELECT * FROM "+table+" LIMIT 3").all<Record<string,unknown>>();
+        if(rows.length>2 || rows.some(row=>!migrationDefault(table,row)))
           throw Error("Rehearsal requires a blank target. Found existing rows in "+table+".");
       }
     }

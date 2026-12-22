@@ -24,6 +24,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "hosted:preflight": "node scripts/hosted-evidence-review.mjs",
     "prepack": "node scripts/release-gate.mjs --full --pack",
     "build": "node scripts/build.mjs",
     "prebuild": "node scripts/write-version.mjs",
