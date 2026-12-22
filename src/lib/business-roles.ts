@@ -1269,9 +1269,17 @@ export async function acceptTransfer(
  *  occupants, or the legacy backup queue, in that order. Managers
  *  are notified when there is no backup at all, which is a gap to
  *  fix, not a silent stall. */
-export async function escalateDueHandoffs(db: ActusDb, at=nowIso()) {
-  const entities=await db.prepare("SELECT DISTINCT entity FROM process_run_transfers WHERE status='pending-acceptance' AND accept_by<>'' AND accept_by<?")
-    .all<{entity:string}>(at);
+export async function escalateDueHandoffs(db: ActusDb, at=nowIso()):
+  Promise<{escalated:number;failed:number;error?:string}> {
+  let entities:{entity:string}[];
+  try {
+    entities=await db.prepare("SELECT DISTINCT entity FROM process_run_transfers WHERE status='pending-acceptance' AND accept_by<>'' AND accept_by<?")
+      .all<{entity:string}>(at);
+  } catch (error) {
+    // Initial-query failure is a failed job summary, never a
+    // throw that blocks the tick's other jobs.
+    return {escalated:0,failed:1,error:error instanceof Error?error.message:String(error)};
+  }
   let escalated=0,failed=0;
   for(const {entity} of entities){
     try { escalated+=(await escalateUnclaimedTransfers(db,entity,at)).escalated.length; }

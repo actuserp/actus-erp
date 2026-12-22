@@ -1,6 +1,6 @@
 import type { ActusDb } from "./db";
 import { getClient } from "./stripe";
-import { recordStripeRefund, stripeDate } from "./stripe-payments";
+import { ensureStripeRefundReconciliationTable, recordStripeRefund, stripeDate } from "./stripe-payments";
 
 type Pending = {
   stripe_payment_id: string;
@@ -62,20 +62,46 @@ export async function recoverRefund(db: ActusDb, row: Pending, fetch: FetchRefun
   return false;
 }
 
-export async function retryPendingRefunds(db: ActusDb, fetch: FetchRefunds = id => fetchSucceeded(db, id)) {
-  const summary = { attempted: 0, recovered: 0, deferred: 0 };
+export type RefundRetrySummary = {
+  attempted: number; recovered: number; deferred: number; error?: string;
+};
+
+/**
+ * Retry pending refund reconciliations. Never throws: a schema or
+ * database failure returns a deferred summary with the error named,
+ * so the automation tick can still run its other jobs and the next
+ * tick retries. Each row's status write is likewise best-effort.
+ */
+export async function retryPendingRefunds(
+  db: ActusDb, fetch: FetchRefunds = id => fetchSucceeded(db, id)
+): Promise<RefundRetrySummary> {
+  const summary: RefundRetrySummary = { attempted: 0, recovered: 0, deferred: 0 };
+  try {
+    await ensureStripeRefundReconciliationTable(db);
+  } catch (error) {
+    summary.deferred = 1;
+    summary.error = error instanceof Error ? error.message : String(error);
+    return summary;
+  }
   // A short lease prevents overlapping cron runs from claiming the same row.
   // No database connection or transaction is held during the network call.
   const start = Date.now();
   while (summary.attempted < 8 && Date.now() - start < 18000) {
     const lease = new Date().toISOString();
-    const row = await db.prepare(`UPDATE stripe_refund_reconciliations SET last_attempt_at=?, retry_status='checking'
+    let row: Pending | undefined;
+    try {
+      row = await db.prepare(`UPDATE stripe_refund_reconciliations SET last_attempt_at=?, retry_status='checking'
       WHERE stripe_payment_id = (
         SELECT stripe_payment_id FROM stripe_refund_reconciliations
         WHERE last_attempt_at IS NULL OR last_attempt_at < ?
         ORDER BY last_attempt_at NULLS FIRST, updated_at LIMIT 1 FOR UPDATE SKIP LOCKED
       ) RETURNING stripe_payment_id, invoice_id, cumulative_cents, snapshot_seconds`)
-      .get<Pending>(lease, new Date(Date.now() - 300000).toISOString());
+        .get<Pending>(lease, new Date(Date.now() - 300000).toISOString());
+    } catch (error) {
+      summary.deferred++;
+      summary.error = error instanceof Error ? error.message : String(error);
+      break;
+    }
     if (!row) break;
     summary.attempted++;
     let status = "awaiting provider confirmation";
@@ -89,8 +115,12 @@ export async function retryPendingRefunds(db: ActusDb, fetch: FetchRefunds = id 
         ? "closed period: accounting review required" : "retry required";
     }
     summary.deferred++;
-    await db.prepare("UPDATE stripe_refund_reconciliations SET retry_status=? WHERE stripe_payment_id=? AND last_attempt_at=?")
-      .run(status, row.stripe_payment_id, lease);
+    try {
+      await db.prepare("UPDATE stripe_refund_reconciliations SET retry_status=? WHERE stripe_payment_id=? AND last_attempt_at=?")
+        .run(status, row.stripe_payment_id, lease);
+    } catch (error) {
+      summary.error = error instanceof Error ? error.message : String(error);
+    }
   }
   return summary;
 }

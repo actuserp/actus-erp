@@ -45,13 +45,51 @@ function cronAuthorized(request: Request): boolean {
 async function runTick(request: Request) {
   if (!cronAuthorized(request)) return jsonResponse({ error: "unauthorized" }, 401);
   const db = getDb();
-  const results = await tickAutomations(db);
+  // Each job is isolated with its own error boundary and summary:
+  // an automation, handoff, or supplier-watch failure (including
+  // its initial query) must not block refund recovery, and a
+  // refund failure must not lose the other results. Failures
+  // return in the summary with ok:false instead of throwing the
+  // whole tick away.
+  const errors: { automations?: string; handoffs?: string; supplierReviews?: string; refunds?: string } = {};
+  const run = async <T,>(job: keyof typeof errors, fallback: T, fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (error) {
+      errors[job] = error instanceof Error ? error.message : String(error);
+      console.warn(`Automation tick job ${job} failed`, errors[job]);
+      return fallback;
+    }
+  };
+  const results = await run("automations", [] as Awaited<ReturnType<typeof tickAutomations>>,
+    () => tickAutomations(db));
   const effects = results.flatMap((r) => r.effects);
-  const handoffs = await escalateDueHandoffs(db);
-  const supplierReviews=await queueSupplierReviews(db);
-  const refunds = await retryPendingRefunds(db);
+  const handoffs = await run("handoffs",
+    { escalated: 0, failed: 1 } as Awaited<ReturnType<typeof escalateDueHandoffs>>,
+    async () => {
+      const summary = await escalateDueHandoffs(db);
+      if (summary.error) errors.handoffs = summary.error;
+      return summary;
+    });
+  const supplierReviews = await run("supplierReviews",
+    { queued: 0, uncovered: 0, failed: 1, invalidated: 0 } as Awaited<ReturnType<typeof queueSupplierReviews>>,
+    async () => {
+      const summary = await queueSupplierReviews(db);
+      if (summary.error) errors.supplierReviews = summary.error;
+      return summary;
+    });
+  const refunds = await run("refunds",
+    { attempted: 0, recovered: 0, deferred: 1 } as Awaited<ReturnType<typeof retryPendingRefunds>>,
+    async () => {
+      const summary = await retryPendingRefunds(db);
+      if (summary.error) errors.refunds = summary.error;
+      return summary;
+    });
   if (refunds.deferred) console.warn("Refund reconciliation requires follow-up", refunds);
-  return jsonResponse({ ok: true, results, effects, refunds, handoffs, supplierReviews });
+  return jsonResponse({
+    ok: Object.keys(errors).length === 0,
+    results, effects, refunds, handoffs, supplierReviews, errors,
+  });
 }
 
 export async function GET(request: Request) {

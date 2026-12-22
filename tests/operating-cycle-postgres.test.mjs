@@ -159,6 +159,25 @@ test("persist two industry cycles and verify Drive version history in isolated P
         manifest:access.pkg.manifest,actionId:"follow-up-task"};
       assert.equal(authorizeWidgetAction({...task,role:"Manager"}).allowed,true);
       assert.equal(authorizeWidgetAction({...task,role:"Viewer"}).allowed,false);
+      // Legacy personal slug (personal_owner ''): hidden from the
+      // business and other users, business install and adoption
+      // refused, and the legacy-name owner saving a new version
+      // claims the slug and can update the legacy install to it.
+      assert.equal((await W.listWidgetLibrary(db,entity,"")).some(p=>p.manifest.slug==="retainer-exceptions"),false);
+      assert.equal((await W.listWidgetLibrary(db,entity,"other@example.test")).some(p=>p.manifest.slug==="retainer-exceptions"),false);
+      await assert.rejects(W.installWidget(db,{entity,slug:"retainer-exceptions",scope:"business",ownerEmail,actor}));
+      await assert.rejects(W.submitWidgetPackage(db,{...retainerExceptionsManifest(actor),version:"9.9.9"},actor,
+        {tier:"private",status:"private",ownerEntity:entity,personalOwner:""}),/legacy personal owner/);
+      const claimed=await W.submitWidgetPackage(db,{...retainerExceptionsManifest("Legacy Owner"),version:"1.0.1"},
+        "Legacy Owner",{tier:"private",status:"private",ownerEntity:entity,personalOwner:ownerEmail});
+      const claimedRows=await db.prepare(
+        "SELECT personal_owner FROM widget_packages WHERE slug='retainer-exceptions' AND owner_entity=?").all(entity);
+      assert.ok(claimedRows.length>=2 && claimedRows.every(r=>r.personal_owner===ownerEmail));
+      await assert.rejects(W.installWidget(db,{entity,slug:"retainer-exceptions",scope:"business",ownerEmail,actor,releaseId:claimed.releaseId}),/personal/);
+      const moved=await W.updateWidget(db,entity,"retainer-exceptions","user",ownerEmail,actor,
+        {installId:legacy.install.id,releaseId:claimed.releaseId});
+      assert.equal(moved.releaseId,claimed.releaseId);
+      assert.equal(moved.ownerEmail,"Legacy Owner");
       const second=await W.submitWidgetPackage(db,{...manifest,version:"1.0.1",parentKey:"crm"},actor,opts);
       for (const releaseId of [second.releaseId,first.releaseId]) {
         const updated=await W.updateWidget(db,entity,slug,"user",ownerEmail,actor,{installId:install.id,releaseId});
@@ -202,8 +221,8 @@ test("persist two industry cycles and verify Drive version history in isolated P
     const receipt=await move("receipt",10,{defects:1,incorrect:2,orderedOn:new Date().toISOString().slice(0,10)});
     const {setSupplierWatch,queueSupplierReviews}=await import("../src/lib/supplier-watch.ts");
     const widgets=await import("../src/lib/widgets.ts");
-    const pkg=await widgets.submitWidgetPackage(db,design,"tester",{ownerEntity:entity,status:"private",tier:"private"});
-    const team=await widgets.installWidget(db,{entity,slug:design.slug,scope:"business",ownerEmail:"",actor:"tester",releaseId:pkg.releaseId});
+    const pkg=await widgets.submitWidgetPackage(db,design,"tester",{ownerEntity:entity,status:"private",tier:"private",actorRole:"Admin"});
+    const team=await widgets.installWidget(db,{entity,slug:design.slug,scope:"business",ownerEmail:"",actor:"tester",releaseId:pkg.releaseId,actorRole:"Admin"});
     const target={entity,installId:team.install.id,releaseId:pkg.releaseId};
     const actor={userId:"actor",role:"Admin"};
     await db.prepare("INSERT INTO business_roles(id,name,entity) VALUES ('buy','Purchasing',?)").run(entity);
@@ -215,7 +234,7 @@ test("persist two industry cycles and verify Drive version history in isolated P
     await assert.rejects(setSupplierWatch(db,target,"buy",{...actor,role:"Viewer"}));
     await setSupplierWatch(db,target,"buy",actor);
     const check=()=>queueSupplierReviews(db,"2026-12-19T12:00:00.000Z");
-    assert.deepEqual(await check(),{queued:1,failed:0,uncovered:0});
+    assert.deepEqual(await check(),{queued:1,failed:0,uncovered:0,invalidated:0});
     assert.equal((await check()).queued,0);
     await db.prepare("UPDATE role_assignments SET effective_to='2026-12-19' WHERE id='primary-role'").run();
     assert.equal((await check()).queued,1);
@@ -223,6 +242,27 @@ test("persist two industry cycles and verify Drive version history in isolated P
     assert.deepEqual(notices.map(r=>r.recipient_user_id),["backup69","primary69"]);
     await setSupplierWatch(db,target,"",actor);
     assert.equal((await queueSupplierReviews(db,"2026-12-20T12:00:00.000Z")).queued,0);
+    // Central ops gate + watch invalidation: non-Admin submit and
+    // install of an ops manifest refuse; disabling deletes the
+    // watch; stop works while disabled and after a release change.
+    await assert.rejects(widgets.submitWidgetPackage(db,{...design,version:"1.0.1"},"tester",
+      {ownerEntity:entity,status:"private",tier:"private",actorRole:"Manager"}),/Admin/);
+    await assert.rejects(widgets.installWidget(db,{entity,slug:design.slug,scope:"user",
+      ownerEmail:"mgr@example.test",actor:"tester",releaseId:pkg.releaseId,actorRole:"Manager"}),/Admin/);
+    await setSupplierWatch(db,target,"buy",actor);
+    await widgets.setWidgetEnabled(db,entity,design.slug,"business","",false,"tester",team.install.id,{canManageBusiness:true});
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM widget_install_bindings WHERE install_id=?").get(team.install.id)).n,0);
+    await setSupplierWatch(db,target,"",actor);
+    await widgets.setWidgetEnabled(db,entity,design.slug,"business","",true,"tester",team.install.id,{canManageBusiness:true});
+    await setSupplierWatch(db,target,"buy",actor);
+    const v2=await widgets.submitWidgetPackage(db,{...design,version:"1.0.1"},"tester",
+      {ownerEntity:entity,status:"private",tier:"private",actorRole:"Admin"});
+    await assert.rejects(widgets.updateWidget(db,entity,design.slug,"business","","tester",
+      {installId:team.install.id,releaseId:v2.releaseId,canManageBusiness:true,actorRole:"Manager"}),/Admin/);
+    await widgets.updateWidget(db,entity,design.slug,"business","","tester",
+      {installId:team.install.id,releaseId:v2.releaseId,canManageBusiness:true,actorRole:"Admin"});
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM widget_install_bindings WHERE install_id=?").get(team.install.id)).n,0);
+    await setSupplierWatch(db,target,"",actor);
     const scores=await read("ops:suppliers/85");
     assert.equal(scores[0].value,56.7);
     assert.match(scores[0].label,/Review/);

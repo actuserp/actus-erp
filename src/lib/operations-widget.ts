@@ -23,7 +23,8 @@ export function compileDesign(spec:unknown) {
   const {name,fields=[],reports:sources=[],threshold=85,unsupported}=spec as Record<string,unknown>;
   if (typeof unsupported==="string") throw Error(unsupported.slice(0,300));
   if (typeof name!=="string" || !/^[a-z0-9][a-z0-9 ]{1,59}$/i.test(name) ||
-    !Array.isArray(fields) || !fields.every(f=>typeof f==="string" && !/[\r\n]/.test(f)) ||
+    !Array.isArray(fields) || fields.length>16 ||
+    !fields.every(f=>typeof f==="string" && f.length<=80 && !/[\r\n]/.test(f)) ||
     !Array.isArray(sources) || sources.length>6 || new Set(sources).size!==sources.length ||
     !sources.every(s=>typeof s==="string" && isReport(s)) || (!fields.length && !sources.length) ||
     typeof threshold!=="number" || !Number.isInteger(threshold) || threshold<1 || threshold>100)
@@ -35,6 +36,20 @@ export function compileDesign(spec:unknown) {
     description:"Private workspace for "+name,permissions:["network:none",
     ...(charts.length?["records:read-counts"]:[]),...(fields.length?["data:read-own","data:write-own"]:[])],
     blocks:[...charts,...(fields.length?form.blocks:[])]};
+}
+/** Any chart block reading an operational (ops:) report. */
+export function manifestHasOpsSource(manifest:{blocks?:{source?:string}[]}):boolean {
+  return (manifest.blocks??[]).some(b=>typeof b.source==="string" && reportKey(b.source)!==null);
+}
+/**
+ * Central Admin gate for operational dashboards: every path that
+ * submits, saves, installs, adopts, or updates a manifest with an
+ * ops: source requires an Admin actor. A missing role fails
+ * closed, so a new caller cannot forget the check.
+ */
+export function assertOpsAdmin(manifest:{blocks?:{source?:string}[]},role?:string):void {
+  if(manifestHasOpsSource(manifest) && role!=="Admin")
+    throw Error("Operational dashboards currently require an Admin.");
 }
 export function reportKey(source:string) {
   const key=source.replace(/^ops:suppliers\/(100|[1-9]\d?)$/,"ops:suppliers");

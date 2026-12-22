@@ -427,11 +427,21 @@ async function ensureStripeEventTable(db: ActusDb): Promise<void> {
  *  This is what stops a charge event with no itemized refund list
  *  from posting under the webhook event id (and then again under
  *  the real refund id when refund.created arrives). */
-async function ensureStripeRefundReconciliationTable(db: ActusDb): Promise<void> {
+export async function ensureStripeRefundReconciliationTable(db: ActusDb): Promise<void> {
   await db.exec(
     "CREATE TABLE IF NOT EXISTS stripe_refund_reconciliations (" +
       "stripe_payment_id TEXT PRIMARY KEY, invoice_id TEXT, cumulative_cents BIGINT, updated_at TEXT, snapshot_seconds BIGINT, last_attempt_at TEXT, retry_status TEXT)"
   );
+  // A table created before migration 0046 exists without the retry
+  // columns; CREATE TABLE IF NOT EXISTS alone never adds them, so
+  // the retry lease query failed on every tick. Add each column
+  // idempotently so pre-0046 databases heal without a migration run.
+  for (const column of [
+    "invoice_id TEXT", "cumulative_cents BIGINT", "updated_at TEXT",
+    "snapshot_seconds BIGINT", "last_attempt_at TEXT", "retry_status TEXT",
+  ]) {
+    await db.exec(`ALTER TABLE stripe_refund_reconciliations ADD COLUMN IF NOT EXISTS ${column}`);
+  }
 }
 
 async function nextId(db: ActusDb, dbKey: string, prefix: string): Promise<string> {

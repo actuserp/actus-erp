@@ -22,7 +22,7 @@
 // changes need Admin or Manager; a user-scope install only touches
 // that user's own tab and data.
 import { setSupplierWatch } from "@/lib/supplier-watch";
-import { compileDesign, operationsSeries, reportKey } from "@/lib/operations-widget";
+import { assertOpsAdmin, compileDesign, operationsSeries, reportKey } from "@/lib/operations-widget";
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
 import { resolveConstraintEntity } from "@/lib/constraints";
@@ -139,7 +139,8 @@ function errorJson(err: unknown) {
   if (err instanceof WidgetSigningKeyError) {
     return authJson({ error: err.message, signingKeyMissing: true }, 503);
   }
-  return authJson({ error: err instanceof Error ? err.message : "Widget action failed." }, 400);
+  const message = err instanceof Error ? err.message : "Widget action failed.";
+  return authJson({ error: message }, message.startsWith("Operational dashboards") ? 403 : 400);
 }
 
 export async function GET(request: Request) {
@@ -151,9 +152,9 @@ export async function GET(request: Request) {
   try {
     const names = await businessNames(db);
     await backfillWidgetTabStamps(db, entity);
-    const library = await listWidgetLibrary(db, entity, session.email);
     const caller = callerFromSession(session);
     const nameUnique = await isDisplayNameUnique(db, caller.name);
+    const library = await listWidgetLibrary(db, entity, callerIdentityKeys(caller, { nameUnique }));
     const installs = await listWidgetInstalls(db, entity, callerIdentityKeys(caller, { nameUnique }));
     const draft = await loadWidgetDraft(db, { entity, userKey: personalUserKey(session) }).catch(() => null);
     return authJson({
@@ -298,7 +299,7 @@ export async function POST(request: Request) {
         }
         const result = await installWidget(db, {
           entity, slug, scope, ownerEmail, actor: session.name,
-          releaseId: releaseId || undefined, parentKey,
+          releaseId: releaseId || undefined, parentKey, actorRole: session.role,
         });
         return authJson({ ok: true, install: result.install, name: result.manifest.name });
       }
@@ -314,7 +315,7 @@ export async function POST(request: Request) {
         const install = await updateWidget(db, entity, slug, scope, effectiveOwnerEmail, session.name, {
           installId: installId || undefined,
           releaseId: releaseId || undefined,
-          canManageBusiness: manage,
+          canManageBusiness: manage, actorRole: session.role,
         });
         return authJson({ ok: true, install });
       }
@@ -345,8 +346,8 @@ export async function POST(request: Request) {
       case "design-widget": {
         const checked=validateManifest(compileDesign(body.design));
         if(!checked.ok)return authJson({error:checked.errors.join(" ")},400);
-        if(session.role!=="Admin" && checked.manifest.blocks.some(b=>b.source && reportKey(b.source)))
-          return authJson({error:"Operational dashboards currently require an Admin."},403);
+        try { assertOpsAdmin(checked.manifest, session.role); }
+        catch (err) { return authJson({error:err instanceof Error?err.message:"Admin required."},403); }
         return authJson({ok:true,manifest:checked.manifest,checks:runWidgetSecurityChecks(checked.manifest)});
       }
       case "ai-draft": {
@@ -414,6 +415,8 @@ export async function POST(request: Request) {
       case "draft-save": {
         const checked = validateManifest(body.manifest);
         if (!checked.ok) return authJson({ error: checked.errors.join(" ") }, 400);
+        try { assertOpsAdmin(checked.manifest, session.role); }
+        catch (err) { return authJson({error:err instanceof Error?err.message:"Admin required."},403); }
         await saveWidgetDraft(db, {
           entity, userKey: personalUserKey(session), manifest: checked.manifest,
         });
@@ -444,7 +447,7 @@ export async function POST(request: Request) {
         for (let attempt = 0; attempt < 20 && !pkg; attempt++) {
           try {
             pkg = await submitWidgetPackage(db, manifest, session.name, {
-              tier: "private", ownerEntity: entity, status: "private", personalOwner: session.email,
+              tier: "private", ownerEntity: entity, status: "private", personalOwner: session.email, actorRole: session.role,
             });
           } catch (err) {
             if (!(err instanceof Error) || !/immutable|already exists|someone else/.test(err.message)) throw err;
@@ -458,7 +461,7 @@ export async function POST(request: Request) {
         try {
           install = (await installWidget(db, {
             entity, slug: pkg.manifest.slug, scope: "user",
-            ownerEmail, actor: session.name, releaseId: pkg.releaseId,
+            ownerEmail, actor: session.name, releaseId: pkg.releaseId, actorRole: session.role,
           })).install;
         } catch (err) {
           // Already installed at another version: moving to this
@@ -467,7 +470,7 @@ export async function POST(request: Request) {
           if (!(err instanceof Error) || !/already installed/.test(err.message)) throw err;
           install = await updateWidget(db, entity, pkg.manifest.slug, "user", ownerEmail, session.name, {
             releaseId: pkg.releaseId,
-            canManageBusiness: manage,
+            canManageBusiness: manage, actorRole: session.role,
           });
         }
         return authJson({
@@ -482,6 +485,7 @@ export async function POST(request: Request) {
           db, sanitizeWidgetForCommunity((body.manifest ?? {}) as Record<string, unknown>), session.name, {
           sourceUrl: String(body.sourceUrl ?? ""),
           screenshots: Array.isArray(body.screenshots) ? body.screenshots.map(String) : [],
+          actorRole: session.role,
         });
         return authJson({
           ok: true,
@@ -503,6 +507,7 @@ export async function POST(request: Request) {
         const pkg = await submitWidgetPackage(db, manifestInput, session.name, {
           sourceUrl: url,
           screenshots: Array.isArray(body.screenshots) ? body.screenshots.map(String) : [],
+          actorRole: session.role,
         });
         return authJson({
           ok: true,
@@ -516,7 +521,7 @@ export async function POST(request: Request) {
       case "install-github": {
         // Private widget, straight from GitHub, no library approval.
         const result = await installPrivateWidgetFromGithub(db, {
-          entity, url: String(body.url ?? "").trim(), scope, ownerEmail, actor: session.name,
+          entity, url: String(body.url ?? "").trim(), scope, ownerEmail, actor: session.name, actorRole: session.role,
         });
         return authJson({ ok: true, install: result.install, name: result.manifest.name, tier: "private" });
       }

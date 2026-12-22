@@ -1426,6 +1426,12 @@ export type BackupCounts = {
   businessRoles: number;
   roleAssignments: number;
   processRunTransfers: number;
+  /** Stock movement ledger (0047) and pending Stripe refund
+   *  reconciliations (0045/0046). Older backups read them as
+   *  zero, which restoreWarnings names instead of silently
+   *  wiping the current rows on restore. */
+  purchaseMovements: number;
+  stripeRefundReconciliations: number;
   totalRows: number;
 };
 
@@ -1461,6 +1467,8 @@ function countsFromTables(tables: Record<string, Record<string, unknown>[]>): Ba
     businessRoles: (tables.business_roles ?? []).length,
     roleAssignments: (tables.role_assignments ?? []).length,
     processRunTransfers: (tables.process_run_transfers ?? []).length,
+    purchaseMovements: (tables.purchase_movements ?? []).length,
+    stripeRefundReconciliations: (tables.stripe_refund_reconciliations ?? []).length,
     totalRows: total,
   };
 }
@@ -1542,6 +1550,8 @@ export function restoreWarnings(current: BackupCounts, backup: BackupCounts): st
     ["businessRoles", "business roles"],
     ["roleAssignments", "business role assignments"],
     ["processRunTransfers", "handoff transfers"],
+    ["purchaseMovements", "purchase stock movements"],
+    ["stripeRefundReconciliations", "pending Stripe refund reconciliations"],
   ];
   for (const [key, label] of newerTables) {
     const have = Number(current[key] ?? 0);
