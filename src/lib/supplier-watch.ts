@@ -85,6 +85,9 @@ export async function queueSupplierReviews(db:ActusDb,at=new Date().toISOString(
           const person=users.find(u=>u.id===a.userId);
           if(!person || person.cells[4]!=="Active" || users.filter(u=>u.cells[1]===person.cells[1]).length!==1)return false;
           const grants=access.filter(g=>g.cells[1]===person.cells[1]);
+          // No entity-access row means default-business access:
+          // getEntityAccess/listProcessUsers grant Entity 1 then.
+          if(grants.length===0)return entity==="Entity 1";
           return grants.length===1 && String(grants[0].cells[2]).split(",").map(e=>e.trim()).includes(entity);
         });
         const holder=eligible.find(a=>a.kind==="primary")??eligible.find(a=>a.kind==="backup");

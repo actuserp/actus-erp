@@ -1025,10 +1025,16 @@ async function tablesExist(db: ActusDb): Promise<boolean> {
  *  the install deletes it, so it can never silently reactivate. */
 export const SUPPLIER_WATCH_BINDING = "supplier-watch-v1";
 export async function invalidateSupplierWatch(db: ActusDb, entity: string, installId: string): Promise<void> {
+  // Bindings table is optional on older databases. Check with
+  // to_regclass, which never errors: a failing DELETE inside a
+  // transaction would abort it even when caught.
   try {
-    await db.prepare("DELETE FROM widget_install_bindings WHERE entity = ? AND install_id = ? AND binding_key = ?")
-      .run(entity, installId, SUPPLIER_WATCH_BINDING);
-  } catch { /* bindings table optional on older databases */ }
+    const found = await db.prepare("SELECT to_regclass('public.widget_install_bindings') AS t")
+      .get() as { t?: string | null } | undefined;
+    if (!found?.t) return;
+  } catch { return; }
+  await db.prepare("DELETE FROM widget_install_bindings WHERE entity = ? AND install_id = ? AND binding_key = ?")
+    .run(entity, installId, SUPPLIER_WATCH_BINDING);
 }
 
 type PackageRow = {

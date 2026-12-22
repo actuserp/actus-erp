@@ -12,6 +12,7 @@ const { assertOpsAdmin, compileDesign, manifestHasOpsSource, operationsSeries } 
   await import("../src/lib/operations-widget.ts");
 const { queueSupplierReviews, setSupplierWatch } = await import("../src/lib/supplier-watch.ts");
 const { escalateDueHandoffs } = await import("../src/lib/business-roles.ts");
+const { invalidateSupplierWatch } = await import("../src/lib/widgets.ts");
 
 test("central ops gate: any ops source requires Admin, missing role fails closed", () => {
   const ops = compileDesign({ name: "Ops board", reports: ["ops:sales"] });
@@ -165,4 +166,22 @@ test("website report: blank Entity rows belong to Entity 1, as in publishing", a
     { label: "Draft posts", value: 0 },
     { label: "Check posts", value: 0 },
   ]);
+});
+
+test("supplier recipients: no entity-access row keeps Entity 1 default access", () => {
+  const source = readFileSync(new URL("../src/lib/supplier-watch.ts", import.meta.url), "utf8");
+  assert.match(source, /grants\.length===0\)return entity==="Entity 1"/);
+});
+
+test("invalidateSupplierWatch: missing bindings table issues no DELETE", async () => {
+  const statements = [];
+  const db = {
+    prepare(sql) {
+      statements.push(sql);
+      return { get: async () => ({ t: null }), run: async () => ({ changes: 1 }) };
+    },
+  };
+  await invalidateSupplierWatch(db, "Entity 1", "install-1");
+  assert.equal(statements.length, 1);
+  assert.match(statements[0], /to_regclass/);
 });
