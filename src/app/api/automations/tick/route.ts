@@ -69,6 +69,7 @@ async function runTick(request: Request) {
     async () => {
       const summary = await escalateDueHandoffs(db);
       if (summary.error) errors.handoffs = summary.error;
+      else if (summary.failed) errors.handoffs = `${summary.failed} handoff escalation(s) failed.`;
       return summary;
     });
   const supplierReviews = await run("supplierReviews",
@@ -76,6 +77,7 @@ async function runTick(request: Request) {
     async () => {
       const summary = await queueSupplierReviews(db);
       if (summary.error) errors.supplierReviews = summary.error;
+      else if (summary.failed) errors.supplierReviews = `${summary.failed} supplier review watch(es) failed.`;
       return summary;
     });
   const refunds = await run("refunds",
