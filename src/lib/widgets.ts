@@ -39,6 +39,7 @@ import warrantyPackage from "../../examples/warranty-inspections/widget.json" wi
 //   package from a prompt, a person reviews the manifest and its
 //   permissions, and only an approved package enters the library.
 
+import { assertOpsAdmin, reportKey } from "./operations-widget";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { ActusDb } from "./db";
 import { logAuditEvent } from "./audit";
@@ -295,7 +296,7 @@ export function validateManifest(input: unknown): { ok: true; manifest: WidgetMa
       });
       if (b.source !== undefined) {
         block.source = String(b.source).slice(0, 80);
-        if (!(block.source in WIDGET_COUNT_SOURCES)) {
+        if (!Object.hasOwn(WIDGET_COUNT_SOURCES,block.source) && !reportKey(block.source)) {
           errors.push(
             `Chart source "${block.source}" is not an authorized count source. ` +
               `Available: ${Object.keys(WIDGET_COUNT_SOURCES).join(", ")}.`
@@ -1019,6 +1020,23 @@ async function tablesExist(db: ActusDb): Promise<boolean> {
   }
 }
 
+/** Supplier review watch binding key (supplier-watch.ts). A watch
+ *  is pinned to one release: disabling, uninstalling, or updating
+ *  the install deletes it, so it can never silently reactivate. */
+export const SUPPLIER_WATCH_BINDING = "supplier-watch-v1";
+export async function invalidateSupplierWatch(db: ActusDb, entity: string, installId: string): Promise<void> {
+  // Bindings table is optional on older databases. Check with
+  // to_regclass, which never errors: a failing DELETE inside a
+  // transaction would abort it even when caught.
+  try {
+    const found = await db.prepare("SELECT to_regclass('public.widget_install_bindings') AS t")
+      .get() as { t?: string | null } | undefined;
+    if (!found?.t) return;
+  } catch { return; }
+  await db.prepare("DELETE FROM widget_install_bindings WHERE entity = ? AND install_id = ? AND binding_key = ?")
+    .run(entity, installId, SUPPLIER_WATCH_BINDING);
+}
+
 type PackageRow = {
   slug: string; version: string; manifest: string; signature: string; status: string;
   personal_owner?: string; audience?: string; created_by: string; created_at: string; tier?: string; source_url?: string;
@@ -1526,11 +1544,14 @@ export async function installWidget(
     ownerEmail: string; actor: string; releaseId?: string;
     /** Placement override: "" main tab, builtin module, or custom tab id. */
     parentKey?: string;
+    /** Session role; required Admin for ops: manifests. */
+    actorRole?: string;
   }
 ): Promise<{ install: WidgetInstall; manifest: WidgetManifest }> {
   if (!(await tablesExist(db))) throw new Error("Widget tables are not migrated yet. Run the doctor, then try again.");
   const library = await listWidgetLibrary(db, input.entity, input.scope === "user" ? input.ownerEmail : "");
   const pkg = resolveRelease(library, input);
+  assertOpsAdmin(pkg.manifest, input.actorRole);
   if (pkg.personal && input.scope !== "user") {
     throw new Error(pkg.unclaimedPersonal
       ? "That legacy personal widget has no resolved owner yet. It cannot be installed business-wide until its owner claims it."
@@ -1628,6 +1649,7 @@ export async function setWidgetEnabled(
       await tx.prepare("UPDATE workspace_tabs SET visible = ? WHERE id = ? AND entity = ?")
         .run(enabled ? 1 : 0, row.tab_id, entity);
     }
+    if (!enabled) await invalidateSupplierWatch(tx, entity, row.id);
   });
   try {
     await logAuditEvent(db, {
@@ -1667,6 +1689,7 @@ export async function uninstallWidget(
       // Approval history is retained per retention policy even on
       // delete-data; it is the audit trail of decisions made.
     }
+    if (hasBindings) await invalidateSupplierWatch(tx, entity, row.id);
     await tx.prepare("DELETE FROM widget_installs WHERE id = ?").run(row.id);
   });
   try {
@@ -1689,7 +1712,7 @@ export async function uninstallWidget(
  */
 export async function updateWidget(
   db: ActusDb, entity: string, slug: string, scope: string, ownerEmail: string, actor: string,
-  options: { installId?: string; releaseId?: string; canManageBusiness?: boolean } = {}
+  options: { installId?: string; releaseId?: string; canManageBusiness?: boolean; actorRole?: string } = {}
 ): Promise<WidgetInstall> {
   const row = options.installId
     ? ((await db.prepare(`SELECT ${INSTALL_COLS} FROM widget_installs WHERE id = ? AND entity = ?`)
@@ -1727,6 +1750,9 @@ export async function updateWidget(
     ? resolveRelease(library, { entity, slug: row.slug, releaseId: options.releaseId })
     : latestWidgetRelease(library, row.slug, current.ownerEntity);
   if (!pkg) throw new Error("That widget is not in the library.");
+  assertOpsAdmin(pkg.manifest, options.actorRole);
+  const installedPkg = library.find((p) => p.releaseId === current.releaseId);
+  if (installedPkg) assertOpsAdmin(installedPkg.manifest, options.actorRole);
   if (pkg.personal && row.scope !== "user") {
     throw new Error("That personal widget cannot update a business-wide install.");
   }
@@ -1801,6 +1827,9 @@ export async function updateWidget(
       tabId, updatedAt: now,
     };
     await stampWidgetTab(tx, next);
+    // Release changed: any supplier watch was pinned to the old
+    // release and must be explicitly re-enabled by an Admin.
+    await invalidateSupplierWatch(tx, entity, row.id);
     return next;
   });
   try {
@@ -1827,12 +1856,13 @@ export async function updateWidget(
  */
 export async function submitWidgetPackage(
   db: ActusDb, manifestInput: unknown, actor: string,
-  options: { personalOwner?: string; sourceUrl?: string; screenshots?: string[]; tier?: WidgetTier; ownerEntity?: string; status?: WidgetPackage["status"] } = {}
+  options: { personalOwner?: string; sourceUrl?: string; screenshots?: string[]; tier?: WidgetTier; ownerEntity?: string; status?: WidgetPackage["status"]; actorRole?: string } = {}
 ): Promise<WidgetPackage> {
   if (!(await tablesExist(db))) throw new Error("Widget tables are not migrated yet. Run the doctor, then try again.");
   const checked = validateManifest(manifestInput);
   if (!checked.ok) throw new Error(checked.errors.join(" "));
   const manifest = checked.manifest;
+  assertOpsAdmin(manifest, options.actorRole);
   const tier = options.tier || "community";
   const personalOwner = options.personalOwner?.trim().toLowerCase() ?? "";
   if (personalOwner && tier !== "private") throw new Error("Personal drafts must stay private.");
@@ -1963,6 +1993,7 @@ export async function adoptTeamWidget(db: ActusDb, input: {
   const {entity, ownerEmail, actor} = input;
   return db.withTransaction(async tx => {
     let pkg = resolveRelease(await listWidgetLibrary(tx, entity, ownerEmail), input);
+    assertOpsAdmin(pkg.manifest, input.actorRole);
     if (pkg.unclaimedPersonal) {
       throw new Error("That legacy personal widget has no resolved owner yet. Its owner must claim it by saving a new personal version before team adoption.");
     }
@@ -1988,7 +2019,7 @@ export async function adoptTeamWidget(db: ActusDb, input: {
       personalDataOwner = source.install.ownerEmail || ownerEmail;
       const key = createHash("sha256").update(source.pkg.releaseId).digest("hex").slice(0,32);
       pkg = await submitWidgetPackage(tx, {...source.pkg.manifest, slug: "team-" + key}, actor,
-        {tier:"private", ownerEntity:entity, status:"private"});
+        {tier:"private", ownerEntity:entity, status:"private", actorRole:input.actorRole});
     }
     const slug = pkg.manifest.slug;
     await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get("widget-install:"+entity+":"+slug+":business:");
@@ -1998,6 +2029,7 @@ export async function adoptTeamWidget(db: ActusDb, input: {
     }
     const result = await installWidget(tx, {
       entity, slug, scope:"business", ownerEmail, actor, releaseId:pkg.releaseId, parentKey:input.parentKey,
+      actorRole:input.actorRole,
     });
     let migrated = 0;
     if (plan.migratePersonal) {
@@ -2018,15 +2050,15 @@ export async function adoptTeamWidget(db: ActusDb, input: {
  * and permission declaration before it can run.
  */
 export async function installPrivateWidgetFromGithub(
-  db: ActusDb, input: { entity: string; url: string; scope: "business" | "user"; ownerEmail: string; actor: string }
+  db: ActusDb, input: { entity: string; url: string; scope: "business" | "user"; ownerEmail: string; actor: string; actorRole?: string }
 ): Promise<{ install: WidgetInstall; manifest: WidgetManifest }> {
   const manifestInput = await fetchGithubWidgetManifest(input.url);
   const pkg = await submitWidgetPackage(db, manifestInput, input.actor, {
-    sourceUrl: input.url, tier: "private", ownerEntity: input.entity, status: "private",
+    sourceUrl: input.url, tier: "private", ownerEntity: input.entity, status: "private", actorRole: input.actorRole,
   });
   return installWidget(db, {
     entity: input.entity, slug: pkg.manifest.slug, scope: input.scope,
-    ownerEmail: input.ownerEmail, actor: input.actor, releaseId: pkg.releaseId,
+    ownerEmail: input.ownerEmail, actor: input.actor, releaseId: pkg.releaseId, actorRole: input.actorRole,
   });
 }
 
@@ -2247,7 +2279,7 @@ export async function widgetRecordCounts(
   if (!declared) {
     throw new Error("That count source is not declared in this widget's signed manifest.");
   }
-  const adapter = WIDGET_COUNT_SOURCES[input.source as WidgetCountSource];
+  const adapter = Object.hasOwn(WIDGET_COUNT_SOURCES,input.source) ? WIDGET_COUNT_SOURCES[input.source as WidgetCountSource] : null;
   if (!adapter) throw new Error("That count source is not an authorized adapter.");
   const rows = (await db
     .prepare(`SELECT data FROM ${adapter.table} WHERE db = ?`)

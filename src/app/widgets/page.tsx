@@ -72,6 +72,8 @@ export default function WidgetsPage() {
   const [entityName, setEntityName] = useState("");
   const [library, setLibrary] = useState<Pkg[]>([]);
   const [installs, setInstalls] = useState<Install[]>([]);
+  const [watchRoles,setWatchRoles]=useState<{id:string;name:string}[]|null>(null);
+  const [watchConfirm,setWatchConfirm]=useState<{roleId:string;threshold:number;roleName:string}|null>(null);
   const [canManage, setCanManage] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -84,12 +86,15 @@ export default function WidgetsPage() {
   const [githubUrl, setGithubUrl] = useState("");
   const [privateUrl, setPrivateUrl] = useState("");
   const [reviewNote, setReviewNote] = useState("");
+  const [selectedReports,setReports]=useState<string[]>([]);
+  const [threshold,setThreshold]=useState(85);
   const [formTitle, setFormTitle] = useState("");
   const [formFields, setFormFields] = useState("");
   const [draftText, setDraftText] = useState("");
   const [draftErrors, setDraftErrors] = useState<string[]>([]);
   const [draftChecks, setDraftChecks] = useState<{ id: string; label: string; ok: boolean; detail: string }[]>([]);
   const [placement, setPlacement] = useState<"main" | "subtab">("subtab");
+  const [placementParents,setPlacementParents]=useState<string[]>(["crm","sales","workflows","projects","reporting","accounting","purchasing","website"]);
   const [draftParent, setDraftParent] = useState("workflows");
   const [previewManifest, setPreviewManifest] = useState<Manifest | null>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
@@ -107,6 +112,8 @@ export default function WidgetsPage() {
     setEntityName(json.entityName ?? "");
     setLibrary(json.library ?? []);
     setInstalls(json.installs ?? []);
+    if(Array.isArray(json.placementParents))setPlacementParents(json.placementParents);
+    setWatchRoles(json.watchRoles??null);
     setCanManage(json.canManage === true);
   }, []);
 
@@ -182,12 +189,13 @@ export default function WidgetsPage() {
   // every call names the exact install and release; the API
   // enforces permissions against that signed release.
   useEffect(() => {
+    let current=true;
     async function onMessage(ev: MessageEvent) {
       if (!frameRef.current || ev.source !== frameRef.current.contentWindow) return;
       const d = ev.data as Record<string, unknown> | null;
       if (!d || d.widget !== true || !openPkg || !openInstall) return;
       const reply = (payload: Record<string, unknown>) =>
-        frameRef.current?.contentWindow?.postMessage(
+        current && frameRef.current?.contentWindow===ev.source && frameRef.current?.contentWindow?.postMessage(
           { widgetReply: true, req: d.req, ...payload }, "*");
       const base = {
         slug: openInstall.slug, scope: openInstall.scope,
@@ -225,11 +233,11 @@ export default function WidgetsPage() {
         });
       } else if (d.type === "record-counts") {
         const json = await post({ action: "record-counts", ...base, source: d.source });
-        reply({ type: "record-counts", index: d.index, series: json?.series ?? [] });
+        reply({ type: "record-counts", index: d.index, series: json?.series ?? [{label:"Report unavailable",value:0}] });
       }
     }
     window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
+    return () => { current=false; window.removeEventListener("message", onMessage); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openPkg?.releaseId, openInstall?.id, entity]);
 
@@ -257,7 +265,7 @@ export default function WidgetsPage() {
       if (d.type === "data-get") reply({ type: "data-get", data: { entries: [{ title: "Sample entry" }] } });
       else if (d.type === "data-set") reply({ type: "data-set", ok: true });
       else if (d.type === "record-create") reply({ type: "record-create", ok: true, recordId: "sample-deal" });
-      else if (d.type === "record-counts") reply({ type: "record-counts", index: d.index, series: [{ label: "New lead", value: 3 }, { label: "Proposal", value: 2 }] });
+      else if (d.type === "record-counts") reply({ type: "record-counts", index: d.index, series: String(d.source).startsWith("ops:") ? [{label:"Sample A",value:80},{label:"Sample B",value:96}] : [{ label: "New lead", value: 3 }, { label: "Proposal", value: 2 }] });
       else if (d.type === "calculate") reply({ type: "calculate", index: d.index, value: 0 });
       else if ((d.type === "follow-up-task" || d.type === "approval-list") && previewManifest?.blocks.some(b=>b.appKind === "follow-up-queue")) {
         reply({type:d.type,index:d.index,ok:true,data:{followUps:[{id:"sample",title:"Sample claim",idleDays:4}],total:1,page:1,pageSize:50,totalPages:1,hasPrev:false,hasNext:false,canCreateTask:true,message:"Sample data. Nothing here is saved."}});
@@ -298,6 +306,32 @@ export default function WidgetsPage() {
     setDraftChecks(json.checks ?? []);
     setDraftText(JSON.stringify(json.manifest, null, 2));
     return json.manifest as Manifest;
+  }
+
+  async function design(provider:boolean){
+    if(busy || draftText.trim())return;
+    setBusy(true);
+    try {
+      let design:unknown={name:formTitle,fields:formFields.split("\n").map(s=>s.trim()).filter(Boolean),reports:selectedReports,threshold};
+      if(provider){
+        const res=await guardedFetch("/api/ai/chat",{method:"POST",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({source:"widget-design",entity,message:prompt})});
+        const answer=await res.json();
+        if(!res.ok)throw Error(answer.error||"AI design unavailable.");
+        design=answer.design;
+      }
+      const json=await post({action:"design-widget",design});
+      if(json){
+        setDraftText(JSON.stringify(json.manifest,null,2));
+        setDraftParent(json.manifest.parentKey);
+        setPreviewManifest(json.manifest);
+        setDraftChecks(json.checks??[]);
+        setDraftErrors([]);
+        setMessage("Review the proposed reports, fields and permissions. Preview uses sample data.");
+        requestAnimationFrame(()=>document.getElementById("widget-preview")?.scrollIntoView({block:"start"}));
+      }
+    } catch(e){setMessage(e instanceof Error?e.message:"Could not prepare the draft.");}
+    finally{setBusy(false);}
   }
 
   async function install(pkg: Pkg, scope: "business" | "user") {
@@ -341,7 +375,7 @@ export default function WidgetsPage() {
   if (embed) {
     if (openPkg && openInstall && openInstall.enabled) {
       return (
-        <iframe ref={frameRef} title={openPkg.manifest.name} sandbox="allow-scripts"
+        <iframe key={entity+":"+openInstall.id+":"+openPkg.releaseId} ref={frameRef} title={openPkg.manifest.name} sandbox="allow-scripts"
           srcDoc={widgetDocument(openPkg.manifest)}
           style={{ width: "100%", height: "calc(100vh - 8px)", border: 0, background: "#fff" }} />
       );
@@ -517,7 +551,7 @@ export default function WidgetsPage() {
         {previewManifest && (
           <section id="widget-preview" style={{ ...card, marginTop: "1.5rem" }}>
             <h2 style={{ marginTop: 0 }}>Preview: {previewManifest.name}</h2>
-            <p style={{ color: "#6b7280", fontSize: "0.9rem" }}>Sample data only. Nothing here is saved, and adding the widget is a separate step on its card above.</p>
+            <p style={{ color: "#6b7280", fontSize: "0.9rem" }}>Sample data only. Review the draft before saving it to your library.</p>
             <iframe
               ref={previewRef}
               title={"Preview: " + previewManifest.name}
@@ -525,6 +559,7 @@ export default function WidgetsPage() {
               srcDoc={widgetDocument(previewManifest)}
               style={{ width: "100%", height: 460, border: "1px solid #e5e7eb", borderRadius: 12, background: "#fff" }}
             />
+            {draftText && <button className="btn" onClick={()=>document.getElementById("design-review")?.scrollIntoView()}>Review draft and permissions</button>}
           </section>
         )}
 
@@ -549,10 +584,46 @@ export default function WidgetsPage() {
           </ul>
         )}
 
+        {watchRoles && openInstall && openInstall.scope==="business" &&
+          (!openInstall.enabled || !openPkg?.manifest.blocks.some(b=>b.source?.startsWith("ops:suppliers"))) && (
+          <section style={{ ...card, marginTop: "1.5rem" }}>
+            <p>Supplier review notices for this install can be stopped even while it is disabled or its release has changed.</p>
+            <button type="button" disabled={busy} onClick={async()=>{
+              if(await post({action:"supplier-watch",installId:openInstall.id,releaseId:openInstall.releaseId,roleId:""}))setMessage("Supplier reviews stopped.");
+            }}>Stop notices</button>
+          </section>
+        )}
         {openPkg && openInstall && openInstall.enabled && (
           <section style={{ ...card, marginTop: "1.5rem" }}>
             <h2 style={{ marginTop: 0 }}>{openPkg.manifest.name}</h2>
+            {watchRoles && openInstall.scope==="business" && openPkg.manifest.blocks.some(b=>b.source?.startsWith("ops:suppliers")) &&
+              <form key={openInstall.releaseId} onSubmit={async ev=>{
+                ev.preventDefault();
+                const roleId=new FormData(ev.currentTarget).get("role");
+                const source=openPkg.manifest.blocks.find(b=>b.source?.startsWith("ops:suppliers"))?.source??"";
+                const watchThreshold=Number(source.split("/")[1]??85);
+                const roleName=watchRoles.find(r=>r.id===roleId)?.name??"the selected role";
+                if(watchConfirm?.roleId!==roleId || watchConfirm?.threshold!==watchThreshold){
+                  setWatchConfirm({roleId:String(roleId),threshold:watchThreshold,roleName});
+                  return;
+                }
+                setWatchConfirm(null);
+                const result=await post({action:"supplier-watch",installId:openInstall.id,releaseId:openInstall.releaseId,roleId});
+                if(result)setMessage(roleId?`Supplier reviews enabled below ${watchThreshold}% for this release.`:"Supplier reviews stopped.");
+              }}>
+                <p>Queue one daily notice for supplier scores below {Number(openPkg.manifest.blocks.find(b=>b.source?.startsWith("ops:suppliers"))?.source?.split("/")[1]??85)}% to the current role holder or their backup. Choose the role again after a release change.</p>
+                <select name="role" required aria-label="Purchasing responsibility" defaultValue="">
+                  <option value="" disabled>Select a business role</option>
+                  {watchRoles.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}
+                </select>
+                {watchConfirm && <p>Confirm: enable supplier review notices for scores below {watchConfirm.threshold}%? One daily notice goes to the current {watchConfirm.roleName} holder or their backup.</p>}
+                <button type="submit" disabled={busy}>{watchConfirm?`Confirm enable below ${watchConfirm.threshold}%`:"Enable notices"}</button>
+                <button type="button" disabled={busy} onClick={async()=>{
+                  if(await post({action:"supplier-watch",installId:openInstall.id,releaseId:openInstall.releaseId,roleId:""}))setMessage("Supplier reviews stopped.");
+                }}>Stop notices</button>
+              </form>}
             <iframe
+              key={entity+":"+openInstall.id+":"+openPkg.releaseId}
               ref={frameRef}
               title={openPkg.manifest.name}
               sandbox="allow-scripts"
@@ -574,7 +645,15 @@ export default function WidgetsPage() {
             <textarea value={formFields} rows={5} placeholder={"Supplier\nOriginal item\nSubstitute\nDue:date\nUnits:number"}
               style={{width:"100%",maxWidth:480}} onChange={e=>setFormFields(e.target.value)}/>
           </label>
-          <button disabled={busy || !formTitle.trim() || !formFields.trim() || !!draftText.trim()} onClick={()=>{
+          <details style={{marginBottom:16}}>
+            <summary style={{cursor:"pointer",fontWeight:600}}>Add live reports · Admin access</summary>
+            {Object.entries({"ops:suppliers":"Supplier performance","ops:lead":"Delivery lead time","ops:sales":"Accepted quotes to cash","ops:jobs":"Project materials","ops:handoffs":"Unclaimed process steps","ops:website":"Website draft checks"}).map(([id,label])=>
+              <label key={id} style={{display:"block",paddingTop:8}}><input type="checkbox" checked={selectedReports.includes(id)}
+                onChange={e=>setReports(e.target.checked?[...selectedReports,id]:selectedReports.filter(x=>x!==id))}/> {label}</label>)}
+            {selectedReports.includes("ops:suppliers") && <p>Completed orders count equally. Each score averages on-time delivery, defect-free units and correct units. Flag scores below <input aria-label="Review threshold" type="number" min={1} max={100} value={threshold} style={{width:70}} onChange={e=>setThreshold(Number(e.target.value))}/>% on opening.</p>}
+            <button className="btn btn-primary" disabled={busy || !selectedReports.length || !formTitle.trim() || !!draftText.trim()} onClick={()=>void design(false)}>Preview dashboard</button>
+          </details>
+          <button disabled={busy || selectedReports.length>0 || !formTitle.trim() || !formFields.trim() || !!draftText.trim()} onClick={()=>{
             try {
               const draft = composePersonalWidget(formTitle,formFields);
               setDraftText(JSON.stringify(draft,null,2));
@@ -614,9 +693,11 @@ export default function WidgetsPage() {
               setPrompt("");
             }
           }}>Create my widget draft</button>
+          <p>For a custom combination of reports and fields, send only your instructions to this business’s configured AI provider. This uses one AI request. Leave confidential details out.</p>
+          <button className="btn btn-primary" disabled={busy || !entity || !prompt.trim() || !!draftText.trim()} onClick={()=>void design(true)}>Design with connected AI</button>
         </section>
 
-        <h2>Your private draft</h2>
+        <h2 id="design-review">Your private draft</h2>
         <section style={card}>
           <p>
             This is the draft the AI made, or one your own AI tool built. Check it,
@@ -687,8 +768,8 @@ export default function WidgetsPage() {
                 Under{" "}
                 <select aria-label="Subtab parent" value={draftParent}
                   onChange={(e) => setDraftParent(e.target.value)}>
-                  {["crm", "sales", "workflows", "projects", "reporting", "databases", "accounting", "marketing", "website"].map((m) => (
-                    <option key={m} value={m}>{m}</option>
+                  {placementParents.map((m) => (
+                    <option key={m} value={m}>{m.charAt(0).toUpperCase()+m.slice(1)}</option>
                   ))}
                 </select>
               </label>

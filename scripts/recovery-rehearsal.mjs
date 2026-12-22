@@ -112,13 +112,30 @@ if (Number(existing.c) > 0) {
   process.exit(1);
 }
 
-await backup.restoreBackup(db, checked.data);
-const available = uploadsDir ? fs.readdirSync(uploadsDir) : null;
+const manifestPath=opt("--storage-manifest");
+const required = [
+  ...rehearsal.attachmentLinksInBackup(checked.data).map(name=>({name})),
+  ...(checked.data.tables.drive_file_versions??[]).map(r=>({name:r.storage_name,size:r.size_bytes})),
+];
+let storage=null;
+if(required.length || manifestPath || opt("--storage-digest")){
+  try {
+    const {verifyStorage}=await import("./verify-storage.mjs");
+    storage=await verifyStorage(uploadsDir,manifestPath && JSON.parse(fs.readFileSync(manifestPath,"utf8")),opt("--storage-digest"),required);
+  } catch {
+    console.error("Storage verification failed before restore. Check --uploads-dir, --storage-manifest and the independent --storage-digest.");
+    await closeDb();
+    process.exit(1);
+  }
+}
+await backup.restoreBackup(db, checked.data, true);
+const available = required.map(r=>r.name);
 const report = await rehearsal.verifyRehearsal(db, checked.data, available, startedAt, {
   kind: rehearsalKind,
   label: envLabel,
   databaseUrl: target,
 });
+Object.assign(report,{storage});
 await rehearsal.recordRehearsal(db, report);
 fs.writeFileSync(outPath, JSON.stringify(report, null, 2) + "\n");
 console.log(`Recovery rehearsal ${report.status} in ${report.durationMs}ms. Report: ${outPath}`);

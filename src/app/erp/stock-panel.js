@@ -46,6 +46,11 @@ export function mountStockPanel(host, entity, request, canUse, esc) {
       <label>Action<br><select name="kind"><option value="receipt">Receive</option><option value="consumption">Use in production</option><option value="vendor-return">Return to vendor</option></select></label>
       <label>Units<br><input name="quantity" type="number" min="1" required style="width:78px"></label>
       <label>Delivery, job or credit reference<br><input name="reference" required maxlength="100"></label>
+      <label data-job hidden>Project<br><select name="projectId"><option value="">Unallocated</option>${choices(data.projects||[])}</select></label>
+      <fieldset data-inspection style="border:0;padding:0;flex-basis:100%;min-width:0"><legend>Delivery inspection · leave unknown counts blank</legend>
+      <label>Order date <input name="orderedOn" type="date"></label>
+      <label>Defective units <input name="defects" type="number" min="0" style="width:80px"></label>
+      <label>Incorrect units <input name="incorrect" type="number" min="0" style="width:80px"></label></fieldset>
       <button class="btn btn-primary">Record movement</button></form>
       <p role="status"></p><div data-history></div><small>Movement totals exclude opening stock. Bills, journal entries and the PO status are managed separately.</small>`;
     const form = body.querySelector("form"), fields = form.elements;
@@ -89,6 +94,11 @@ export function mountStockPanel(host, entity, request, canUse, esc) {
       if (!active() || busy) return;
       const op = {kind,reference,quantity,ordered:Number(fields.ordered.value),poId:fields.poId.value,
         itemId:fields.itemId.value,locationId:fields.locationId.value};
+      if(kind==="consumption" && fields.projectId.value) op.projectId=fields.projectId.value;
+      if(kind==="receipt"){
+        for(const k of ["defects","incorrect"]) if(fields[k].value!=="")op[k]=Number(fields[k].value);
+        if(fields.orderedOn.value)op.orderedOn=fields.orderedOn.value;
+      }
       const fingerprint = JSON.stringify(op);
       if (fingerprint !== previous) retryKey = crypto.randomUUID();
       previous = fingerprint;
@@ -102,7 +112,15 @@ export function mountStockPanel(host, entity, request, canUse, esc) {
       } catch (err) { status.textContent = err.message; }
       finally { busy = false; }
     }
-    fields.poId.onchange = refresh;
+    fields.kind.onchange = () => {
+      const inspection=form.querySelector("[data-inspection]");
+      inspection.hidden=inspection.disabled=fields.kind.value!=="receipt";
+      form.querySelector("[data-job]").hidden=fields.kind.value!=="consumption";
+    };
+    fields.poId.onchange = () => {
+      for(const k of ["orderedOn","defects","incorrect","projectId","reference","quantity"])fields[k].value="";
+      refresh();
+    };
     form.onsubmit = ev => { ev.preventDefault(); submit(fields.kind.value, fields.reference.value.trim(), Number(fields.quantity.value)); };
     refresh();
   }

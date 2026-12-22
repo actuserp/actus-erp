@@ -629,6 +629,7 @@ export async function saveWidgetBinding(
     throw new Error("Widget bindings are not migrated yet. Run the doctor, then try again.");
   }
   if (!input.install.enabled) throw new Error("That widget is disabled here. Enable it before changing bindings.");
+  if(input.bindingKey==="supplier-watch-v1")throw Error("Use the administrator supplier notice controls.");
   const declared = (input.manifest.dataSources ?? []).some((s) => s.binding === input.bindingKey);
   if (!declared) {
     throw new Error(`This widget does not declare a "${input.bindingKey}" binding. Declared: ${(input.manifest.dataSources ?? []).map((s) => s.binding).join(", ") || "none"}.`);

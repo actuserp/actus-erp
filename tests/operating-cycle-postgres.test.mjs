@@ -40,6 +40,15 @@ test("persist two industry cycles and verify Drive version history in isolated P
   });
   const db = getDb();
   const {seedDatabase} = await import("../src/lib/seed.ts");
+  await t.test("rehearsal accepts a fresh migration and refuses a changed default",async()=>{
+    const {exportBackup,restoreBackup}=await import("../src/lib/backup.ts");
+    const blank=await exportBackup(db);
+    await db.prepare("UPDATE accounting_locations SET notes=? WHERE id=?").run("Retain this","loc-entity-1-remote");
+    await assert.rejects(restoreBackup(db,structuredClone(blank),true),/blank target/);
+    assert.equal((await db.prepare("SELECT notes FROM accounting_locations WHERE id=?").get("loc-entity-1-remote")).notes,"Retain this");
+    await db.prepare("UPDATE accounting_locations SET notes='' WHERE id=?").run("loc-entity-1-remote");
+    await restoreBackup(db,blank,true);
+  });
   await seedDatabase(db);
   await t.test("pending handoffs skip bad outbox data and batch current visits", async () => {
     const { pendingHandoffs } = await import("../src/lib/business-roles.ts");
@@ -112,11 +121,16 @@ test("persist two industry cycles and verify Drive version history in isolated P
     assert.equal(undone.balances[0].onHandQuantity,9);
     assert.equal(undone.balances[0].balanced,true);
   });
+  const signingBefore=process.env.ACTUS_WIDGET_SIGNING_SECRET;
+  process.env.ACTUS_WIDGET_SIGNING_SECRET=crypto.randomUUID();
+  t.after(()=>{
+    if(signingBefore===undefined)delete process.env.ACTUS_WIDGET_SIGNING_SECRET;
+    else process.env.ACTUS_WIDGET_SIGNING_SECRET=signingBefore;
+  });
   await t.test("private custom tracker: install, isolate, upgrade and roll back without losing entries",async()=>{
     const W=await import("../src/lib/widgets.ts");
     const {composePersonalWidget}=await import("../src/lib/personal-widget.ts");
     const prior=process.env.ACTUS_WIDGET_SIGNING_SECRET;
-    process.env.ACTUS_WIDGET_SIGNING_SECRET=crypto.randomUUID();
     try {
       const ownerEmail="owner@example.test", entity="Entity 1", actor="Fixture";
       const manifest=composePersonalWidget("Supplier substitution requests","Supplier\nOriginal item\nDue:date\nUnits:number");
@@ -206,6 +220,107 @@ test("persist two industry cycles and verify Drive version history in isolated P
       else process.env.ACTUS_WIDGET_SIGNING_SECRET=prior;
     }
   });
+  await t.test("operational report builder reads inspected receipts, reversals and scoped records",async()=>{
+    const {compileDesign,operationsSeries}=await import("../src/lib/operations-widget.ts");
+    const {validateManifest}=await import("../src/lib/widgets.ts");
+    const {purchaseStock}=await import("../src/lib/purchase-stock.ts");
+    const entity="Inspection";
+    const design=compileDesign({name:"Receiving review",reports:["ops:suppliers","ops:lead","ops:jobs"],fields:["Notes","Follow up:date"]});
+    const valid=validateManifest(design);
+    assert.ok(valid.ok,JSON.stringify(valid.errors));
+    assert.equal(valid.manifest.parentKey,"purchasing");
+    assert.equal(valid.manifest.blocks[0].source,"ops:suppliers/85");
+    assert.throws(()=>compileDesign({name:"Unauthorized",reports:["other"]}));
+    assert.throws(()=>compileDesign({name:"Score",reports:["ops:suppliers"],threshold:101}));
+    const read=(key,role="Admin",business=entity)=>operationsSeries(db,business,key,role);
+    await assert.rejects(read("ops:jobs","Viewer"),/Administrator/);
+    await put("purchasing:suppliers-and-vendors",["ins-v","Supplier A","",0,0,entity]);
+    await put("purchasing:purchase-orders",["ins-po","PO","@sb:purchasing:suppliers-and-vendors:ins-v",100,"Ordered","2001-01-01",entity]);
+    await put("purchasing:products-and-stock",["ins-product","Timber","",0,1,"",10,entity]);
+    await put("purchasing:locations",["ins-location","Main","Shop","","",entity]);
+    await put("projects:projects",["ins-project","Fit out","","","","","",1000,entity]);
+    const move=(kind,quantity,extra={})=>purchaseStock(db,entity,"tester",{kind,quantity,ordered:10,itemId:"ins-product",poId:"ins-po",locationId:"ins-location",
+      reference:kind,requestId:crypto.randomUUID(),...extra});
+    await assert.rejects(move("receipt",10,{defects:11}));
+    const receipt=await move("receipt",10,{defects:1,incorrect:2,orderedOn:new Date().toISOString().slice(0,10)});
+    const {setSupplierWatch,queueSupplierReviews}=await import("../src/lib/supplier-watch.ts");
+    const widgets=await import("../src/lib/widgets.ts");
+    const pkg=await widgets.submitWidgetPackage(db,design,"tester",{ownerEntity:entity,status:"private",tier:"private",actorRole:"Admin"});
+    const team=await widgets.installWidget(db,{entity,slug:design.slug,scope:"business",ownerEmail:"",actor:"tester",releaseId:pkg.releaseId,actorRole:"Admin"});
+    const target={entity,installId:team.install.id,releaseId:pkg.releaseId};
+    const actor={userId:"actor",role:"Admin"};
+    await db.prepare("INSERT INTO business_roles(id,name,entity) VALUES ('buy','Purchasing',?)").run(entity);
+    for(const kind of ["primary","backup"]){
+      await put("users:users",[kind+"69",kind+" tester","Staff","","Active"]);
+      await put("users:entity-access",[kind+"-access",kind+" tester",entity,entity]);
+      await db.prepare("INSERT INTO role_assignments(id,entity,business_role_id,user_id,kind,effective_from) VALUES (?,?,'buy',?,?,'2025-01-01')").run(kind+"-role",entity,kind+"69",kind);
+    }
+    await assert.rejects(setSupplierWatch(db,target,"buy",{...actor,role:"Viewer"}));
+    await setSupplierWatch(db,target,"buy",actor);
+    const check=()=>queueSupplierReviews(db,"2026-12-19T12:00:00.000Z");
+    assert.deepEqual(await check(),{queued:1,failed:0,uncovered:0,invalidated:0});
+    assert.equal((await check()).queued,0);
+    await db.prepare("UPDATE role_assignments SET effective_to='2026-12-19' WHERE id='primary-role'").run();
+    assert.equal((await check()).queued,1);
+    const notices=await db.prepare("SELECT recipient_user_id FROM notification_outbox WHERE entity=? ORDER BY recipient_user_id").all(entity);
+    assert.deepEqual(notices.map(r=>r.recipient_user_id),["backup69","primary69"]);
+    await setSupplierWatch(db,target,"",actor);
+    assert.equal((await queueSupplierReviews(db,"2026-12-20T12:00:00.000Z")).queued,0);
+    // Central ops gate + watch invalidation: non-Admin submit and
+    // install of an ops manifest refuse; disabling deletes the
+    // watch; stop works while disabled and after a release change.
+    await assert.rejects(widgets.submitWidgetPackage(db,{...design,version:"1.0.1"},"tester",
+      {ownerEntity:entity,status:"private",tier:"private",actorRole:"Manager"}),/Admin/);
+    await assert.rejects(widgets.installWidget(db,{entity,slug:design.slug,scope:"user",
+      ownerEmail:"mgr@example.test",actor:"tester",releaseId:pkg.releaseId,actorRole:"Manager"}),/Admin/);
+    await setSupplierWatch(db,target,"buy",actor);
+    await widgets.setWidgetEnabled(db,entity,design.slug,"business","",false,"tester",team.install.id,{canManageBusiness:true});
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM widget_install_bindings WHERE install_id=?").get(team.install.id)).n,0);
+    await setSupplierWatch(db,target,"",actor);
+    await widgets.setWidgetEnabled(db,entity,design.slug,"business","",true,"tester",team.install.id,{canManageBusiness:true});
+    await setSupplierWatch(db,target,"buy",actor);
+    const v2=await widgets.submitWidgetPackage(db,{...design,version:"1.0.1"},"tester",
+      {ownerEntity:entity,status:"private",tier:"private",actorRole:"Admin"});
+    await assert.rejects(widgets.updateWidget(db,entity,design.slug,"business","","tester",
+      {installId:team.install.id,releaseId:v2.releaseId,canManageBusiness:true,actorRole:"Manager"}),/Admin/);
+    await widgets.updateWidget(db,entity,design.slug,"business","","tester",
+      {installId:team.install.id,releaseId:v2.releaseId,canManageBusiness:true,actorRole:"Admin"});
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM widget_install_bindings WHERE install_id=?").get(team.install.id)).n,0);
+    await setSupplierWatch(db,target,"",actor);
+    const scores=await read("ops:suppliers/85");
+    assert.equal(scores[0].value,56.7);
+    assert.match(scores[0].label,/Review/);
+    assert.doesNotMatch((await read("ops:suppliers/50"))[0].label,/Review/);
+    assert.equal((await read("ops:lead"))[0].value,0);
+    await assert.rejects(move("consumption",2,{projectId:"pj1"}),/project/);
+    const usage=await move("consumption",2,{projectId:"ins-project"});
+    assert.deepEqual(await read("ops:jobs"),[{label:"Fit out",value:20}]);
+    await move("reversal",1,{reference:usage.entries[1].movement.id});
+    assert.deepEqual(await read("ops:jobs"),[]);
+    await move("reversal",1,{reference:receipt.entries[0].movement.id});
+    assert.deepEqual(await read("ops:suppliers"),[]);
+    await put("website:sites",["ins-site","Inspect",entity,"test.invalid","Draft",""]);
+    await put("website:pages",["ins-page","Welcome","welcome","Draft","","","","","ins-site","","","","","",entity]);
+    assert.equal((await read("ops:website"))[1].value,1);
+    assert.equal((await read("ops:website","Admin","Elsewhere"))[1].value,0);
+    const body=JSON.stringify({root:{props:{}},content:[]});
+    await put("website:pages",["ins-page2","About","about","Draft",body,"","","","ins-site","","","","","",entity]);
+    assert.equal((await read("ops:website"))[1].value,1);
+    await put("website:posts",["ins-post","About","about","","","Published","","","",body,"","","","","","Inspect",entity]);
+    assert.equal((await read("ops:website"))[1].value,2);
+    assert.equal((await read("ops:website"))[3].value,0);
+    for(const [id,slug] of ["About/"," bad","FOO","trailing/","/valid/path"].entries()){
+      await put("website:pages",["ins-slug-"+id,"Slug",slug,"Draft",body,"","","","ins-site","","","","","",entity]);
+    }
+    assert.equal((await read("ops:website"))[1].value,6);
+    const {escalateDueHandoffs}=await import("../src/lib/business-roles.ts");
+    assert.deepEqual(await escalateDueHandoffs(db),{escalated:0,failed:0});
+    const {restoreBackup,exportBackup}=await import("../src/lib/backup.ts");
+    const backup=await exportBackup(db);
+    assert.equal(backup.tables.notification_outbox.find(r=>r.id==="5").payload_json,"null");
+    await assert.rejects(restoreBackup(db,backup,true),/blank target/);
+    assert.equal((await read("ops:website"))[1].value,6);
+  });
   const accounts = "accounting:chart-of-accounts";
   const chart = (await rows(accounts)).filter(r=>r[5]==="Entity 1");
   for(const s of CYCLE_SCENARIOS) await t.test(s.industry,async()=>{
@@ -230,7 +345,23 @@ test("persist two industry cycles and verify Drive version history in isolated P
     await assert.rejects(db.withTransaction(async tx=>{await pay(tx);throw Error("interrupted posting")}),/interrupted posting/);
     const payments = async()=> (await rows("accounting:payments")).filter(r=>r[2]==="@sb:accounting:invoices-and-payments:"+invoiceId);
     assert.equal((await payments()).length,0);
+    const {operationsSeries}=await import("../src/lib/operations-widget.ts");
+    const progress=async label=>(await operationsSeries(db,entity,"ops:sales","Admin")).find(r=>r.label===label).value;
+    assert.equal(await progress("Fulfill order"),1);
+    const order=(await rows("sales:sales-orders")).find(r=>r[0]==="so-"+key);
+    order[9]="Delivered";
+    await db.prepare("UPDATE seed_rows SET cells=? WHERE id=? AND db_key=?").run(JSON.stringify(order),order[0],"sales:sales-orders");
+    assert.equal(await progress("Collect"),1);
+    order[9]="Invoiced";
+    await db.prepare("UPDATE seed_rows SET cells=? WHERE id=? AND db_key=?").run(JSON.stringify(order),order[0],"sales:sales-orders");
     const posted=await pay(db);
+    assert.equal(await progress("Settled"),1);
+    const expected=order[7];
+    order[7]=expected+1;
+    await db.prepare("UPDATE seed_rows SET cells=? WHERE id=? AND db_key=?").run(JSON.stringify(order),order[0],"sales:sales-orders");
+    assert.equal(await progress("Review totals"),1);
+    order[7]=expected;
+    await db.prepare("UPDATE seed_rows SET cells=? WHERE id=? AND db_key=?").run(JSON.stringify(order),order[0],"sales:sales-orders");
     assert.equal(posted.amountOwed,0);
     assert.equal((await pay(db)).alreadyRecorded,true);
     assert.equal((await payments()).length,1);
@@ -268,6 +399,7 @@ test("persist two industry cycles and verify Drive version history in isolated P
       amountCents:2500,date:"2026-12-19",eventId:"evt_late_"+key},db);
     assert.equal(replay.alreadyRecorded,true);
     assert.equal(replay.amountOwed,60);
+    assert.equal(await progress("Collect"),1);
     assert.deepEqual((await payments()).filter(p=>Number(p[3])<0).map(p=>p[4]),["2026-12-19","2026-12-19"]);
   });
 
