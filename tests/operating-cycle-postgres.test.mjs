@@ -111,6 +111,15 @@ test("persist two industry cycles and verify Drive version history in isolated P
     const undo=await apply("reversal",1,state.entries[3].movement.id);
     assert.equal(undo.balances[0].onHandQuantity,3);
     assert.equal((await purchaseStock(db,"outside","test-admin")).entries.length,0);
+    // Deleting the source records must not strand corrections: they run
+    // from the persisted PO snapshot. A new receipt still needs live records.
+    await db.prepare("DELETE FROM seed_rows WHERE id IN ('stock-po','stock-product','stock-location')").run();
+    await assert.rejects(apply("receipt",1,"after-delete"),/business/);
+    const corrected=await apply("consumption",1,"after-delete-use");
+    assert.equal(corrected.balances[0].onHandQuantity,2);
+    const undone=await apply("reversal",1,state.entries[2].movement.id);
+    assert.equal(undone.balances[0].onHandQuantity,9);
+    assert.equal(undone.balances[0].balanced,true);
   });
   const signingBefore=process.env.ACTUS_WIDGET_SIGNING_SECRET;
   process.env.ACTUS_WIDGET_SIGNING_SECRET=crypto.randomUUID();

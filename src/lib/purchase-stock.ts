@@ -63,17 +63,22 @@ export async function purchaseStock(db: ActusDb, entity: string, actor: string, 
       if (!prior) {
         if(input.projectId && !projects.some(p=>p.id===input.projectId))throw new PurchasingError("Select a project from this business.",400);
         const order = orders.find(o=>o.id === poId);
-        if (!order || !items.some(i=>i.id===itemId) || !locations.some(l=>l.id===locationId))
-          throw new PurchasingError("Choose an order, product and location in this business.",400);
         const saved = terms.get(poId);
-        if (!saved && (kind !== "receipt" || !["Ordered","Approved","Shipped"].includes(order.status)))
+        // Corrections (consumption, vendor return, reversal) run from the
+        // persisted PO snapshot, so deleting the PO, product or location
+        // record cannot strand stock that still needs correcting. A new
+        // receipt still requires the live order, product and location.
+        const correction = Boolean(saved) && kind !== "receipt";
+        if (!correction && (!order || !items.some(i=>i.id===itemId) || !locations.some(l=>l.id===locationId)))
+          throw new PurchasingError("Choose an order, product and location in this business.",400);
+        if (!saved && (kind !== "receipt" || !["Ordered","Approved","Shipped"].includes(order?.status ?? "")))
           throw new PurchasingError("Start with a receipt on an approved, ordered or shipped PO.",400);
         if (saved && (saved.itemId !== itemId || saved.locationId !== locationId || saved.quantity !== ordered))
           throw new PurchasingError("Order terms are fixed at the first receipt.",409);
-        const po = saved ?? {id:poId,itemId,locationId,quantity:ordered,unitCostCents:order.cents/ordered,approved:true};
-        if (!Number.isSafeInteger(po.unitCostCents) || po.unitCostCents <= 0 || !Number.isSafeInteger(order.cents))
+        const po = saved ?? {id:poId,itemId,locationId,quantity:ordered,unitCostCents:(order?.cents ?? 0)/ordered,approved:true};
+        if (!Number.isSafeInteger(po.unitCostCents) || po.unitCostCents <= 0 || (!correction && !Number.isSafeInteger(order?.cents)))
           throw new PurchasingError("The single-product total must divide into whole cents.",400);
-        if (kind === "receipt" && (po.unitCostCents*ordered !== order.cents ||
+        if (kind === "receipt" && (!order || po.unitCostCents*ordered !== order.cents ||
             !["Approved","Ordered","Shipped"].includes(order.status)))
           throw new PurchasingError("Check the order status and total before receiving.",409);
         if (kind !== "reversal" && entries.some(e=>e.input.poId===poId && e.input.kind===kind && e.input.reference===reference))
