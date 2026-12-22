@@ -1095,7 +1095,11 @@ async function selectTableRows(
   return rows.map((row) => {
     const out: Record<string, unknown> = {};
     for (const col of spec.cols) {
-      const raw = col.json ? parseJsonColumn(row[col.name]) : (row[col.name] ?? null);
+      // Outbox payloads are non-null TEXT. Preserve legacy scalar JSON
+      // verbatim, including the literal string "null", across a restore.
+      const parsed = col.json ? parseJsonColumn(row[col.name]) : (row[col.name] ?? null);
+      const raw = table==="notification_outbox" && col.name==="payload_json" &&
+        (parsed===null || typeof parsed!=="object") ? row[col.name] : parsed;
       // Postgres returns TIMESTAMPTZ columns as Date objects. A backup is
       // JSON, so export the ISO string, the same value a file round-trip
       // would produce; otherwise validateBackup (which rightly demands
@@ -1571,7 +1575,18 @@ export function restoreWarnings(current: BackupCounts, backup: BackupCounts): st
  * not mention. The route validates first too; this is the second line
  * of defence for any other caller.
  */
-export async function restoreBackup(db: ActusDb, data: BackupData): Promise<void> {
+// Exact rows installed by migrations 0005, 0035 and 0036. A renamed
+// location, customized brand or additional column must block replacement.
+function migrationDefault(table:string,row:Record<string,unknown>){
+  if(table==="hidden_cols")return Object.keys(row).length===2 && row.db_key==="users:audit-trail" && row.col_id==="c4";
+  if(row.entity!=="Entity 1" || row.created_at!=="" || row.updated_at!=="")return false;
+  if(table==="accounting_locations")return Object.keys(row).length===7 && row.status==="Active" && row.notes==="" &&
+    ((row.id==="loc-entity-1-fort-mill" && row.name==="Fort Mill") || (row.id==="loc-entity-1-remote" && row.name==="Remote"));
+  return table==="brand_kits" && Object.keys(row).length===5 && row.updated_by==="" && typeof row.data_json==="string" &&
+    createHash("sha256").update(row.data_json).digest("hex")==="901e5503945eadfad92e68f0ca999e10f00fc837a39b1955f541fd56cc9451ec";
+}
+
+export async function restoreBackup(db: ActusDb, data: BackupData, blankOnly = false): Promise<void> {
   const checked = validateBackup(data);
   if (!checked.ok) {
     throw new Error("Refusing to restore an invalid backup: " + checked.errors.join("; "));
@@ -1583,6 +1598,16 @@ export async function restoreBackup(db: ActusDb, data: BackupData): Promise<void
     // (widget data, installs, packages, then tabs and the rest),
     // insert in forward order, all in one transaction.
     const entries = Object.entries(BACKUP_TABLES);
+    if(blankOnly){
+      // Hold all target tables through the restore, including the gap between
+      // the operator's initial blank check and the first replacement write.
+      await db.exec("LOCK TABLE "+entries.map(([name])=>name).join(", ")+" IN SHARE ROW EXCLUSIVE MODE");
+      for(const [table] of entries){
+        const rows=await db.prepare("SELECT * FROM "+table+" LIMIT 3").all<Record<string,unknown>>();
+        if(rows.length>2 || rows.some(row=>!migrationDefault(table,row)))
+          throw Error("Rehearsal requires a blank target. Found existing rows in "+table+".");
+      }
+    }
     for (const [table] of [...entries].reverse()) {
       await db.prepare(`DELETE FROM ${table}`).run();
     }

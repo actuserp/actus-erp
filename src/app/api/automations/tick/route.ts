@@ -2,6 +2,8 @@ import { timingSafeEqual } from "node:crypto";
 import { getDb } from "@/lib/db";
 import { jsonResponse } from "@/lib/crm-server";
 import { retryPendingRefunds } from "@/lib/refund-recovery";
+import { queueSupplierReviews } from "@/lib/supplier-watch";
+import { escalateDueHandoffs } from "@/lib/business-roles";
 import { tickAutomations } from "@/lib/automation";
 
 export const dynamic = "force-dynamic";
@@ -43,29 +45,53 @@ function cronAuthorized(request: Request): boolean {
 async function runTick(request: Request) {
   if (!cronAuthorized(request)) return jsonResponse({ error: "unauthorized" }, 401);
   const db = getDb();
-  // Each job is isolated: a refund-recovery failure must not lose
-  // the automation results, and an automation failure must not
-  // block refund recovery. Failures return in the summary with
-  // ok:false instead of throwing the whole tick away.
-  const errors: { automations?: string; refunds?: string } = {};
-  let results: Awaited<ReturnType<typeof tickAutomations>> = [];
-  try {
-    results = await tickAutomations(db);
-  } catch (error) {
-    errors.automations = error instanceof Error ? error.message : String(error);
-    console.warn("Automation tick failed", errors.automations);
-  }
+  // Each job is isolated with its own error boundary and summary:
+  // an automation, handoff, or supplier-watch failure (including
+  // its initial query) must not block refund recovery, and a
+  // refund failure must not lose the other results. Failures
+  // return in the summary with ok:false instead of throwing the
+  // whole tick away.
+  const errors: { automations?: string; handoffs?: string; supplierReviews?: string; refunds?: string } = {};
+  const run = async <T,>(job: keyof typeof errors, fallback: T, fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (error) {
+      errors[job] = error instanceof Error ? error.message : String(error);
+      console.warn(`Automation tick job ${job} failed`, errors[job]);
+      return fallback;
+    }
+  };
+  const results = await run("automations", [] as Awaited<ReturnType<typeof tickAutomations>>,
+    () => tickAutomations(db));
   const effects = results.flatMap((r) => r.effects);
-  let refunds: Awaited<ReturnType<typeof retryPendingRefunds>> =
-    { attempted: 0, recovered: 0, deferred: 1 };
-  try {
-    refunds = await retryPendingRefunds(db);
-    if (refunds.error) errors.refunds = refunds.error;
-  } catch (error) {
-    errors.refunds = error instanceof Error ? error.message : String(error);
-  }
+  const handoffs = await run("handoffs",
+    { escalated: 0, failed: 1 } as Awaited<ReturnType<typeof escalateDueHandoffs>>,
+    async () => {
+      const summary = await escalateDueHandoffs(db);
+      if (summary.error) errors.handoffs = summary.error;
+      else if (summary.failed) errors.handoffs = `${summary.failed} handoff escalation(s) failed.`;
+      return summary;
+    });
+  const supplierReviews = await run("supplierReviews",
+    { queued: 0, uncovered: 0, failed: 1, invalidated: 0 } as Awaited<ReturnType<typeof queueSupplierReviews>>,
+    async () => {
+      const summary = await queueSupplierReviews(db);
+      if (summary.error) errors.supplierReviews = summary.error;
+      else if (summary.failed) errors.supplierReviews = `${summary.failed} supplier review watch(es) failed.`;
+      return summary;
+    });
+  const refunds = await run("refunds",
+    { attempted: 0, recovered: 0, deferred: 1 } as Awaited<ReturnType<typeof retryPendingRefunds>>,
+    async () => {
+      const summary = await retryPendingRefunds(db);
+      if (summary.error) errors.refunds = summary.error;
+      return summary;
+    });
   if (refunds.deferred) console.warn("Refund reconciliation requires follow-up", refunds);
-  return jsonResponse({ ok: Object.keys(errors).length === 0, results, effects, refunds, errors });
+  return jsonResponse({
+    ok: Object.keys(errors).length === 0,
+    results, effects, refunds, handoffs, supplierReviews, errors,
+  });
 }
 
 export async function GET(request: Request) {

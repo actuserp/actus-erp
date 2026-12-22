@@ -28,6 +28,10 @@ export default function HostedLabPage() {
         <p>Customer admin approves a short read-only scope, 30 minutes by default. Every request checks grant, scope, and time. Revocation is immediate. Credentials, unrestricted exports, and impersonation are excluded.</p>
         <h2>Backup coverage</h2>
         <ul>{BACKUP_COVERAGE.map(c => <li key={c}>{c}</li>)}</ul>
+        <h2>Review installation evidence</h2>
+        <p>Run <code>npm run hosted:preflight -- &lt;lab-directory&gt; &lt;release-digest&gt;</code> on the operator machine.
+          It checks the two installation bindings, recent health samples and eight rehearsal files.
+          A passing report still requires independent review. Customer invitations stay disabled.</p>
         <h2>Paid pilot decision</h2>
         <p>{decision.decision}. Missing evidence: {decision.missing.join(", ")}.</p>
         <p>{decision.note}</p>

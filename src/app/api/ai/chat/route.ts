@@ -5,6 +5,7 @@
 // when the ERP data does not cover the question it says it does not
 // know. It never guesses. The key is decrypted in memory for the
 // provider call and never appears in the response.
+import { designPrompt } from "@/lib/operations-widget";
 import { getDb } from "@/lib/db";
 import { authJson, getSessionUser } from "@/lib/auth";
 import { isItemVisible } from "@/lib/visibility";
@@ -81,6 +82,17 @@ export async function POST(request: Request) {
           .slice(-10)
           .map((m) => ({ role: m.role as "user" | "assistant", content: m.content }))
       : [];
+    if(body.source==="widget-design"){
+      if(body.entity!==entity || !session.entities.includes(entity))return authJson({error:"Select an accessible business."},403);
+      if(message.length>2400)return authJson({error:"Use at most 2400 characters."},400);
+      if(!await recordAiRequest(db,{entity,kind:"chat",provider:provider.id,providerKeyId:found.key.id,model:selection.model,actor:session.name}))return authJson({error:"AI usage tracking unavailable."},503);
+      try {
+        const reply=await chatWithProvider(provider,{...found.key,model:selection.model},found.secret,[
+          {role:"system",content:designPrompt},{role:"user",content:message}
+        ]);
+        return authJson({design:JSON.parse(reply)});
+      } catch {return authJson({error:"No valid provider design received. Your draft is unchanged."},502);}
+    }
     const grounded = await buildChatContextWithSources(db, message, { entity, caller: callerFromSession(session) });
     const messages: AiChatMessage[] = [
       { role: "system", content: chatbotSystemPrompt(grounded.context) },
