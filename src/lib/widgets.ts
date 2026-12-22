@@ -42,9 +42,10 @@ import warrantyPackage from "../../examples/warranty-inspections/widget.json" wi
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { ActusDb } from "./db";
 import { logAuditEvent } from "./audit";
-import { createWorkspaceTab, deleteWorkspaceTab } from "./workspace-tabs";
+import { createWorkspaceTab, deleteWorkspaceTab, updateWorkspaceTab } from "./workspace-tabs";
 import {
   validateWidgetContract,
+  widgetSandboxPolicy, planWidgetRollback, planTeamAdoption,
   sanitizeWidgetForCommunity,
   validateWidgetPlacement,
   widgetMigrationDryRun,
@@ -165,6 +166,14 @@ export type WidgetManifest = {
 
 export type WidgetTier = "core" | "community" | "private";
 export type WidgetPackage = {
+  personal?: boolean;
+  /** Stored or legacy-resolved personal owner email; "" when none. */
+  personalOwner?: string;
+  /** Legacy personal release whose owner cannot be resolved to one
+   *  email (ambiguous or unknown legacy name). Fail closed: only a
+   *  caller matching the stored install owner key may see it, and
+   *  business install or team adoption is refused until claimed. */
+  unclaimedPersonal?: boolean;
   manifest: WidgetManifest;
   signature: string;
   status: "approved" | "pending-review" | "rejected" | "changes-requested" | "private";
@@ -401,7 +410,7 @@ export function validateManifest(input: unknown): { ok: true; manifest: WidgetMa
     ...(m.dataSchemaVersion !== undefined ? { dataSchemaVersion: Number(m.dataSchemaVersion) } : {}),
     ...(m.teamQueue !== undefined ? { teamQueue: m.teamQueue === true } : {}),
   };
-  for (const err of validateWidgetContract(m)) {
+  for (const err of widgetSandboxPolicy(m).errors) {
     errors.push(`${err.path}: ${err.message}`);
   }
   if (UNSAFE_RE.test(JSON.stringify(manifest))) {
@@ -1012,7 +1021,7 @@ async function tablesExist(db: ActusDb): Promise<boolean> {
 
 type PackageRow = {
   slug: string; version: string; manifest: string; signature: string; status: string;
-  created_by: string; created_at: string; tier?: string; source_url?: string;
+  personal_owner?: string; audience?: string; created_by: string; created_at: string; tier?: string; source_url?: string;
   owner_entity?: string; review_note?: string; checks_json?: string;
   screenshots_json?: string; release_id?: string; checksum?: string;
 };
@@ -1025,7 +1034,7 @@ type InstallRow = {
 
 const PACKAGE_COLS =
   "slug, version, manifest, signature, status, created_by, created_at, tier, source_url, " +
-  "owner_entity, review_note, checks_json, screenshots_json, release_id, checksum";
+  "owner_entity, review_note, checks_json, screenshots_json, release_id, checksum, personal_owner, audience";
 const INSTALL_COLS =
   "id, entity, slug, version, scope, owner_email, enabled, tab_id, installed_by, " +
   "installed_at, updated_at, tier, owner_entity, release_id, checksum";
@@ -1058,7 +1067,7 @@ function rowToInstall(r: InstallRow): WidgetInstall {
  * release id that disagrees with the manifest. Tampered rows fail
  * closed and never list, install, or run.
  */
-function rowToPackage(r: PackageRow): WidgetPackage | null {
+function rowToPackage(r: PackageRow, legacy?: { personalOwner: string; unclaimedPersonal: boolean }): WidgetPackage | null {
   let manifest: WidgetManifest;
   try {
     manifest = JSON.parse(r.manifest) as WidgetManifest;
@@ -1085,6 +1094,9 @@ function rowToPackage(r: PackageRow): WidgetPackage | null {
   }
   return {
     manifest, signature: r.signature, status, tier: rowTier(r),
+    personal: Boolean(r.personal_owner) || Boolean(legacy),
+    personalOwner: (r.personal_owner || legacy?.personalOwner || "").trim().toLowerCase(),
+    unclaimedPersonal: legacy?.unclaimedPersonal === true,
     releaseId, checksum, ownerEntity,
     sourceUrl: r.source_url || "", reviewNote: r.review_note || "",
     checks, screenshots,
@@ -1104,6 +1116,123 @@ function builtinPackage(manifest: WidgetManifest): WidgetPackage {
 }
 
 /**
+ * Legacy personal releases (pre-0048) carry personal_owner ''.
+ * The only stored evidence they were personal is a user-scope
+ * install or user-scope saved data for the slug in its owning
+ * business, with no business-scope install. Resolve each legacy
+ * owner key (email, unique display name, or profile id) to one
+ * email through the users:users roster. Ambiguous or unknown
+ * names fail closed as unclaimed personal: never business
+ * visible, never adoptable, until the owner claims the slug by
+ * saving a new personal version.
+ */
+type LegacyPersonalEvidence = {
+  owners: Set<string>;
+  resolved: Set<string>;
+  unresolved: boolean;
+  ambiguous: boolean;
+  business: boolean;
+};
+
+async function rosterEmailResolver(db: ActusDb): Promise<{
+  resolve: (key: string) => string | null;
+  ambiguous: (key: string) => boolean;
+}> {
+  const byName = new Map<string, Set<string>>();
+  const byId = new Map<string, Set<string>>();
+  const nameCount = new Map<string, number>();
+  try {
+    const colsRow = (await db.prepare("SELECT cols FROM seed_dbs WHERE key = ?").get("users:users")) as
+      | { cols: string } | undefined;
+    const cols = colsRow ? (JSON.parse(colsRow.cols) as [string, string?][]) : [];
+    const nameIdx = cols.findIndex((c) => c[0] === "User" || c[0] === "Name");
+    const emailIdx = cols.findIndex((c) => c[0] === "Email");
+    const ni = nameIdx >= 0 ? nameIdx : 0;
+    const rows = (await db.prepare("SELECT id, cells FROM seed_rows WHERE db_key = ?").all("users:users")) as
+      { id: string; cells: string }[];
+    for (const r of rows) {
+      let cells: unknown[];
+      try { cells = JSON.parse(r.cells) as unknown[]; } catch { continue; }
+      const name = String(cells[ni + 1] ?? "").trim().toLowerCase();
+      const email = emailIdx >= 0 ? String(cells[emailIdx + 1] ?? "").trim().toLowerCase() : "";
+      const id = String(cells[0] ?? r.id ?? "").trim().toLowerCase();
+      if (name) {
+        nameCount.set(name, (nameCount.get(name) || 0) + 1);
+        if (email) {
+          if (!byName.has(name)) byName.set(name, new Set());
+          byName.get(name)!.add(email);
+        }
+      }
+      if (id && email) {
+        if (!byId.has(id)) byId.set(id, new Set());
+        byId.get(id)!.add(email);
+      }
+    }
+  } catch { /* no roster: legacy names stay unresolved, fail closed */ }
+  return {
+    resolve(key: string): string | null {
+      const k = key.trim().toLowerCase();
+      if (!k) return null;
+      if (k.includes("@")) return k;
+      if ((nameCount.get(k) || 0) > 1) return null;
+      const emails = byName.get(k) || byId.get(k);
+      return emails && emails.size === 1 ? [...emails][0] : null;
+    },
+    ambiguous(key: string): boolean {
+      const k = key.trim().toLowerCase();
+      return (nameCount.get(k) || 0) > 1 ||
+        (byName.get(k)?.size || 0) > 1 || (byId.get(k)?.size || 0) > 1;
+    },
+  };
+}
+
+async function legacyPersonalEvidence(db: ActusDb): Promise<{
+  bySlug: Map<string, LegacyPersonalEvidence>;
+  resolve: (key: string) => string | null;
+  ambiguous: (key: string) => boolean;
+}> {
+  const roster = await rosterEmailResolver(db);
+  const bySlug = new Map<string, LegacyPersonalEvidence>();
+  const entry = (entity: string, slug: string): LegacyPersonalEvidence => {
+    const key = entity + "\0" + slug;
+    if (!bySlug.has(key)) {
+      bySlug.set(key, { owners: new Set(), resolved: new Set(), unresolved: false, ambiguous: false, business: false });
+    }
+    return bySlug.get(key)!;
+  };
+  const add = (entity: string, slug: string, scope: string, owner: string) => {
+    const e = entry(entity, slug);
+    if (scope !== "user") { e.business = true; return; }
+    const key = owner.trim().toLowerCase();
+    if (!key) { e.unresolved = true; return; }
+    e.owners.add(key);
+    if (roster.ambiguous(key)) e.ambiguous = true;
+    const email = roster.resolve(key);
+    if (email) e.resolved.add(email); else e.unresolved = true;
+  };
+  try {
+    const installs = (await db
+      .prepare("SELECT entity, slug, scope, owner_email FROM widget_installs").all()) as
+      { entity: string; slug: string; scope: string; owner_email: string }[];
+    for (const r of installs) add(r.entity, r.slug, r.scope, r.owner_email || "");
+  } catch { /* tablesExist already gated the caller */ }
+  try {
+    const data = (await db
+      .prepare("SELECT entity, slug, scope, owner_email FROM widget_data").all()) as
+      { entity: string; slug: string; scope: string; owner_email: string }[];
+    for (const r of data) if (r.scope === "user") add(r.entity, r.slug, r.scope, r.owner_email || "");
+  } catch { /* data table optional on older databases */ }
+  return { bySlug, resolve: roster.resolve, ambiguous: roster.ambiguous };
+}
+
+function legacyFor(
+  evidence: Map<string, LegacyPersonalEvidence>, ownerEntity: string, slug: string
+): LegacyPersonalEvidence | null {
+  const e = evidence.get(ownerEntity + "\0" + slug);
+  return e && !e.business && e.owners.size > 0 ? e : null;
+}
+
+/**
  * Every release this business may see: the built-in core releases,
  * all library releases (approved, pending, rejected), and this
  * business's private releases. Nothing is collapsed to "latest":
@@ -1111,14 +1240,55 @@ function builtinPackage(manifest: WidgetManifest): WidgetPackage {
  * list, so an installable v1 and reviewable v2 and v3 coexist
  * (audit F22). Private releases never list for another business.
  */
-export async function listWidgetLibrary(db: ActusDb, entity = ""): Promise<WidgetPackage[]> {
+export async function listWidgetLibrary(db: ActusDb, entity = "", personalOwner: string | string[] = ""): Promise<WidgetPackage[]> {
   const out: WidgetPackage[] = BUILTIN_WIDGETS.map(builtinPackage);
   if (!(await tablesExist(db))) return out;
   const rows = (await db
     .prepare(`SELECT ${PACKAGE_COLS} FROM widget_packages ORDER BY slug, owner_entity, version`)
     .all()) as PackageRow[];
+  const evidence = await legacyPersonalEvidence(db);
+  // Every key the caller may own by: canonical email plus a legacy
+  // display name or profile id when the caller supplies it. A
+  // claimed legacy release (stored email) stays visible to its
+  // legacy-name install, and an unclaimed one to its stored owner.
+  const wantedKeys = new Set((Array.isArray(personalOwner) ? personalOwner : [personalOwner])
+    .map((k) => k.trim().toLowerCase()).filter(Boolean));
+  const wantedEmails = new Set([...wantedKeys].map((k) => evidence.resolve(k)).filter(Boolean) as string[]);
+  const callerMatches = (email: string, rawOwners?: Set<string>): boolean =>
+    wantedKeys.has(email) || wantedEmails.has(email) ||
+    (rawOwners ? [...wantedKeys].some((k) => rawOwners.has(k)) : false);
   for (const r of rows) {
-    const pkg = rowToPackage(r);
+    const storedOwner = (r.personal_owner || "").trim().toLowerCase();
+    let legacy: { personalOwner: string; unclaimedPersonal: boolean } | undefined;
+    if (storedOwner) {
+      if (!callerMatches(storedOwner)) continue;
+    } else if (r.audience === "personal") {
+      // Claimed personal audience with no stored owner email:
+      // fail closed until the owner claims it by saving again.
+      const e = legacyFor(evidence.bySlug, r.owner_entity || "", r.slug);
+      const seen = e && ([...wantedKeys].some((k) => e.owners.has(k)) ||
+        [...wantedEmails].some((email) => e.resolved.has(email)));
+      if (!seen) continue;
+      legacy = { personalOwner: "", unclaimedPersonal: true };
+    } else if (r.audience !== "business" && rowTier(r) === "private" && r.owner_entity) {
+      const e = legacyFor(evidence.bySlug, r.owner_entity, r.slug);
+      if (e) {
+        if (e.resolved.size === 1 && !e.unresolved) {
+          const email = [...e.resolved][0];
+          if (!callerMatches(email, e.owners)) continue;
+          legacy = { personalOwner: email, unclaimedPersonal: false };
+        } else {
+          // Unclaimed: only a caller matching a stored owner key
+          // (or its resolved email) may see it. Business listing
+          // passes no personal owner and never sees it.
+          const seen = [...wantedKeys].some((k) => e.owners.has(k)) ||
+            [...wantedEmails].some((email) => e.resolved.has(email));
+          if (!seen) continue;
+          legacy = { personalOwner: "", unclaimedPersonal: true };
+        }
+      }
+    }
+    const pkg = rowToPackage(r, legacy);
     if (!pkg) continue;
     if (pkg.tier === "private" && (!entity || pkg.ownerEntity !== entity)) continue;
     // A stored row that is the built-in release itself (same slug,
@@ -1246,6 +1416,33 @@ async function findInstallRow(
 }
 
 /**
+ * A user-scope install whose stored owner is a legacy key (display
+ * name or profile id) that resolves uniquely to this caller's
+ * email, or the reverse. The stored owner_email is kept as is, so
+ * saved widget data keyed by it is never orphaned. Ambiguous
+ * legacy names match nobody.
+ */
+async function findLegacyUserInstallRow(
+  db: ActusDb, entity: string, slug: string, ownerEmail: string
+): Promise<InstallRow | undefined> {
+  const exact = await findInstallRow(db, entity, slug, "user", ownerEmail);
+  if (exact) return exact;
+  const rows = (await db
+    .prepare(`SELECT ${INSTALL_COLS} FROM widget_installs WHERE entity = ? AND slug = ? AND scope = 'user'`)
+    .all(entity, slug)) as InstallRow[];
+  if (!rows.length) return undefined;
+  const roster = await rosterEmailResolver(db);
+  const wanted = ownerEmail.trim().toLowerCase();
+  const wantedEmail = roster.resolve(wanted);
+  const matches = rows.filter((r) => {
+    const stored = (r.owner_email || "").trim().toLowerCase();
+    const storedEmail = roster.resolve(stored);
+    return Boolean(storedEmail) && (storedEmail === wanted || storedEmail === wantedEmail);
+  });
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+/**
  * One install by id inside one business, or null. Management
  * actions authorize against this stored row, never against a
  * client-sent scope: sending scope "user" with a business-wide
@@ -1332,8 +1529,13 @@ export async function installWidget(
   }
 ): Promise<{ install: WidgetInstall; manifest: WidgetManifest }> {
   if (!(await tablesExist(db))) throw new Error("Widget tables are not migrated yet. Run the doctor, then try again.");
-  const library = await listWidgetLibrary(db, input.entity);
+  const library = await listWidgetLibrary(db, input.entity, input.scope === "user" ? input.ownerEmail : "");
   const pkg = resolveRelease(library, input);
+  if (pkg.personal && input.scope !== "user") {
+    throw new Error(pkg.unclaimedPersonal
+      ? "That legacy personal widget has no resolved owner yet. It cannot be installed business-wide until its owner claims it."
+      : "That personal widget belongs to one user. Only its owner can adopt it for the team.");
+  }
   if (!verifyManifestSignature(pkg.manifest, pkg.signature)) {
     throw new Error("That widget package failed signature verification.");
   }
@@ -1342,7 +1544,9 @@ export async function installWidget(
   const install = await db.withTransaction(async (tx) => {
     await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))")
       .get(`widget-install:${input.entity}:${pkg.manifest.slug}:${input.scope}:${ownerEmail}`);
-    const existing = await findInstallRow(tx, input.entity, pkg.manifest.slug, input.scope, ownerEmail);
+    const existing = input.scope === "user"
+      ? await findLegacyUserInstallRow(tx, input.entity, pkg.manifest.slug, ownerEmail)
+      : await findInstallRow(tx, input.entity, pkg.manifest.slug, input.scope, ownerEmail);
     if (existing) {
       const current = rowToInstall(existing);
       const sameRelease =
@@ -1490,15 +1694,42 @@ export async function updateWidget(
   const row = options.installId
     ? ((await db.prepare(`SELECT ${INSTALL_COLS} FROM widget_installs WHERE id = ? AND entity = ?`)
         .get(options.installId, entity)) as InstallRow | undefined)
-    : await findInstallRow(db, entity, slug, scope, ownerEmail);
+    : scope === "user"
+      ? await findLegacyUserInstallRow(db, entity, slug, ownerEmail)
+      : await findInstallRow(db, entity, slug, scope, ownerEmail);
   if (!row) throw new Error("That widget is not installed here.");
+  // A legacy row found by resolved identity is managed by its
+  // stored owner key; exact rows keep the strict check.
+  const callerOwnerEmail = ownerEmail;
+  if (row.scope === "user" && row.owner_email !== ownerEmail) {
+    // Legacy install, claimed owner: the stored owner key is a
+    // display name, but the slug was claimed under this caller's
+    // email (or the name resolves uniquely to it). That caller
+    // manages the install; anyone else still fails the check.
+    const roster = await rosterEmailResolver(db);
+    let claimed = roster.resolve(row.owner_email) === ownerEmail.trim().toLowerCase();
+    if (!claimed) {
+      try {
+        const owners = (await db.prepare(
+          "SELECT personal_owner FROM widget_packages WHERE slug = ? AND owner_entity = ?"
+        ).all(row.slug, row.owner_entity || entity)) as { personal_owner?: string }[];
+        claimed = owners.some((r) =>
+          (r.personal_owner || "").trim().toLowerCase() === ownerEmail.trim().toLowerCase() &&
+          ownerEmail.trim() !== "");
+      } catch { claimed = false; }
+    }
+    if (claimed) ownerEmail = row.owner_email;
+  }
   assertCanManageInstall(row, ownerEmail, options.canManageBusiness);
   const current = rowToInstall(row);
-  const library = await listWidgetLibrary(db, entity);
+  const library = await listWidgetLibrary(db, entity, row.scope === "user" ? [row.owner_email, callerOwnerEmail] : "");
   const pkg = options.releaseId
     ? resolveRelease(library, { entity, slug: row.slug, releaseId: options.releaseId })
     : latestWidgetRelease(library, row.slug, current.ownerEntity);
   if (!pkg) throw new Error("That widget is not in the library.");
+  if (pkg.personal && row.scope !== "user") {
+    throw new Error("That personal widget cannot update a business-wide install.");
+  }
   if (pkg.ownerEntity !== current.ownerEntity) {
     throw new Error("An update stays in the same library or private scope as the install.");
   }
@@ -1515,6 +1746,19 @@ export async function updateWidget(
   // schema jump) is refused before anything changes; rollback to
   // a compatible prior release preserves data and history.
   const currentPkg = library.find((p) => p.releaseId === current.releaseId);
+  if (compareVersions(pkg.manifest.version, current.version) < 0) {
+    if (!currentPkg) throw new Error("The installed release must be available before a rollback.");
+    const history = widgetCatalog(library)
+      .filter(p => p.ownerEntity === current.ownerEntity && p.manifest.slug === row.slug)
+      .sort((a,b) => compareVersions(a.manifest.version,b.manifest.version));
+    const plan = planWidgetRollback({
+      versions: history.map((p,version) => ({version,digest:p.checksum})),
+      currentVersion: history.findIndex(p => p.releaseId === current.releaseId),
+      targetVersion: history.findIndex(p => p.releaseId === pkg.releaseId),
+      stateKeys: [entity,row.slug,row.owner_email],
+    });
+    if (!plan.ok || plan.digest !== pkg.checksum) throw new Error("Cannot verify the rollback target.");
+  }
   if (currentPkg) {
     const dry = widgetMigrationDryRun(currentPkg.manifest, pkg.manifest);
     if (!dry.compatible) {
@@ -1543,6 +1787,9 @@ export async function updateWidget(
         config: { blocks: [] }, actor,
       });
       tabId = created.id;
+    } else if (locked.scope === "user" && currentPkg?.personal && pkg.personal &&
+        currentPkg.manifest.parentKey !== pkg.manifest.parentKey) {
+      await updateWorkspaceTab(tx, entity, tabId, {parentKey: pkg.manifest.parentKey || ""}, actor);
     }
     await tx.prepare(
       "UPDATE widget_installs SET version = ?, tier = ?, owner_entity = ?, release_id = ?, " +
@@ -1580,13 +1827,15 @@ export async function updateWidget(
  */
 export async function submitWidgetPackage(
   db: ActusDb, manifestInput: unknown, actor: string,
-  options: { sourceUrl?: string; screenshots?: string[]; tier?: WidgetTier; ownerEntity?: string; status?: WidgetPackage["status"] } = {}
+  options: { personalOwner?: string; sourceUrl?: string; screenshots?: string[]; tier?: WidgetTier; ownerEntity?: string; status?: WidgetPackage["status"] } = {}
 ): Promise<WidgetPackage> {
   if (!(await tablesExist(db))) throw new Error("Widget tables are not migrated yet. Run the doctor, then try again.");
   const checked = validateManifest(manifestInput);
   if (!checked.ok) throw new Error(checked.errors.join(" "));
   const manifest = checked.manifest;
   const tier = options.tier || "community";
+  const personalOwner = options.personalOwner?.trim().toLowerCase() ?? "";
+  if (personalOwner && tier !== "private") throw new Error("Personal drafts must stay private.");
   const ownerEntity = tier === "private" ? (options.ownerEntity || "") : "";
   if (tier === "private" && !ownerEntity) {
     throw new Error("A private widget needs the business it belongs to.");
@@ -1616,13 +1865,53 @@ export async function submitWidgetPackage(
   const saved = await db.withTransaction(async (tx) => {
     await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))")
       .get(`widget-release:${manifest.slug}:${manifest.version}:${ownerEntity}`);
+    // Legacy personal slug guard: a private slug with only
+    // user-scope installs or data is personal even when its rows
+    // predate personal_owner. Only its resolved owner (or the
+    // unique legacy name acting now) may save a new version,
+    // which claims every older row of the slug. A business or
+    // another user's submission under that slug is refused.
+    let claimLegacy = false;
+    if (tier === "private") {
+      const evidence = await legacyPersonalEvidence(tx);
+      const e = legacyFor(evidence.bySlug, ownerEntity, manifest.slug);
+      const stored = (await tx.prepare(
+        "SELECT personal_owner, audience FROM widget_packages WHERE slug = ? AND owner_entity = ?"
+      ).all(manifest.slug, ownerEntity)) as { personal_owner?: string; audience?: string }[];
+      const storedOwners = new Set(stored.map((r) => (r.personal_owner || "").trim().toLowerCase()).filter(Boolean));
+      const audiences = new Set(stored.map((r) => (r.audience || "").trim()).filter(Boolean));
+      if (audiences.has("business") && personalOwner) {
+        throw new Error("That widget slug belongs to a business release. Pick another name for a personal widget.");
+      }
+      if (audiences.has("personal") && !personalOwner) {
+        throw new Error("That widget slug belongs to a personal owner. Pick another name.");
+      }
+      if (storedOwners.size > 0 && !(personalOwner && storedOwners.size === 1 && storedOwners.has(personalOwner))) {
+        throw new Error("That widget slug belongs to a personal owner. Pick another name.");
+      }
+      if (e && storedOwners.size === 0 && audiences.size === 0) {
+        const resolvedOwner = e.resolved.size === 1 && !e.unresolved ? [...e.resolved][0] : "";
+        claimLegacy = Boolean(personalOwner) && (resolvedOwner === personalOwner ||
+          (!e.ambiguous && e.resolved.size <= 1 && e.owners.has(actor.trim().toLowerCase())));
+        if (!claimLegacy) {
+          throw new Error("That widget slug belongs to a legacy personal owner. Only that owner can save a new version of it.");
+        }
+      }
+    }
     const prior = (await tx
       .prepare(`SELECT ${PACKAGE_COLS} FROM widget_packages WHERE slug = ? AND version = ? AND owner_entity = ?`)
       .get(manifest.slug, manifest.version, ownerEntity)) as PackageRow | undefined;
     if (prior) {
       const priorPkg = rowToPackage(prior);
-      const identical = priorPkg !== null && priorPkg.checksum === checksum;
+      const identical = priorPkg !== null && priorPkg.checksum === checksum &&
+        ((prior.personal_owner || "") === personalOwner || (claimLegacy && !(prior.personal_owner || "")));
       if (identical && (tier === "private" || prior.created_by === actor)) {
+        if (claimLegacy) {
+          await tx.prepare(
+            "UPDATE widget_packages SET personal_owner = ?, audience = 'personal' WHERE slug = ? AND owner_entity = ? AND personal_owner = ''"
+          ).run(personalOwner, manifest.slug, ownerEntity);
+          return { ...priorPkg, personal: true, personalOwner, unclaimedPersonal: false };
+        }
         return priorPkg;
       }
       if (prior.status === "approved" || prior.status === "private") {
@@ -1641,18 +1930,85 @@ export async function submitWidgetPackage(
     }
     await tx.prepare(
       "INSERT INTO widget_packages (slug, version, manifest, signature, status, created_by, created_at, " +
-        "tier, source_url, owner_entity, checks_json, screenshots_json, release_id, checksum) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        "tier, source_url, owner_entity, checks_json, screenshots_json, release_id, checksum, personal_owner, audience) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).run(manifest.slug, manifest.version, JSON.stringify(manifest), signature, status, actor, now,
       tier, sourceUrl, ownerEntity, JSON.stringify(checks), JSON.stringify(screenshots),
-      releaseId, checksum);
+      releaseId, checksum, personalOwner,
+      tier === "private" ? (personalOwner ? "personal" : "business") : "");
+    if (claimLegacy) {
+      await tx.prepare(
+        "UPDATE widget_packages SET personal_owner = ?, audience = 'personal' WHERE slug = ? AND owner_entity = ? AND personal_owner = ''"
+      ).run(personalOwner, manifest.slug, ownerEntity);
+    }
     return {
-      manifest, signature, status, tier, releaseId, checksum, ownerEntity,
+      manifest, signature, status, tier, releaseId, checksum, ownerEntity, personal: Boolean(personalOwner), personalOwner,
       sourceUrl, reviewNote: "", checks, screenshots,
       createdBy: actor, createdAt: now,
     } satisfies WidgetPackage;
   });
   return saved;
+}
+
+/** Only the owner, acting as manager, can promote a personal release.
+ * Copy its verified manifest into a separate business store. Never
+ * change the audience of the original or copy records by default. */
+export async function adoptTeamWidget(db: ActusDb, input: {
+  entity: string; slug: string; ownerEmail: string; actor: string;
+  releaseId?: string; parentKey?: string; actorRole: string;
+  managerAuthorized: boolean; migratePersonalData: boolean; migrationReviewed: boolean;
+}) {
+  const plan = planTeamAdoption(input);
+  if (!plan.ok) throw new Error(plan.error);
+  const {entity, ownerEmail, actor} = input;
+  return db.withTransaction(async tx => {
+    let pkg = resolveRelease(await listWidgetLibrary(tx, entity, ownerEmail), input);
+    if (pkg.unclaimedPersonal) {
+      throw new Error("That legacy personal widget has no resolved owner yet. Its owner must claim it by saving a new personal version before team adoption.");
+    }
+    let personalDataOwner = ownerEmail;
+    if (pkg.personal) {
+      if (!input.releaseId || !ownerEmail.trim()) throw new Error("Select your exact personal release.");
+      // A legacy personal install may be stored under a display
+      // name or profile id that the roster uniquely resolves to
+      // this manager's email. Resolve that install first and
+      // authorize against its exact row and stored owner key;
+      // an exact-email lookup alone would miss it. Ambiguous
+      // legacy names resolve to nothing and stay refused.
+      const legacyInstall = await findLegacyUserInstallRow(tx, entity, input.slug, ownerEmail);
+      const source = await authorizeWidgetBridge(tx, {
+        entity, ownerEmail, slug: input.slug, scope: "user", releaseId: input.releaseId,
+        ...(legacyInstall
+          ? { installId: legacyInstall.id, ownerKeys: [legacyInstall.owner_email] }
+          : {}),
+      });
+      if (!source.pkg.personal) throw new Error("Select a personal release.");
+      // Personal data is keyed by the stored owner key, which for
+      // a legacy install is the display name, not the email.
+      personalDataOwner = source.install.ownerEmail || ownerEmail;
+      const key = createHash("sha256").update(source.pkg.releaseId).digest("hex").slice(0,32);
+      pkg = await submitWidgetPackage(tx, {...source.pkg.manifest, slug: "team-" + key}, actor,
+        {tier:"private", ownerEntity:entity, status:"private"});
+    }
+    const slug = pkg.manifest.slug;
+    await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").get("widget-install:"+entity+":"+slug+":business:");
+    if (await findInstallRow(tx,entity,slug,"business","") ||
+        await tx.prepare("SELECT 1 FROM widget_data WHERE entity=? AND slug=? AND scope='business' LIMIT 1").get(entity,slug)) {
+      throw new Error("A team install or retained data already exists. Review it before adopting again.");
+    }
+    const result = await installWidget(tx, {
+      entity, slug, scope:"business", ownerEmail, actor, releaseId:pkg.releaseId, parentKey:input.parentKey,
+    });
+    let migrated = 0;
+    if (plan.migratePersonal) {
+      const personal = await getWidgetData(tx,entity,input.slug,"user",personalDataOwner);
+      for (const [key,value] of Object.entries(personal)) {
+        await setWidgetData(tx,entity,slug,"business","",key,value);
+        migrated++;
+      }
+    }
+    return {install:result.install, freshStore:plan.freshStore, migratedKeys:migrated};
+  });
 }
 
 /**
@@ -1818,7 +2174,7 @@ export async function authorizeWidgetBridge(
     // is still refused.
     ownerKeys?: string[];
   }
-): Promise<{ install: WidgetInstall; pkg: WidgetPackage }> {
+): Promise<{ install: WidgetInstall; pkg: WidgetPackage; verifiedActorKey: string }> {
   if (!(await tablesExist(db))) throw new Error("Widget tables are not migrated yet. Run the doctor, then try again.");
   const row = input.installId
     ? ((await db.prepare(`SELECT ${INSTALL_COLS} FROM widget_installs WHERE id = ?`)
@@ -1843,7 +2199,7 @@ export async function authorizeWidgetBridge(
   }
   const install = rowToInstall(row);
   if (!install.enabled) throw new Error("That widget is disabled here.");
-  const library = await listWidgetLibrary(db, input.entity);
+  const library = await listWidgetLibrary(db, input.entity, install.scope === "user" ? [install.ownerEmail, input.ownerEmail, ...(input.ownerKeys ?? [])] : "");
   const pkg = widgetCatalog(library).find((p) =>
     p.manifest.slug === install.slug &&
     p.manifest.version === install.version &&
@@ -1866,7 +2222,10 @@ export async function authorizeWidgetBridge(
   if (wanted.length && !wanted.some((perm) => widgetMay(pkg.manifest, perm))) {
     throw new Error(`This widget did not declare ${wanted.join(" or ")}.`);
   }
-  return { install: { ...install, tier: pkg.tier, releaseId: pkg.releaseId, checksum: pkg.checksum }, pkg };
+  // The personal branch above verified the stored identity against the
+  // session's accepted keys, including a unique legacy display name.
+  const verifiedActorKey = install.scope === "user" ? install.ownerEmail : input.ownerEmail;
+  return { install: { ...install, tier: pkg.tier, releaseId: pkg.releaseId, checksum: pkg.checksum }, pkg, verifiedActorKey };
 }
 
 /**

@@ -120,7 +120,13 @@ test("H08 pilot decision no-go without evidence, never invites automatically", (
     receipts: [receipt("isolation", "a".repeat(64)), receipt("recovery", "b".repeat(64))],
     releaseDigest: "rel-1", installationPair: "north+south", now: "2026-12-20T10:00:00Z",
   };
+  assert.match(H.pilotDecision(full, { perInstallationCents: 5000 }, rehearsal).decision, /no-go/);
+  rehearsal.receipts = H.PILOT_EVIDENCE_KINDS.map((kind,i) => receipt(kind, String(i+1).repeat(64)));
   assert.match(H.pilotDecision(full, { perInstallationCents: 5000 }, rehearsal).decision, /Brendan explicit/);
+  for (const kind of H.PILOT_EVIDENCE_KINDS) {
+    const partial = {...rehearsal, receipts:rehearsal.receipts.filter(r => r.kind !== kind)};
+    assert.match(H.pilotDecision(full, {perInstallationCents:5000}, partial).decision, /no-go/);
+  }
   // Missing, stale, tampered, single-installation, or
   // same-artifact rehearsal evidence each fail closed.
   assert.match(H.pilotDecision(full, { perInstallationCents: 5000 }, { ...rehearsal, receipts: rehearsal.receipts.slice(0, 1) }).decision, /no-go/);

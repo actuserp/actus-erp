@@ -266,6 +266,10 @@ export function selectStripeRefundConstituentsForEvent(input: {
 }
 
 export type RecordStripeRefundInput = {
+  /** Snapshot from the signed cumulative event. Never use the cron date. */
+  eventCreated?: number;
+  /** Worker rechecks this under the same payment lock as a webhook. */
+  recoveryTarget?: number;
   /** Invoice row id. Optional when the original payment names it. */
   invoiceId?: string;
   /** Original Stripe payment intent (or session fallback) id. */
@@ -423,11 +427,21 @@ async function ensureStripeEventTable(db: ActusDb): Promise<void> {
  *  This is what stops a charge event with no itemized refund list
  *  from posting under the webhook event id (and then again under
  *  the real refund id when refund.created arrives). */
-async function ensureStripeRefundReconciliationTable(db: ActusDb): Promise<void> {
+export async function ensureStripeRefundReconciliationTable(db: ActusDb): Promise<void> {
   await db.exec(
     "CREATE TABLE IF NOT EXISTS stripe_refund_reconciliations (" +
-      "stripe_payment_id TEXT PRIMARY KEY, invoice_id TEXT, cumulative_cents BIGINT, updated_at TEXT)"
+      "stripe_payment_id TEXT PRIMARY KEY, invoice_id TEXT, cumulative_cents BIGINT, updated_at TEXT, snapshot_seconds BIGINT, last_attempt_at TEXT, retry_status TEXT)"
   );
+  // A table created before migration 0046 exists without the retry
+  // columns; CREATE TABLE IF NOT EXISTS alone never adds them, so
+  // the retry lease query failed on every tick. Add each column
+  // idempotently so pre-0046 databases heal without a migration run.
+  for (const column of [
+    "invoice_id TEXT", "cumulative_cents BIGINT", "updated_at TEXT",
+    "snapshot_seconds BIGINT", "last_attempt_at TEXT", "retry_status TEXT",
+  ]) {
+    await db.exec(`ALTER TABLE stripe_refund_reconciliations ADD COLUMN IF NOT EXISTS ${column}`);
+  }
 }
 
 async function nextId(db: ActusDb, dbKey: string, prefix: string): Promise<string> {
@@ -933,12 +947,18 @@ async function recordStripeRefundLocked(
     // yet posted under a confirmed refund id stays saved here
     // instead of posting under a substitute id.
     const pendingRow = (await db
-      .prepare("SELECT cumulative_cents FROM stripe_refund_reconciliations WHERE stripe_payment_id = ?")
-      .get(input.stripePaymentId)) as { cumulative_cents: number | string } | undefined;
+      .prepare("SELECT cumulative_cents, snapshot_seconds FROM stripe_refund_reconciliations WHERE stripe_payment_id = ?")
+      .get(input.stripePaymentId)) as { cumulative_cents: number | string; snapshot_seconds?: number | string } | undefined;
     const storedTargetCents = pendingRow ? Number(pendingRow.cumulative_cents) || 0 : 0;
     const targetCents = input.cumulative
       ? Math.max(storedTargetCents, input.amountCents)
       : storedTargetCents;
+    if (input.recoveryTarget !== undefined && storedTargetCents !== input.recoveryTarget) {
+      throw new Error("Refund target changed. Refresh the pending queue.");
+    }
+    const snapshotSeconds = targetCents > storedTargetCents
+      ? input.eventCreated ?? null
+      : pendingRow?.snapshot_seconds ?? (input.cumulative && input.amountCents === storedTargetCents ? input.eventCreated ?? null : null);
     const pendingFor = (refundedTotalCents: number) =>
       Math.max(0, targetCents - refundedTotalCents);
 
@@ -955,12 +975,12 @@ async function recordStripeRefundLocked(
       if (pendingFor(refundedTotalCents) > 0) {
         await db
           .prepare(
-            "INSERT INTO stripe_refund_reconciliations (stripe_payment_id, invoice_id, cumulative_cents, updated_at) " +
-              "VALUES (?, ?, ?, ?) ON CONFLICT (stripe_payment_id) DO UPDATE SET " +
+            "INSERT INTO stripe_refund_reconciliations (stripe_payment_id, invoice_id, cumulative_cents, updated_at, snapshot_seconds) " +
+              "VALUES (?, ?, ?, ?, ?) ON CONFLICT (stripe_payment_id) DO UPDATE SET " +
               "invoice_id = excluded.invoice_id, cumulative_cents = excluded.cumulative_cents, " +
-              "updated_at = excluded.updated_at"
+              "updated_at = excluded.updated_at, snapshot_seconds = excluded.snapshot_seconds"
           )
-          .run(input.stripePaymentId, invoiceId, targetCents, new Date().toISOString());
+          .run(input.stripePaymentId, invoiceId, targetCents, new Date().toISOString(), snapshotSeconds);
       } else if (storedTargetCents > 0) {
         await db
           .prepare("DELETE FROM stripe_refund_reconciliations WHERE stripe_payment_id = ?")

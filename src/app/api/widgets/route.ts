@@ -33,6 +33,7 @@ import {
   listColumnAccess,
 } from "@/lib/column-access";
 import {
+  adoptTeamWidget,
   authorizeWidgetBridge,
   backfillWidgetTabStamps,
   compareVersions,
@@ -78,6 +79,7 @@ import {
 import { personalUserKey } from "@/lib/personal-layout";
 import {
   groupMyLibrary,
+  authorizeWidgetAction,
   planTeamAdoption,
   planWidgetRemoval,
   validateWidgetContract,
@@ -147,9 +149,9 @@ export async function GET(request: Request) {
   try {
     const names = await businessNames(db);
     await backfillWidgetTabStamps(db, entity);
-    const library = await listWidgetLibrary(db, entity);
     const caller = callerFromSession(session);
     const nameUnique = await isDisplayNameUnique(db, caller.name);
+    const library = await listWidgetLibrary(db, entity, callerIdentityKeys(caller, { nameUnique }));
     const installs = await listWidgetInstalls(db, entity, callerIdentityKeys(caller, { nameUnique }));
     const draft = await loadWidgetDraft(db, { entity, userKey: personalUserKey(session) }).catch(() => null);
     return authJson({
@@ -170,6 +172,7 @@ export async function GET(request: Request) {
       canManage: session.role === "Admin" || session.role === "Manager",
       library: library.map((p) => ({
         manifest: p.manifest,
+        personal: p.personal === true,
         status: p.status,
         tier: p.tier,
         releaseId: p.releaseId,
@@ -183,7 +186,7 @@ export async function GET(request: Request) {
         signed: true,
       })),
       installs: installs.map((i) => {
-        const latest = latestWidgetRelease(library, i.slug, i.ownerEntity);
+        const latest = latestWidgetRelease(i.scope === 'business' ? library.filter(p => !p.personal) : library, i.slug, i.ownerEntity);
         return {
           ...i,
           updateAvailable: latest ? compareVersions(latest.manifest.version, i.version) > 0 : false,
@@ -403,6 +406,7 @@ export async function POST(request: Request) {
         return authJson({ ok: true, manifest: draft });
       }
       case "save-to-my-library": {
+        if (!session.email?.trim()) return authJson({error:"A personal release requires a signed-in email."},403);
         // Private release + personal install, no review queue.
         // Placement chooses a main tab (rail) or a subtab under a
         // built-in module; the manifest carries that choice, so a
@@ -422,7 +426,7 @@ export async function POST(request: Request) {
         for (let attempt = 0; attempt < 20 && !pkg; attempt++) {
           try {
             pkg = await submitWidgetPackage(db, manifest, session.name, {
-              tier: "private", ownerEntity: entity, status: "private",
+              tier: "private", ownerEntity: entity, status: "private", personalOwner: session.email,
             });
           } catch (err) {
             if (!(err instanceof Error) || !/immutable|already exists|someone else/.test(err.message)) throw err;
@@ -567,25 +571,19 @@ export async function POST(request: Request) {
           migrationReviewed: body.migrationReviewed === true,
         });
         if (!plan.ok) return authJson({ error: plan.error }, 400);
-        const result = await installWidget(db, {
-          entity, slug, scope: "business", ownerEmail, actor: session.name,
+        const result = await adoptTeamWidget(db, {
+          entity, slug, ownerEmail, actor: session.name, actorRole: session.role,
           releaseId: releaseId || undefined,
           parentKey: typeof body.parentKey === "string" ? body.parentKey : undefined,
+          managerAuthorized: body.managerAuthorized === true,
+          migratePersonalData: body.migratePersonalData === true,
+          migrationReviewed: body.migrationReviewed === true,
         });
-        let migrated = 0;
-        if (plan.migratePersonal) {
-          const { getWidgetData, setWidgetData } = await import("@/lib/widgets");
-          const personal = await getWidgetData(db, entity, slug, "user", ownerEmail);
-          for (const [key, value] of Object.entries(personal)) {
-            await setWidgetData(db, entity, slug, "business", "", key, value);
-            migrated += 1;
-          }
-        }
         return authJson({
-          ok: true, install: result.install, freshStore: plan.freshStore, migratedKeys: migrated,
+          ok: true, ...result,
           message: plan.freshStore
             ? "Team widget installed with a fresh store. Personal data was not shared."
-            : `Team widget installed; ${migrated} personal data key(s) moved by reviewed migration.`,
+            : `Team widget installed; ${result.migratedKeys} personal data key(s) copied by reviewed migration.`,
         });
       }
       case "calculate":
@@ -617,7 +615,7 @@ export async function POST(request: Request) {
           : action === "approval-request" ? "approvals:request" as const
           : action === "approval-decide" ? "approvals:decide" as const
           : undefined;
-        const { install, pkg } = await authorizeWidgetBridge(db, {
+        const { install, pkg, verifiedActorKey } = await authorizeWidgetBridge(db, {
           entity, ownerEmail, ownerKeys: await ownerKeys(),
           installId: installId || undefined,
           slug: slug || undefined,
@@ -625,6 +623,19 @@ export async function POST(request: Request) {
           releaseId: releaseId || undefined,
           permission,
         });
+        // Existing bridge validation pins the exact signed release. Typed
+        // task actions must also satisfy the package's role declaration.
+        if (action === "retainer-task" || action === "follow-up-task") {
+          const task = pkg.manifest.actions?.find(a => a.kind === "task:create");
+          if (task) {
+            const permission = authorizeWidgetAction({
+              manifest: pkg.manifest, actionId: task.id, role: session.role,
+              ownerEmail: install.ownerEmail, actorEmail: verifiedActorKey,
+              shared: install.scope === "business", killed: !install.enabled,
+            });
+            if (!permission.allowed) return authJson({error:permission.reason},403);
+          }
+        }
         if (action === "calculate") {
           const formula = String(body.formula ?? "");
           const declared = pkg.manifest.blocks.some(

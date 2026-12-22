@@ -78,6 +78,134 @@ test("persist two industry cycles and verify Drive version history in isolated P
   });
   const put = (key,row)=>db.prepare("INSERT INTO seed_rows (db_key,id,cells,position) VALUES (?,?,?,900)").run(key,row[0],JSON.stringify(row));
   const rows = async key => (await db.prepare("SELECT cells FROM seed_rows WHERE db_key=?").all(key)).map(r=>JSON.parse(r.cells));
+  await t.test("single-product stock survives reload, races, retries, reversal and business isolation",async()=>{
+    const {purchaseStock} = await import("../src/lib/purchase-stock.ts");
+    const entity = "Stock test";
+    await put("purchasing:purchase-orders",["stock-po","PO-1","",100,"Ordered","",entity]);
+    await put("purchasing:products-and-stock",["stock-product","Wood","SKU",0,1,"",10,entity]);
+    await put("purchasing:locations",["stock-location","Main","Shop","", "",entity]);
+    const base = {poId:"stock-po", itemId:"stock-product",locationId:"stock-location",ordered:10};
+    const apply=(kind,quantity,ref,scope=entity)=>purchaseStock(db,scope,"test-admin",
+      {...base,requestId:"operation-"+ref,kind,quantity,reference:ref});
+    await assert.rejects(apply("receipt",6,"wrong","outside"),/business/);
+    await Promise.all([apply("receipt",6,"first"),apply("receipt",6,"first")]);
+    await assert.rejects(apply("receipt",7,"first"),/Retry/);
+    await apply("receipt",4,"second");
+    await apply("consumption",7,"job");
+    await apply("vendor-return",1,"credit");
+    const state=await purchaseStock(db,entity,"test-admin");
+    const b=state.balances[0];
+    assert.deepEqual([b.onHandQuantity,b.onHandValueCents,b.productionCostCents,b.vendorCreditCents,b.payableCents,b.balanced],
+      [2,2000,7000,1000,9000,true]);
+    assert.equal(state.entries.length,4);
+    await assert.rejects(apply("consumption",3,"excess"));
+    const undo=await apply("reversal",1,state.entries[3].movement.id);
+    assert.equal(undo.balances[0].onHandQuantity,3);
+    assert.equal((await purchaseStock(db,"outside","test-admin")).entries.length,0);
+    // Deleting the source records must not strand corrections: they run
+    // from the persisted PO snapshot. A new receipt still needs live records.
+    await db.prepare("DELETE FROM seed_rows WHERE id IN ('stock-po','stock-product','stock-location')").run();
+    await assert.rejects(apply("receipt",1,"after-delete"),/business/);
+    const corrected=await apply("consumption",1,"after-delete-use");
+    assert.equal(corrected.balances[0].onHandQuantity,2);
+    const undone=await apply("reversal",1,state.entries[2].movement.id);
+    assert.equal(undone.balances[0].onHandQuantity,9);
+    assert.equal(undone.balances[0].balanced,true);
+  });
+  await t.test("private custom tracker: install, isolate, upgrade and roll back without losing entries",async()=>{
+    const W=await import("../src/lib/widgets.ts");
+    const {composePersonalWidget}=await import("../src/lib/personal-widget.ts");
+    const prior=process.env.ACTUS_WIDGET_SIGNING_SECRET;
+    process.env.ACTUS_WIDGET_SIGNING_SECRET=crypto.randomUUID();
+    try {
+      const ownerEmail="owner@example.test", entity="Entity 1", actor="Fixture";
+      const manifest=composePersonalWidget("Supplier substitution requests","Supplier\nOriginal item\nDue:date\nUnits:number");
+      const {slug}=manifest;
+      const opts={tier:"private",status:"private",ownerEntity:entity,personalOwner:ownerEmail};
+      const first=await W.submitWidgetPackage(db,manifest,actor,opts);
+      const visible=async who=>(await W.listWidgetLibrary(db,entity,who)).some(p=>p.releaseId===first.releaseId);
+      assert.equal(await visible(ownerEmail),true);
+      assert.equal(await visible("other@example.test"),false);
+      const args={entity,slug,ownerEmail,scope:"user",actor,releaseId:first.releaseId};
+      await assert.rejects(W.installWidget(db,{...args,ownerEmail:"other@example.test"}));
+      await assert.rejects(W.installWidget(db,{...args,scope:"business"}));
+      const {install}=await W.installWidget(db,args);
+      assert.ok(install.tabId);
+      await W.setWidgetData(db,entity,slug,"user",ownerEmail,"entries",[{units:7}]);
+      const promote={...args,actorRole:"Manager",managerAuthorized:true,migratePersonalData:false,migrationReviewed:false};
+      await assert.rejects(W.adoptTeamWidget(db,{...promote,actorRole:"Staff"}));
+      await assert.rejects(W.adoptTeamWidget(db,{...promote,ownerEmail:"other@example.test"}));
+      await assert.rejects(W.adoptTeamWidget(db,{...promote,migratePersonalData:true}));
+      const fresh=await W.adoptTeamWidget(db,promote);
+      assert.notEqual(fresh.install.slug,slug);
+      assert.equal(fresh.migratedKeys,0);
+      assert.deepEqual(await W.getWidgetData(db,entity,fresh.install.slug,"business",""),{});
+      await W.authorizeWidgetBridge(db,{entity,ownerEmail:"other@example.test",installId:fresh.install.id,permission:"data:read-own"});
+      await assert.rejects(W.adoptTeamWidget(db,promote),/already exists/);
+      assert.equal(await visible("other@example.test"),false);
+      const {retainerExceptionsManifest}=await import("../src/lib/widget-apps.ts");
+      await W.submitWidgetPackage(db,retainerExceptionsManifest(actor),actor,{...opts,personalOwner:""});
+      const legacy=await W.installWidget(db,{entity,slug:"retainer-exceptions",scope:"user",ownerEmail:"Legacy Owner",actor});
+      // Simulate a pre-0048 row: no personal owner, no audience.
+      await db.prepare("UPDATE widget_packages SET personal_owner='', audience='' WHERE slug='retainer-exceptions' AND owner_entity=?").run(entity);
+      const action={entity,installId:legacy.install.id,ownerEmail,permission:"tasks:create"};
+      await assert.rejects(W.authorizeWidgetBridge(db,action),/another user/);
+      const access=await W.authorizeWidgetBridge(db,{...action,ownerKeys:["Legacy Owner"]});
+      const {authorizeWidgetAction}=await import("../src/lib/widget-contract.ts");
+      const task={actorEmail:access.verifiedActorKey,ownerEmail:access.install.ownerEmail,shared:false,
+        manifest:access.pkg.manifest,actionId:"follow-up-task"};
+      assert.equal(authorizeWidgetAction({...task,role:"Manager"}).allowed,true);
+      assert.equal(authorizeWidgetAction({...task,role:"Viewer"}).allowed,false);
+      // Legacy personal slug (personal_owner ''): hidden from the
+      // business and other users, business install and adoption
+      // refused, and the legacy-name owner saving a new version
+      // claims the slug and can update the legacy install to it.
+      assert.equal((await W.listWidgetLibrary(db,entity,"")).some(p=>p.manifest.slug==="retainer-exceptions"),false);
+      assert.equal((await W.listWidgetLibrary(db,entity,"other@example.test")).some(p=>p.manifest.slug==="retainer-exceptions"),false);
+      await assert.rejects(W.installWidget(db,{entity,slug:"retainer-exceptions",scope:"business",ownerEmail,actor}));
+      await assert.rejects(W.submitWidgetPackage(db,{...retainerExceptionsManifest(actor),version:"9.9.9"},actor,
+        {tier:"private",status:"private",ownerEntity:entity,personalOwner:""}),/legacy personal owner/);
+      const claimed=await W.submitWidgetPackage(db,{...retainerExceptionsManifest("Legacy Owner"),version:"1.0.1"},
+        "Legacy Owner",{tier:"private",status:"private",ownerEntity:entity,personalOwner:ownerEmail});
+      const claimedRows=await db.prepare(
+        "SELECT personal_owner FROM widget_packages WHERE slug='retainer-exceptions' AND owner_entity=?").all(entity);
+      assert.ok(claimedRows.length>=2 && claimedRows.every(r=>r.personal_owner===ownerEmail));
+      await assert.rejects(W.installWidget(db,{entity,slug:"retainer-exceptions",scope:"business",ownerEmail,actor,releaseId:claimed.releaseId}),/catalog|personal/);
+      const moved=await W.updateWidget(db,entity,"retainer-exceptions","user",ownerEmail,actor,
+        {installId:legacy.install.id,releaseId:claimed.releaseId});
+      assert.equal(moved.releaseId,claimed.releaseId);
+      assert.equal(moved.ownerEmail,"Legacy Owner");
+      // Team adoption of that legacy-name install: the roster
+      // uniquely resolves "Legacy Owner" to the signed-in
+      // manager's email, so adoption succeeds and reviewed
+      // migration copies data stored under the legacy name.
+      await put("users:users",["legacy-owner","Legacy Owner","Manager","","Active",0,ownerEmail]);
+      await W.setWidgetData(db,entity,"retainer-exceptions","user","Legacy Owner","entries",[{units:3}]);
+      const adoptLegacy={entity,slug:"retainer-exceptions",ownerEmail,actor,releaseId:claimed.releaseId,
+        actorRole:"Manager",managerAuthorized:true,migratePersonalData:true,migrationReviewed:true};
+      await assert.rejects(W.adoptTeamWidget(db,{...adoptLegacy,ownerEmail:"other@example.test"}));
+      const adopted=await W.adoptTeamWidget(db,adoptLegacy);
+      assert.notEqual(adopted.install.slug,"retainer-exceptions");
+      assert.equal(adopted.migratedKeys,1);
+      assert.deepEqual((await W.getWidgetData(db,entity,adopted.install.slug,"business","")).entries,[{units:3}]);
+      const second=await W.submitWidgetPackage(db,{...manifest,version:"1.0.1",parentKey:"crm"},actor,opts);
+      for (const releaseId of [second.releaseId,first.releaseId]) {
+        const updated=await W.updateWidget(db,entity,slug,"user",ownerEmail,actor,{installId:install.id,releaseId});
+        assert.equal(updated.releaseId,releaseId);
+        const tab=await db.prepare("SELECT parent_key FROM workspace_tabs WHERE id=?").get(updated.tabId);
+        assert.equal(tab.parent_key,releaseId===second.releaseId?"crm":"projects");
+        if (releaseId===second.releaseId) {
+          const copy=await W.adoptTeamWidget(db,{...promote,releaseId,migratePersonalData:true,migrationReviewed:true});
+          assert.equal(copy.migratedKeys,1);
+          assert.deepEqual((await W.getWidgetData(db,entity,copy.install.slug,"business","")).entries,[{units:7}]);
+        }
+        assert.deepEqual((await W.getWidgetData(db,entity,slug,"user",ownerEmail)).entries,[{units:7}]);
+      }
+    } finally {
+      if(prior===undefined) delete process.env.ACTUS_WIDGET_SIGNING_SECRET;
+      else process.env.ACTUS_WIDGET_SIGNING_SECRET=prior;
+    }
+  });
   const accounts = "accounting:chart-of-accounts";
   const chart = (await rows(accounts)).filter(r=>r[5]==="Entity 1");
   for(const s of CYCLE_SCENARIOS) await t.test(s.industry,async()=>{
@@ -111,6 +239,36 @@ test("persist two industry cycles and verify Drive version history in isolated P
     assert.deepEqual(journals.map(r=>r[0]),[posted.journalEntryId]);
     const lines=(await rows("accounting:journal-lines")).filter(r=>r[2]===posted.journalEntryId);
     for(const index of [4,5]) assert.equal(lines.reduce((n,row)=>n+Number(row[index]),0),total);
+
+    const { recordStripeRefund } = await import("../src/lib/stripe-payments.ts");
+    const { retryPendingRefunds } = await import("../src/lib/refund-recovery.ts");
+    const eventCreated = Date.parse("2026-12-19T17:00:00Z")/1000;
+    const payment = "pi_cycle_"+key;
+    const pending = await recordStripeRefund({
+      invoiceId, stripePaymentId:payment, cumulative:true, amountCents:6000,
+      date:"2026-12-19",eventCreated,eventId:"evt_partial_"+key,
+      constituentRefunds:[{refundId:"re_newer_"+key,amountCents:3500}],
+    },db);
+    assert.equal(pending.pendingReconciliationCents,2500);
+    const failed = await retryPendingRefunds(db, async()=>{ throw Error("offline"); });
+    assert.equal(failed.deferred,1);
+    await db.prepare("UPDATE stripe_refund_reconciliations SET last_attempt_at=NULL WHERE stripe_payment_id=?").run(payment);
+    const provider = async id=>{
+      assert.equal(id,payment);
+      return [
+        {id:"re_older_"+key,amount:2500,created:eventCreated-10,status:"succeeded"},
+        {id:"re_newer_"+key,amount:3500,created:eventCreated,status:"succeeded"},
+        {id:"re_later_"+key,amount:100,created:eventCreated+1,status:"succeeded"},
+      ];
+    };
+    const runs = await Promise.all([retryPendingRefunds(db,provider),retryPendingRefunds(db,provider)]);
+    assert.equal(runs.reduce((n,r)=>n+r.recovered,0),1);
+    assert.equal((await retryPendingRefunds(db,provider)).attempted,0);
+    const replay = await recordStripeRefund({invoiceId,stripePaymentId:payment,refundId:"re_older_"+key,
+      amountCents:2500,date:"2026-12-19",eventId:"evt_late_"+key},db);
+    assert.equal(replay.alreadyRecorded,true);
+    assert.equal(replay.amountOwed,60);
+    assert.deepEqual((await payments()).filter(p=>Number(p[3])<0).map(p=>p[4]),["2026-12-19","2026-12-19"]);
   });
 
   await t.test("Drive concurrent versions, isolation, revoke and trash",async()=>{

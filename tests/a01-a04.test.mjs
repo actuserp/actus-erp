@@ -192,17 +192,17 @@ test("02: release gate refuses private seed, stale version, drift, and open revi
   assert.equal(releaseGate.evaluateArchiveInventory(["src/app/page.tsx", "seed-data/seed.json"]).ok, true);
   assert.equal(releaseGate.evaluateArchiveInventory(["seed-data-private/businesses.json"]).ok, false);
   assert.equal(releaseGate.evaluateArchiveInventory([".env.local"]).ok, false);
-  assert.equal(releaseGate.evaluateVersionBinding({ expectedSha: "fe129e1abc", versionCommit: "fe129e1" }).ok, true);
-  assert.equal(releaseGate.evaluateVersionBinding({ expectedSha: "fe129e1abc", versionCommit: "21f1444" }).ok, false);
+  assert.equal(releaseGate.evaluateVersionBinding({ expectedSha: "fe129e1" + "a".repeat(33), versionCommit: "fe129e1" }).ok, true);
+  assert.equal(releaseGate.evaluateVersionBinding({ expectedSha: "fe129e1" + "a".repeat(33), versionCommit: "21f1444" }).ok, false);
   assert.equal(releaseGate.evaluateVersionBinding({ expectedSha: null, versionCommit: "fe129e1" }).ok, false);
 
   const snapshot = {
     projectIds: ["p1", "p2", "p3", "p4", "p5", "p6"],
     taskIds: Array.from({ length: 50 }, (_, i) => "t" + (i + 1)),
     customColumnKeys: ["projects:tasks|assignee"],
-    customValueDigest: "values-v1",
+    customValueDigest: "a".repeat(64),
     viewKeys: ["projects:tasks|board"],
-    draftBlockDigest: "draft-v1",
+    draftBlockDigest: "b".repeat(64),
     anchors: {
       trialDebitCents: 24113850,
       trialCreditCents: 24113850,
@@ -211,6 +211,16 @@ test("02: release gate refuses private seed, stale version, drift, and open revi
     },
   };
   assert.equal(releaseGate.evaluateFixtureGate(snapshot, structuredClone(snapshot)).ok, true);
+  for (const key of ["customValueDigest", "draftBlockDigest", "projectIds", "viewKeys", "customColumnKeys"]) {
+    const incomplete = structuredClone(snapshot);
+    delete incomplete[key];
+    assert.equal(releaseGate.evaluateFixtureGate(incomplete, incomplete).ok, false);
+  }
+  const sha = "a".repeat(40);
+  for (const count of ["", "0", false, null, undefined, 1]) {
+    assert.equal(releaseGate.evaluateReviewState({headSha:sha, reviewedSha:sha, terminal:true, unresolvedFindings:count}).ok, false);
+  }
+  assert.equal(releaseGate.evaluateReviewState({headSha:sha, reviewedSha:sha.slice(0,7), terminal:true, unresolvedFindings:0}).ok, false);
   const drifted = structuredClone(snapshot);
   drifted.taskIds[0] = "t-other";
   assert.equal(releaseGate.evaluateFixtureGate(snapshot, drifted).ok, false);
@@ -219,11 +229,11 @@ test("02: release gate refuses private seed, stale version, drift, and open revi
   assert.equal(releaseGate.evaluateFixtureGate(snapshot, moved).ok, false);
 
   assert.equal(
-    releaseGate.evaluateReviewState({ headSha: "fe129e1abc", reviewedSha: "fe129e1", terminal: true, unresolvedFindings: 0 }).ok,
+    releaseGate.evaluateReviewState({ headSha: "fe129e1" + "a".repeat(33), reviewedSha: "fe129e1" + "a".repeat(33), terminal: true, unresolvedFindings: 0 }).ok,
     true
   );
   assert.equal(
-    releaseGate.evaluateReviewState({ headSha: "fe129e1abc", reviewedSha: "fe129e1", terminal: true, unresolvedFindings: 1 }).ok,
+    releaseGate.evaluateReviewState({ headSha: "fe129e1" + "a".repeat(33), reviewedSha: "fe129e1" + "a".repeat(33), terminal: true, unresolvedFindings: 1 }).ok,
     false
   );
   assert.ok(fs.existsSync(path.join(root, "scripts/release-gate.mjs")));

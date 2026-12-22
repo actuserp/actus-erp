@@ -71,7 +71,7 @@ export function evaluateVersionBinding(input: {
       { id: "version-binding", ok: false, detail: "no expected SHA supplied; the gate cannot bind the release" },
     ]);
   }
-  const ok = actual.length >= 7 && (expected.startsWith(actual) || actual.startsWith(expected));
+  const ok = /^[0-9a-f]{40}$/.test(expected) && /^[0-9a-f]{7,40}$/.test(actual) && expected.startsWith(actual);
   return report([
     {
       id: "version-binding",
@@ -106,6 +106,16 @@ export type FixtureSnapshot = {
  */
 export function evaluateFixtureGate(first: FixtureSnapshot, second: FixtureSnapshot): GateReport {
   const checks: GateCheck[] = [];
+  const valid = (x: FixtureSnapshot) => {
+    const keys = (v: unknown) => Array.isArray(v) && v.length > 0 &&
+      v.every(k => typeof k === "string" && k.trim() !== "") && new Set(v).size === v.length;
+    const digest = (v: unknown) => typeof v === "string" && /^[0-9a-f]{64}$/i.test(v);
+    return x && keys(x.projectIds) && keys(x.taskIds) && keys(x.customColumnKeys) &&
+      keys(x.viewKeys) && digest(x.customValueDigest) && digest(x.draftBlockDigest) && x.anchors;
+  };
+  if (!valid(first) || !valid(second)) {
+    return report([{ id: "fixture-shape", ok: false, detail: "Incomplete fixture IDs, columns, views, SHA-256 digests or anchors" }]);
+  }
   const unique = (ids: string[]) => new Set(ids).size === ids.length;
   checks.push({
     id: "fixture-6-50",
@@ -161,8 +171,8 @@ export function evaluateReviewState(input: {
 }): GateReport {
   const head = String(input.headSha || "").trim().toLowerCase();
   const reviewed = String(input.reviewedSha || "").trim().toLowerCase();
-  const sameHead = head.length >= 7 && reviewed.length >= 7 && (head.startsWith(reviewed) || reviewed.startsWith(head));
-  const unresolved = Number(input.unresolvedFindings ?? NaN);
+  const sameHead = /^[0-9a-f]{40}$/.test(head) && head === reviewed;
+  const unresolved = input.unresolvedFindings;
   const ok = sameHead && input.terminal === true && unresolved === 0;
   return report([
     {

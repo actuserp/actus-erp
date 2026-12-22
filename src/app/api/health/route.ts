@@ -26,5 +26,11 @@ export async function GET(request: Request) {
   }
   const report = await runHealthChecks();
   const version = readBuildVersion();
-  return authJson({ ...report, version, versionLabel: buildVersionLabel(version) });
+  // Health already reports installation-wide counts. Never expose payment,
+  // business, invoice or amount details through this administrative endpoint.
+  const refunds = await db.prepare(
+    "SELECT count(*)::int AS pending, count(*) FILTER (WHERE retry_status LIKE 'closed period%')::int AS closed " +
+    "FROM stripe_refund_reconciliations"
+  ).get<{pending:number;closed:number}>().catch(() => null);
+  return authJson({ ...report, refunds, version, versionLabel: buildVersionLabel(version) });
 }

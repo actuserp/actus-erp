@@ -1,3 +1,4 @@
+import { mountStockPanel } from "./stock-panel";
 import {
   ALIGN_ROW_MIDDLE,
   DECISION_NODE_W,
@@ -21092,6 +21093,13 @@ export function initCrmApp(data, session, options) {
         var body = rows.length ? purchaseOrdersHtml(dbKey, purchaseOrdersData(sd, rows)) : ('<div style="display:flex;gap:10px;flex-wrap:wrap;margin:0 0 14px">' + customStatCard("Purchase orders", "0", "in " + state.activeEntity) + customStatCard("Total value", moneyFmt(0, "2"), "nothing ordered yet") + customStatCard("Open", "0", "awaiting receipt") + "</div>" + customEmptyBody(dbKey, sd) + '<p class="result-note">Vendor bills and order lines can exist before purchase orders are used. Create the first purchase order with + New record to start tracking orders against suppliers.</p>');
         $("pageInner").innerHTML = customPageHtml(dbKey, sd, rows, body);
         customBind(dbKey, sd, view);
+        if (signedInIsAdmin() && !isPreviewing()) {
+          var stockEntity = state.activeEntity;
+          var stockPanel = document.createElement("section");
+          $("pageInner").append(stockPanel);
+          mountStockPanel(stockPanel, stockEntity, previewFetch,
+            function () { return stockEntity === state.activeEntity && signedInIsAdmin() && !isPreviewing(); }, esc);
+        }
       }
       /* ---- Capacity planning (Reporting): a visual bar per person,
          booked against capacity, so overload stands out. */
