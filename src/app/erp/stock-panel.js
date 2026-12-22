@@ -21,15 +21,27 @@ export function mountStockPanel(host, entity, request, canUse, esc) {
 
   function render(data, selected, message) {
     const orders = data.orders.filter(o => ["Ordered","Approved","Shipped"].includes(o.status) || data.balances.some(b=>b.po.id===o.id));
-    if (!orders.length || !data.items.length || !data.locations.length) {
+    // Snapshot-backed orders stay available for corrections even after the
+    // PO, product or location record is deleted; receipts still need live
+    // records and are disabled for snapshot-only orders below.
+    for (const b of data.balances) {
+      if (!orders.some(o=>o.id===b.po.id))
+        orders.push({id:b.po.id,label:b.po.id+" (deleted record)",status:"",cents:b.po.quantity*b.po.unitCostCents,snapshotOnly:true});
+    }
+    const items = [...data.items], locations = [...data.locations];
+    for (const b of data.balances) {
+      if (!items.some(i=>i.id===b.po.itemId)) items.push({id:b.po.itemId,label:b.po.itemId+" (deleted record)"});
+      if (!locations.some(l=>l.id===b.po.locationId)) locations.push({id:b.po.locationId,label:b.po.locationId+" (deleted record)"});
+    }
+    if (!orders.length || !items.length || !locations.length) {
       body.textContent = "Add an ordered PO, product and purchasing location in this business first.";
       return;
     }
     body.innerHTML = `<p>For single-product orders only. Confirm the product, location and total ordered units on the first receipt. Unit cost comes from the PO total.</p>
       <form style="display:flex;flex-wrap:wrap;gap:12px;align-items:end">
       <label>Order<br><select name="poId">${choices(orders)}</select></label>
-      <label>Product<br><select name="itemId">${choices(data.items)}</select></label>
-      <label>Location<br><select name="locationId">${choices(data.locations)}</select></label>
+      <label>Product<br><select name="itemId">${choices(items)}</select></label>
+      <label>Location<br><select name="locationId">${choices(locations)}</select></label>
       <label>Ordered units<br><input name="ordered" type="number" min="1" required style="width:105px"></label>
       <label>Action<br><select name="kind"><option value="receipt">Receive</option><option value="consumption">Use in production</option><option value="vendor-return">Return to vendor</option></select></label>
       <label>Units<br><input name="quantity" type="number" min="1" required style="width:78px"></label>
@@ -48,6 +60,9 @@ export function mountStockPanel(host, entity, request, canUse, esc) {
     const refresh = () => {
       const id = fields.poId.value;
       const balance = data.balances.find(b=>b.po.id===id);
+      const snapshotOnly = !!orders.find(o=>o.id===id)?.snapshotOnly;
+      fields.kind.querySelector('[value="receipt"]').disabled = snapshotOnly;
+      if (snapshotOnly && fields.kind.value === "receipt") { fields.kind.value = "consumption"; fields.kind.onchange?.(); }
       for (const name of ["itemId","locationId","ordered"]) fields[name].disabled = !!balance;
       fields.ordered.value = balance ? balance.po.quantity : "";
       const history = body.querySelector("[data-history]");
