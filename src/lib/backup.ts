@@ -708,7 +708,7 @@ export const BACKUP_TABLES: Record<string, TableSpec> = {
   // the defaults and revalidates every signature.
   widget_packages: {
     cols: [
-      { name: "personal_owner", nullable: true },
+      { name: "personal_owner", nullable: true }, { name: "audience", nullable: true },
       { name: "slug" }, { name: "version" }, { name: "manifest", json: true },
       { name: "signature" }, { name: "status" }, { name: "created_by" },
       { name: "created_at" }, { name: "tier" }, { name: "source_url" },
