@@ -26219,6 +26219,17 @@ export function initCrmApp(data, session, options) {
           mapRunApi({ action: "publish", mapId: MB.map.id, phase: "current", graph: mapActiveGraph() }).then(function (res) {
             if (res.error) { toast(res.error); return; }
             MB.latestVersionId = res.id; toast("Published version " + res.versionNo + ". It cannot be edited; publish again for changes."); loadMapRuns();
+            /* The trigger form below keeps its unsaved fields; only
+               its Published version choices gain the new version. */
+            var trigVersion = $("wfTrigVersion");
+            if (trigVersion && res.id && !trigVersion.querySelector('option[value="' + res.id + '"]')) {
+              var emptyOpt = trigVersion.querySelector('option[value=""]');
+              if (emptyOpt) emptyOpt.remove();
+              var opt = document.createElement("option");
+              opt.value = res.id; opt.textContent = "Current state v" + res.versionNo;
+              trigVersion.appendChild(opt);
+              if (!trigVersion.value) trigVersion.value = res.id;
+            }
           });
         });
         var runDb = $("mapRunDb");
