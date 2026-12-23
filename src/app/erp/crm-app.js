@@ -26307,7 +26307,7 @@ export function initCrmApp(data, session, options) {
           });
         });
       }
-      function renderMapBuilder() {
+      function renderMapBuilder(skipStepsRefresh) {
         /* Embedded redraws stay inside the builder host, so the
            surrounding page (search text, workflow fields, unsaved
            trigger edits) is never rebuilt under the user. */
@@ -26316,7 +26316,7 @@ export function initCrmApp(data, session, options) {
           (MAP_BUILDER_CONTEXT === "workflow" && !!state.workflowId && !state.mapId);
         if (embeddedRouteMatches && MB && $("wfBuilderHost")) {
           renderMapBuilderInto($("wfBuilderHost"), true);
-          if (MAP_BUILDER_CONTEXT === "workflow") refreshWorkflowSteps();
+          if (MAP_BUILDER_CONTEXT === "workflow" && !skipStepsRefresh) refreshWorkflowSteps();
           return;
         }
         if (MAP_BUILDER_CONTEXT && !embeddedRouteMatches) MAP_BUILDER_CONTEXT = null;
@@ -27718,7 +27718,7 @@ export function initCrmApp(data, session, options) {
             var tot = $("wfTotal");
             if (tot) tot.textContent = money(mapPhaseTotal(g)) + "/mo";
             refreshSaveNotice();
-            renderMapBuilder(); /* canvas shows the same title, role, and costs */
+            renderMapBuilder(true); /* canvas only: never replace the step field being committed */
             wfSaveTree(mp).then(function (res) { announceTree(res); });
           });
         });
