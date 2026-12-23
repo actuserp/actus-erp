@@ -119,7 +119,10 @@ try {
   assert.match(await page.locator(".ptree-root").innerText(),/2 branches.*1 linked workflow/);
   await page.screenshot({animations:"disabled",path:path.join(out,"fixture-tree.png")});
   await page.locator('[data-sub="workflows:workflows"]').click();
-  await page.locator("#wfOpenCanvas").click();
+  // The workflow page is the builder: no button to open it, the
+  // full builder (with its explicit Place steps action) is in place.
+  assert.equal(await page.getByRole("button",{name:"Open builder canvas"}).count(),0);
+  await page.locator("#wfBuilderHost #mapCanvas").waitFor();
   await page.locator("#mapPlaceStepsBtn").waitFor();
   await page.reload();
   await page.locator("#mapPlaceStepsBtn").waitFor();

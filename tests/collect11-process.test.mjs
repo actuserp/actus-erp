@@ -388,7 +388,7 @@ test("UI: one tree page, branch opens workflow, builder under Workflows, no alte
   assert.ok(client.includes('"#/workflows/workflows/canvas/" + state.mapId'),
     "builder canvas routes under Workflows");
   assert.ok(client.includes('parts[2] === "canvas"'), "builder canvas route parses");
-  assert.ok(client.includes("Open builder canvas"), "builder entry from the workflow");
+  assert.ok(!client.includes("Open builder canvas"), "the workflow page is the builder, no open button");
   assert.ok(client.includes("Publish Current state version"));
   assert.ok(client.includes("Current state only"), "Current state copy present");
   assert.ok(css.includes(".ptree-branches"), "tree layout styles ship");

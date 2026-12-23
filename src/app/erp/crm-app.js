@@ -23,7 +23,7 @@ import {
   moveStepInGraph, orderedTaskNodes,
 } from "../../lib/workflow-graph.js";
 import {
-  WIDGET_LIBRARY_CONTEXT, WIDGET_LIBRARY_SECTIONS, cptIdFromSubKey, cptPageMatches,
+  WIDGET_LIBRARY_CONTEXT, WIDGET_LIBRARY_SECTIONS, widgetLibraryView, cptIdFromSubKey, cptPageMatches,
   cptShowInSidebar, cptSubKey, customTabVisibleInSidebar, isHiddenWebsiteTab,
   parseCptSettings, pinVisibleInGroup,
 } from "../../lib/nav-rules.js";
@@ -9713,7 +9713,7 @@ export function initCrmApp(data, session, options) {
           /* Own section (collect items 4 and 4b): plain-language
              doors into the Widget Library page, not Databases. */
           sections = [{ title: null, items: WIDGET_LIBRARY_SECTIONS.map(function (sec) {
-            return { module: "widgets", key: sec.id, label: sec.label, icon: sec.icon, desc: "", db: null, count: null };
+            return { module: "widgets", key: sec.id, view: sec.view, label: sec.label, icon: sec.icon, desc: "", db: null, count: null };
           }) }];
           newDbModule = null;
         } else if (group === "website") {
@@ -9739,7 +9739,8 @@ export function initCrmApp(data, session, options) {
         }
         function itemHtml(s) {
           if (s.module === "widgets") {
-            return '<button type="button" class="side-item" data-widget-anchor="' + esc(s.key) + '" title="' + esc(s.label) + '" aria-label="' + esc(s.label) + '">' +
+            var wActive = EXTERNAL_PAGE === "widgets" && widgetLibraryView(window.location.search) === s.view;
+            return '<button type="button" class="side-item' + (wActive ? " active" : "") + '" data-widget-view="' + esc(s.view) + '" title="' + esc(s.label) + '" aria-label="' + esc(s.label) + '">' +
               '<span class="ic">' + smallIcon(s.icon) + '</span><span class="lbl">' + esc(s.label) + "</span></button>";
           }
           if (s.overview) {
@@ -24441,11 +24442,11 @@ export function initCrmApp(data, session, options) {
         if (!EXTERNAL_PAGE) return;
         var t = e.target;
         if (!t.closest || t.closest("#entitySwitcher") || t.closest("#sideAccountBtn") || t.closest("#popover")) return;
-        var anchor = t.closest("[data-widget-anchor]");
-        if (anchor) {
+        var wview = t.closest("[data-widget-view]");
+        if (wview) {
           e.preventDefault(); e.stopPropagation();
-          var target = document.getElementById(anchor.getAttribute("data-widget-anchor"));
-          if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+          window.location.href = "/widgets?entity=" + encodeURIComponent(state.activeEntity) +
+            "&view=" + encodeURIComponent(wview.getAttribute("data-widget-view"));
           return;
         }
         var href = null;
@@ -25028,7 +25029,7 @@ export function initCrmApp(data, session, options) {
       }
       /* The workflow bar under the map toolbar: the workflow name, its
          owner and its linked records, with a way back to edit the record. */
-      function workflowBarHtml(mapId) {
+      function workflowBarHtml(mapId, hideEdit) {
         var wf = workflowForMap(mapId);
         if (!wf) return "";
         var cv = SEED_CUSTOM_VALUES["workflows:workflows"] || {};
@@ -25040,7 +25041,7 @@ export function initCrmApp(data, session, options) {
         if (company) chips += '<span class="wf-bar-item">Company ' + markerChip(company) + "</span>";
         if (job) chips += '<span class="wf-bar-item">Job ' + markerChip(job) + "</span>";
         return '<div class="map-workflow-bar"><span class="wf-bar-label">Workflow: <strong>' + esc(cellText(wf.row[1])) + "</strong></span>" + chips +
-          '<button type="button" class="btn btn-small" id="mapEditWorkflowBtn" data-wf-id="' + esc(wf.id) + '">Edit workflow</button></div>';
+          (hideEdit ? "" : '<button type="button" class="btn btn-small" id="mapEditWorkflowBtn" data-wf-id="' + esc(wf.id) + '">Workflow details</button>') + "</div>";
       }
       function mapSeedSteps(id) {
         var row = seedRow("workflows", "process-maps", id);
@@ -25393,43 +25394,45 @@ export function initCrmApp(data, session, options) {
           });
         });
       }
-      /* Workflows, canvas first (Batch E): the Workflows tab opens on
-         the builder canvas strip for the picked workflow, with
-         the board and table as secondary views below the toggle.
-         The full canvas is one click away and stays the place steps
-         are moved. */
+      /* The workflow page is the builder: Canvas mode embeds the
+         full builder for the picked workflow in this page. There is
+         no preview strip and no button to open the builder. Board
+         and Table stay secondary views of the workflow list.
+         Opening the page never places steps or saves: placing and
+         saving stay explicit builder actions. */
       var WF_PAGE_MODE = "canvas"; /* canvas | board | table */
       var WF_PAGE_ID = null;
-      function workflowCanvasStripHtml(mp) {
-        if (!mp || !mp.current) return '<p class="result-note">No builder canvas yet. Open the workflow to create one, and its steps will draw here.</p>';
-        var g = mp.current;
-        /* B1: canvas order is graph traversal order, same as the
-           step list and a published run. */
-        var tasks = orderedTaskNodes(g);
-        if (!tasks.length) return '<p class="result-note">This workflow has no steps on its canvas yet. Open the builder canvas and place the first step.</p>';
-        var colors = { person: "#7c6bd9", tool: "#dd7f2e", ai: "#c73e2c", other: "#8a8f98" };
-        return '<div class="wf-canvas-strip" aria-label="Workflow builder canvas">' +
-          '<span class="wf-canvas-node wf-canvas-end">Start</span>' +
-          tasks.map(function (n) {
-            var step = mapStepForNode(g, n);
-            var kind = step ? mapStepKind(step) : "person";
-            return '<span class="wf-canvas-arrow" aria-hidden="true">→</span>' +
-              '<span class="wf-canvas-node kind-' + kind + '" style="border-color:' + colors[kind] + '">' +
-              '<span class="map-eyebrow">' + esc(kind.charAt(0).toUpperCase() + kind.slice(1)) + "</span> " +
-              "<strong>" + esc(n.title) + "</strong>" +
-              (step && (step.assigneeName || step.role) ? "<small>" + esc(step.assigneeName || step.role) + "</small>" : "") + "</span>";
-          }).join("") +
-          '<span class="wf-canvas-arrow" aria-hidden="true">→</span><span class="wf-canvas-node wf-canvas-end">End</span></div>';
-      }
+      /* Which page hosts the builder right now: "workflows" (the
+         Workflows canvas page), "workflow" (one workflow page), or
+         null (the standalone builder route). Builder re-renders go
+         back through the host page so its header stays in place. */
+      var MAP_BUILDER_CONTEXT = null;
       function renderWorkflowsCanvasPage(s, sd) {
         var dbKey = "workflows:workflows";
         var rows = sd ? seedVisibleRows(dbKey, sd) : [];
         var editable = canEditDb(dbKey);
         var current = rows.filter(function (r) { return r[0] === WF_PAGE_ID; })[0] || rows[0] || null;
+        /* A dirty builder draft pins the page to its workflow:
+           searching must never switch the selected workflow and
+           silently replace the unsaved draft. The pinned workflow
+           stays selected even when the search text excludes it. */
+        if (MB && MB.dirty && sd) {
+          var pinned = sd.rows.filter(function (r) {
+            return seedRowVisible(dbKey, r) &&
+              String(seedCustomValue(dbKey, "map", r[0]) || "") === MB.map.id;
+          })[0];
+          if (pinned) current = pinned;
+        }
         if (current) WF_PAGE_ID = current[0];
         var mapId = current ? String(seedCustomValue(dbKey, "map", current[0]) || "") : "";
-        var mp = mapId ? workflowCanvasDraft(mapId) : null;
-        var picker = rows.map(function (r) {
+        /* Never open a different map over a dirty draft. If the
+           draft's workflow is not visible here, keep the draft in
+           memory and say so instead of replacing it. */
+        var draftHeld = !!(MB && MB.dirty && mapId && mapId !== MB.map.id);
+        var showBuilder = WF_PAGE_MODE === "canvas" && !!current && !!mapId && !draftHeld;
+        var pickerRows = current && !rows.some(function (r) { return r[0] === current[0]; })
+          ? [current].concat(rows) : rows;
+        var picker = pickerRows.map(function (r) {
           return '<button type="button" class="wf-pick' + (current && r[0] === current[0] ? " active" : "") + '" data-wf-pick="' + esc(r[0]) + '" aria-pressed="' + (current && r[0] === current[0] ? "true" : "false") + '">' + esc(cellText(r[1])) + "</button>";
         }).join("");
         var modes = [["canvas", "Canvas"], ["board", "Board"], ["table", "Table"]].map(function (m) {
@@ -25450,13 +25453,18 @@ export function initCrmApp(data, session, options) {
           "</div>" + categoryStripHtml(dbKey, rows) +
           (current
             ? '<section class="wf-canvas-first"><div class="wf-pick-row" aria-label="Workflows">' + picker + "</div>" +
-              "<h3>" + esc(cellText(current[1])) + "</h3>" +
-              workflowCanvasStripHtml(mp) +
+              (WF_PAGE_MODE === "canvas"
+                ? (draftHeld
+                  ? '<p class="result-note">Unsaved builder changes for ' + esc(MB.map.title) + ' are kept. Go back to that workflow to save or discard them before opening another builder.</p>'
+                  : mapId
+                  ? '<div id="wfBuilderHost"></div>'
+                  : '<p class="result-note">This workflow has no builder yet. Create one and its steps will live here, on this page.</p>' +
+                    (editable ? '<div class="meetings-actions"><button type="button" class="btn btn-primary" id="wfCreateBuilder">Create builder</button></div>' : ""))
+                : "") +
               '<div class="meetings-actions">' +
-              (mp ? '<button type="button" class="btn btn-primary" id="wfOpenCanvas">Open builder canvas</button>' : "") +
-              '<button type="button" class="btn" id="wfOpenBuilder">Open workflow</button>' +
+              '<button type="button" class="btn" id="wfOpenBuilder">Workflow details</button>' +
               (editable ? '<button type="button" class="btn" id="wfDeleteBtn">Delete workflow</button>' : "") + '</div></section>'
-            : '<div class="empty-state"><p><strong>No workflows for ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>Add the first workflow and it joins the process tree as a branch. The canvas draws here first; the board stays one toggle away.</p></div>') +
+            : '<div class="empty-state"><p><strong>No workflows for ' + esc(entityDisplayName(state.activeEntity)) + ' yet.</strong></p><p>Add the first workflow and it joins the process tree as a branch. Its builder opens here; the board stays one toggle away.</p></div>') +
           (secondary ? '<section class="wf-secondary"><h3>' + (WF_PAGE_MODE === "board" ? "Board" : "Table") + "</h3>" + secondary + "</section>" : "");
         var q = $("seedQ");
         if (q) q.addEventListener("input", function () {
@@ -25466,13 +25474,35 @@ export function initCrmApp(data, session, options) {
           var q2 = $("seedQ"); if (q2) { q2.focus(); q2.setSelectionRange(pos, pos); }
         });
         Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-wf-pick]"), function (b) {
-          b.addEventListener("click", function () { WF_PAGE_ID = b.getAttribute("data-wf-pick"); WF_PAGE_MODE = "canvas"; renderPage(); });
+          b.addEventListener("click", function () {
+            var nextId = b.getAttribute("data-wf-pick");
+            function pick() { WF_PAGE_ID = nextId; WF_PAGE_MODE = "canvas"; renderPage(); }
+            /* Switching workflows replaces the open builder draft:
+               never drop unsaved builder changes silently. */
+            if (nextId !== WF_PAGE_ID && MB && MB.dirty) {
+              openModal("Discard unsaved builder changes?",
+                "The builder on this page has unsaved changes. Switching workflows discards them. Save the workflow first to keep them.",
+                '<p class="m-sub" style="margin:0">Nothing is saved by switching.</p>',
+                "Discard and switch", function () { closeModal(); MB = null; pick(); });
+              return;
+            }
+            pick();
+          });
         });
         Array.prototype.forEach.call($("pageInner").querySelectorAll("[data-wf-mode]"), function (b) {
           b.addEventListener("click", function () { WF_PAGE_MODE = b.getAttribute("data-wf-mode"); renderPage(); });
         });
-        var oc = $("wfOpenCanvas");
-        if (oc && mp) oc.addEventListener("click", function () { openMap(mp.id, { canvas: true }); });
+        var cb = $("wfCreateBuilder");
+        if (cb && current) cb.addEventListener("click", function () {
+          createProcessTreeFlow({
+            workflowId: current[0],
+            workflowName: cellText(current[1]),
+            name: cellText(current[1]),
+            role: cellText(current[6]),
+            entity: cellText(current[7]) || state.activeEntity,
+            category: processCategoryOf("workflows:workflows", current[0])
+          });
+        });
         var ob = $("wfOpenBuilder");
         if (ob && current) ob.addEventListener("click", function () { openWorkflow(current[0]); });
         var delWf = $("wfDeleteBtn");
@@ -25494,6 +25524,11 @@ export function initCrmApp(data, session, options) {
         var nw = $("wfNewBtn");
         if (nw) nw.addEventListener("click", function () { addSeedRecord(dbKey); });
         if (secondary && sd) bindSeedPageEvents(dbKey, sd, activeView(dbKey));
+        if (showBuilder) {
+          MAP_BUILDER_CONTEXT = "workflows";
+          ensureMapOpen(mapId);
+          renderMapBuilderInto($("wfBuilderHost"), true);
+        }
       }
       /* BPIC builder replication (Batch C): human purple, tool
          orange, AI red. Cost follows the kind: person time, tool
@@ -26184,6 +26219,17 @@ export function initCrmApp(data, session, options) {
           mapRunApi({ action: "publish", mapId: MB.map.id, phase: "current", graph: mapActiveGraph() }).then(function (res) {
             if (res.error) { toast(res.error); return; }
             MB.latestVersionId = res.id; toast("Published version " + res.versionNo + ". It cannot be edited; publish again for changes."); loadMapRuns();
+            /* The trigger form below keeps its unsaved fields; only
+               its Published version choices gain the new version. */
+            var trigVersion = $("wfTrigVersion");
+            if (trigVersion && res.id && !trigVersion.querySelector('option[value="' + res.id + '"]')) {
+              var emptyOpt = trigVersion.querySelector('option[value=""]');
+              if (emptyOpt) emptyOpt.remove();
+              var opt = document.createElement("option");
+              opt.value = res.id; opt.textContent = "Current state v" + res.versionNo;
+              trigVersion.appendChild(opt);
+              if (!trigVersion.value) trigVersion.value = res.id;
+            }
           });
         });
         var runDb = $("mapRunDb");
@@ -26272,9 +26318,37 @@ export function initCrmApp(data, session, options) {
           });
         });
       }
-      function renderMapBuilder() {
+      function renderMapBuilder(skipStepsRefresh) {
+        /* Embedded redraws stay inside the builder host, so the
+           surrounding page (search text, workflow fields, unsaved
+           trigger edits) is never rebuilt under the user. */
+        var embeddedRouteMatches =
+          (MAP_BUILDER_CONTEXT === "workflows" && !state.mapId && !state.workflowId && state.sub === "workflows") ||
+          (MAP_BUILDER_CONTEXT === "workflow" && !!state.workflowId && !state.mapId);
+        if (embeddedRouteMatches && MB && $("wfBuilderHost")) {
+          renderMapBuilderInto($("wfBuilderHost"), true);
+          if (MAP_BUILDER_CONTEXT === "workflow" && !skipStepsRefresh) refreshWorkflowSteps();
+          return;
+        }
+        if (MAP_BUILDER_CONTEXT && !embeddedRouteMatches) MAP_BUILDER_CONTEXT = null;
+        if (MAP_BUILDER_CONTEXT === "workflows" && !state.mapId && !state.workflowId && state.sub === "workflows") {
+          renderWorkflowsCanvasPage(null, seedDb("workflows", "workflows"));
+          return;
+        }
+        if (MAP_BUILDER_CONTEXT === "workflow" && state.workflowId) {
+          renderWorkflowBuilder();
+          return;
+        }
+        MAP_BUILDER_CONTEXT = null;
         if (!state.mapId) return;
         ensureMapOpen(state.mapId);
+        renderMapBuilderInto($("pageInner"), false);
+      }
+      /* The full builder, rendered into a host element: the whole
+         page on the standalone route, or the workflow page itself
+         when embedded. Rendering never places steps or saves. */
+      function renderMapBuilderInto(host, embedded) {
+        if (!host || !MB) return;
         var m = MB.map;
         var g = mapActiveGraph();
         var total = mapPhaseTotal(g);
@@ -26307,10 +26381,10 @@ export function initCrmApp(data, session, options) {
         var overlay = "";
         if (MB.inspector) overlay += mapInspectorHtml();
         if (MB.menu) overlay += mapMenuHtml();
-        $("pageInner").innerHTML =
+        host.innerHTML =
           '<div class="map-wrap">' +
           '<div class="map-toolbar">' +
-          '<button type="button" class="btn" id="mapBack">← Process tree</button>' +
+          (embedded ? "" : '<button type="button" class="btn" id="mapBack">← Process tree</button>') +
           '<input id="mapTitleInput" class="map-title-input" type="text" value="' + esc(m.title) + '" aria-label="Workflow name">' +
           '<label class="map-cat-lbl">Category ' + categorySelectHtml("mapCategorySelect", processCategoryOf("workflows:process-maps", m.id)) + "</label>" +
           categoryLegendHtml() +
@@ -26325,7 +26399,7 @@ export function initCrmApp(data, session, options) {
           '<button type="button" class="btn" id="mapAlignBtn">Align</button>' +
           '<button type="button" class="btn" id="mapAddStepBtn">+ Add step</button>' +
           '<button type="button" class="btn btn-primary" id="mapSaveBtn">Save workflow</button>' +
-          "</div>" + workflowBarHtml(m.id) + notice + pendingBar + seedNote +
+          "</div>" + workflowBarHtml(m.id, embedded && MAP_BUILDER_CONTEXT === "workflow") + notice + pendingBar + seedNote +
           '<div class="map-canvas" id="mapCanvas">' +
           '<div class="map-stage" id="mapStage" style="transform:translate(' + MB.pan.x + "px," + MB.pan.y + "px) scale(" + MB.zoom + ')">' +
           '<svg class="map-svg" id="mapSvg" width="' + STAGE_W + '" height="' + STAGE_H + '"></svg>' +
@@ -27361,20 +27435,23 @@ export function initCrmApp(data, session, options) {
         var row = seedRow("workflows", "workflows", id);
         if (!row) { toast("That workflow does not exist."); return; }
         if (!seedRowVisible("workflows:workflows", row)) { toast("You do not have access to that entity's records."); return; }
+        /* Every open path (picker, Board, Table, tree, search)
+           goes through here: never replace a dirty builder draft
+           with another workflow silently. */
+        var targetMapId = String(seedCustomValue("workflows:workflows", "map", id) || "");
+        if (MB && MB.dirty && targetMapId !== MB.map.id) {
+          openModal("Discard unsaved builder changes?",
+            "The builder has unsaved changes. Opening another workflow discards them. Save the workflow first to keep them.",
+            '<p class="m-sub" style="margin:0">Nothing is saved by opening another workflow.</p>',
+            "Discard and open", function () { closeModal(); MB = null; openWorkflow(id); });
+          return;
+        }
         closePanel();
         state.notFound = null; state.page = null;
         state.module = "workflows"; state.selected = "workflows"; state.sub = "workflows";
         state.mapId = null; state.workflowId = id; state.websitePageId = null;
         state.query = ""; state.groupFilter = "all";
         closeSidebarMobile(); renderPage();
-      }
-      /* Reads must never register generated steps or save a canvas. */
-      function workflowCanvasDraft(mapId) {
-        return MAPS[mapId] || {
-          id: mapId, title: mapTitle(mapId), seedKey: mapId,
-          seedSteps: mapSeedSteps(mapId), current: mapDefaultGraph(),
-          updatedAt: "", entity: mapEntityFromSeed(mapId)
-        };
       }
       /* Persist a canvas edited from the workflow builder, keeping
          the in-memory copy in step so the canvas shows the same steps. */
@@ -27385,10 +27462,15 @@ export function initCrmApp(data, session, options) {
       function wfSaveTree(mp) {
         mp.updatedAt = new Date().toISOString().slice(0, 10);
         MAPS[mp.id] = mp;
+        var submitted = JSON.stringify(mp.current);
         return mapSaveSequencer(mp).save(mp).then(function (res) {
           if (res.ok) {
             mp.revision = res.revision;
             cacheConfirmedMap(mp, res.revision);
+            /* Edits made while this save was in flight were not in
+               the submitted snapshot: they stay dirty. */
+            if (MB && MB.map === mp) MB.dirty =
+              mapSaveState(mp.id).status !== "saved" || JSON.stringify(mp.current) !== submitted;
           }
           return res;
         });
@@ -27402,6 +27484,49 @@ export function initCrmApp(data, session, options) {
         }
         if (st.status === "saving") return '<p class="result-note wf-save-state">Saving...</p>';
         return "";
+      }
+      function wfStepsSectionInner(mp, g, dis, entity) {
+        var taskNodes = g ? orderedTaskNodes(g) : [];
+        var total = g ? mapPhaseTotal(g) : 0;
+      var stepsHtml = "";
+      if (!mp) {
+        stepsHtml = '<p class="result-note">No builder yet, so steps have nowhere to live. Create the builder for ' + esc(entityDisplayName(entity)) + ' and the first step will start on it, assigned to the workflow role.</p>' +
+          '<div class="meetings-actions"><button type="button" class="btn btn-primary" id="wfCreateTree2"' + dis + '>Create builder</button></div>';
+      } else if (!taskNodes.length) {
+        stepsHtml = '<p class="result-note">This workflow has no steps yet. Place its recorded steps in the builder above, or add the first step below.</p>';
+      } else {
+        stepsHtml = '<div class="wf-steps">' + taskNodes.map(function (n, i) {
+          var step = mapStepForNode(g, n);
+          var cost = step ? mapStepCost(step) : 0;
+          return '<div class="wf-step" data-step-row="' + esc(n.stepId || "") + '">' +
+            '<span class="wf-step-num">' + (i + 1) + '</span>' +
+            '<input class="wf-step-title" data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="title" type="text" value="' + esc(n.title) + '" aria-label="Step title"' + dis + '>' +
+            '<input class="wf-step-role" data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="role" type="text" list="wfRoleOptions" value="' + esc(step ? step.role : "") + '" placeholder="Role" aria-label="Step role"' + dis + '>' +
+            '<label class="wf-step-lbl">Min/run<input data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="minutesPerRun" type="number" min="0" step="1" value="' + (step ? Number(step.minutesPerRun) || 0 : 0) + '"' + dis + '></label>' +
+            '<label class="wf-step-lbl">Runs/mo<input data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="timesPerMonth" type="number" min="0" step="1" value="' + (step ? Number(step.timesPerMonth) || 0 : 0) + '"' + dis + '></label>' +
+            '<label class="wf-step-lbl">Rate $/hr<input data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="hourlyRate" type="number" min="0" step="1" value="' + (step ? Number(step.hourlyRate) || 0 : 0) + '"' + dis + '></label>' +
+            '<span class="wf-step-cost" data-wf-cost="' + esc(n.stepId || "") + '">' + money(cost) + '/mo</span>' +
+            '<span class="wf-step-btns">' +
+            '<button type="button" class="btn btn-small" data-wf-move="-1" data-wf-step="' + esc(n.stepId || "") + '" aria-label="Move step up"' + dis + '>↑</button>' +
+            '<button type="button" class="btn btn-small" data-wf-move="1" data-wf-step="' + esc(n.stepId || "") + '" aria-label="Move step down"' + dis + '>↓</button>' +
+            '<button type="button" class="btn btn-small" data-wf-del-step="' + esc(n.stepId || "") + '" aria-label="Delete step"' + dis + '>×</button>' +
+            '</span></div>';
+        }).join("") + "</div>";
+      }
+        return '<h3>Steps' + (taskNodes.length ? " (" + taskNodes.length + ")" : "") + '</h3>' +
+          (mp ? '<p class="result-note">Total cost: <strong id="wfTotal">' + money(total) + '/mo</strong> from the time and rate on each step.</p>' : "") +
+          stepsHtml +
+          (mp ? '<div class="meetings-actions" style="margin-top:10px"><button type="button" class="btn btn-primary" id="wfAddStep"' + dis + '>+ Add step</button></div>' : "");
+      }
+      function refreshWorkflowSteps() {
+        var sec = $("wfStepsSection");
+        if (!sec || !MB || !state.workflowId) return;
+        if (sec.contains(document.activeElement)) return;
+        var row = seedRow("workflows", "workflows", state.workflowId);
+        var entity = row ? (cellText(row[7]) || "Entity 1") : state.activeEntity;
+        var readOnly = !canEditDb("workflows:workflows");
+        sec.innerHTML = wfStepsSectionInner(MB.map, MB.map.current, readOnly ? " disabled" : "", entity);
+        bindWorkflowSteps(state.workflowId, MB.map, MB.map.current);
       }
       function renderWorkflowBuilder() {
         var wfId = state.workflowId;
@@ -27417,50 +27542,28 @@ export function initCrmApp(data, session, options) {
         var name = cellText(row[1]), trigger = cellText(row[2]), runs = cellText(row[3]), status = cellText(row[4]), due = cellText(row[5]), role = cellText(row[6]), entity = cellText(row[7]) || "Entity 1";
         var owner = String(seedCustomValue(dbKey, "owner", wfId) || "");
         var mapId = String(seedCustomValue(dbKey, "map", wfId) || "");
-        var mp = mapId ? workflowCanvasDraft(mapId) : null;
+        /* The builder is this page: the step list below and the
+           embedded builder edit the same in-memory draft. Opening
+           the page clones the saved canvas only. It never places
+           recorded steps and never saves. */
+        if (mapId) ensureMapOpen(mapId);
+        var mp = mapId ? MB.map : null;
         var g = mp ? mp.current : null;
         /* B1: the list is derived from graph traversal, so it
            agrees with the canvas, a reload, and a published run. */
         var taskNodes = g ? orderedTaskNodes(g) : [];
         var total = g ? mapPhaseTotal(g) : 0;
         var entityOpts = entityList().map(function (e) { return '<option value="' + esc(e.tag) + '"' + (entity === e.tag ? " selected" : "") + ">" + esc(e.legalName) + "</option>"; }).join("");
-        var stepsHtml = "";
-        if (!mp) {
-          stepsHtml = '<p class="result-note">No builder canvas yet, so steps have nowhere to live. Create the builder canvas for ' + esc(entityDisplayName(entity)) + ' and the first step will start on it, assigned to the workflow role.</p>' +
-            '<div class="meetings-actions"><button type="button" class="btn btn-primary" id="wfCreateTree2"' + dis + '>Create builder canvas</button></div>';
-        } else if (!taskNodes.length) {
-          stepsHtml = '<p class="result-note">This workflow has no steps on its canvas yet. <button type="button" class="btn btn-small" id="wfOpenTree2">Open the builder canvas</button> and place its recorded steps, or add the first step below.</p>';
-        } else {
-          stepsHtml = '<div class="wf-steps">' + taskNodes.map(function (n, i) {
-            var step = mapStepForNode(g, n);
-            var cost = step ? mapStepCost(step) : 0;
-            return '<div class="wf-step" data-step-row="' + esc(n.stepId || "") + '">' +
-              '<span class="wf-step-num">' + (i + 1) + '</span>' +
-              '<input class="wf-step-title" data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="title" type="text" value="' + esc(n.title) + '" aria-label="Step title"' + dis + '>' +
-              '<input class="wf-step-role" data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="role" type="text" list="wfRoleOptions" value="' + esc(step ? step.role : "") + '" placeholder="Role" aria-label="Step role"' + dis + '>' +
-              '<label class="wf-step-lbl">Min/run<input data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="minutesPerRun" type="number" min="0" step="1" value="' + (step ? Number(step.minutesPerRun) || 0 : 0) + '"' + dis + '></label>' +
-              '<label class="wf-step-lbl">Runs/mo<input data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="timesPerMonth" type="number" min="0" step="1" value="' + (step ? Number(step.timesPerMonth) || 0 : 0) + '"' + dis + '></label>' +
-              '<label class="wf-step-lbl">Rate $/hr<input data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="hourlyRate" type="number" min="0" step="1" value="' + (step ? Number(step.hourlyRate) || 0 : 0) + '"' + dis + '></label>' +
-              '<span class="wf-step-cost" data-wf-cost="' + esc(n.stepId || "") + '">' + money(cost) + '/mo</span>' +
-              '<span class="wf-step-btns">' +
-              '<button type="button" class="btn btn-small" data-wf-move="-1" data-wf-step="' + esc(n.stepId || "") + '" aria-label="Move step up"' + dis + '>↑</button>' +
-              '<button type="button" class="btn btn-small" data-wf-move="1" data-wf-step="' + esc(n.stepId || "") + '" aria-label="Move step down"' + dis + '>↓</button>' +
-              '<button type="button" class="btn btn-small" data-wf-del-step="' + esc(n.stepId || "") + '" aria-label="Delete step"' + dis + '>×</button>' +
-              '</span></div>';
-          }).join("") + "</div>";
-        }
         $("pageInner").innerHTML =
           '<div class="wf-wrap">' +
           '<div class="map-toolbar">' +
           '<button type="button" class="btn" id="wfBack">← Workflows</button>' +
           '<input id="wfTitleInput" class="map-title-input" type="text" value="' + esc(name) + '" aria-label="Workflow name"' + dis + '>' +
           '<span class="map-total">' + esc(status) + ' · ' + esc(runs) + ' runs</span>' +
-          '<span class="spacer"></span>' +
-          (mp ? '<button type="button" class="btn" id="wfOpenTree">Open builder canvas</button>' : "") +
           "</div>" +
           (readOnly ? '<p class="result-note role-readonly-note">Read-only for your role. You can view this workflow but not change it.</p>' : "") +
           '<div id="wfSaveNotice">' + wfSaveNoticeHtml(mp) + "</div>" +
-          '<section class="wf-section wf-canvas-first"><h3>Builder canvas</h3>' + workflowCanvasStripHtml(mp) + "</section>" +
+          (mp ? '<section class="wf-section wf-canvas-first"><div id="wfBuilderHost"></div></section>' : "") +
           '<div class="wf-fields">' +
           '<label class="map-f-lbl">Trigger<span class="map-f-static" id="wfTriggerLabel">' + esc(trigger || "Manual") + "</span></label>" +
           '<label class="map-f-lbl">Status<select class="map-f" id="wfStatus"' + dis + '>' + ["Active", "Paused"].map(function (s) { return '<option value="' + s + '"' + (status === s ? " selected" : "") + ">" + s + "</option>"; }).join("") + "</select></label>" +
@@ -27475,21 +27578,20 @@ export function initCrmApp(data, session, options) {
           '<section class="wf-section" id="wfTriggerSection"><h3>Trigger and runs</h3>' +
           '<p class="result-note">Loading trigger, published versions, and runs...</p></section>' +
           '<section class="wf-section"><h3>Process tree branch</h3>' +
-          '<p class="result-note">This workflow sits on the one process tree for ' + esc(entityDisplayName(entity)) + ' as a ' + esc(processCategoryOf("workflows:workflows", wfId) || "Operations") + ' branch. Its steps live on its builder canvas here in Workflows: open the canvas to move blocks, or edit the steps below to change what they say and cost.</p>' +
+          '<p class="result-note">This workflow sits on the one process tree for ' + esc(entityDisplayName(entity)) + ' as a ' + esc(processCategoryOf("workflows:workflows", wfId) || "Operations") + ' branch. Its builder is at the top of this page: move blocks there, or edit the steps below to change what they say and cost.</p>' +
           '<div class="wf-tree-row">' +
           '<button type="button" class="btn" id="wfOpenTreePage">Open process tree</button>' +
-          (mp ? '<button type="button" class="btn" id="wfOpenTree3">Open builder canvas</button>' : "") +
-          (mp ? "" : '<button type="button" class="btn btn-primary" id="wfCreateTree"' + dis + '>Create builder canvas</button>') +
+          (mp ? "" : '<button type="button" class="btn btn-primary" id="wfCreateTree"' + dis + '>Create builder</button>') +
           "</div>" +
           (mp && mapEntity(mp) !== entity ? '<p class="result-note">The linked canvas belongs to ' + esc(entityDisplayName(mapEntity(mp))) + ". This workflow belongs to " + esc(entityDisplayName(entity)) + ".</p>" : "") +
           '<datalist id="wfRoleOptions">' + processTreeRoleOptions(entity).map(function (r) { return '<option value="' + esc(r) + '"></option>'; }).join("") + "</datalist></section>" +
-          '<section class="wf-section"><h3>Steps' + (taskNodes.length ? " (" + taskNodes.length + ")" : "") + '</h3>' +
-          (mp ? '<p class="result-note">Total cost: <strong id="wfTotal">' + money(total) + '/mo</strong> from the time and rate on each step.</p>' : "") +
-          stepsHtml +
-          (mp ? '<div class="meetings-actions" style="margin-top:10px"><button type="button" class="btn btn-primary" id="wfAddStep"' + dis + '>+ Add step</button></div>' : "") +
-          "</section>" +
+          '<section class="wf-section" id="wfStepsSection">' + wfStepsSectionInner(mp, g, dis, entity) + "</section>" +
           "</div>";
         bindWorkflowBuilder(wfId, mp, g);
+        if (mp) {
+          MAP_BUILDER_CONTEXT = "workflow";
+          renderMapBuilderInto($("wfBuilderHost"), true);
+        }
       }
       function bindWorkflowBuilder(wfId, mp, g) {
         var dbKey = "workflows:workflows";
@@ -27541,13 +27643,8 @@ export function initCrmApp(data, session, options) {
         }
         var back = $("wfBack");
         if (back) back.addEventListener("click", function () { goToSub("workflows", "workflows"); });
-        function openTree() { if (mp) openMap(mp.id, { canvas: true }); }
         var treePageBtn = $("wfOpenTreePage");
         if (treePageBtn) treePageBtn.addEventListener("click", function () { goToSub("workflows", "process-maps"); });
-        ["wfOpenTree", "wfOpenTree2", "wfOpenTree3"].forEach(function (id) {
-          var b = $(id);
-          if (b) b.addEventListener("click", openTree);
-        });
         var ti = $("wfTitleInput");
         if (ti) ti.addEventListener("change", function () {
           saveCell(0, ti.value.trim() || "Untitled workflow").then(function (res) {
@@ -27591,6 +27688,23 @@ export function initCrmApp(data, session, options) {
           });
         });
         loadWorkflowTrigger(wfId, mp, readOnly);
+        bindWorkflowSteps(wfId, mp, g);
+      }
+      function bindWorkflowSteps(wfId, mp, g) {
+        function refreshSaveNotice() {
+          var el = $("wfSaveNotice");
+          if (el) el.innerHTML = wfSaveNoticeHtml(mp);
+        }
+        function announce(res, okMsg) {
+          if (res.ok) toast(okMsg || "Saved.");
+          else toast("Not saved: " + res.error + " Your draft is kept on this screen.");
+          return res;
+        }
+        function announceTree(res, okMsg) {
+          refreshSaveNotice();
+          if (!res.ok) { announce(res); return; }
+          if (mp && mapSaveState(mp.id).status === "saved") toast(okMsg || "Saved.");
+        }
         if (!mp || !g) return;
         /* Step field edits: cost and total update in place; Saved
            only after the sequenced, revision-confirmed save. */
@@ -27615,6 +27729,7 @@ export function initCrmApp(data, session, options) {
             var tot = $("wfTotal");
             if (tot) tot.textContent = money(mapPhaseTotal(g)) + "/mo";
             refreshSaveNotice();
+            renderMapBuilder(true); /* canvas only: never replace the step field being committed */
             wfSaveTree(mp).then(function (res) { announceTree(res); });
           });
         });
@@ -27626,6 +27741,7 @@ export function initCrmApp(data, session, options) {
             if (!moved.ok) { toast(moved.error); return; }
             g.nodes = moved.graph.nodes; g.edges = moved.graph.edges; g.steps = moved.graph.steps;
             mp.current = g;
+            MAPS[mp.id] = mp; /* retain edited draft before rerender (PR71 Codex P2) */
             renderWorkflowBuilder();
             wfSaveTree(mp).then(function (res) {
               announceTree(res, "Step moved and saved. List, canvas, and the next published run use the new order.");
@@ -27639,6 +27755,7 @@ export function initCrmApp(data, session, options) {
             if (!deleted.ok) { toast(deleted.error); return; }
             g.nodes = deleted.graph.nodes; g.edges = deleted.graph.edges; g.steps = deleted.graph.steps;
             mp.current = g;
+            MAPS[mp.id] = mp; /* retain edited draft before rerender (PR71 Codex P2) */
             renderWorkflowBuilder();
             wfSaveTree(mp).then(function (res) {
               announceTree(res, "Step deleted and saved.");
@@ -27677,6 +27794,7 @@ export function initCrmApp(data, session, options) {
             g.nodes.push(node);
           }
           mp.current = g;
+          MAPS[mp.id] = mp; /* retain edited draft before rerender (PR71 Codex P2) */
           renderWorkflowBuilder();
           wfSaveTree(mp).then(function (res) {
             refreshSaveNotice();

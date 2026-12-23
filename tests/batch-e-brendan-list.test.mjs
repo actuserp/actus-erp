@@ -105,9 +105,10 @@ test("Processes lands on the one process tree page", () => {
 
 test("workflows open canvas first, board secondary", () => {
   assert.ok(client.includes('if (dbKey === "workflows:workflows" && sd) { renderWorkflowsCanvasPage(s, sd); return; }'));
-  assert.ok(client.includes("wf-canvas-strip"), "canvas strip renders first");
+  assert.ok(!client.includes("wf-canvas-strip"), "preview strip is gone");
   assert.ok(client.includes('WF_PAGE_MODE = "canvas"'), "canvas is the default mode");
-  assert.ok(client.includes("Open builder canvas"), "builder canvas is one click away");
+  assert.ok(client.includes('id="wfBuilderHost"'), "the workflow page hosts the builder itself");
+  assert.ok(!client.includes("Open builder canvas"), "no button to open the builder");
 });
 
 // --- Client: Notion table ----------------------------------------------------
