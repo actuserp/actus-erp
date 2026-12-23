@@ -28018,8 +28018,7 @@ export function initCrmApp(data, session, options) {
           var hashMapId = String(seedCustomValue("workflows:workflows", "map", decodeURIComponent(hashWf[1])) || "");
           if (hashMapId !== MB.map.id) {
             var targetHash = location.hash, prevHash = lastHash;
-            suppressHashChange = true;
-            history.replaceState(null, "", prevHash || hashForState());
+            history.replaceState(null, "", prevHash || hashForState()); /* replaceState fires no hashchange */
             openModal("Discard unsaved builder changes?",
               "The builder has unsaved changes. Going to another workflow discards them. Save the workflow first to keep them.",
               '<p class="m-sub" style="margin:0">Nothing is saved by navigating.</p>',
