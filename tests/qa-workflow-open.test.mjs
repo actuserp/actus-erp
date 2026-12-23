@@ -55,4 +55,8 @@ test("The workflow page is the builder, with no button to open it", () => {
     "one workflow page hosts the builder");
   assert.ok(source("renderWorkflowBuilder").includes("renderMapBuilderInto"),
     "one workflow page renders the full builder in place");
+  assert.ok(source("renderWorkflowsCanvasPage").includes("MB.dirty"),
+    "search cannot switch away from a dirty builder draft");
+  assert.ok(source("renderMapBuilder").includes('$("wfBuilderHost")'),
+    "embedded redraws stay in the builder host, preserving page drafts");
 });

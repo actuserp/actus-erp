@@ -25411,10 +25411,27 @@ export function initCrmApp(data, session, options) {
         var rows = sd ? seedVisibleRows(dbKey, sd) : [];
         var editable = canEditDb(dbKey);
         var current = rows.filter(function (r) { return r[0] === WF_PAGE_ID; })[0] || rows[0] || null;
+        /* A dirty builder draft pins the page to its workflow:
+           searching must never switch the selected workflow and
+           silently replace the unsaved draft. The pinned workflow
+           stays selected even when the search text excludes it. */
+        if (MB && MB.dirty && sd) {
+          var pinned = sd.rows.filter(function (r) {
+            return seedRowVisible(dbKey, r) &&
+              String(seedCustomValue(dbKey, "map", r[0]) || "") === MB.map.id;
+          })[0];
+          if (pinned) current = pinned;
+        }
         if (current) WF_PAGE_ID = current[0];
         var mapId = current ? String(seedCustomValue(dbKey, "map", current[0]) || "") : "";
-        var showBuilder = WF_PAGE_MODE === "canvas" && !!current && !!mapId;
-        var picker = rows.map(function (r) {
+        /* Never open a different map over a dirty draft. If the
+           draft's workflow is not visible here, keep the draft in
+           memory and say so instead of replacing it. */
+        var draftHeld = !!(MB && MB.dirty && mapId && mapId !== MB.map.id);
+        var showBuilder = WF_PAGE_MODE === "canvas" && !!current && !!mapId && !draftHeld;
+        var pickerRows = current && !rows.some(function (r) { return r[0] === current[0]; })
+          ? [current].concat(rows) : rows;
+        var picker = pickerRows.map(function (r) {
           return '<button type="button" class="wf-pick' + (current && r[0] === current[0] ? " active" : "") + '" data-wf-pick="' + esc(r[0]) + '" aria-pressed="' + (current && r[0] === current[0] ? "true" : "false") + '">' + esc(cellText(r[1])) + "</button>";
         }).join("");
         var modes = [["canvas", "Canvas"], ["board", "Board"], ["table", "Table"]].map(function (m) {
@@ -25436,7 +25453,9 @@ export function initCrmApp(data, session, options) {
           (current
             ? '<section class="wf-canvas-first"><div class="wf-pick-row" aria-label="Workflows">' + picker + "</div>" +
               (WF_PAGE_MODE === "canvas"
-                ? (mapId
+                ? (draftHeld
+                  ? '<p class="result-note">Unsaved builder changes for ' + esc(MB.map.title) + ' are kept. Go back to that workflow to save or discard them before opening another builder.</p>'
+                  : mapId
                   ? '<div id="wfBuilderHost"></div>'
                   : '<p class="result-note">This workflow has no builder yet. Create one and its steps will live here, on this page.</p>' +
                     (editable ? '<div class="meetings-actions"><button type="button" class="btn btn-primary" id="wfCreateBuilder">Create builder</button></div>' : ""))
@@ -26288,6 +26307,13 @@ export function initCrmApp(data, session, options) {
         });
       }
       function renderMapBuilder() {
+        /* Embedded redraws stay inside the builder host, so the
+           surrounding page (search text, workflow fields, unsaved
+           trigger edits) is never rebuilt under the user. */
+        if (MAP_BUILDER_CONTEXT && MB && $("wfBuilderHost")) {
+          renderMapBuilderInto($("wfBuilderHost"), true);
+          return;
+        }
         if (MAP_BUILDER_CONTEXT === "workflows" && !state.mapId && !state.workflowId && state.sub === "workflows") {
           renderWorkflowsCanvasPage(null, seedDb("workflows", "workflows"));
           return;
