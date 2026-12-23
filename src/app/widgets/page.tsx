@@ -419,6 +419,59 @@ export default function WidgetsPage() {
         : "Loading widget…");
     return <main style={{ padding: "2rem 1rem" }}><p>{embedMessage}</p></main>;
   }
+  const openWidgetSection = (<>
+      {watchRoles && openInstall && openInstall.scope==="business" &&
+        (!openInstall.enabled || !openPkg?.manifest.blocks.some(b=>b.source?.startsWith("ops:suppliers"))) && (
+        <section style={{ ...card, marginTop: "1.5rem" }}>
+          <p>Supplier review notices for this install can be stopped even while it is disabled or its release has changed.</p>
+          <button type="button" disabled={busy} onClick={async()=>{
+            if(await post({action:"supplier-watch",installId:openInstall.id,releaseId:openInstall.releaseId,roleId:""}))setMessage("Supplier reviews stopped.");
+          }}>Stop notices</button>
+        </section>
+      )}
+      {openPkg && openInstall && openInstall.enabled && (
+        <section style={{ ...card, marginTop: "1.5rem" }}>
+          <h2 style={{ marginTop: 0 }}>{openPkg.manifest.name}</h2>
+          {watchRoles && openInstall.scope==="business" && openPkg.manifest.blocks.some(b=>b.source?.startsWith("ops:suppliers")) &&
+            <form key={openInstall.releaseId} onSubmit={async ev=>{
+              ev.preventDefault();
+              const roleId=new FormData(ev.currentTarget).get("role");
+              const source=openPkg.manifest.blocks.find(b=>b.source?.startsWith("ops:suppliers"))?.source??"";
+              const watchThreshold=Number(source.split("/")[1]??85);
+              const roleName=watchRoles.find(r=>r.id===roleId)?.name??"the selected role";
+              if(watchConfirm?.roleId!==roleId || watchConfirm?.threshold!==watchThreshold){
+                setWatchConfirm({roleId:String(roleId),threshold:watchThreshold,roleName});
+                return;
+              }
+              setWatchConfirm(null);
+              const result=await post({action:"supplier-watch",installId:openInstall.id,releaseId:openInstall.releaseId,roleId});
+              if(result)setMessage(roleId?`Supplier reviews enabled below ${watchThreshold}% for this release.`:"Supplier reviews stopped.");
+            }}>
+              <p>Queue one daily notice for supplier scores below {Number(openPkg.manifest.blocks.find(b=>b.source?.startsWith("ops:suppliers"))?.source?.split("/")[1]??85)}% to the current role holder or their backup. Choose the role again after a release change.</p>
+              <select name="role" required aria-label="Purchasing responsibility" defaultValue="">
+                <option value="" disabled>Select a business role</option>
+                {watchRoles.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}
+              </select>
+              {watchConfirm && <p>Confirm: enable supplier review notices for scores below {watchConfirm.threshold}%? One daily notice goes to the current {watchConfirm.roleName} holder or their backup.</p>}
+              <button type="submit" disabled={busy}>{watchConfirm?`Confirm enable below ${watchConfirm.threshold}%`:"Enable notices"}</button>
+              <button type="button" disabled={busy} onClick={async()=>{
+                if(await post({action:"supplier-watch",installId:openInstall.id,releaseId:openInstall.releaseId,roleId:""}))setMessage("Supplier reviews stopped.");
+              }}>Stop notices</button>
+            </form>}
+          <iframe
+            key={entity+":"+openInstall.id+":"+openPkg.releaseId}
+            ref={frameRef}
+            title={openPkg.manifest.name}
+            sandbox="allow-scripts"
+            srcDoc={widgetDocument(openPkg.manifest)}
+            style={{ width: "100%", height: 520, border: "1px solid #e5e7eb", borderRadius: 12, background: "#fff" }}
+          />
+          <p style={{ color: "#6b7280", fontSize: "0.85rem" }}>
+            Sandboxed runtime, v{openInstall.version} ({openInstall.scope}). This widget can only use its declared permissions, inside {entityName || "this business"}.
+          </p>
+        </section>
+      )}
+  </>);
   const previewSection = (<>
       {previewManifest && (
         <section id="widget-preview" style={{ ...card, marginTop: "1.5rem" }}>
@@ -619,6 +672,7 @@ export default function WidgetsPage() {
         </div>
         {approved.length === 0 && visibleCore.length === 0 && <p>No widgets or core modules match that search.</p>}
 
+        {openWidgetSection}
         {previewSection}
 
         </>)}
@@ -645,58 +699,7 @@ export default function WidgetsPage() {
           </ul>
         )}
 
-        {watchRoles && openInstall && openInstall.scope==="business" &&
-          (!openInstall.enabled || !openPkg?.manifest.blocks.some(b=>b.source?.startsWith("ops:suppliers"))) && (
-          <section style={{ ...card, marginTop: "1.5rem" }}>
-            <p>Supplier review notices for this install can be stopped even while it is disabled or its release has changed.</p>
-            <button type="button" disabled={busy} onClick={async()=>{
-              if(await post({action:"supplier-watch",installId:openInstall.id,releaseId:openInstall.releaseId,roleId:""}))setMessage("Supplier reviews stopped.");
-            }}>Stop notices</button>
-          </section>
-        )}
-        {openPkg && openInstall && openInstall.enabled && (
-          <section style={{ ...card, marginTop: "1.5rem" }}>
-            <h2 style={{ marginTop: 0 }}>{openPkg.manifest.name}</h2>
-            {watchRoles && openInstall.scope==="business" && openPkg.manifest.blocks.some(b=>b.source?.startsWith("ops:suppliers")) &&
-              <form key={openInstall.releaseId} onSubmit={async ev=>{
-                ev.preventDefault();
-                const roleId=new FormData(ev.currentTarget).get("role");
-                const source=openPkg.manifest.blocks.find(b=>b.source?.startsWith("ops:suppliers"))?.source??"";
-                const watchThreshold=Number(source.split("/")[1]??85);
-                const roleName=watchRoles.find(r=>r.id===roleId)?.name??"the selected role";
-                if(watchConfirm?.roleId!==roleId || watchConfirm?.threshold!==watchThreshold){
-                  setWatchConfirm({roleId:String(roleId),threshold:watchThreshold,roleName});
-                  return;
-                }
-                setWatchConfirm(null);
-                const result=await post({action:"supplier-watch",installId:openInstall.id,releaseId:openInstall.releaseId,roleId});
-                if(result)setMessage(roleId?`Supplier reviews enabled below ${watchThreshold}% for this release.`:"Supplier reviews stopped.");
-              }}>
-                <p>Queue one daily notice for supplier scores below {Number(openPkg.manifest.blocks.find(b=>b.source?.startsWith("ops:suppliers"))?.source?.split("/")[1]??85)}% to the current role holder or their backup. Choose the role again after a release change.</p>
-                <select name="role" required aria-label="Purchasing responsibility" defaultValue="">
-                  <option value="" disabled>Select a business role</option>
-                  {watchRoles.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}
-                </select>
-                {watchConfirm && <p>Confirm: enable supplier review notices for scores below {watchConfirm.threshold}%? One daily notice goes to the current {watchConfirm.roleName} holder or their backup.</p>}
-                <button type="submit" disabled={busy}>{watchConfirm?`Confirm enable below ${watchConfirm.threshold}%`:"Enable notices"}</button>
-                <button type="button" disabled={busy} onClick={async()=>{
-                  if(await post({action:"supplier-watch",installId:openInstall.id,releaseId:openInstall.releaseId,roleId:""}))setMessage("Supplier reviews stopped.");
-                }}>Stop notices</button>
-              </form>}
-            <iframe
-              key={entity+":"+openInstall.id+":"+openPkg.releaseId}
-              ref={frameRef}
-              title={openPkg.manifest.name}
-              sandbox="allow-scripts"
-              srcDoc={widgetDocument(openPkg.manifest)}
-              style={{ width: "100%", height: 520, border: "1px solid #e5e7eb", borderRadius: 12, background: "#fff" }}
-            />
-            <p style={{ color: "#6b7280", fontSize: "0.85rem" }}>
-              Sandboxed runtime, v{openInstall.version} ({openInstall.scope}). This widget can only use its declared permissions, inside {entityName || "this business"}.
-            </p>
-          </section>
-        )}
-
+        {openWidgetSection}
         </>)}
 
         {view === "private" && (<>

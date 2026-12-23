@@ -26311,11 +26311,15 @@ export function initCrmApp(data, session, options) {
         /* Embedded redraws stay inside the builder host, so the
            surrounding page (search text, workflow fields, unsaved
            trigger edits) is never rebuilt under the user. */
-        if (MAP_BUILDER_CONTEXT && MB && $("wfBuilderHost")) {
+        var embeddedRouteMatches =
+          (MAP_BUILDER_CONTEXT === "workflows" && !state.mapId && !state.workflowId && state.sub === "workflows") ||
+          (MAP_BUILDER_CONTEXT === "workflow" && !!state.workflowId && !state.mapId);
+        if (embeddedRouteMatches && MB && $("wfBuilderHost")) {
           renderMapBuilderInto($("wfBuilderHost"), true);
           if (MAP_BUILDER_CONTEXT === "workflow") refreshWorkflowSteps();
           return;
         }
+        if (MAP_BUILDER_CONTEXT && !embeddedRouteMatches) MAP_BUILDER_CONTEXT = null;
         if (MAP_BUILDER_CONTEXT === "workflows" && !state.mapId && !state.workflowId && state.sub === "workflows") {
           renderWorkflowsCanvasPage(null, seedDb("workflows", "workflows"));
           return;
@@ -27447,11 +27451,15 @@ export function initCrmApp(data, session, options) {
       function wfSaveTree(mp) {
         mp.updatedAt = new Date().toISOString().slice(0, 10);
         MAPS[mp.id] = mp;
+        var submitted = JSON.stringify(mp.current);
         return mapSaveSequencer(mp).save(mp).then(function (res) {
           if (res.ok) {
             mp.revision = res.revision;
             cacheConfirmedMap(mp, res.revision);
-            if (MB && MB.map === mp) MB.dirty = mapSaveState(mp.id).status !== "saved";
+            /* Edits made while this save was in flight were not in
+               the submitted snapshot: they stay dirty. */
+            if (MB && MB.map === mp) MB.dirty =
+              mapSaveState(mp.id).status !== "saved" || JSON.stringify(mp.current) !== submitted;
           }
           return res;
         });
