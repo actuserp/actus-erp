@@ -9751,7 +9751,7 @@ export function initCrmApp(data, session, options) {
           /* CRM databases keep data-db: the CRM home renders from
              state.db with state.sub null, not from a sub-page slug. */
           var attrs = s.db ? ' data-db="' + s.db + '"' : ' data-sub="' + s.module + ":" + s.key + '"';
-          var countTitle = s.count == null ? "" : s.label + ": " + s.count + (s.countKind === "databases" ? " databases" : " records") +
+          var countTitle = s.count == null ? "" : s.label + ": " + s.count + (s.countKind === "databases" ? " databases" : s.module === "workflows" && s.key === "process-maps" ? " process maps" : " records") +
             (s.sharedCount ? " (" + (s.entityCount || 0) + " in " + entityDisplayName(state.activeEntity) + ", " + s.sharedCount + " shared with every business)" : " in " + entityDisplayName(state.activeEntity));
           return '<button type="button" class="side-item' + (active ? " active" : "") + '"' + attrs + ' title="' + esc(countTitle || s.label) + '" aria-label="' + esc(countTitle || s.label) + '">' +
             '<span class="ic">' + smallIcon(s.icon) + '</span><span class="lbl">' + esc(tabLabelOverride(s.module + ":" + (s.db || s.key), s.label)) + '</span>' +
@@ -9798,7 +9798,7 @@ export function initCrmApp(data, session, options) {
         var sideLock = $("sidebarTabLockBtn");
         if (sideLock && customParent) sideLock.addEventListener("click", function (e) { e.stopPropagation(); toggleTabLock(customParent); });
         var back = $("subBack");
-        if (back) back.addEventListener("click", function () { el.classList.remove("open"); });
+        if (back) back.addEventListener("click", showMobileModules);
         if (group === "channels") bindChannelSidebar(el);
         if (focusId) {
           var next = $(focusId);
@@ -9993,10 +9993,6 @@ export function initCrmApp(data, session, options) {
             refreshSeedDb("website:pages").then(function () { if (!state.websitePageId) renderPage(); }).catch(function () {});
           }
         }
-        /* The editor needs the full width: while it is open the second
-           sidebar is hidden and the page padding shrinks (see .app.editor-open
-           in crm.css), so Puck's docked sidebars leave a wide enough frame
-           for the 1280px desktop viewport instead of squeezing it to ~47%. */
         $("app").classList.toggle("editor-open", !!state.websitePageId);
         /* ADMIN MODULES (f18): if the module or page on screen was switched
            off, fall back to the first page that is on instead of showing an
@@ -10911,7 +10907,6 @@ export function initCrmApp(data, session, options) {
       function toolbar(d, shown, customPage) {
         var dbKey = currentDbKey();
         var editable = canEditDb(dbKey);
-        var av = activeView(dbKey);
         var fCount = (FILTERS[dbKey] || []).length;
         var gl = d.groupLabel.toLowerCase();
         var groupPlural = gl.slice(-1) === "s" ? gl + "es" : gl + "s";
@@ -10923,7 +10918,8 @@ export function initCrmApp(data, session, options) {
           (d.id === "deals" ? '<option value="value"' + (state.sort === "value" ? " selected" : "") + ">Sort: Value</option>" : "");
         return '<div class="toolbar">' +
           '<label class="search-box">' + ICONS.search + '<input id="q" type="search" placeholder="Filter this table…" value="' + esc(state.query) + '" aria-label="Filter this table"></label>' +
-          (av.type === "table" ? '<select id="groupFilter" aria-label="Filter by ' + d.groupLabel + '">' + groupOpts + "</select>" : "") +
+          '<select id="groupFilter" aria-label="Filter by ' + esc(d.groupLabel) + '">' + groupOpts + "</select>" +
+          (state.groupFilter !== "all" ? '<button class="btn" type="button" id="clearGroupFilter">Clear ' + esc(gl) + '</button>' : "") +
           "<select id=\"sortSel\" aria-label=\"Sort records\">" + sortOpts + "</select>" +
           '<button type="button" class="btn" id="filterBtn">Filter' + (fCount ? ' <span class="btn-badge">' + fCount + "</span>" : "") + "</button>" +
           (!customPage && editable ? '<button type="button" class="btn" id="propsBtn">Properties</button>' : "") +
@@ -24304,6 +24300,12 @@ export function initCrmApp(data, session, options) {
           renderPage();
           var q2 = $("q"); q2.focus(); q2.setSelectionRange(pos, pos);
         });
+        var clearGroup = $("clearGroupFilter");
+        if (clearGroup) clearGroup.addEventListener("click", function () {
+          state.groupFilter = "all";
+          renderPage();
+          $("groupFilter").focus();
+        });
         var gf = $("groupFilter");
         if (gf) gf.addEventListener("change", function () { state.groupFilter = gf.value; renderPage(); });
         var ss = $("sortSel");
@@ -24488,7 +24490,10 @@ export function initCrmApp(data, session, options) {
           state.page = null;
           state.selected = id;
           renderSidebar();
+          if (!$("subBack")) { showMobileModules(); return; }
           $("subSidebar").classList.add("open");
+          sidebar.inert = true;
+          $("subBack").focus();
           return;
         }
         /* Desktop: open that module's overview page (CRM's home is Deals). */
@@ -24705,12 +24710,41 @@ export function initCrmApp(data, session, options) {
       sidebar.addEventListener("mouseleave", function () {
         sidebar.classList.remove("force-collapsed");
       });
+      function showMobileModules() {
+        subSidebar.classList.remove("open");
+        sidebar.inert = false;
+        var target = sidebar.querySelector('[data-module][aria-pressed="true"]') || sidebar.querySelector("button");
+        if (target) target.focus();
+      }
+      function containDrawerTab(e) {
+        if (e.key !== "Tab" || !sidebar.classList.contains("open")) return;
+        var drawer = subSidebar.classList.contains("open") ? subSidebar : sidebar;
+        if (!drawer.contains(document.activeElement)) return;
+        var controls = Array.from(drawer.querySelectorAll("button, a[href], input, select, textarea, [tabindex]")).filter(function (el) {
+          return el.tabIndex >= 0 && !el.disabled && el.getClientRects().length && !el.closest("[inert]");
+        });
+        var first = controls[0], last = controls[controls.length - 1];
+        if (first && document.activeElement === (e.shiftKey ? first : last)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        }
+      }
+      document.addEventListener("keydown", containDrawerTab);
+      window.addEventListener("resize", function () {
+        if (window.innerWidth > 760 && sidebar.classList.contains("open")) closeSidebarMobile();
+      });
       function closeSidebarMobile() {
+        var wasOpen = sidebar.classList.contains("open");
+        sidebar.inert = false;
         sidebar.classList.remove("open"); sideScrim.classList.remove("open");
         subSidebar.classList.remove("open");
+        $("menuBtn").setAttribute("aria-expanded", "false");
+        if (wasOpen && window.innerWidth <= 760) $("menuBtn").focus();
       }
       $("menuBtn").addEventListener("click", function () {
         sidebar.classList.add("open"); sideScrim.classList.add("open");
+        $("menuBtn").setAttribute("aria-expanded", "true");
+        showMobileModules();
       });
       sideScrim.addEventListener("click", closeSidebarMobile);
 
@@ -25227,11 +25261,11 @@ export function initCrmApp(data, session, options) {
         var business = entityDisplayName(state.activeEntity);
         var totalSteps = branches.reduce(function (sum, b) { return sum + (b.steps || 0); }, 0);
         var totalCost = branches.reduce(function (sum, b) { return sum + (b.cost || 0); }, 0);
-        var onTree = {};
-        branches.forEach(function (b) { if (b.workflowId) onTree[b.workflowId] = true; });
+        var onTree = new Set();
+        branches.forEach(function (b) { if (b.workflowId) onTree.add(b.workflowId); });
         var wfRows = SEED["workflows:workflows"] ? SEED["workflows:workflows"].rows : [];
         var offTree = wfRows.filter(function (r) {
-          return entityTagOf("workflows:workflows", r) === state.activeEntity && !onTree[r[0]];
+          return entityTagOf("workflows:workflows", r) === state.activeEntity && !onTree.has(r[0]);
         });
         var columns = PROCESS_CATEGORIES.map(function (c) {
           var inCat = branches.filter(function (b) { return b.category === c.name; });
@@ -25239,7 +25273,7 @@ export function initCrmApp(data, session, options) {
           var nodes = inCat.map(function (b) {
             return '<div class="ptree-node" style="--tree-cat:' + c.color + '">' +
               '<button type="button" class="ptree-node-main" data-branch-open="' + esc(b.branchKey) + '" title="Open the ' + esc(b.title) + ' workflow">' +
-              '<span class="ptree-node-title">' + esc(b.title) + "</span>" +
+              '<span class="ptree-node-title">' + esc(b.title) + (b.workflowId ? "" : " (unlinked map)") + "</span>" +
               '<span class="ptree-node-meta">' + (b.steps || 0) + " step" + (b.steps === 1 ? "" : "s") +
               (b.cost ? " · " + money(b.cost) + "/mo" : "") +
               (b.role ? " · " + esc(b.role) : "") +
@@ -25250,7 +25284,7 @@ export function initCrmApp(data, session, options) {
           }).join("");
           return '<section class="ptree-branch" aria-label="' + c.name + ' branch">' +
             '<h3><span class="cat-dot" style="background:' + c.color + '"></span>' + c.name + "</h3>" +
-            '<p class="result-note">' + esc(c.meaning) + ". " + inCat.length + " workflow" + (inCat.length === 1 ? "" : "s") +
+            '<p class="result-note">' + esc(c.meaning) + ". " + inCat.length + (inCat.length === 1 ? " branch" : " branches") +
             (catCost ? " · " + money(catCost) + "/mo" : "") + "</p>" +
             (nodes || '<p class="result-note">No workflows on this branch yet.</p>') +
             "</section>";
@@ -25264,7 +25298,9 @@ export function initCrmApp(data, session, options) {
           '<section class="ptree" aria-label="Process tree for ' + esc(business) + '">' +
           '<div class="ptree-root"><h3>Process tree</h3>' +
           '<p class="result-note">The one process tree for ' + esc(business) + ": how work flows through the business. " +
-          branches.length + " workflow" + (branches.length === 1 ? "" : "s") + " · " + totalSteps + " steps · Total cost: <strong>" +
+          branches.length + (branches.length === 1 ? " branch" : " branches") +
+          " · " + onTree.size + (onTree.size === 1 ? " linked workflow" : " linked workflows") +
+          " · " + offTree.length + (offTree.length === 1 ? " workflow" : " workflows") + " outside the tree · " + totalSteps + " steps · Total cost: <strong>" +
           money(totalCost) + "/mo</strong>. Click a workflow to open its builder, where steps, roles, and triggers are edited.</p></div>" +
           (!branches.length ? '<p class="result-note">No workflows here yet. Add a branch for this business, or ask an admin to preview process tree repairs in Health → Doctor. Workflows from other businesses stay separate.</p>' : "") +
           '<div class="ptree-branches">' + columns + "</div>" +
@@ -25392,7 +25428,7 @@ export function initCrmApp(data, session, options) {
         var current = rows.filter(function (r) { return r[0] === WF_PAGE_ID; })[0] || rows[0] || null;
         if (current) WF_PAGE_ID = current[0];
         var mapId = current ? String(seedCustomValue(dbKey, "map", current[0]) || "") : "";
-        var mp = mapId ? materializeTree(mapId) : null;
+        var mp = mapId ? workflowCanvasDraft(mapId) : null;
         var picker = rows.map(function (r) {
           return '<button type="button" class="wf-pick' + (current && r[0] === current[0] ? " active" : "") + '" data-wf-pick="' + esc(r[0]) + '" aria-pressed="' + (current && r[0] === current[0] ? "true" : "false") + '">' + esc(cellText(r[1])) + "</button>";
         }).join("");
@@ -25638,6 +25674,8 @@ export function initCrmApp(data, session, options) {
         if (prev && endNode) g.edges = g.edges.filter(function (e) { return !(e.from === prev.id && e.to === endNode.id); });
         for (var i = have + 1; i <= n; i++) {
           var step = mapNewStep();
+          // A recorded count supplies no evidence for the cost estimate.
+          step.minutesPerRun = step.hourlyRate = step.timesPerMonth = 0;
           step.title = "Step " + i;
           g.steps.push(step);
           var col = (i - 1) % perRow, row = Math.floor((i - 1) / perRow);
@@ -25715,13 +25753,7 @@ export function initCrmApp(data, session, options) {
         } else {
           map = { id: id, title: mapTitle(id), seedKey: id, seedSteps: mapSeedSteps(id), current: mapDefaultGraph(), updatedAt: "", entity: mapEntityFromSeed(id) };
         }
-        /* AUTO-PLACE (Stream 3): a seeded tree with recorded steps
-           opens with those steps already on the canvas. Decided here,
-           not only in openMap, so a bookmarked or deep-linked first
-           open places them too. renderMapBuilder runs the placement
-           after the first fit, then saves. */
-        var autoPlace = !MAPS[id] && (map.seedSteps || 0) > 0 && mapTaskCount(map.current) === 0;
-        MB = { map: map, zoom: 1, pan: { x: 0, y: 0 }, heights: {}, selNode: null, selEdge: null, inspector: null, menu: null, notice: "", dirty: false, fitDone: false, autoPlace: autoPlace, pendingPort: null };
+        MB = { map: map, zoom: 1, pan: { x: 0, y: 0 }, heights: {}, selNode: null, selEdge: null, inspector: null, menu: null, notice: "", dirty: false, fitDone: false, pendingPort: null };
       }
       /* ================= Website editor (V1) =================
          The Puck visual editor lives in React (src/components/website/),
@@ -25921,15 +25953,7 @@ export function initCrmApp(data, session, options) {
           var wf = workflowForMap(id);
           if (wf && seedRow("workflows", "workflows", wf.id)) { openWorkflow(wf.id); return; }
         }
-        /* AUTO-PLACE (Stream 3): a seeded canvas with recorded steps
-           opens with those steps already placed. A canvas that only
-           shows Start and End while its row says 14 steps reads as
-           broken; the Place steps button stays for the rest after a
-           partial save, but the first open never shows an empty
-           canvas for a workflow that has recorded steps. */
-        var hadSaved = !!MAPS[id];
         ensureMapOpen(id);
-        if (!hadSaved && MB.map.seedKey && (MB.map.seedSteps || 0) > 0 && mapTaskCount(MB.map.current) === 0) MB.autoPlace = true;
         state.notFound = null; state.workflowId = null;
         state.module = "workflows"; state.selected = "workflows"; state.sub = "workflows"; state.mapId = MB.map.id;
         closeSidebarMobile();
@@ -26269,7 +26293,7 @@ export function initCrmApp(data, session, options) {
           var leftCount = (m.seedSteps || 0) - mappedCount;
           if (leftCount > 0) {
             seedNote = '<p class="map-note">Recorded steps: ' + (m.seedSteps || 0) + '. ' + (mappedCount ? mappedCount + ' mapped so far. ' : 'The steps are not mapped yet. ') +
-              '<button type="button" class="btn btn-small" id="mapPlaceStepsBtn">Place ' + leftCount + ' steps on the canvas</button> Or add steps one at a time with + Add step, then save.</p>';
+              '<button type="button" class="btn btn-small" id="mapPlaceStepsBtn">Place ' + leftCount + ' steps on the canvas</button> Placed steps start at zero cost. Review time, pay rate and frequency before saving.</p>';
           }
         }
         var notice = MB.notice ? '<div class="map-notice" role="status"><span><strong>Align skipped:</strong> ' + esc(MB.notice) + '</span><button type="button" class="map-notice-x" id="mapNoticeX" aria-label="Dismiss message">✕</button></div>' : "";
@@ -26328,15 +26352,6 @@ export function initCrmApp(data, session, options) {
           }
         }
         if (!MB.fitDone) { MB.fitDone = true; mapReadableDefault(); }
-        /* AUTO-PLACE (Stream 3): the first open of a seeded tree lands
-           its recorded steps on the canvas, then saves, so the tree
-           never sits at Start and End with steps unmapped. Runs after
-           the first render so the canvas exists to fit against. */
-        if (MB.autoPlace) {
-          MB.autoPlace = false;
-          mapPlaceSeedSteps();
-          mapSave(false);
-        }
       }
       /* The + / x bar on a selected line, at the line's midpoint (BPIC):
          + adds a step in the middle of the connection, x deletes it.
@@ -27353,25 +27368,13 @@ export function initCrmApp(data, session, options) {
         state.query = ""; state.groupFilter = "all";
         closeSidebarMobile(); renderPage();
       }
-      /* The saved builder canvas behind a workflow, materialized when
-         needed: a canvas that has never been opened has no graph in
-         the maps database yet, so its recorded steps are placed and
-         saved before the builder shows its steps. */
-      function materializeTree(mapId) {
-        if (MAPS[mapId]) return MAPS[mapId];
-        var map = { id: mapId, title: mapTitle(mapId), seedKey: mapId, seedSteps: mapSeedSteps(mapId), current: mapDefaultGraph(), updatedAt: "", entity: mapEntityFromSeed(mapId) };
-        MAPS[mapId] = map;
-        if ((map.seedSteps || 0) > 0) {
-          var prevMB = MB;
-          MB = { map: JSON.parse(JSON.stringify(map)), zoom: 1, pan: { x: 0, y: 0 }, heights: {}, selNode: null, selEdge: null, inspector: null, menu: null, notice: "", dirty: false, fitDone: true, autoPlace: false, pendingPort: null };
-          mapPlaceSeedSteps();
-          var placed = MB.map;
-          MB = prevMB;
-          placed.updatedAt = new Date().toISOString().slice(0, 10);
-          MAPS[mapId] = placed;
-          mapSaveSequencer(placed).save(placed);
-        }
-        return MAPS[mapId];
+      /* Reads must never register generated steps or save a canvas. */
+      function workflowCanvasDraft(mapId) {
+        return MAPS[mapId] || {
+          id: mapId, title: mapTitle(mapId), seedKey: mapId,
+          seedSteps: mapSeedSteps(mapId), current: mapDefaultGraph(),
+          updatedAt: "", entity: mapEntityFromSeed(mapId)
+        };
       }
       /* Persist a canvas edited from the workflow builder, keeping
          the in-memory copy in step so the canvas shows the same steps. */
@@ -27414,7 +27417,7 @@ export function initCrmApp(data, session, options) {
         var name = cellText(row[1]), trigger = cellText(row[2]), runs = cellText(row[3]), status = cellText(row[4]), due = cellText(row[5]), role = cellText(row[6]), entity = cellText(row[7]) || "Entity 1";
         var owner = String(seedCustomValue(dbKey, "owner", wfId) || "");
         var mapId = String(seedCustomValue(dbKey, "map", wfId) || "");
-        var mp = mapId ? materializeTree(mapId) : null;
+        var mp = mapId ? workflowCanvasDraft(mapId) : null;
         var g = mp ? mp.current : null;
         /* B1: the list is derived from graph traversal, so it
            agrees with the canvas, a reload, and a published run. */

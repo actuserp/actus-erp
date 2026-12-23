@@ -86,7 +86,11 @@ export default function AuthScreen({
           <>
             <h1 className="auth-title">Set up your sign-in</h1>
             <p className="auth-sub">
-              This is the first time Actus has been opened here. {defaultAdminName} is the default admin: choose the
+              This is the first time Actus has been opened here.{" "}
+              {defaultAdminName && defaultAdminName !== "the default admin"
+                ? defaultAdminName + " is the default admin. "
+                : "Set up the default admin account. "}
+              Choose the
               email and password you will sign in with from now on. After this step, company setup opens so you
               can name your business and build your first process tree. Every setup step can be skipped and
               finished later.
