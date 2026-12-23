@@ -27462,7 +27462,7 @@ export function initCrmApp(data, session, options) {
       function wfSaveTree(mp) {
         mp.updatedAt = new Date().toISOString().slice(0, 10);
         MAPS[mp.id] = mp;
-        var submitted = JSON.stringify(mp.current);
+        var submitted = JSON.stringify({ title: mp.title, entity: mp.entity, current: mp.current });
         return mapSaveSequencer(mp).save(mp).then(function (res) {
           if (res.ok) {
             mp.revision = res.revision;
@@ -27470,7 +27470,7 @@ export function initCrmApp(data, session, options) {
             /* Edits made while this save was in flight were not in
                the submitted snapshot: they stay dirty. */
             if (MB && MB.map === mp) MB.dirty =
-              mapSaveState(mp.id).status !== "saved" || JSON.stringify(mp.current) !== submitted;
+              mapSaveState(mp.id).status !== "saved" || JSON.stringify({ title: mp.title, entity: mp.entity, current: mp.current }) !== submitted;
           }
           return res;
         });
@@ -28011,6 +28011,22 @@ export function initCrmApp(data, session, options) {
            dismisses it instead of letting it linger over the next
            page (the entity-switch toast did this, Dec 12, 2026). */
         hideToast();
+        /* Browser Back/forward is a workflow switch too: never
+           replace a dirty builder draft without the discard ask. */
+        var hashWf = location.hash.match(/^#\/workflows\/workflows\/([^/]+)/);
+        if (MB && MB.dirty && hashWf) {
+          var hashMapId = String(seedCustomValue("workflows:workflows", "map", decodeURIComponent(hashWf[1])) || "");
+          if (hashMapId !== MB.map.id) {
+            var targetHash = location.hash, prevHash = lastHash;
+            suppressHashChange = true;
+            history.replaceState(null, "", prevHash || hashForState());
+            openModal("Discard unsaved builder changes?",
+              "The builder has unsaved changes. Going to another workflow discards them. Save the workflow first to keep them.",
+              '<p class="m-sub" style="margin:0">Nothing is saved by navigating.</p>',
+              "Discard and go", function () { closeModal(); MB = null; location.hash = targetHash; });
+            return;
+          }
+        }
         if (!stateFromHash()) {
           var h = hashForState();
           lastHash = h; history.replaceState(null, "", h);
