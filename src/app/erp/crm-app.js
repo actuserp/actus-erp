@@ -27718,6 +27718,7 @@ export function initCrmApp(data, session, options) {
             var tot = $("wfTotal");
             if (tot) tot.textContent = money(mapPhaseTotal(g)) + "/mo";
             refreshSaveNotice();
+            renderMapBuilder(); /* canvas shows the same title, role, and costs */
             wfSaveTree(mp).then(function (res) { announceTree(res); });
           });
         });
