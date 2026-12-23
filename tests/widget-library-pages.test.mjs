@@ -57,7 +57,7 @@ test("PR73: opening another workflow warns before discarding a dirty draft", () 
 test("PR73: step list refreshes with embedded builder redraws, trigger untouched", () => {
   assert.match(app, /id="wfStepsSection"/);
   assert.match(app, /function refreshWorkflowSteps\(\)/);
-  assert.match(app, /if \(MAP_BUILDER_CONTEXT === "workflow"\) refreshWorkflowSteps\(\);/);
+  assert.match(app, /if \(MAP_BUILDER_CONTEXT === "workflow" && !skipStepsRefresh\) refreshWorkflowSteps\(\);/);
   const refresh = app.slice(app.indexOf("function refreshWorkflowSteps()"));
   const body = refresh.slice(0, refresh.indexOf("\n      }"));
   assert.ok(!body.includes("wfTriggerSection"), "trigger form is never rebuilt");
