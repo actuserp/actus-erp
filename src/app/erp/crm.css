@@ -1634,19 +1634,6 @@ th.col-wrap, td.col-wrap { white-space: normal; }
 .wf-pick-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0 14px; }
 .wf-pick { border: 1px solid var(--line-strong); border-radius: 999px; background: var(--card-bg); color: var(--text); font-size: 13px; font-weight: 600; padding: 6px 13px; cursor: pointer; }
 .wf-pick.selected { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
-.wf-canvas-strip { display: flex; align-items: stretch; gap: 0; overflow-x: auto; padding: 18px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--card-bg); }
-.wf-canvas-node { flex: 0 0 auto; max-width: 210px; border: 2px solid #8a8f98; border-radius: 12px; padding: 10px 12px; background: var(--card-bg); }
-.wf-canvas-node .map-eyebrow { display: block; font-size: 10.5px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: #62666d; }
-.wf-canvas-node strong { display: block; font-size: 14px; margin-top: 2px; }
-.wf-canvas-node small { display: block; color: var(--text-soft); font-size: 12px; margin-top: 3px; }
-.wf-canvas-node.kind-person { border-color: #7c6bd9; }
-.wf-canvas-node.kind-person .map-eyebrow { color: #7c6bd9; }
-.wf-canvas-node.kind-tool { border-color: #dd7f2e; }
-.wf-canvas-node.kind-tool .map-eyebrow { color: #b35f14; }
-.wf-canvas-node.kind-ai { border-color: #c73e2c; }
-.wf-canvas-node.kind-ai .map-eyebrow { color: #c73e2c; }
-.wf-canvas-arrow { flex: 0 0 auto; align-self: center; padding: 0 7px; color: var(--text-soft); font-size: 16px; }
-.wf-canvas-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 .map-f-static { font-size: 14px; font-weight: 600; padding: 7px 0; }
 
 /* Audit Dec 14, 2026: clipping and alignment fixes. */

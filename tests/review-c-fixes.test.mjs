@@ -549,8 +549,9 @@ test("P3: channel invite is a collapsed toolbar action, canvas opens readable", 
   assert.ok(js.includes("if (!MB.fitDone) { MB.fitDone = true; mapReadableDefault(); }"),
     "open uses the readable default, not fit");
   assert.ok(js.includes("Fit whole canvas"), "Fit remains as a secondary command");
-  // Workflow strip labels are separated, not joined.
-  assert.ok(js.includes('"<strong>" + esc(n.title) + "</strong>"'), "step title is its own element");
+  // Builder node labels are separated, not joined. The workflow
+  // page is the builder, so there is no preview strip label.
+  assert.ok(js.includes('class="map-node-title"'), "step title is its own element");
   assert.ok(!js.includes("wf-canvas-kind"), "joined kind label removed");
   // Capacity mirror in the canvas summary.
   assert.ok(js.includes("function mapDesignCapacity(graph)"), "canvas capacity aggregates by person");
