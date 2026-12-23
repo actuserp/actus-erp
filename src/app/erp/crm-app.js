@@ -27721,6 +27721,7 @@ export function initCrmApp(data, session, options) {
             if (!moved.ok) { toast(moved.error); return; }
             g.nodes = moved.graph.nodes; g.edges = moved.graph.edges; g.steps = moved.graph.steps;
             mp.current = g;
+            MAPS[mp.id] = mp; /* retain edited draft before rerender (PR71 Codex P2) */
             renderWorkflowBuilder();
             wfSaveTree(mp).then(function (res) {
               announceTree(res, "Step moved and saved. List, canvas, and the next published run use the new order.");
@@ -27734,6 +27735,7 @@ export function initCrmApp(data, session, options) {
             if (!deleted.ok) { toast(deleted.error); return; }
             g.nodes = deleted.graph.nodes; g.edges = deleted.graph.edges; g.steps = deleted.graph.steps;
             mp.current = g;
+            MAPS[mp.id] = mp; /* retain edited draft before rerender (PR71 Codex P2) */
             renderWorkflowBuilder();
             wfSaveTree(mp).then(function (res) {
               announceTree(res, "Step deleted and saved.");
@@ -27772,6 +27774,7 @@ export function initCrmApp(data, session, options) {
             g.nodes.push(node);
           }
           mp.current = g;
+          MAPS[mp.id] = mp; /* retain edited draft before rerender (PR71 Codex P2) */
           renderWorkflowBuilder();
           wfSaveTree(mp).then(function (res) {
             refreshSaveNotice();
