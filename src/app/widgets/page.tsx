@@ -65,6 +65,30 @@ function compareVersionStrings(a: string, b: string): number {
   return 0;
 }
 
+// Core modules are the built-in tabs of Actus (CRM, Accounting,
+// Processes and the rest). They are not widgets: a widget is a
+// small add-on tab you add from this library. Core modules are
+// listed here so searching "crm" finds CRM, with a plain label
+// saying which kind of thing it is. Show or hide a core module
+// tab from Add or hide tabs in the sidebar.
+const CORE_MODULES = [
+  { id: "crm", name: "CRM", href: "/erp#/crm/deals", description: "Companies, contacts, and deals in one database with table, board, and calendar views." },
+  { id: "sales", name: "Sales / orders", href: "/erp#/sales", description: "Orders from quote to paid, tied straight back to the customer record in the CRM." },
+  { id: "accounting", name: "Accounting", href: "/erp#/accounting", description: "Invoices, expenses, and the books, kept in the same workspace as everything else." },
+  { id: "purchasing", name: "Purchasing", href: "/erp#/purchasing", description: "Purchase orders, suppliers, vendors, and stock, linked to the jobs that need the materials." },
+  { id: "projects", name: "Projects / jobs", href: "/erp#/projects", description: "Jobs and projects with their own boards and calendars, linked to customers and invoices." },
+  { id: "workflows", name: "Processes", href: "/erp#/workflows/process-maps", description: "The one process tree and its workflows. Each workflow page is its builder." },
+  { id: "reporting", name: "Reporting", href: "/erp#/reporting", description: "Rollups across every module, built from the same databases you already keep up to date." },
+  { id: "marketing", name: "Marketing/advertising", href: "/erp#/marketing", description: "Outbound marketing: ads, social, email, and the content calendar." },
+  { id: "website", name: "Website", href: "/erp#/website", description: "The business website, built in Actus and published from its own databases." },
+  { id: "channels", name: "Channels", href: "/erp#/channels", description: "Team channels with threads and reactions, linked to the records they talk about." },
+  { id: "hr", name: "HR basics", href: "/erp#/hr", description: "Team directory, roles, and time off, enough for a small business to run day to day." },
+  { id: "users", name: "Users / roles / audit", href: "/erp#/users", description: "Who can see and change what, with a full audit log of every change." },
+  { id: "databases", name: "Databases / views", href: "/erp#/databases", description: "Notion-style databases under every module: one set of records, as many views as you need." },
+  { id: "integrations", name: "Integrations", href: "/erp#/integrations", description: "Connections to the tools the business already uses, so records stay in sync." },
+];
+type WidgetView = "browse" | "my" | "create" | "private" | "shared";
+
 export default function WidgetsPage() {
   const { confirm, confirmModal } = useConfirm();
   const [businesses, setBusinesses] = useState<{ entity: string; name: string }[]>([]);
@@ -97,6 +121,7 @@ export default function WidgetsPage() {
   const [placementParents,setPlacementParents]=useState<string[]>(["crm","sales","workflows","projects","reporting","accounting","purchasing","website"]);
   const [draftParent, setDraftParent] = useState("workflows");
   const [previewManifest, setPreviewManifest] = useState<Manifest | null>(null);
+  const [view, setView] = useState<WidgetView>("browse");
   const frameRef = useRef<HTMLIFrameElement>(null);
   const previewRef = useRef<HTMLIFrameElement>(null);
 
@@ -119,6 +144,8 @@ export default function WidgetsPage() {
 
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
+    const wantView = q.get("view");
+    if (wantView === "my" || wantView === "create" || wantView === "private" || wantView === "shared") setView(wantView);
     const target = q.get("embed") || "";
     if (target) { setEmbed(true); setEmbedTarget(target); }
     void load(q.get("entity") || window.localStorage.getItem("actus-entity-choice") || "");
@@ -144,9 +171,13 @@ export default function WidgetsPage() {
   }
 
   const categories = useMemo(
-    () => ["All", ...Array.from(new Set(library.map((p) => p.manifest.category)))],
+    () => ["All", "Core modules", ...Array.from(new Set(library.map((p) => p.manifest.category)))],
     [library]
   );
+  const visibleCore = (category === "All" || category === "Core modules")
+    ? CORE_MODULES.filter((m) => (m.name + " " + m.description + " core module tab")
+        .toLowerCase().includes(query.toLowerCase()))
+    : [];
   const visible = library.filter((p) =>
     (category === "All" || p.manifest.category === category) &&
     (p.manifest.name + " " + p.manifest.description + " " + p.manifest.category)
@@ -388,6 +419,75 @@ export default function WidgetsPage() {
         : "Loading widget…");
     return <main style={{ padding: "2rem 1rem" }}><p>{embedMessage}</p></main>;
   }
+  const openWidgetSection = (<>
+      {watchRoles && openInstall && openInstall.scope==="business" &&
+        (!openInstall.enabled || !openPkg?.manifest.blocks.some(b=>b.source?.startsWith("ops:suppliers"))) && (
+        <section style={{ ...card, marginTop: "1.5rem" }}>
+          <p>Supplier review notices for this install can be stopped even while it is disabled or its release has changed.</p>
+          <button type="button" disabled={busy} onClick={async()=>{
+            if(await post({action:"supplier-watch",installId:openInstall.id,releaseId:openInstall.releaseId,roleId:""}))setMessage("Supplier reviews stopped.");
+          }}>Stop notices</button>
+        </section>
+      )}
+      {openPkg && openInstall && openInstall.enabled && (
+        <section style={{ ...card, marginTop: "1.5rem" }}>
+          <h2 style={{ marginTop: 0 }}>{openPkg.manifest.name}</h2>
+          {watchRoles && openInstall.scope==="business" && openPkg.manifest.blocks.some(b=>b.source?.startsWith("ops:suppliers")) &&
+            <form key={openInstall.releaseId} onSubmit={async ev=>{
+              ev.preventDefault();
+              const roleId=new FormData(ev.currentTarget).get("role");
+              const source=openPkg.manifest.blocks.find(b=>b.source?.startsWith("ops:suppliers"))?.source??"";
+              const watchThreshold=Number(source.split("/")[1]??85);
+              const roleName=watchRoles.find(r=>r.id===roleId)?.name??"the selected role";
+              if(watchConfirm?.roleId!==roleId || watchConfirm?.threshold!==watchThreshold){
+                setWatchConfirm({roleId:String(roleId),threshold:watchThreshold,roleName});
+                return;
+              }
+              setWatchConfirm(null);
+              const result=await post({action:"supplier-watch",installId:openInstall.id,releaseId:openInstall.releaseId,roleId});
+              if(result)setMessage(roleId?`Supplier reviews enabled below ${watchThreshold}% for this release.`:"Supplier reviews stopped.");
+            }}>
+              <p>Queue one daily notice for supplier scores below {Number(openPkg.manifest.blocks.find(b=>b.source?.startsWith("ops:suppliers"))?.source?.split("/")[1]??85)}% to the current role holder or their backup. Choose the role again after a release change.</p>
+              <select name="role" required aria-label="Purchasing responsibility" defaultValue="">
+                <option value="" disabled>Select a business role</option>
+                {watchRoles.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}
+              </select>
+              {watchConfirm && <p>Confirm: enable supplier review notices for scores below {watchConfirm.threshold}%? One daily notice goes to the current {watchConfirm.roleName} holder or their backup.</p>}
+              <button type="submit" disabled={busy}>{watchConfirm?`Confirm enable below ${watchConfirm.threshold}%`:"Enable notices"}</button>
+              <button type="button" disabled={busy} onClick={async()=>{
+                if(await post({action:"supplier-watch",installId:openInstall.id,releaseId:openInstall.releaseId,roleId:""}))setMessage("Supplier reviews stopped.");
+              }}>Stop notices</button>
+            </form>}
+          <iframe
+            key={entity+":"+openInstall.id+":"+openPkg.releaseId}
+            ref={frameRef}
+            title={openPkg.manifest.name}
+            sandbox="allow-scripts"
+            srcDoc={widgetDocument(openPkg.manifest)}
+            style={{ width: "100%", height: 520, border: "1px solid #e5e7eb", borderRadius: 12, background: "#fff" }}
+          />
+          <p style={{ color: "#6b7280", fontSize: "0.85rem" }}>
+            Sandboxed runtime, v{openInstall.version} ({openInstall.scope}). This widget can only use its declared permissions, inside {entityName || "this business"}.
+          </p>
+        </section>
+      )}
+  </>);
+  const previewSection = (<>
+      {previewManifest && (
+        <section id="widget-preview" style={{ ...card, marginTop: "1.5rem" }}>
+          <h2 style={{ marginTop: 0 }}>Preview: {previewManifest.name}</h2>
+          <p style={{ color: "#6b7280", fontSize: "0.9rem" }}>Sample data only. Review the draft before saving it to your library.</p>
+          <iframe
+            ref={previewRef}
+            title={"Preview: " + previewManifest.name}
+            sandbox="allow-scripts"
+            srcDoc={widgetDocument(previewManifest)}
+            style={{ width: "100%", height: 460, border: "1px solid #e5e7eb", borderRadius: 12, background: "#fff" }}
+          />
+          {draftText && <button className="btn" onClick={()=>document.getElementById("design-review")?.scrollIntoView()}>Review draft and permissions</button>}
+        </section>
+      )}
+  </>);
   return (
     <StandaloneShell active="widgets">
       {confirmModal}
@@ -398,26 +498,33 @@ export default function WidgetsPage() {
           business needs, like an approval list or a calculator, and it lives in your
           sidebar next to your other tabs.
         </p>
+        {view === "browse" && (<>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 16, margin: "1rem 0" }}>
+          <section style={card}>
+            <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Core modules</h2>
+            <p>The built-in tabs of Actus, like CRM and Accounting. They come with Actus, so there is nothing to install. Show or hide one from Add or hide tabs in the sidebar.</p>
+          </section>
+          <section style={card}>
+            <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Widgets</h2>
+            <p>Small add-on tabs you add from this library, for everyone in the business or just for you. Turn one off or remove it any time.</p>
+          </section>
+          <section style={card}>
+            <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Tabs</h2>
+            <p>Where things sit in the sidebar. A core module is a main tab. A widget you add becomes its own tab or a sub-tab under a module.</p>
+          </section>
+        </div>
         <ol>
           <li><strong>Browse</strong> the widgets below and preview one with sample data.</li>
           <li><strong>Add it to my ERP</strong> for everyone in this business, or just for you.</li>
           <li><strong>Open it from the sidebar.</strong> You can turn it off or remove it here any time.</li>
         </ol>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 16, margin: "1rem 0" }}>
-          <section style={card}>
-            <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Private widgets</h2>
-            <p>Only your business can see them. No approval and no review queue. Make one with AI below, or bring one in from your own code.</p>
-          </section>
-          <section style={card}>
-            <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Shared library</h2>
-            <p>Widgets other businesses can add too. Each one is checked and reviewed before it is listed here.</p>
-          </section>
-        </div>
         <p style={{ color: "#6b7280", fontSize: "0.9rem" }}>
           Every widget runs in a sealed box inside Actus. It cannot run its own code or
           reach the internet, and it can only use the access listed on its card, inside
           this one business.
         </p>
+        </>)}
+        {view === "my" && (
         <section style={card} aria-label="My Library">
           <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>My Library</h2>
           <p>
@@ -434,6 +541,7 @@ export default function WidgetsPage() {
             they never substitute another record type.
           </p>
         </section>
+        )}
         {businesses.length > 1 && (
           <label style={{ display: "block", marginBottom: "1rem" }}>
             Business{" "}
@@ -445,11 +553,12 @@ export default function WidgetsPage() {
         {entityName && <p>Working in <strong>{entityName}</strong>.</p>}
         {message && <p role="status" style={card}>{message}</p>}
 
+        {view === "browse" && (<>
         <h2 id="widget-browse">Browse widgets</h2>
         <p>Preview a widget first, then add it to my ERP. Adding a widget gives it its own tab in the sidebar.</p>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", margin: "1rem 0" }}>
           <input
-            aria-label="Search widgets" placeholder="Search widgets"
+            aria-label="Search widgets" placeholder="Search widgets and core modules, like crm"
             value={query} onChange={(e) => setQuery(e.target.value)}
             style={{ flex: "1 1 240px", padding: "0.6rem", borderRadius: 8 }}
           />
@@ -458,6 +567,21 @@ export default function WidgetsPage() {
           </select>
         </div>
 
+        {visibleCore.length > 0 && (<>
+        <h3>Core modules</h3>
+        <p>Built into Actus already. Open one to use it. To show or hide its tab, use Add or hide tabs in the sidebar.</p>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 16, marginBottom: "1.5rem" }}>
+          {visibleCore.map((m) => (
+            <section key={m.id} style={card}>
+              <h4 style={{ marginTop: 0 }}>{m.name} <span style={badge("#16685a")}>Core module</span></h4>
+              <p>{m.description}</p>
+              <p style={{ color: "#6b7280", fontSize: "0.85rem" }}>Built-in tab. Nothing to install.</p>
+              <a className="btn" href={m.href}>Open {m.name}</a>
+            </section>
+          ))}
+        </div>
+        </>)}
+        <h3>Widgets you can add</h3>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 16 }}>
           {approved.map((pkg) => {
             // Business and personal installs are separate (audit
@@ -546,23 +670,14 @@ export default function WidgetsPage() {
             );
           })}
         </div>
-        {approved.length === 0 && <p>No widgets match that search.</p>}
+        {approved.length === 0 && visibleCore.length === 0 && <p>No widgets or core modules match that search.</p>}
 
-        {previewManifest && (
-          <section id="widget-preview" style={{ ...card, marginTop: "1.5rem" }}>
-            <h2 style={{ marginTop: 0 }}>Preview: {previewManifest.name}</h2>
-            <p style={{ color: "#6b7280", fontSize: "0.9rem" }}>Sample data only. Review the draft before saving it to your library.</p>
-            <iframe
-              ref={previewRef}
-              title={"Preview: " + previewManifest.name}
-              sandbox="allow-scripts"
-              srcDoc={widgetDocument(previewManifest)}
-              style={{ width: "100%", height: 460, border: "1px solid #e5e7eb", borderRadius: 12, background: "#fff" }}
-            />
-            {draftText && <button className="btn" onClick={()=>document.getElementById("design-review")?.scrollIntoView()}>Review draft and permissions</button>}
-          </section>
-        )}
+        {openWidgetSection}
+        {previewSection}
 
+        </>)}
+
+        {view === "my" && (<>
         <h2 id="widget-my" style={{ marginTop: "2rem" }}>My widgets</h2>
         {installs.length === 0 ? (
           <p>No widgets added yet. Browse above and choose Add to my ERP on one you like.</p>
@@ -584,58 +699,10 @@ export default function WidgetsPage() {
           </ul>
         )}
 
-        {watchRoles && openInstall && openInstall.scope==="business" &&
-          (!openInstall.enabled || !openPkg?.manifest.blocks.some(b=>b.source?.startsWith("ops:suppliers"))) && (
-          <section style={{ ...card, marginTop: "1.5rem" }}>
-            <p>Supplier review notices for this install can be stopped even while it is disabled or its release has changed.</p>
-            <button type="button" disabled={busy} onClick={async()=>{
-              if(await post({action:"supplier-watch",installId:openInstall.id,releaseId:openInstall.releaseId,roleId:""}))setMessage("Supplier reviews stopped.");
-            }}>Stop notices</button>
-          </section>
-        )}
-        {openPkg && openInstall && openInstall.enabled && (
-          <section style={{ ...card, marginTop: "1.5rem" }}>
-            <h2 style={{ marginTop: 0 }}>{openPkg.manifest.name}</h2>
-            {watchRoles && openInstall.scope==="business" && openPkg.manifest.blocks.some(b=>b.source?.startsWith("ops:suppliers")) &&
-              <form key={openInstall.releaseId} onSubmit={async ev=>{
-                ev.preventDefault();
-                const roleId=new FormData(ev.currentTarget).get("role");
-                const source=openPkg.manifest.blocks.find(b=>b.source?.startsWith("ops:suppliers"))?.source??"";
-                const watchThreshold=Number(source.split("/")[1]??85);
-                const roleName=watchRoles.find(r=>r.id===roleId)?.name??"the selected role";
-                if(watchConfirm?.roleId!==roleId || watchConfirm?.threshold!==watchThreshold){
-                  setWatchConfirm({roleId:String(roleId),threshold:watchThreshold,roleName});
-                  return;
-                }
-                setWatchConfirm(null);
-                const result=await post({action:"supplier-watch",installId:openInstall.id,releaseId:openInstall.releaseId,roleId});
-                if(result)setMessage(roleId?`Supplier reviews enabled below ${watchThreshold}% for this release.`:"Supplier reviews stopped.");
-              }}>
-                <p>Queue one daily notice for supplier scores below {Number(openPkg.manifest.blocks.find(b=>b.source?.startsWith("ops:suppliers"))?.source?.split("/")[1]??85)}% to the current role holder or their backup. Choose the role again after a release change.</p>
-                <select name="role" required aria-label="Purchasing responsibility" defaultValue="">
-                  <option value="" disabled>Select a business role</option>
-                  {watchRoles.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}
-                </select>
-                {watchConfirm && <p>Confirm: enable supplier review notices for scores below {watchConfirm.threshold}%? One daily notice goes to the current {watchConfirm.roleName} holder or their backup.</p>}
-                <button type="submit" disabled={busy}>{watchConfirm?`Confirm enable below ${watchConfirm.threshold}%`:"Enable notices"}</button>
-                <button type="button" disabled={busy} onClick={async()=>{
-                  if(await post({action:"supplier-watch",installId:openInstall.id,releaseId:openInstall.releaseId,roleId:""}))setMessage("Supplier reviews stopped.");
-                }}>Stop notices</button>
-              </form>}
-            <iframe
-              key={entity+":"+openInstall.id+":"+openPkg.releaseId}
-              ref={frameRef}
-              title={openPkg.manifest.name}
-              sandbox="allow-scripts"
-              srcDoc={widgetDocument(openPkg.manifest)}
-              style={{ width: "100%", height: 520, border: "1px solid #e5e7eb", borderRadius: 12, background: "#fff" }}
-            />
-            <p style={{ color: "#6b7280", fontSize: "0.85rem" }}>
-              Sandboxed runtime, v{openInstall.version} ({openInstall.scope}). This widget can only use its declared permissions, inside {entityName || "this business"}.
-            </p>
-          </section>
-        )}
+        {openWidgetSection}
+        </>)}
 
+        {view === "private" && (<>
         <section style={{...card,marginTop:"1.5rem"}} aria-label="Custom personal widget">
           <h2 style={{marginTop:0}}>Build a private tracker</h2>
           <p>Create your own entry form and saved list. Each field gets its own line. Add :date or :number for typed values.</p>
@@ -660,13 +727,15 @@ export default function WidgetsPage() {
               setDraftParent(draft.parentKey);
               setPreviewManifest(null);
               setDraftErrors([]);
-              setMessage("Draft created. Review the JSON below, preview and save to My Library.");
-              document.getElementById("widget-create")?.scrollIntoView();
+              setMessage("Draft created. Review it in Your private draft below, preview it, then add it to your ERP.");
             } catch (e) { setMessage(e instanceof Error ? e.message : "Check your fields."); }
           }}>Create editable draft</button>
           {draftText.trim() && <p>Save your current draft before clearing the JSON editor to start another tracker.</p>}
           <p>Entries stay in this widget. To request business actions, edit a supported manifest and review its permissions below.</p>
         </section>
+        </>)}
+
+        {view === "create" && (<>
         <h2 id="widget-create" style={{ marginTop: "2rem" }}>Create with AI</h2>
         <section style={card}>
           <p>
@@ -697,6 +766,10 @@ export default function WidgetsPage() {
           <button className="btn btn-primary" disabled={busy || !entity || !prompt.trim() || !!draftText.trim()} onClick={()=>void design(true)}>Design with connected AI</button>
         </section>
 
+        </>)}
+
+        {(view === "create" || view === "private") && (<>
+        {previewSection}
         <h2 id="design-review">Your private draft</h2>
         <section style={card}>
           <p>
@@ -803,6 +876,9 @@ export default function WidgetsPage() {
           </p>
         </section>
 
+        </>)}
+
+        {view === "shared" && (<>
         <h2 id="widget-shared">Shared library</h2>
         <p>Offer a widget here when other businesses should be able to add it too. It is checked and reviewed before it is listed.</p>
         <section style={card}>
@@ -827,6 +903,9 @@ export default function WidgetsPage() {
           }}>Submit for review</button>
         </section>
 
+        </>)}
+
+        {view === "private" && (<>
         <h2 id="widget-private">Private widgets</h2>
         <p>Private widgets belong to your business only. Nobody else sees them, and there is no approval step.</p>
         <h3>Install a private widget from GitHub</h3>
@@ -850,6 +929,9 @@ export default function WidgetsPage() {
           }}>Install private widget</button>
         </section>
 
+        </>)}
+
+        {view === "shared" && (<>
         {pending.length > 0 && (
           <>
             <h3>Review queue</h3>
@@ -911,6 +993,8 @@ export default function WidgetsPage() {
             ))}
           </>
         )}
+        </>)}
+
       </main>
     </StandaloneShell>
   );

@@ -146,9 +146,15 @@ export function customTabVisibleInSidebar(tab) {
 // All databases.
 export const WIDGET_LIBRARY_CONTEXT = { label: "Widget Library", section: "widgets" };
 export const WIDGET_LIBRARY_SECTIONS = [
-  { id: "widget-browse", label: "Browse widgets", icon: "grid" },
-  { id: "widget-my", label: "My widgets", icon: "checksq" },
-  { id: "widget-create", label: "Create with AI", icon: "sparkles" },
-  { id: "widget-private", label: "Private widgets", icon: "lock" },
-  { id: "widget-shared", label: "Shared library", icon: "folder" },
+  { id: "widget-browse", view: "browse", label: "Browse widgets", icon: "grid" },
+  { id: "widget-my", view: "my", label: "My widgets", icon: "checksq" },
+  { id: "widget-create", view: "create", label: "Create with AI", icon: "sparkles" },
+  { id: "widget-private", view: "private", label: "Private widgets", icon: "lock" },
+  { id: "widget-shared", view: "shared", label: "Shared library", icon: "folder" },
 ];
+// Each Widget Library sub-tab is its own page (Dec 23, 2026):
+// the view query names the page, never an in-page anchor jump.
+export function widgetLibraryView(search) {
+  const view = new URLSearchParams(String(search || "")).get("view");
+  return WIDGET_LIBRARY_SECTIONS.some((sec) => sec.view === view) ? view : "browse";
+}

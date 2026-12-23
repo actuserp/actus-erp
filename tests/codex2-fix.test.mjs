@@ -314,7 +314,7 @@ test("the approved skill snapshot is what executes", async () => {
 test("run panel controls bind once across refreshes", () => {
   const js = fs.readFileSync(path.join(root, "src/app/erp/crm-app.js"), "utf8");
   const start = js.indexOf("function bindMapRunPanel()");
-  const end = js.indexOf("function renderMapBuilder()", start);
+  const end = js.indexOf("function renderMapBuilder(skipStepsRefresh)", start);
   const panel = js.slice(start, end);
   assert.ok(panel.includes("el.dataset.runBound"), "bind guard present");
   // The only addEventListener in the panel is inside bindOnce:
