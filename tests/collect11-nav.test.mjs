@@ -121,7 +121,8 @@ test("items 4 and 4b: Widget Library is its own section, never Databases", () =>
   assert.ok(!JSON.stringify(nav.WIDGET_LIBRARY_CONTEXT).includes("all-databases"));
   assert.match(app, /widgets: WIDGET_LIBRARY_CONTEXT/);
   assert.match(app, /if \(EXTERNAL_PAGE === "widgets"\) return "widgets";/);
-  assert.match(app, /data-widget-anchor/);
+  assert.match(app, /data-widget-view/);
+  assert.ok(!app.includes("data-widget-anchor"));
   assert.deepEqual(nav.WIDGET_LIBRARY_SECTIONS.map((s) => s.label),
     ["Browse widgets", "My widgets", "Create with AI", "Private widgets", "Shared library"]);
   // Plain-language page: what it is, preview, add, private vs shared.

@@ -23,7 +23,7 @@ import {
   moveStepInGraph, orderedTaskNodes,
 } from "../../lib/workflow-graph.js";
 import {
-  WIDGET_LIBRARY_CONTEXT, WIDGET_LIBRARY_SECTIONS, cptIdFromSubKey, cptPageMatches,
+  WIDGET_LIBRARY_CONTEXT, WIDGET_LIBRARY_SECTIONS, widgetLibraryView, cptIdFromSubKey, cptPageMatches,
   cptShowInSidebar, cptSubKey, customTabVisibleInSidebar, isHiddenWebsiteTab,
   parseCptSettings, pinVisibleInGroup,
 } from "../../lib/nav-rules.js";
@@ -9713,7 +9713,7 @@ export function initCrmApp(data, session, options) {
           /* Own section (collect items 4 and 4b): plain-language
              doors into the Widget Library page, not Databases. */
           sections = [{ title: null, items: WIDGET_LIBRARY_SECTIONS.map(function (sec) {
-            return { module: "widgets", key: sec.id, label: sec.label, icon: sec.icon, desc: "", db: null, count: null };
+            return { module: "widgets", key: sec.id, view: sec.view, label: sec.label, icon: sec.icon, desc: "", db: null, count: null };
           }) }];
           newDbModule = null;
         } else if (group === "website") {
@@ -9739,7 +9739,8 @@ export function initCrmApp(data, session, options) {
         }
         function itemHtml(s) {
           if (s.module === "widgets") {
-            return '<button type="button" class="side-item" data-widget-anchor="' + esc(s.key) + '" title="' + esc(s.label) + '" aria-label="' + esc(s.label) + '">' +
+            var wActive = EXTERNAL_PAGE === "widgets" && widgetLibraryView(window.location.search) === s.view;
+            return '<button type="button" class="side-item' + (wActive ? " active" : "") + '" data-widget-view="' + esc(s.view) + '" title="' + esc(s.label) + '" aria-label="' + esc(s.label) + '">' +
               '<span class="ic">' + smallIcon(s.icon) + '</span><span class="lbl">' + esc(s.label) + "</span></button>";
           }
           if (s.overview) {
@@ -24441,11 +24442,11 @@ export function initCrmApp(data, session, options) {
         if (!EXTERNAL_PAGE) return;
         var t = e.target;
         if (!t.closest || t.closest("#entitySwitcher") || t.closest("#sideAccountBtn") || t.closest("#popover")) return;
-        var anchor = t.closest("[data-widget-anchor]");
-        if (anchor) {
+        var wview = t.closest("[data-widget-view]");
+        if (wview) {
           e.preventDefault(); e.stopPropagation();
-          var target = document.getElementById(anchor.getAttribute("data-widget-anchor"));
-          if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+          window.location.href = "/widgets?entity=" + encodeURIComponent(state.activeEntity) +
+            "&view=" + encodeURIComponent(wview.getAttribute("data-widget-view"));
           return;
         }
         var href = null;
@@ -26312,6 +26313,7 @@ export function initCrmApp(data, session, options) {
            trigger edits) is never rebuilt under the user. */
         if (MAP_BUILDER_CONTEXT && MB && $("wfBuilderHost")) {
           renderMapBuilderInto($("wfBuilderHost"), true);
+          if (MAP_BUILDER_CONTEXT === "workflow") refreshWorkflowSteps();
           return;
         }
         if (MAP_BUILDER_CONTEXT === "workflows" && !state.mapId && !state.workflowId && state.sub === "workflows") {
@@ -27418,6 +27420,17 @@ export function initCrmApp(data, session, options) {
         var row = seedRow("workflows", "workflows", id);
         if (!row) { toast("That workflow does not exist."); return; }
         if (!seedRowVisible("workflows:workflows", row)) { toast("You do not have access to that entity's records."); return; }
+        /* Every open path (picker, Board, Table, tree, search)
+           goes through here: never replace a dirty builder draft
+           with another workflow silently. */
+        var targetMapId = String(seedCustomValue("workflows:workflows", "map", id) || "");
+        if (MB && MB.dirty && targetMapId !== MB.map.id) {
+          openModal("Discard unsaved builder changes?",
+            "The builder has unsaved changes. Opening another workflow discards them. Save the workflow first to keep them.",
+            '<p class="m-sub" style="margin:0">Nothing is saved by opening another workflow.</p>',
+            "Discard and open", function () { closeModal(); MB = null; openWorkflow(id); });
+          return;
+        }
         closePanel();
         state.notFound = null; state.page = null;
         state.module = "workflows"; state.selected = "workflows"; state.sub = "workflows";
@@ -27453,6 +27466,49 @@ export function initCrmApp(data, session, options) {
         if (st.status === "saving") return '<p class="result-note wf-save-state">Saving...</p>';
         return "";
       }
+      function wfStepsSectionInner(mp, g, dis, entity) {
+        var taskNodes = g ? orderedTaskNodes(g) : [];
+        var total = g ? mapPhaseTotal(g) : 0;
+      var stepsHtml = "";
+      if (!mp) {
+        stepsHtml = '<p class="result-note">No builder yet, so steps have nowhere to live. Create the builder for ' + esc(entityDisplayName(entity)) + ' and the first step will start on it, assigned to the workflow role.</p>' +
+          '<div class="meetings-actions"><button type="button" class="btn btn-primary" id="wfCreateTree2"' + dis + '>Create builder</button></div>';
+      } else if (!taskNodes.length) {
+        stepsHtml = '<p class="result-note">This workflow has no steps yet. Place its recorded steps in the builder above, or add the first step below.</p>';
+      } else {
+        stepsHtml = '<div class="wf-steps">' + taskNodes.map(function (n, i) {
+          var step = mapStepForNode(g, n);
+          var cost = step ? mapStepCost(step) : 0;
+          return '<div class="wf-step" data-step-row="' + esc(n.stepId || "") + '">' +
+            '<span class="wf-step-num">' + (i + 1) + '</span>' +
+            '<input class="wf-step-title" data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="title" type="text" value="' + esc(n.title) + '" aria-label="Step title"' + dis + '>' +
+            '<input class="wf-step-role" data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="role" type="text" list="wfRoleOptions" value="' + esc(step ? step.role : "") + '" placeholder="Role" aria-label="Step role"' + dis + '>' +
+            '<label class="wf-step-lbl">Min/run<input data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="minutesPerRun" type="number" min="0" step="1" value="' + (step ? Number(step.minutesPerRun) || 0 : 0) + '"' + dis + '></label>' +
+            '<label class="wf-step-lbl">Runs/mo<input data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="timesPerMonth" type="number" min="0" step="1" value="' + (step ? Number(step.timesPerMonth) || 0 : 0) + '"' + dis + '></label>' +
+            '<label class="wf-step-lbl">Rate $/hr<input data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="hourlyRate" type="number" min="0" step="1" value="' + (step ? Number(step.hourlyRate) || 0 : 0) + '"' + dis + '></label>' +
+            '<span class="wf-step-cost" data-wf-cost="' + esc(n.stepId || "") + '">' + money(cost) + '/mo</span>' +
+            '<span class="wf-step-btns">' +
+            '<button type="button" class="btn btn-small" data-wf-move="-1" data-wf-step="' + esc(n.stepId || "") + '" aria-label="Move step up"' + dis + '>↑</button>' +
+            '<button type="button" class="btn btn-small" data-wf-move="1" data-wf-step="' + esc(n.stepId || "") + '" aria-label="Move step down"' + dis + '>↓</button>' +
+            '<button type="button" class="btn btn-small" data-wf-del-step="' + esc(n.stepId || "") + '" aria-label="Delete step"' + dis + '>×</button>' +
+            '</span></div>';
+        }).join("") + "</div>";
+      }
+        return '<h3>Steps' + (taskNodes.length ? " (" + taskNodes.length + ")" : "") + '</h3>' +
+          (mp ? '<p class="result-note">Total cost: <strong id="wfTotal">' + money(total) + '/mo</strong> from the time and rate on each step.</p>' : "") +
+          stepsHtml +
+          (mp ? '<div class="meetings-actions" style="margin-top:10px"><button type="button" class="btn btn-primary" id="wfAddStep"' + dis + '>+ Add step</button></div>' : "");
+      }
+      function refreshWorkflowSteps() {
+        var sec = $("wfStepsSection");
+        if (!sec || !MB || !state.workflowId) return;
+        if (sec.contains(document.activeElement)) return;
+        var row = seedRow("workflows", "workflows", state.workflowId);
+        var entity = row ? (cellText(row[7]) || "Entity 1") : state.activeEntity;
+        var readOnly = !canEditDb("workflows:workflows");
+        sec.innerHTML = wfStepsSectionInner(MB.map, MB.map.current, readOnly ? " disabled" : "", entity);
+        bindWorkflowSteps(state.workflowId, MB.map, MB.map.current);
+      }
       function renderWorkflowBuilder() {
         var wfId = state.workflowId;
         var sd = seedDb("workflows", "workflows");
@@ -27479,31 +27535,6 @@ export function initCrmApp(data, session, options) {
         var taskNodes = g ? orderedTaskNodes(g) : [];
         var total = g ? mapPhaseTotal(g) : 0;
         var entityOpts = entityList().map(function (e) { return '<option value="' + esc(e.tag) + '"' + (entity === e.tag ? " selected" : "") + ">" + esc(e.legalName) + "</option>"; }).join("");
-        var stepsHtml = "";
-        if (!mp) {
-          stepsHtml = '<p class="result-note">No builder yet, so steps have nowhere to live. Create the builder for ' + esc(entityDisplayName(entity)) + ' and the first step will start on it, assigned to the workflow role.</p>' +
-            '<div class="meetings-actions"><button type="button" class="btn btn-primary" id="wfCreateTree2"' + dis + '>Create builder</button></div>';
-        } else if (!taskNodes.length) {
-          stepsHtml = '<p class="result-note">This workflow has no steps yet. Place its recorded steps in the builder above, or add the first step below.</p>';
-        } else {
-          stepsHtml = '<div class="wf-steps">' + taskNodes.map(function (n, i) {
-            var step = mapStepForNode(g, n);
-            var cost = step ? mapStepCost(step) : 0;
-            return '<div class="wf-step" data-step-row="' + esc(n.stepId || "") + '">' +
-              '<span class="wf-step-num">' + (i + 1) + '</span>' +
-              '<input class="wf-step-title" data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="title" type="text" value="' + esc(n.title) + '" aria-label="Step title"' + dis + '>' +
-              '<input class="wf-step-role" data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="role" type="text" list="wfRoleOptions" value="' + esc(step ? step.role : "") + '" placeholder="Role" aria-label="Step role"' + dis + '>' +
-              '<label class="wf-step-lbl">Min/run<input data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="minutesPerRun" type="number" min="0" step="1" value="' + (step ? Number(step.minutesPerRun) || 0 : 0) + '"' + dis + '></label>' +
-              '<label class="wf-step-lbl">Runs/mo<input data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="timesPerMonth" type="number" min="0" step="1" value="' + (step ? Number(step.timesPerMonth) || 0 : 0) + '"' + dis + '></label>' +
-              '<label class="wf-step-lbl">Rate $/hr<input data-wf-step="' + esc(n.stepId || "") + '" data-wf-field="hourlyRate" type="number" min="0" step="1" value="' + (step ? Number(step.hourlyRate) || 0 : 0) + '"' + dis + '></label>' +
-              '<span class="wf-step-cost" data-wf-cost="' + esc(n.stepId || "") + '">' + money(cost) + '/mo</span>' +
-              '<span class="wf-step-btns">' +
-              '<button type="button" class="btn btn-small" data-wf-move="-1" data-wf-step="' + esc(n.stepId || "") + '" aria-label="Move step up"' + dis + '>↑</button>' +
-              '<button type="button" class="btn btn-small" data-wf-move="1" data-wf-step="' + esc(n.stepId || "") + '" aria-label="Move step down"' + dis + '>↓</button>' +
-              '<button type="button" class="btn btn-small" data-wf-del-step="' + esc(n.stepId || "") + '" aria-label="Delete step"' + dis + '>×</button>' +
-              '</span></div>';
-          }).join("") + "</div>";
-        }
         $("pageInner").innerHTML =
           '<div class="wf-wrap">' +
           '<div class="map-toolbar">' +
@@ -27535,11 +27566,7 @@ export function initCrmApp(data, session, options) {
           "</div>" +
           (mp && mapEntity(mp) !== entity ? '<p class="result-note">The linked canvas belongs to ' + esc(entityDisplayName(mapEntity(mp))) + ". This workflow belongs to " + esc(entityDisplayName(entity)) + ".</p>" : "") +
           '<datalist id="wfRoleOptions">' + processTreeRoleOptions(entity).map(function (r) { return '<option value="' + esc(r) + '"></option>'; }).join("") + "</datalist></section>" +
-          '<section class="wf-section"><h3>Steps' + (taskNodes.length ? " (" + taskNodes.length + ")" : "") + '</h3>' +
-          (mp ? '<p class="result-note">Total cost: <strong id="wfTotal">' + money(total) + '/mo</strong> from the time and rate on each step.</p>' : "") +
-          stepsHtml +
-          (mp ? '<div class="meetings-actions" style="margin-top:10px"><button type="button" class="btn btn-primary" id="wfAddStep"' + dis + '>+ Add step</button></div>' : "") +
-          "</section>" +
+          '<section class="wf-section" id="wfStepsSection">' + wfStepsSectionInner(mp, g, dis, entity) + "</section>" +
           "</div>";
         bindWorkflowBuilder(wfId, mp, g);
         if (mp) {
@@ -27642,6 +27669,23 @@ export function initCrmApp(data, session, options) {
           });
         });
         loadWorkflowTrigger(wfId, mp, readOnly);
+        bindWorkflowSteps(wfId, mp, g);
+      }
+      function bindWorkflowSteps(wfId, mp, g) {
+        function refreshSaveNotice() {
+          var el = $("wfSaveNotice");
+          if (el) el.innerHTML = wfSaveNoticeHtml(mp);
+        }
+        function announce(res, okMsg) {
+          if (res.ok) toast(okMsg || "Saved.");
+          else toast("Not saved: " + res.error + " Your draft is kept on this screen.");
+          return res;
+        }
+        function announceTree(res, okMsg) {
+          refreshSaveNotice();
+          if (!res.ok) { announce(res); return; }
+          if (mp && mapSaveState(mp.id).status === "saved") toast(okMsg || "Saved.");
+        }
         if (!mp || !g) return;
         /* Step field edits: cost and total update in place; Saved
            only after the sequenced, revision-confirmed save. */
